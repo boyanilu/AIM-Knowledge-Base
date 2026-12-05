@@ -11,6 +11,7 @@ export interface SearchIdentity {
   query: string;
   strategy: SearchStrategy;
   sourceIds?: string[];
+  imageAttachmentId?: string | null;
 }
 
 export interface SearchRunResolution {
@@ -36,9 +37,14 @@ function clampTopK(value: number): number {
 }
 
 /** A stable identity for the inputs that determine a result set. */
-export function createSearchKey({ query, strategy, sourceIds }: SearchIdentity): string {
+export function createSearchKey({
+  query,
+  strategy,
+  sourceIds,
+  imageAttachmentId,
+}: SearchIdentity): string {
   const normalizedSourceIds = [...new Set((sourceIds ?? []).filter(Boolean))].sort();
-  return JSON.stringify([query.trim(), strategy, normalizedSourceIds]);
+  return JSON.stringify([query.trim(), strategy, normalizedSourceIds, imageAttachmentId ?? null]);
 }
 
 /**

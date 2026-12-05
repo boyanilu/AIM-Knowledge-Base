@@ -574,6 +574,17 @@ export interface SearchEvent extends SourceGraphEvent {
   score: number;
 }
 
+export interface ImageHit {
+  id: string;
+  source_id: string;
+  source_name?: string | null;
+  document_id: string;
+  image_url: string;
+  caption: string;
+  heading: string;
+  score: number;
+}
+
 export interface SearchResponse {
   query: string;
   sections: Section[];
@@ -581,6 +592,7 @@ export interface SearchResponse {
   entities: Entity[];
   relations: SourceGraphRelation[];
   source_hits: SearchSourceHit[];
+  images?: ImageHit[];
   summary: string;
   exploration_id: string | null;
   stats: Record<string, unknown>;
@@ -856,6 +868,7 @@ export interface Capabilities {
   llm_model: string;
   context_window?: number;
   embedding_model: string;
+  image_embedding_enabled?: boolean;
   vector_provider: string;
   language: string;
   search_strategy: SearchStrategy;

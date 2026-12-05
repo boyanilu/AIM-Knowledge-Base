@@ -233,7 +233,39 @@ def build_source_mcp(
                 normalized,
                 top_k=max(1, min(top_k, 50)),
             )
+            image_hits = []
+            try:
+                from sag_api.core.config import settings as runtime_defaults
+                from sag_api.sag.image_vectors import (
+                    DEFAULT_IMAGE_TOP_K,
+                    embed_query_vector,
+                    is_image_embedding_enabled,
+                    search_images,
+                )
+
+                runtime_settings = getattr(scope.engine_manager, "_settings", runtime_defaults)
+                if is_image_embedding_enabled(runtime_settings):
+                    img_vector = await embed_query_vector(runtime_settings, text=normalized)
+                    if img_vector is not None:
+                        image_hits = await search_images(
+                            runtime_settings.data_dir,
+                            img_vector,
+                            source_ids=[source.id for source in selected],
+                            top_k=DEFAULT_IMAGE_TOP_K,
+                            generation=getattr(runtime_settings, "active_vector_generation", None),
+                        )
+            except Exception:  # noqa: BLE001 - MCP 旁路图片检索失败不阻断文本检索
+                image_hits = []
         text = _sections_to_text(outcome.sections, selected)
+        if image_hits:
+            source_names = {source.id: source.name for source in selected}
+            image_lines = ["【相关知识库图片（多模态检索）】"]
+            for hit in image_hits:
+                label = hit.caption or hit.heading or "知识库图片"
+                src_name = source_names.get(hit.source_id, "")
+                meta = f"（来源：{src_name}）" if src_name else ""
+                image_lines.append(f"- ![{label}]({hit.image_url}){meta}")
+            text = f"{text}\n\n" + "\n".join(image_lines)
         if outcome.stats.get("requested_strategy") == "multi_jev" and outcome.stats.get("fallback_used"):
             text = "（JEV 精排未完成，本次返回粗排结果）\n" + text
         return text

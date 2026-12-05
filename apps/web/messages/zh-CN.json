@@ -1124,6 +1124,8 @@
     "alreadyGenerating": "已有回答正在生成，请等待完成或先停止",
     "connectionInterrupted": "连接中断，回答未完成",
     "imageUploadFailed": "图片上传失败，请重试",
+    "dropImageHint": "松开鼠标以上传图片",
+    "dropImageOnly": "请拖入图片文件（png / jpg / webp / gif）",
     "stopFailed": "停止回答失败",
     "userRejected": "用户拒绝执行",
     "approvalFailed": "处理工具审批失败",
@@ -1291,7 +1293,18 @@
     "startTitle": "输入问题开始搜索",
     "startDescription": "回答只会使用经过相关性重排的证据，并保留可点击引用。",
     "emptyGraph": "没有可展示的事件—实体关系",
-    "emptyGraphDescription": "当前命中的事件尚未关联实体，可切回列表查看事件摘要。"
+    "emptyGraphDescription": "当前命中的事件尚未关联实体，可切回列表查看事件摘要。",
+    "uploadImage": "上传图片以图搜图",
+    "uploadingImage": "正在上传图片…",
+    "removeImage": "移除搜索图片",
+    "imageUploadFailed": "图片上传失败",
+    "imagePlaceholder": "可补充文字关键词，或直接回车以图搜图…",
+    "relatedImages": "相关图片",
+    "relatedImageFallback": "知识库图片",
+    "openDocument": "查看所属文档",
+    "imageZoom": "点击查看大图",
+    "dropImageHint": "松开以图搜图",
+    "dropImageOnly": "请拖入图片文件（png / jpg / webp / gif）"
   },
   "Graph": {
     "layout": "图谱布局",

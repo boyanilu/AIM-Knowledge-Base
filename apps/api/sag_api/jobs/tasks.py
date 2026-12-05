@@ -773,6 +773,38 @@ async def _process_document_unlocked(
     ):
         await _yield_after_document_transition_lost(session, document_id, control_revision)
     await session.commit()
+    try:
+        from sag_api.sag.image_vectors import (
+            delete_by_document,
+            index_document_images_if_enabled,
+            is_image_embedding_enabled,
+        )
+
+        runtime_settings = getattr(engine_manager, "_settings", None)
+        if runtime_settings is not None:
+            if is_image_embedding_enabled(runtime_settings) and document.sag_source_id:
+                published_md = await engine_manager.get_document_markdown(
+                    source.sag_source_config_id,
+                    document.sag_source_id,
+                    source=source,
+                )
+                if published_md:
+                    await index_document_images_if_enabled(
+                        settings=runtime_settings,
+                        source_id=source.id,
+                        document_id=document.id,
+                        markdown=published_md,
+                        publication_id=document.sag_source_id,
+                    )
+            else:
+                await asyncio.to_thread(
+                    delete_by_document,
+                    runtime_settings.data_dir,
+                    document.id,
+                    generation=getattr(runtime_settings, "active_vector_generation", None),
+                )
+    except Exception:  # noqa: BLE001 - 图片旁路向量化失败不阻断文档发布
+        log.warning("文档图片向量同步失败 doc=%s", document.id, exc_info=True)
     log.info(
         "文档处理完成 doc=%s parser=%s cached=%s chunks=%d events=%d tokens=%d",
         document.id,
@@ -887,8 +919,17 @@ async def _delete_document_task_unlocked(
     await session.flush()
     await session.delete(document)
     await session.flush()
+    from sag_api.sag.image_vectors import delete_by_document
     from sag_api.services.document_service import _refresh_source_counts
 
+    runtime_settings = getattr(engine_manager, "_settings", None)
+    if runtime_settings is not None:
+        await asyncio.to_thread(
+            delete_by_document,
+            runtime_settings.data_dir,
+            document.id,
+            generation=getattr(runtime_settings, "active_vector_generation", None),
+        )
     await _refresh_source_counts(session, source)
     await refresh_source_vector_identity(session, source)
     job.status = JobStatus.SUCCEEDED
@@ -1009,6 +1050,16 @@ async def _delete_source_task_unlocked(
     for directory in directories:
         if Path(directory).exists():
             shutil.rmtree(directory)
+    from sag_api.sag.image_vectors import delete_by_source
+
+    runtime_settings = getattr(engine_manager, "_settings", None)
+    if runtime_settings is not None:
+        await asyncio.to_thread(
+            delete_by_source,
+            runtime_settings.data_dir,
+            source_id,
+            generation=getattr(runtime_settings, "active_vector_generation", None),
+        )
     # Keep the request and cleanup intent outside Source's CASCADE boundary.
     job.source_id = None
     await session.flush()

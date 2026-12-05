@@ -45,8 +45,17 @@ class DashScopeEmbeddingAdapter:
     async def generate(self, text: str) -> list[float]:
         return (await self.batch_generate([text]))[0]
 
+    async def generate_multimodal(self, item: dict[str, str]) -> list[float]:
+        return (await self.batch_generate_multimodal([item]))[0]
+
     async def batch_generate(self, texts: list[str]) -> list[list[float]]:
         if not texts:
+            return []
+        inputs = [{"text": truncate_for_embedding(text, self.config.max_tokens)} for text in texts]
+        return await self.batch_generate_multimodal(inputs)
+
+    async def batch_generate_multimodal(self, items: list[dict[str, str]]) -> list[list[float]]:
+        if not items:
             return []
         from dashscope import AsyncClient
         from dashscope.errors import APIConnectionError, APITimeoutError, DashScopeError
@@ -57,11 +66,16 @@ class DashScopeEmbeddingAdapter:
                 base_url=self.base_url, protocol="native", timeout=self.config.timeout,
                 max_retries=self.config.max_retries, strict_validation=True,
             )
-        inputs = [truncate_for_embedding(text, self.config.max_tokens) for text in texts]
+        normalized: list[dict[str, str]] = []
+        for item in items:
+            entry = dict(item)
+            if "text" in entry and isinstance(entry["text"], str):
+                entry["text"] = truncate_for_embedding(entry["text"], self.config.max_tokens)
+            normalized.append(entry)
         options = {"model": self.config.model, "dimension": self.config.request_dimensions}
         try:
             result = await self.client.multimodal.embeddings.create(
-                input=[{"text": text} for text in inputs], **options,
+                input=normalized, **options,
             )
         except APITimeoutError:
             raise AITransientError("DashScope embedding timed out", details={"failure_kind": "timeout"}) from None
@@ -78,7 +92,7 @@ class DashScopeEmbeddingAdapter:
             ) from None
 
         rows = sorted(result.embeddings, key=lambda row: row.index)
-        if [row.index for row in rows] != list(range(len(texts))):
+        if [row.index for row in rows] != list(range(len(items))):
             raise AIError("DashScope returned an invalid result count or indices")
         dimensions = self.config.schema_dimensions
         for row in rows:

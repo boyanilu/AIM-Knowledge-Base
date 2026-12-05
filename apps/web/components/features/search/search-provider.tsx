@@ -33,11 +33,18 @@ export interface SearchScope {
   name: string;
 }
 
+export interface SearchImageAttachment {
+  id: string;
+  name: string;
+  previewUrl: string;
+}
+
 export interface SearchRunOptions {
   query?: string;
   topK?: number;
   strategy?: SearchStrategy;
   sourceIds?: string[];
+  imageAttachmentId?: string | null;
   saveExploration?: boolean;
   intent?: SearchRunIntent;
 }
@@ -47,6 +54,7 @@ export type SearchContentView = "results" | SearchBrowseView;
 
 interface SearchWorkspaceState extends SearchLifecycleState {
   query: string;
+  imageAttachment: SearchImageAttachment | null;
   scoped: SearchScope[];
   sources: Source[];
   strategy: SearchStrategy;
@@ -60,6 +68,7 @@ interface SearchWorkspaceContextValue extends SearchWorkspaceState {
   defaultStrategy: SearchStrategy;
   canLoadMore: boolean;
   setQuery: (query: string) => void;
+  setImageAttachment: (attachment: SearchImageAttachment | null) => void;
   setStrategy: (strategy: SearchStrategy) => void;
   setScope: (scope: SearchScope[]) => void;
   toggleSource: (source: Source) => void;
@@ -176,6 +185,7 @@ export function SearchProvider({
   const t = useTranslations("Search");
   const [state, setState] = React.useState<SearchWorkspaceState>({
     query: "",
+    imageAttachment: null,
     scoped: [],
     sources: [],
     result: null,
@@ -253,25 +263,47 @@ export function SearchProvider({
   const clear = React.useCallback(() => {
     cancel();
     dispatchUniverseReset("search-clear");
-    setState((current) => ({
-      ...current,
-      query: "",
-      result: null,
-      busy: false,
-      phase: "idle",
-      summaryStreaming: false,
-      error: "",
-      committedSearchKey: "",
-      lastQuery: "",
-      topK: DEFAULT_SEARCH_TOP_K,
-      hasMore: false,
-      contentView: current.contentPreference,
-    }));
+    setState((current) => {
+      if (current.imageAttachment?.previewUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(current.imageAttachment.previewUrl);
+      }
+      return {
+        ...current,
+        query: "",
+        imageAttachment: null,
+        result: null,
+        busy: false,
+        phase: "idle",
+        summaryStreaming: false,
+        error: "",
+        committedSearchKey: "",
+        lastQuery: "",
+        topK: DEFAULT_SEARCH_TOP_K,
+        hasMore: false,
+        contentView: current.contentPreference,
+      };
+    });
   }, [cancel]);
+
+  const setImageAttachment = React.useCallback(
+    (attachment: SearchImageAttachment | null) => {
+      setState((current) => {
+        if (
+          current.imageAttachment?.previewUrl
+          && current.imageAttachment.previewUrl !== attachment?.previewUrl
+          && current.imageAttachment.previewUrl.startsWith("blob:")
+        ) {
+          URL.revokeObjectURL(current.imageAttachment.previewUrl);
+        }
+        return { ...current, imageAttachment: attachment };
+      });
+    },
+    [],
+  );
 
   const setQuery = React.useCallback(
     (query: string) => {
-      if (!query.trim()) {
+      if (!query.trim() && !stateRef.current.imageAttachment) {
         clear();
         return;
       }
@@ -341,7 +373,10 @@ export function SearchProvider({
   const run = React.useCallback(async (options: SearchRunOptions = {}) => {
     const snapshot = stateRef.current;
     const query = (options.query ?? snapshot.query).trim();
-    if (!query) {
+    const imageAttachmentId = options.imageAttachmentId !== undefined
+      ? options.imageAttachmentId
+      : snapshot.imageAttachment?.id ?? null;
+    if (!query && !imageAttachmentId) {
       clear();
       return null;
     }
@@ -349,7 +384,12 @@ export function SearchProvider({
     const strategy = options.strategy ?? snapshot.strategy;
     const sourceIds = options.sourceIds
       ?? (snapshot.scoped.length ? snapshot.scoped.map((source) => source.id) : undefined);
-    const requestedKey = createSearchKey({ query, strategy, sourceIds });
+    const requestedKey = createSearchKey({
+      query,
+      strategy,
+      sourceIds,
+      imageAttachmentId,
+    });
     const resolvedRun = resolveSearchRun({
       intent: options.intent,
       requestedKey,
@@ -448,6 +488,7 @@ export function SearchProvider({
           top_k: resolvedRun.topK,
           strategy,
           save_exploration: saveExploration,
+          ...(imageAttachmentId ? { image_attachment_id: imageAttachmentId } : {}),
         },
         {
           onResult: (result) => {
@@ -564,6 +605,7 @@ export function SearchProvider({
     query: state.query,
     strategy: state.strategy,
     sourceIds: state.scoped.map((source) => source.id),
+    imageAttachmentId: state.imageAttachment?.id ?? null,
   });
   const canLoadMore = canLoadMoreSearch({
     phase: state.phase,
@@ -580,6 +622,7 @@ export function SearchProvider({
       defaultStrategy,
       canLoadMore,
       setQuery,
+      setImageAttachment,
       setStrategy,
       setScope,
       toggleSource,
@@ -607,6 +650,7 @@ export function SearchProvider({
       restoreContentPreference,
       run,
       setContentView,
+      setImageAttachment,
       setQuery,
       setScope,
       setStrategy,

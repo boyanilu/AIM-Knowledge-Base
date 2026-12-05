@@ -54,6 +54,14 @@ class _BatchLimitedEmbeddingAdapter:
             vectors.extend(await self.original.batch_generate(texts[start : start + self.limit]))
         return vectors
 
+    async def batch_generate_multimodal(self, items):
+        if len(items) <= self.limit:
+            return await self.original.batch_generate_multimodal(items)
+        vectors = []
+        for start in range(0, len(items), self.limit):
+            vectors.extend(await self.original.batch_generate_multimodal(items[start : start + self.limit]))
+        return vectors
+
 
 def with_embedding_batch_limit(adapter, config):
     """Split requests where the selected embedding resource has a known batch limit."""

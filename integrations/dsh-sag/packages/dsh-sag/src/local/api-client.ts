@@ -25,6 +25,7 @@ export interface SagSearchRequest {
   readonly sourceIds?: readonly string[]
   readonly topK?: number
   readonly strategy?: string
+  readonly imageTopK?: number
 }
 
 /** One structured evidence section returned by SAG. */
@@ -38,10 +39,23 @@ export interface SagSearchSection {
   readonly rank: number
 }
 
+/** One multimodal image hit returned by SAG's independent image channel. */
+export interface SagSearchImageHit {
+  readonly id: string
+  readonly sourceId: string
+  readonly sourceName: string | null
+  readonly documentId: string
+  readonly imageUrl: string
+  readonly caption: string
+  readonly heading: string
+  readonly score: number
+}
+
 /** Structured search response used by the local gateway. */
 export interface SagSearchResult {
   readonly query: string
   readonly sections: readonly SagSearchSection[]
+  readonly images?: readonly SagSearchImageHit[]
   readonly summary: string
   readonly stats: Readonly<Record<string, unknown>>
 }
@@ -378,6 +392,7 @@ export class SagApiClient {
       ...(request.sourceIds === undefined ? {} : { source_ids: request.sourceIds }),
       ...(request.topK === undefined ? {} : { top_k: request.topK }),
       ...(request.strategy === undefined ? {} : { strategy: request.strategy }),
+      ...(request.imageTopK === undefined ? {} : { image_top_k: request.imageTopK }),
       save_exploration: false,
     }), signal)
     const root = object(payload, 'search response')
@@ -395,9 +410,26 @@ export class SagApiClient {
         rank: number(section.rank, `search section ${index} rank`),
       }]
     })
+    const images = Array.isArray(root.images)
+      ? root.images.flatMap((item, index): readonly SagSearchImageHit[] => {
+        const hit = object(item, `search response images[${index}]`)
+        if (typeof hit.image_url !== 'string' || !hit.image_url) return []
+        return [{
+          id: string(hit.id, `search image ${index} id`),
+          sourceId: string(hit.source_id, `search image ${index} source_id`),
+          sourceName: hit.source_name === null || hit.source_name === undefined ? null : string(hit.source_name, `search image ${index} source_name`),
+          documentId: string(hit.document_id, `search image ${index} document_id`),
+          imageUrl: hit.image_url,
+          caption: typeof hit.caption === 'string' ? hit.caption : '',
+          heading: typeof hit.heading === 'string' ? hit.heading : '',
+          score: number(hit.score, `search image ${index} score`),
+        }]
+      })
+      : undefined
     return {
       query: string(root.query, 'search response query'),
       sections,
+      ...(images && images.length > 0 ? { images } : {}),
       summary: typeof root.summary === 'string' ? root.summary : '',
       stats: object(root.stats, 'search response stats'),
     }

@@ -209,6 +209,8 @@ export function ConversationPanel({
   const [mentionIdx, setMentionIdx] = React.useState(0);
   const [uploading, setUploading] = React.useState(false);
   const uploadingRef = React.useRef(false);
+  const [draggingImage, setDraggingImage] = React.useState(false);
+  const dragDepthRef = React.useRef(0);
   const [stepsCollapsed, setStepsCollapsed] = React.useState(true);
   const mentionListRef = React.useRef<HTMLDivElement>(null);
   const docRef = React.useRef<HTMLInputElement>(null);
@@ -737,7 +739,49 @@ export function ConversationPanel({
 
       <div className="shrink-0 border-t bg-background/95 px-3 py-3 sm:px-4">
         <div className="mx-auto max-w-3xl">
-          <div className="relative flex flex-col gap-1.5 rounded-2xl border bg-card px-3 py-2 shadow-soft transition-[border-color,box-shadow] focus-within:border-foreground/20 focus-within:shadow-lift">
+          <div
+            onDragEnter={(e) => {
+              if (!e.dataTransfer.types.includes("Files")) return;
+              e.preventDefault();
+              dragDepthRef.current += 1;
+              setDraggingImage(true);
+            }}
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes("Files")) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "copy";
+            }}
+            onDragLeave={(e) => {
+              if (!e.dataTransfer.types.includes("Files")) return;
+              e.preventDefault();
+              dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+              if (dragDepthRef.current === 0) setDraggingImage(false);
+            }}
+            onDrop={(e) => {
+              if (!e.dataTransfer.types.includes("Files")) return;
+              e.preventDefault();
+              dragDepthRef.current = 0;
+              setDraggingImage(false);
+              const droppedImages = Array.from(e.dataTransfer.files).filter((f) =>
+                f.type.startsWith("image/"),
+              );
+              if (!droppedImages.length) {
+                toast.error(t("dropImageOnly"));
+                return;
+              }
+              addImages(droppedImages);
+            }}
+            className={cn(
+              "relative flex flex-col gap-1.5 rounded-2xl border bg-card px-3 py-2 shadow-soft transition-[border-color,box-shadow] focus-within:border-foreground/20 focus-within:shadow-lift",
+              draggingImage && "border-dashed border-primary ring-2 ring-primary/25",
+            )}
+          >
+          {draggingImage && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 rounded-2xl bg-background/85 text-xs font-medium text-primary backdrop-blur-[1px]">
+              <ImagePlus className="size-4" />
+              <span>{t("dropImageHint")}</span>
+            </div>
+          )}
           {images.length > 0 && (
             <div className="flex flex-wrap gap-2 px-1">
               {images.map((img) => (

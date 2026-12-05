@@ -220,6 +220,51 @@ async def confirm(session: AsyncSession, user_id: str, body: ResetConfirmation, 
     return _status(job)
 
 
+async def _rebuild_source_images(
+    session: AsyncSession,
+    engine_manager,
+    source: Source,
+    target: Settings,
+    generation: str,
+) -> int:
+    """将目标信源已发布文档的图片向量重建至候选向量代（仅多模态模型启用）。"""
+    from sag_api.sag.image_vectors import index_document_images_if_enabled, is_image_embedding_enabled
+
+    if not is_image_embedding_enabled(target):
+        return 0
+    get_markdown = getattr(engine_manager, "get_document_markdown", None)
+    if not callable(get_markdown):
+        return 0
+    documents = list(
+        (
+            await session.scalars(
+                select(Document)
+                .where(Document.source_id == source.id, Document.has_publication)
+                .order_by(Document.id)
+            )
+        ).all()
+    )
+    overrides = (source.config or {}).get("engine") or {}
+    source_data_dir = str(overrides.get("data_dir") or target.data_dir)
+    total_images = 0
+    for doc in documents:
+        if not doc.sag_source_id:
+            continue
+        markdown = await get_markdown(source.sag_source_config_id, doc.sag_source_id, source=source)
+        if not markdown:
+            continue
+        total_images += await index_document_images_if_enabled(
+            settings=target,
+            source_id=source.id,
+            document_id=doc.id,
+            markdown=markdown,
+            publication_id=doc.sag_source_id,
+            data_dir=source_data_dir,
+            generation=generation,
+        )
+    return total_images
+
+
 async def _discard(session, engine_manager, generation: str | None) -> None:
     label = generation or "default"
     try:
@@ -289,6 +334,7 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
                     source, inventory.inputs[source.id], target, job_id,
                     job.payload.get("source_checkpoint") or {}, record_batch,
                 )
+                await _rebuild_source_images(session, engine_manager, source, target, job_id)
                 completed = completed_before + vector_count(counts)
                 await checkpoint(completed_sources=index + 1, finished_source_vectors=completed,
                                  completed_vectors=completed, source_checkpoint={})

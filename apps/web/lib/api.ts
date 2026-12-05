@@ -106,6 +106,8 @@ export interface GlobalSearchBody {
   top_k?: number;
   strategy?: SearchStrategy;
   save_exploration?: boolean;
+  image_attachment_id?: string;
+  image_top_k?: number;
 }
 
 export interface EvalCompareBody {

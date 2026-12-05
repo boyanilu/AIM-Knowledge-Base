@@ -8,6 +8,7 @@ import {
   type SagDocument,
   type SagFileUpload,
   type SagReprocessJob,
+  type SagSearchImageHit,
   type SagSearchRequest,
   type SagSource,
   type SagTextIngest,
@@ -30,6 +31,7 @@ export interface SagEvidence {
 export interface SagGatewaySearchResult {
   readonly query: string
   readonly evidences: readonly SagEvidence[]
+  readonly images?: readonly SagSearchImageHit[]
   readonly summary: string
   readonly stats: Readonly<Record<string, unknown>>
 }
@@ -71,6 +73,7 @@ export function createSagGateway(api: SagApiClient): SagGateway {
           ...section,
           evidenceRef: encodeLocalEvidenceRef({ v: 1, sourceId: section.sourceId, chunkId: section.chunkId }),
         })),
+        ...(result.images?.length ? { images: result.images } : {}),
       }
     },
     read(request, signal) {

@@ -255,41 +255,122 @@ class SearchContextTool(Tool):
 
     async def invoke(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         query = (args.get("query") or "").strip()
-        if not query or not ctx.sources:
+        image_paths = [
+            str(item["path"])
+            for item in (ctx.attachments or [])
+            if item.get("path") and str(item.get("media_type") or "").startswith("image/")
+        ]
+        if (not query and not image_paths) or not ctx.sources:
             return ToolResult(content="（无相关资料）", citations=[], data={"section_count": 0})
         persona = ctx.persona or {}
-        strategy = knowledge_search_strategy(persona, getattr(ctx.engine_manager, "_settings", settings))
+        runtime_settings = getattr(ctx.engine_manager, "_settings", settings)
+        strategy = knowledge_search_strategy(persona, runtime_settings)
         top_k = args.get("top_k") or persona.get("top_k")
         limit = max(1, min(int(top_k or 8), 50))
         source_refs = {s.sag_source_config_id: {"id": s.id, "name": s.name} for s in ctx.sources}
         sources_by_config = {source.sag_source_config_id: source for source in ctx.sources}
-        retrieval = retrieve_relevant_sections(
-            ctx.engine_manager,
-            ctx.sources,
-            query,
-            strategy=strategy,
-            top_k=limit,
-        )
-        is_jev = strategy == "multi_jev"
-        if is_jev:
-            outcome = await retrieval
-            event_scores: dict[tuple[str, str], float] = {}
-        else:
-            outcome, event_scores = await asyncio.gather(
-                retrieval,
-                recall_event_scores(
-                    ctx.engine_manager,
-                    query,
-                    sources_by_config,
-                    limit=limit,
-                ),
-            )
         published = await published_document_inputs(ctx.sources)
+
+        image_hits = []
+        mm_vector: list[float] | None = None
+        if image_paths:
+            try:
+                from sag_api.sag.image_vectors import (
+                    DEFAULT_IMAGE_TOP_K,
+                    embed_query_vector,
+                    is_image_embedding_enabled,
+                    search_images,
+                )
+
+                if is_image_embedding_enabled(runtime_settings):
+                    mm_vector = await embed_query_vector(
+                        runtime_settings,
+                        text=query,
+                        image_path=image_paths[0],
+                    )
+                    if mm_vector is not None:
+                        image_hits = await search_images(
+                            runtime_settings.data_dir,
+                            mm_vector,
+                            source_ids=[source.id for source in ctx.sources],
+                            top_k=DEFAULT_IMAGE_TOP_K,
+                            generation=getattr(runtime_settings, "active_vector_generation", None),
+                        )
+            except Exception:  # noqa: BLE001 - 多模态图片检索失败不阻断文本检索
+                log.warning("Agent 图片附件多模态检索失败，已忽略", exc_info=True)
+
+        is_jev = strategy == "multi_jev"
+        if query:
+            retrieval = retrieve_relevant_sections(
+                ctx.engine_manager,
+                ctx.sources,
+                query,
+                strategy=strategy,
+                top_k=limit,
+            )
+            if is_jev:
+                outcome = await retrieval
+                event_scores: dict[tuple[str, str], float] = {}
+            else:
+                outcome, event_scores = await asyncio.gather(
+                    retrieval,
+                    recall_event_scores(
+                        ctx.engine_manager,
+                        query,
+                        sources_by_config,
+                        limit=limit,
+                    ),
+                )
+        elif mm_vector is not None:
+            search_reader = getattr(ctx.engine_manager, "_search", None)
+            if search_reader is not None and callable(
+                getattr(search_reader, "search_chunk_vectors_by_vector", None)
+            ):
+                outcome = await search_reader.search_chunk_vectors_by_vector(
+                    [(source.sag_source_config_id, source) for source in ctx.sources],
+                    mm_vector,
+                    query_label="",
+                    top_k=limit,
+                    requested_sources=len(ctx.sources),
+                    source_ids_by_config=published,
+                )
+            else:
+                from sag_api.sag import SearchOutcome
+
+                outcome = SearchOutcome(query="", sections=[], stats={"candidates": 0})
+            event_scores = {}
+            is_jev = False
+        else:
+            from sag_api.sag import SearchOutcome
+
+            outcome = SearchOutcome(query="", sections=[], stats={"candidates": 0})
+            event_scores = {}
+            is_jev = False
+
         sections = [
             section
             for section in outcome.sections
             if section.source_id in published.get(section.source_config_id or "", ())
         ]
+        # 图文混合提问时，若文本关键词未命中任何正文块，回退用多模态向量补召回相关正文块
+        if not sections and mm_vector is not None and query:
+            search_reader = getattr(ctx.engine_manager, "_search", None)
+            if search_reader is not None and callable(
+                getattr(search_reader, "search_chunk_vectors_by_vector", None)
+            ):
+                fallback_outcome = await search_reader.search_chunk_vectors_by_vector(
+                    [(source.sag_source_config_id, source) for source in ctx.sources],
+                    mm_vector,
+                    query_label=query,
+                    top_k=limit,
+                    requested_sources=len(ctx.sources),
+                    source_ids_by_config=published,
+                )
+                sections = [
+                    section
+                    for section in fallback_outcome.sections
+                    if section.source_id in published.get(section.source_config_id or "", ())
+                ]
         if is_jev:
             event_scores = event_scores_from_evidence(sections)
         graph_for_sections = getattr(ctx.engine_manager, "graph_for_sections", None)
@@ -339,6 +420,36 @@ class SearchContextTool(Tool):
             list(graph.events) if graph is not None else None,
             source_refs=source_refs,
         )
+        if not image_hits and not image_paths:
+            try:
+                from sag_api.sag.image_vectors import (
+                    DEFAULT_IMAGE_TOP_K,
+                    embed_query_vector,
+                    is_image_embedding_enabled,
+                    search_images,
+                )
+
+                if query and is_image_embedding_enabled(runtime_settings):
+                    img_vector = await embed_query_vector(runtime_settings, text=query)
+                    if img_vector is not None:
+                        image_hits = await search_images(
+                            runtime_settings.data_dir,
+                            img_vector,
+                            source_ids=[source.id for source in ctx.sources],
+                            top_k=DEFAULT_IMAGE_TOP_K,
+                            generation=getattr(runtime_settings, "active_vector_generation", None),
+                        )
+            except Exception:  # noqa: BLE001 - 旁路图片召回失败不阻断文本检索
+                log.warning("Agent 旁路图片检索失败，已忽略", exc_info=True)
+        if image_hits:
+            source_names = {source.id: source.name for source in ctx.sources}
+            image_lines = ["【相关知识库图片（多模态检索）】"]
+            for hit in image_hits:
+                label = hit.caption or hit.heading or "知识库图片"
+                src_name = source_names.get(hit.source_id, "")
+                meta = f"（来源：{src_name}）" if src_name else ""
+                image_lines.append(f"- ![{label}]({hit.image_url}){meta}")
+            content = f"{content}\n\n" + "\n".join(image_lines)
         if strategy == "multi_jev" and outcome.stats.get("fallback_used"):
             content = "（JEV 精排未完成，本次返回粗排结果）\n" + content
         return ToolResult(

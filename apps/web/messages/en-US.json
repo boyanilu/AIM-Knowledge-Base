@@ -1124,6 +1124,8 @@
     "alreadyGenerating": "An answer is already being generated. Wait for it to finish or stop it first.",
     "connectionInterrupted": "The connection was interrupted before the answer completed",
     "imageUploadFailed": "Image upload failed. Please try again.",
+    "dropImageHint": "Drop image to attach",
+    "dropImageOnly": "Please drop an image file (png / jpg / webp / gif)",
     "stopFailed": "Failed to stop the answer",
     "userRejected": "User rejected execution",
     "approvalFailed": "Failed to process tool approval",
@@ -1291,7 +1293,18 @@
     "startTitle": "Enter a question to start searching",
     "startDescription": "Answers use only relevance-ranked evidence and preserve clickable references.",
     "emptyGraph": "No event–entity relationships to display",
-    "emptyGraphDescription": "The matching events are not linked to entities yet. Switch to the list to view event summaries."
+    "emptyGraphDescription": "The matching events are not linked to entities yet. Switch to the list to view event summaries.",
+    "uploadImage": "Search by image",
+    "uploadingImage": "Uploading image…",
+    "removeImage": "Remove search image",
+    "imageUploadFailed": "Failed to upload image",
+    "imagePlaceholder": "Add optional keywords or press Enter to search by image…",
+    "relatedImages": "Related images",
+    "relatedImageFallback": "Knowledge base image",
+    "openDocument": "View document",
+    "imageZoom": "Click to zoom",
+    "dropImageHint": "Drop image to search",
+    "dropImageOnly": "Please drop an image file (png / jpg / webp / gif)"
   },
   "Graph": {
     "layout": "Graph layout",

@@ -151,6 +151,7 @@ def _dsh_connection_descriptor(
 
 
 def _capabilities(*, current: bool = False) -> dict:
+    from sag_api.sag.image_vectors import is_image_embedding_enabled
     from sag_api.services.chatbot_service import manager, operation
 
     snapshot = None if current else operation.get()
@@ -162,6 +163,7 @@ def _capabilities(*, current: bool = False) -> dict:
         "llm_model": active.llm_model,
         "context_window": active.llm_context_window,
         "embedding_model": settings.embedding_model,
+        "image_embedding_enabled": is_image_embedding_enabled(settings),
         "document_parser": settings.document_parser,
         "effective_document_parser": settings.effective_document_parser,
         "mineru_configured": settings.mineru_configured,

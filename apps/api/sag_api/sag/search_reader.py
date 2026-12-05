@@ -488,6 +488,91 @@ class SearchReader:
         )
 
     @query_operation
+    async def search_chunk_vectors_by_vector(
+        self,
+        targets: list[tuple[str, Source | None]],
+        query_vector: list[float],
+        *,
+        query_label: str = "",
+        top_k: int,
+        requested_sources: int,
+        source_ids_by_config: dict[str, tuple[str, ...]] | None = None,
+    ) -> SearchOutcome:
+        """Recall text chunks directly from an external multimodal query vector (image-to-text)."""
+        sources_by_config = {
+            scid: source for scid, source in targets
+            if source_ids_by_config is None or source_ids_by_config.get(scid)
+        }
+        source_config_ids = list(sources_by_config)
+        if not source_config_ids:
+            return SearchOutcome(query=query_label, sections=[], stats={"candidates": 0})
+        await self._access.ensure_read_runtime(sources_by_config)
+        from zleap.sag.core.adapters.models import VectorQuery
+
+        async def recall() -> list[Any]:
+            primary_config_id = source_config_ids[0]
+            slot = await self._access.slot(primary_config_id, sources_by_config[primary_config_id])
+            engine = slot.engine
+            filters = _input_scope_filter(source_config_ids, source_ids_by_config)
+            return await engine.resources.vector.query(
+                "source_chunks",
+                VectorQuery(
+                    vector=query_vector,
+                    vector_field="content_vector",
+                    filters=filters,
+                    limit=top_k,
+                ),
+            )
+
+        hits = await asyncio.wait_for(
+            recall(),
+            timeout=max(1.0, self._access.settings.search_source_timeout),
+        )
+        allowed_sources = set(source_config_ids)
+        sections: dict[tuple[str, str], RetrievedSection] = {}
+        loose: list[RetrievedSection] = []
+        for hit in hits:
+            payload = dict(getattr(hit, "payload", None) or {})
+            source_config_id = str(payload.get("data_source_id") or "").strip()
+            if source_config_id not in allowed_sources:
+                continue
+            score = float(getattr(hit, "score", 0.0) or 0.0)
+            if not math.isfinite(score):
+                continue
+            section = RetrievedSection(
+                chunk_id=str(getattr(hit, "id", "") or "").strip() or None,
+                heading=str(payload.get("heading") or "").strip(),
+                content=str(payload.get("content") or "").strip(),
+                score=max(0.0, min(1.0, score)),
+                rank=int(payload.get("rank") or 0),
+                source_id=str(payload.get("source_id") or "").strip() or None,
+                source_config_id=source_config_id,
+            )
+            if not section.chunk_id:
+                loose.append(section)
+                continue
+            key = (source_config_id, section.chunk_id)
+            previous = sections.get(key)
+            if previous is None or section.score > previous.score:
+                sections[key] = section
+
+        merged = sorted(
+            [*sections.values(), *loose],
+            key=lambda section: (-section.score, section.source_config_id or "", section.chunk_id or ""),
+        )[:top_k]
+        return SearchOutcome(
+            query=query_label,
+            sections=merged,
+            stats={
+                "sources": len(targets),
+                "sources_requested": requested_sources,
+                "source_limit_applied": requested_sources > len(targets),
+                "candidates": len(sections) + len(loose),
+                "chunk_recall": "multimodal-vector",
+            },
+        )
+
+    @query_operation
     async def search_event_scores(
         self,
         query: str,

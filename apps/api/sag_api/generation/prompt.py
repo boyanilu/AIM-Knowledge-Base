@@ -108,6 +108,9 @@ _GUIDANCE = {
         "不要把该事实写成已确认。\n"
         "- 证据中的数学公式必须保留 LaTeX：行内公式使用 \\(...\\)，独立公式使用 \\[...\\]；"
         "不要用反引号或 Markdown 代码块包裹公式，不要删除公式定界符。\n"
+        "- 若 search_context 返回的证据或「相关知识库图片（多模态检索）」中包含与当前问题直接相关的"
+        "知识库图片（形如 `![说明](/api/v1/sources/...)`），请按原样直接嵌入最相关的 1–3 张 Markdown 图片展示给用户，"
+        "不要改写图片 URL，也不要只用文字提及“见图X-X”而省略图片。\n"
         "- 输出前检查：是否回答了真实目标，关键事实是否足够新且有来源，日期与数字是否准确，"
         "引用是否能打开，是否明确了仍存在的不确定性。"
     ),
@@ -154,6 +157,9 @@ _GUIDANCE = {
         "source can be formed, state the evidence gap instead of presenting the claim as confirmed.\n"
         "- Preserve LaTeX from evidence: use \\(...\\) for inline math and \\[...\\] for display math. Never wrap math "
         "in backticks or Markdown code fences, and never remove its math delimiters.\n"
+        "- When search_context returns relevant knowledge-base images (`![caption](/api/v1/sources/...)`), embed the "
+        "most relevant 1-3 Markdown images verbatim in your answer instead of only referencing the figure number "
+        "in text; never alter or invent image URLs.\n"
         "- Before finishing, verify that the real goal was answered, evidence is fresh enough, dates and numbers "
         "are accurate, citations open, and remaining uncertainty is explicit."
     ),

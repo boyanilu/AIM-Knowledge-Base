@@ -27,17 +27,39 @@ const LOCAL_SEARCH_OUTPUT_SCHEMA = {
         excerpt: { type: 'string', required: true }, score: { type: 'number', required: true }, rank: { type: 'integer', required: true },
       },
     } },
+    images: { type: 'array', items: {
+      type: 'object', additionalProperties: false, properties: {
+        id: { type: 'string', required: true }, sourceId: { type: 'string', required: true },
+        sourceName: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
+        documentId: { type: 'string', required: true }, imageUrl: { type: 'string', required: true },
+        caption: { type: 'string', required: true }, heading: { type: 'string', required: true },
+        score: { type: 'number', required: true },
+      },
+    } },
   },
 } as const satisfies ValueSchemaSpec
 
 function renderLocalSearch(value: unknown): string {
-  const result = value as { retrieval?: { requestedStrategy: string; effectiveStrategy: string; fallbackUsed: boolean }; evidences: Array<{ sourceName: string | null; sourceId: string; title: string; excerpt: string; score: number; evidenceRef: string }> }
+  const result = value as {
+    retrieval?: { requestedStrategy: string; effectiveStrategy: string; fallbackUsed: boolean }
+    evidences: Array<{ sourceName: string | null; sourceId: string; title: string; excerpt: string; score: number; evidenceRef: string }>
+    images?: Array<{ sourceName: string | null; sourceId: string; imageUrl: string; caption: string; heading: string; score: number }>
+  }
   const notice = result.retrieval?.requestedStrategy === 'multi_jev' && result.retrieval.fallbackUsed
     ? 'JEV scoring did not complete; coarse retrieval results are shown.\n\n' : ''
-  if (result.evidences.length === 0) return notice + 'No SAG evidence matched the query.'
-  return notice + result.evidences.map((evidence, index) =>
-    `${index + 1}. [${evidence.sourceName ?? evidence.sourceId}] ${evidence.title} (score ${evidence.score.toFixed(3)})\n   ${evidence.excerpt}\n   evidence_ref: ${evidence.evidenceRef}`,
-  ).join('\n\n')
+  const evidenceText = result.evidences.length === 0
+    ? ''
+    : result.evidences.map((evidence, index) =>
+      `${index + 1}. [${evidence.sourceName ?? evidence.sourceId}] ${evidence.title} (score ${evidence.score.toFixed(3)})\n   ${evidence.excerpt}\n   evidence_ref: ${evidence.evidenceRef}`,
+    ).join('\n\n')
+  const imageText = result.images?.length
+    ? 'Related images:\n' + result.images.map((image, index) => {
+      const label = image.caption || image.heading || 'image'
+      return `${index + 1}. [${image.sourceName ?? image.sourceId}] ${label} (score ${image.score.toFixed(3)})\n   image_url: ${image.imageUrl}`
+    }).join('\n')
+    : ''
+  if (!evidenceText && !imageText) return notice + 'No SAG evidence matched the query.'
+  return notice + [evidenceText, imageText].filter(Boolean).join('\n\n')
 }
 
 function searchResult(value: unknown): SearchOutput {
@@ -111,7 +133,13 @@ function createLocalSearchTool(manager: Pick<SagConnectionManager, 'ensureConnec
         } } : {}), evidences: result.evidences.map(evidence => ({
           evidenceRef: evidence.evidenceRef, sourceId: evidence.sourceId, sourceName: evidence.sourceName, chunkId: evidence.chunkId,
           title: evidence.heading || evidence.sourceName || evidence.chunkId, excerpt: evidence.content, score: evidence.score, rank: evidence.rank,
-        })) }
+        })), ...(result.images?.length ? {
+          images: result.images.map(image => ({
+            id: image.id, sourceId: image.sourceId, sourceName: image.sourceName,
+            documentId: image.documentId, imageUrl: image.imageUrl,
+            caption: image.caption, heading: image.heading, score: image.score,
+          })),
+        } : {}) }
       })
     },
     presentCall: args => presentSearchCall(args),

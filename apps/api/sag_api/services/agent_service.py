@@ -75,6 +75,7 @@ async def generate_stream(
         sources=sources,
         persona=agent.persona or {},
         agent=agent,
+        attachments=list(plan.attachments),
     )
 
     try:
@@ -125,6 +126,20 @@ async def generate_stream(
                     + "、".join(source.name for source in sources)
                     + "。问题涉及资料时必须先调用 search_context，并只依据返回证据作答。"
                 )
+            has_image_attachment = any(
+                str(item.get("media_type") or "").startswith("image/")
+                for item in (plan.attachments or [])
+            )
+            if has_image_attachment and "search_context" in names:
+                from sag_api.sag.image_vectors import is_image_embedding_enabled
+
+                runtime_settings = getattr(engine_manager, "_settings", settings)
+                if is_image_embedding_enabled(runtime_settings):
+                    scene_notes.append(
+                        "用户本轮上传了图片附件，且知识库已开启多模态图片检索。"
+                        "若用户想在知识库中查找相似图片或与该图片相关的资料，请调用 search_context；"
+                        "工具会自动结合用户图片进行以图搜图与图文检索，并在结果中附上可展示的 Markdown 图片链接。"
+                    )
             run_messages = _append_current_scene(list(plan.messages), scene_notes)
             # Freeze the actual initial input before the runtime appends model
             # output and tool-result messages. This is the only content the UI
