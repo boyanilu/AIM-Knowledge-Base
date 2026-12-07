@@ -77,4 +77,20 @@ describe("source card", () => {
     expect(navigationEnd).toBeGreaterThanOrEqual(0);
     expect(copyButton).toBeGreaterThan(navigationEnd);
   });
+
+  it("adds a checked bulk-selection control without replacing source actions", () => {
+    const html = renderToStaticMarkup(
+      <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
+        <TooltipProvider>
+          <OctxExportProvider>
+            <SourceCard source={source} selected onSelectedChange={() => {}} />
+          </OctxExportProvider>
+        </TooltipProvider>
+      </NextIntlClientProvider>,
+    );
+
+    expect(html).toContain('aria-label="选择信源 AI"');
+    expect(html).toContain('aria-checked="true"');
+    expect(html).toContain('aria-label="导出为 .octx"');
+  });
 });

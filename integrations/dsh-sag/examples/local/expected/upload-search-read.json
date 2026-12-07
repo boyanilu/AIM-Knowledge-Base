@@ -10,7 +10,9 @@
     "sag_reprocess_document",
     "sag_delete_document",
     "sag_upload_file",
-    "sag_ingest_text"
+    "sag_ingest_text",
+    "sag_export_knowledge_bundle",
+    "sag_import_knowledge_bundle"
   ],
   "sources": {
     "sources": [{

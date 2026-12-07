@@ -1,0 +1,965 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+import zipfile
+from contextlib import asynccontextmanager
+from io import BytesIO
+from pathlib import Path, PurePosixPath
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from starlette.datastructures import UploadFile
+
+
+class Queue:
+    def __init__(self) -> None:
+        self.ids: list[str] = []
+
+    async def enqueue(self, job_id: str) -> None:
+        self.ids.append(job_id)
+
+
+@pytest_asyncio.fixture
+async def bundle_sessions(tmp_path):
+    from sag_api.db import models  # noqa: F401
+    from sag_api.db.base import Base
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'meta.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        yield sessions
+    finally:
+        await engine.dispose()
+
+
+def _exchange_id() -> str:
+    value = str(uuid.uuid4())
+    return value[:14] + "7" + value[15:]
+
+
+async def _source_with_documents(session, tmp_path: Path):
+    from sag_api.db.base import new_id
+    from sag_api.db.models import Document, Job, Source
+    from sag_api.enums import DocumentStatus, JobStatus, JobType
+
+    source = Source(
+        id=new_id(),
+        name="Flight Manual",
+        description="Current snapshot",
+        sag_source_config_id=f"src_{new_id()[:16]}",
+        config={
+            "language": "zh",
+            "llm_api_key": "never-export",
+            "nested": {"embedding_api_key": "never-export", "safe": "kept"},
+            "authority": {"key": "never-export"},
+            "octx_vector_identity": {
+                "provider": "openai-compatible",
+                "model": "embedding-v1",
+                "dimensions": 3,
+                "model_fingerprint": "bundle-config:sha256:" + "a" * 64,
+                "dtype": "float32",
+                "normalized": False,
+            },
+        },
+    )
+    session.add(source)
+    await session.flush()
+    article_id = str(uuid.uuid4())
+    ready = Document(
+        id=new_id(),
+        source_id=source.id,
+        filename="manual.pdf",
+        content_type="application/pdf",
+        size_bytes=4,
+        storage_path=str(tmp_path / "uploads" / source.id / "placeholder"),
+        status=DocumentStatus.READY,
+        sag_source_id=article_id,
+        published_operation_id=new_id(),
+        chunk_count=1,
+        event_count=1,
+        progress=100,
+        extraction_model={"provider": "openai", "model": "extract-v1", "api_key": "never-export"},
+        vector_identity=dict(source.config["octx_vector_identity"]),
+    )
+    pending = Document(
+        id=new_id(),
+        source_id=source.id,
+        filename="pending.txt",
+        content_type="text/plain",
+        size_bytes=7,
+        storage_path=str(tmp_path / "uploads" / source.id / "pending.txt"),
+        status=DocumentStatus.PENDING,
+    )
+    session.add_all([ready, pending])
+    await session.flush()
+    original = tmp_path / "uploads" / source.id / f"{ready.id}_manual.pdf"
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b"PDF!")
+    ready.storage_path = str(original)
+    parsed = original.with_name(original.name + ".parsed.test.md")
+    parsed.write_text(
+        "# Manual\n\n![page](" + parsed.with_suffix(".assets").name + "/images/page.png)\n", encoding="utf-8"
+    )
+    assets = parsed.with_suffix(".assets")
+    (assets / "images").mkdir(parents=True)
+    (assets / "images" / "page.png").write_bytes(b"PNG")
+    session.add(
+        Job(
+            type=JobType.PROCESS_DOCUMENT,
+            source_id=source.id,
+            document_id=ready.id,
+            status=JobStatus.SUCCEEDED,
+            payload={
+                "process_request": {"context": {"operation_id": ready.published_operation_id}},
+                "parsed_artifact": {"path": str(parsed)},
+            },
+        )
+    )
+    await session.commit()
+    return source, ready, pending
+
+
+class SnapshotRunner:
+    def __init__(self) -> None:
+        self.build_calls = []
+
+    async def build_package(self, request):
+        from sag_api.octx.runner import BuiltPackage
+
+        self.build_calls.append(request)
+        request.output.parent.mkdir(parents=True, exist_ok=True)
+        request.output.write_bytes(b"structured-knowledge")
+        digest = "sha256:" + hashlib.sha256(request.output.read_bytes()).hexdigest()
+        return BuiltPackage(
+            output=request.output,
+            workspace=request.workspace,
+            asset_id=str(uuid.uuid4()),
+            version="1.0.0",
+            package_digest=digest,
+            report={"valid": True, "fully_validated": True, "capabilities": {}},
+        )
+
+    async def validate_package(self, upload):
+        from sag_api.octx.runner import ValidatedPackage
+
+        return ValidatedPackage(
+            manifest={
+                "asset": {"id": str(uuid.uuid4()), "name": "Flight Manual"},
+                "release": {"version": "1.0.0", "package_digest": "sha256:" + "b" * 64},
+                "capabilities": {"sag-structured": {"version": "0.1"}},
+            },
+            report={
+                "format": {"valid": True, "fully_validated": True},
+                "capabilities": {"sag-structured": {"valid": True, "fully_validated": True}},
+            },
+            upload_sha256=upload.sha256,
+            size_bytes=upload.size_bytes,
+            input_signature=upload.signature.to_dict(),
+            capabilities={"sag-structured": {"version": "0.1"}},
+            record_counts={"documents": 1, "chunks": 1, "events": 1, "entities": 0, "event_entities": 0},
+        )
+
+
+class ExportEngine:
+    def __init__(self) -> None:
+        self.vector_calls = 0
+
+    async def get_sag_session_factory(self, *_args):
+        return object()
+
+    async def _vector_store(self, *_args):
+        self.vector_calls += 1
+        return object()
+
+    @asynccontextmanager
+    async def maintenance(self, *_args, **_kwargs):
+        yield
+
+
+@pytest.mark.asyncio
+async def test_export_freezes_ready_documents_and_writes_safe_portable_bundle(bundle_sessions, tmp_path, monkeypatch):
+    from sag_api.enums import OctxTransferStatus
+    from sag_api.sag.octx_snapshot import SnapshotStats
+    from sag_api.services import knowledge_bundle_export as export_service
+
+    snapshot_documents = []
+
+    async def fake_snapshot(source, documents, workspace, **kwargs):
+        from sag_api.enums import DocumentStatus
+
+        snapshot_documents.extend(documents)
+        assert all(document.status is DocumentStatus.READY for document in documents)
+        root = Path(workspace)
+        (root / "knowledge" / "documents").mkdir(parents=True)
+        (root / "data").mkdir()
+        (root / "relations").mkdir()
+        (root / "knowledge" / "index.md").write_text("# snapshot", encoding="utf-8")
+        for name in ("chunks.jsonl", "events.jsonl", "entities.jsonl"):
+            (root / "data" / name).write_text("", encoding="utf-8")
+        for name in ("chunk-events.jsonl", "event-entities.jsonl"):
+            (root / "relations" / name).write_text("", encoding="utf-8")
+        if kwargs["vector_store"] is not None:
+            (root / "vectors").mkdir()
+            (root / "vectors" / "profiles.json").write_text('{"profiles": []}', encoding="utf-8")
+        article_id = documents[0].sag_source_id
+        Path(kwargs["producer_state_path"]).write_text(
+            json.dumps({"version": 1, "mappings": {f"document:{article_id}": _exchange_id()}}),
+            encoding="utf-8",
+        )
+        return SnapshotStats(
+            counts={"documents": 1, "chunks": 1, "events": 1, "entities": 0, "chunk_events": 0, "event_entities": 0},
+            vector_roles=frozenset({"chunk.content"} if kwargs["vector_store"] is not None else ()),
+        )
+
+    monkeypatch.setattr(export_service, "export_snapshot", fake_snapshot)
+    storage = export_service.KnowledgeBundleStorage(tmp_path / "transfers", max_upload_bytes=1024 * 1024)
+    queue = Queue()
+    engine = ExportEngine()
+    async with bundle_sessions() as session:
+        source, ready, pending = await _source_with_documents(session, tmp_path)
+        transfer = await export_service.create_export_transfer(
+            session,
+            source_ids=[source.id],
+            all_sources=False,
+            include_originals=True,
+            include_vectors=True,
+            job_queue=queue,
+        )
+        assert transfer.status is OctxTransferStatus.QUEUED
+        assert transfer.checkpoint["sources"][0]["document_ids"] == [ready.id]
+        assert pending.id not in transfer.checkpoint["sources"][0]["document_ids"]
+
+        await export_service.execute_export(
+            session,
+            transfer,
+            storage=storage,
+            runner=SnapshotRunner(),
+            engine_manager=engine,
+            upload_dir=tmp_path / "uploads",
+        )
+        assert transfer.status is OctxTransferStatus.READY
+        artifact = storage.resolve_key(transfer.artifact_key)
+        assert artifact.name.startswith("knowledge-bundle-")
+        assert artifact.suffix == ".zip"
+        with zipfile.ZipFile(artifact) as archive:
+            names = archive.namelist()
+            assert {"bundle-manifest.json", "metadata.json", "model-profiles.json"} <= set(names)
+            assert all("sag" not in PurePosixPath(name).name.casefold() for name in names if name.endswith(".json"))
+            slug = transfer.checkpoint["sources"][0]["slug"]
+            assert f"sources/{slug}/knowledge.octx" in names
+            assert f"sources/{slug}/originals/files/{ready.id}/{ready.id}_manual.pdf" in names
+            assert any(
+                name.startswith(f"sources/{slug}/originals/assets/{ready.id}/") and name.endswith("/images/page.png")
+                for name in names
+            )
+            metadata = json.loads(archive.read("metadata.json"))
+            profiles = json.loads(archive.read("model-profiles.json"))
+            manifest = json.loads(archive.read("bundle-manifest.json"))
+
+        serialized = json.dumps(metadata)
+        assert "never-export" not in serialized
+        assert "llm_api_key" not in serialized
+        assert "embedding_api_key" not in serialized
+        assert "authority" not in serialized
+        assert metadata["sources"][0]["documents"][0]["id"] == ready.id
+        assert metadata["sources"][0]["documents"][0]["status"] == "ready"
+        assert profiles["sources"][0]["extraction_model"] == {"provider": "openai", "model": "extract-v1"}
+        assert profiles["sources"][0]["embedding_model"]["dimensions"] == 3
+        assert profiles["sources"][0]["embedding_model"]["model_fingerprint"].startswith("bundle-config:sha256:")
+        assert manifest["include_vectors"] is True
+        assert manifest["sources"][0]["counts"]["documents"] == 1
+        assert snapshot_documents == [ready]
+        assert engine.vector_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_export_can_exclude_vectors_and_originals(bundle_sessions, tmp_path, monkeypatch):
+    from sag_api.sag.octx_snapshot import SnapshotStats
+    from sag_api.services import knowledge_bundle_export as export_service
+
+    async def fake_snapshot(_source, documents, workspace, **kwargs):
+        assert kwargs["vector_store"] is None
+        root = Path(workspace)
+        (root / "knowledge" / "documents").mkdir(parents=True)
+        (root / "data").mkdir()
+        (root / "relations").mkdir()
+        Path(kwargs["producer_state_path"]).write_text(
+            json.dumps({"version": 1, "mappings": {f"document:{documents[0].sag_source_id}": _exchange_id()}}),
+            encoding="utf-8",
+        )
+        return SnapshotStats(counts={"documents": 1}, vector_roles=frozenset())
+
+    monkeypatch.setattr(export_service, "export_snapshot", fake_snapshot)
+    async with bundle_sessions() as session:
+        source, _ready, _pending = await _source_with_documents(session, tmp_path)
+        engine = ExportEngine()
+        transfer = await export_service.create_export_transfer(
+            session,
+            source_ids=[source.id],
+            all_sources=False,
+            include_originals=False,
+            include_vectors=False,
+            job_queue=Queue(),
+        )
+        storage = export_service.KnowledgeBundleStorage(tmp_path / "transfers", max_upload_bytes=1024)
+        await export_service.execute_export(
+            session,
+            transfer,
+            storage=storage,
+            runner=SnapshotRunner(),
+            engine_manager=engine,
+            upload_dir=tmp_path / "uploads",
+        )
+        with zipfile.ZipFile(storage.resolve_key(transfer.artifact_key)) as archive:
+            names = archive.namelist()
+            assert not any("/originals/" in name for name in names)
+            assert "model-profiles.json" in names
+            manifest = json.loads(archive.read("bundle-manifest.json"))
+            assert manifest["include_vectors"] is False
+        assert engine.vector_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_import_validates_conflicts_and_restores_new_source(bundle_sessions, tmp_path, monkeypatch):
+    from sag_api.db.models import Document, Job, Source
+    from sag_api.enums import DocumentStatus, JobStatus, OctxTransferStatus
+    from sag_api.services import knowledge_bundle_export as export_service
+    from sag_api.services import knowledge_bundle_import as import_service
+
+    async def fake_snapshot(_source, documents, workspace, **kwargs):
+        root = Path(workspace)
+        (root / "knowledge" / "documents").mkdir(parents=True)
+        (root / "data").mkdir()
+        (root / "relations").mkdir()
+        Path(kwargs["producer_state_path"]).write_text(
+            json.dumps({"version": 1, "mappings": {f"document:{documents[0].sag_source_id}": _exchange_id()}}),
+            encoding="utf-8",
+        )
+        return SnapshotStatsForImport(
+            counts={"documents": 1, "chunks": 1, "events": 1, "entities": 0, "chunk_events": 0, "event_entities": 0}
+        )
+
+    from sag_api.sag.octx_snapshot import SnapshotStats as SnapshotStatsForImport
+
+    monkeypatch.setattr(export_service, "export_snapshot", fake_snapshot)
+    storage = export_service.KnowledgeBundleStorage(tmp_path / "transfers", max_upload_bytes=10 * 1024 * 1024)
+    runner = SnapshotRunner()
+    async with bundle_sessions() as session:
+        source, ready, _pending = await _source_with_documents(session, tmp_path)
+        export = await export_service.create_export_transfer(
+            session,
+            source_ids=[source.id],
+            all_sources=False,
+            include_originals=True,
+            include_vectors=False,
+            job_queue=Queue(),
+        )
+        await export_service.execute_export(
+            session,
+            export,
+            storage=storage,
+            runner=runner,
+            engine_manager=ExportEngine(),
+            upload_dir=tmp_path / "uploads",
+        )
+        artifact_bytes = storage.resolve_key(export.artifact_key).read_bytes()
+        await session.delete(source)
+        await session.commit()
+
+        queue = Queue()
+        upload = UploadFile(filename="knowledge-bundle-test.zip", file=BytesIO(artifact_bytes))
+        transfer = await import_service.create_import_transfer(
+            session,
+            upload,
+            storage=storage,
+            job_queue=queue,
+        )
+        assert transfer.status is OctxTransferStatus.VALIDATING
+        await import_service.preflight_import(
+            session,
+            transfer,
+            storage=storage,
+            runner=runner,
+        )
+        assert transfer.status is OctxTransferStatus.DECISION_REQUIRED
+        assert transfer.checkpoint["allowed_actions"] == ["new", "cancel"]
+        token = transfer.checkpoint["decision_token"]
+        await import_service.submit_import_decision(
+            session,
+            transfer.id,
+            action="new",
+            decision_token=token,
+            job_queue=queue,
+        )
+        assert transfer.status is OctxTransferStatus.QUEUED
+
+        def fake_plan(package_path, plan_path, id_namespace, **_kwargs):
+            Path(plan_path).touch()
+            return None
+
+        async def fake_structured(*_args, **_kwargs):
+            return ImportResultForTest(
+                counts={"documents": 1, "chunks": 1, "events": 1, "entities": 0, "event_entities": 0}
+            )
+
+        async def fake_vectors(source_config_id, _checkpoint, **_kwargs):
+            return {"chunks": 1, "events": 1, "entities": 0, "event_entities": 0}
+
+        async def fake_smoke(*_args, **_kwargs):
+            return {"sample_chunk_id": "chunk", "search_stats": {}}
+
+        class Plan:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def iter_records(self, kind):
+                assert kind == "document"
+                snapshot_id = transfer.checkpoint["bundle_metadata"]["sources"][0]["documents"][0][
+                    "snapshot_document_id"
+                ]
+                yield {"id": snapshot_id, "body": "# Manual\n\nrestored"}
+
+            def local_id(self, _kind, _record_id):
+                return str(uuid.uuid4())
+
+            def document_counts(self, _record_id):
+                return 1, 1
+
+        from dataclasses import dataclass
+
+        @dataclass
+        class ImportResultForTest:
+            counts: dict
+
+        class ImportEngine(ExportEngine):
+            async def provision(self, *_args):
+                return None
+
+            async def get_sag_embedding(self, *_args):
+                return object()
+
+            async def release(self, *_args):
+                return None
+
+        monkeypatch.setattr(import_service, "build_structured_plan", fake_plan)
+        monkeypatch.setattr(import_service, "import_structured_plan", fake_structured)
+        monkeypatch.setattr(import_service, "rebuild_vectors", fake_vectors)
+        monkeypatch.setattr(import_service, "smoke_test_installation", fake_smoke)
+        monkeypatch.setattr(import_service, "OctxPlanStore", Plan)
+        monkeypatch.setattr(import_service.settings, "upload_dir", str(tmp_path / "restored-uploads"))
+        monkeypatch.setattr(import_service.settings, "secret_key", "test-secret")
+
+        await import_service.execute_import(
+            session,
+            transfer,
+            storage=storage,
+            engine_manager=ImportEngine(),
+        )
+        assert transfer.status is OctxTransferStatus.READY
+        restored_source = await session.scalar(select(Source).where(Source.id != source.id))
+        assert restored_source is not None
+        assert restored_source.name == "Flight Manual"
+        assert restored_source.document_count == 1
+        documents = list(
+            (await session.scalars(select(Document).where(Document.source_id == restored_source.id))).all()
+        )
+        assert len(documents) == 1
+        restored = documents[0]
+        assert restored.status is DocumentStatus.READY
+        assert restored.filename == "manual.pdf"
+        assert Path(restored.storage_path).is_file()
+        assert Path(restored.storage_path).read_bytes() == b"PDF!"
+        assert Path(restored.storage_path).parent == tmp_path / "restored-uploads" / restored_source.id
+        image_job = await session.scalar(
+            select(Job).where(Job.document_id == restored.id, Job.status == JobStatus.SUCCEEDED)
+        )
+        assert image_job is not None
+        parsed_path = Path(image_job.payload["parsed_artifact"]["path"])
+        assert parsed_path.is_file()
+        from sag_api.parsing.mineru_artifacts import assets_dir_for
+
+        assert Path(assets_dir_for(str(parsed_path))).joinpath("images/page.png").is_file()
+        assert "never-export" not in json.dumps(restored_source.config)
+
+
+def test_archive_validation_rejects_traversal(tmp_path):
+    from sag_api.core.errors import ValidationError
+    from sag_api.services.knowledge_bundle_import import inspect_bundle_archive
+
+    archive_path = tmp_path / "traversal.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("../escape.txt", b"bad")
+    with pytest.raises(ValidationError):
+        inspect_bundle_archive(archive_path, tmp_path / "out")
+
+
+@pytest.mark.asyncio
+async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sessions, tmp_path, monkeypatch):
+    from decimal import Decimal
+
+    from octx import open_octx
+    from zleap.sag.core.adapters.models import BulkResult
+    from zleap.sag.db.models import (
+        Article,
+        ArticleParseStatus,
+        ArticleSection,
+        DataSource,
+        Entity,
+        EntityType,
+        EventEntity,
+        SourceChunk,
+        SourceEvent,
+    )
+    from zleap.sag.db.schema import create_missing_relation_tables
+
+    from sag_api.core.config import Settings
+    from sag_api.db.models import Source
+    from sag_api.enums import OctxTransferStatus
+    from sag_api.octx.runner import OctxRunner
+    from sag_api.sag.octx_vector_protocol import embedding_identity
+    from sag_api.services import knowledge_bundle_export as export_service
+    from sag_api.services import knowledge_bundle_import as import_service
+
+    class OfflineEmbedding:
+        model = "embedding-v1"
+        base_url = "https://embedding.invalid/v1"
+        dimensions = 3
+
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+
+        async def batch_generate(self, texts):
+            self.calls.append(list(texts))
+            return [[0.1, 0.2, 0.3] for _ in texts]
+
+    class VectorStore:
+        def __init__(self) -> None:
+            self.rows: dict[str, dict[str, dict]] = {}
+            self.records: dict[str, list] = {}
+
+        def seed(self, collection: str, record_id: str, **vectors) -> None:
+            self.rows.setdefault(collection, {})[record_id] = vectors
+
+        async def fetch_vector_fields(self, collection, record_ids, _fields):
+            return {
+                record_id: self.rows.get(collection, {})[record_id]
+                for record_id in record_ids
+                if record_id in self.rows.get(collection, {})
+            }
+
+        async def upsert(self, collection, records):
+            self.records.setdefault(collection, []).extend(records)
+            return BulkResult(succeeded_ids=tuple(record.id for record in records))
+
+        async def publish(self, _collections):
+            return None
+
+    embedding = OfflineEmbedding()
+    producer_vectors = VectorStore()
+    restored_vectors = VectorStore()
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'real-engine.db'}")
+    engine_sessions = async_sessionmaker(engine, expire_on_commit=False)
+    await create_missing_relation_tables(engine, "normal")
+
+    class RealEngine:
+        async def get_sag_session_factory(self, *_args):
+            return engine_sessions
+
+        async def _vector_store(self, source_config_id, *_args):
+            return producer_vectors if source_config_id == source.sag_source_config_id else restored_vectors
+
+        async def get_sag_embedding(self, *_args):
+            return embedding
+
+        async def provision(self, *_args):
+            return None
+
+        async def release(self, *_args):
+            return None
+
+        @asynccontextmanager
+        async def maintenance(self, *_args, **_kwargs):
+            yield
+
+    custom_settings = Settings(
+        _env_file=None,
+        data_dir=str(tmp_path / "engine-data"),
+        upload_dir=str(tmp_path / "real-restored-uploads"),
+        secret_key="real-bundle-test-secret-at-least-32-bytes",
+        embedding_model="embedding-v1",
+        embedding_base_url="https://embedding.invalid/v1",
+        embedding_schema_dimensions=3,
+        octx_worker_memory_mb=256,
+        octx_worker_timeout_seconds=120,
+    )
+    monkeypatch.setattr(import_service, "settings", custom_settings)
+
+    async def fake_smoke(*_args, **_kwargs):
+        return {"sample_chunk_id": None, "search_stats": {}}
+
+    monkeypatch.setattr(import_service, "smoke_test_installation", fake_smoke)
+    runner = OctxRunner(custom_settings)
+    storage = export_service.KnowledgeBundleStorage(tmp_path / "real-transfers", max_upload_bytes=50 * 1024 * 1024)
+    try:
+        async with bundle_sessions() as session:
+            source, ready, _pending = await _source_with_documents(session, tmp_path)
+            identity = embedding_identity(embedding)
+            source.config = {**source.config, "octx_vector_identity": identity}
+            ready.vector_identity = identity
+            article_id = str(ready.sag_source_id)
+            chunk_id = str(uuid.uuid4())
+            event_id = str(uuid.uuid4())
+            entity_id = str(uuid.uuid4())
+            entity_type_id = str(uuid.uuid4())
+            relation_id = str(uuid.uuid4())
+            async with engine_sessions() as engine_session:
+                engine_session.add(DataSource(id=source.sag_source_config_id, name=source.name))
+                engine_session.add(
+                    Article(
+                        id=article_id,
+                        data_source_id=source.sag_source_config_id,
+                        title="Manual",
+                        content="# Manual\n\nA real structured snapshot.",
+                        status="COMPLETED",
+                        parse_status=ArticleParseStatus.COMPLETED,
+                    )
+                )
+                engine_session.add(
+                    EntityType(
+                        id=entity_type_id,
+                        scope="source",
+                        data_source_id=source.sag_source_config_id,
+                        type="topic",
+                        name="Topic",
+                        weight=Decimal("1.00"),
+                        similarity_threshold=Decimal("0.800"),
+                    )
+                )
+                await engine_session.flush()
+                engine_session.add(
+                    SourceChunk(
+                        id=chunk_id,
+                        data_source_id=source.sag_source_config_id,
+                        source_type="ARTICLE",
+                        source_id=article_id,
+                        article_id=article_id,
+                        heading="Intro",
+                        content="A real structured snapshot.",
+                        raw_content="A real structured snapshot.",
+                        rank=0,
+                        chunk_length=27,
+                    )
+                )
+                engine_session.add(
+                    Entity(
+                        id=entity_id,
+                        data_source_id=source.sag_source_config_id,
+                        entity_type_id=entity_type_id,
+                        type="topic",
+                        name="Knowledge",
+                        normalized_name="knowledge",
+                    )
+                )
+                engine_session.add(
+                    SourceEvent(
+                        id=event_id,
+                        data_source_id=source.sag_source_config_id,
+                        source_type="ARTICLE",
+                        source_id=article_id,
+                        article_id=article_id,
+                        title="Snapshot created",
+                        summary="Snapshot created",
+                        content="A real structured snapshot.",
+                        rank=0,
+                        level=0,
+                        chunk_id=chunk_id,
+                    )
+                )
+                await engine_session.flush()
+                engine_session.add(
+                    EventEntity(
+                        id=relation_id,
+                        event_id=event_id,
+                        entity_id=entity_id,
+                        weight=Decimal("1.00"),
+                    )
+                )
+                await engine_session.commit()
+            producer_vectors.seed("source_chunks", chunk_id, heading_vector=[0.1] * 3, content_vector=[0.2] * 3)
+            producer_vectors.seed("event_vectors_wide", event_id, title_vector=[0.3] * 3, content_vector=[0.4] * 3)
+            producer_vectors.seed("entity_vectors", entity_id, vector=[0.5] * 3)
+            producer_vectors.seed("event_entity_vectors", relation_id, vector=[0.6] * 3)
+            await session.commit()
+
+            export = await export_service.create_export_transfer(
+                session,
+                source_ids=[source.id],
+                all_sources=False,
+                include_originals=True,
+                include_vectors=True,
+                job_queue=Queue(),
+            )
+            await export_service.execute_export(
+                session,
+                export,
+                storage=storage,
+                runner=runner,
+                engine_manager=RealEngine(),
+                upload_dir=tmp_path / "uploads",
+            )
+            assert export.status is OctxTransferStatus.READY
+            with zipfile.ZipFile(storage.resolve_key(export.artifact_key)) as outer:
+                knowledge = tmp_path / "real-knowledge.octx"
+                slug = export.checkpoint["sources"][0]["slug"]
+                knowledge.write_bytes(outer.read(f"sources/{slug}/knowledge.octx"))
+            with open_octx(knowledge, validate=True) as package:
+                assert "data/chunks.jsonl" in package.available_paths
+                assert "data/events.jsonl" in package.available_paths
+                assert "data/entities.jsonl" in package.available_paths
+                assert "relations/chunk-events.jsonl" in package.available_paths
+                assert "relations/event-entities.jsonl" in package.available_paths
+                assert "vectors/profiles.json" in package.available_paths
+
+            artifact = storage.resolve_key(export.artifact_key).read_bytes()
+            transfer = await import_service.create_import_transfer(
+                session,
+                UploadFile(filename="knowledge-bundle-real.zip", file=BytesIO(artifact)),
+                storage=storage,
+                job_queue=Queue(),
+            )
+            await import_service.preflight_import(session, transfer, storage=storage, runner=runner)
+            assert transfer.checkpoint["conflicts"][0]["target_source_id"] == source.id
+            await import_service.submit_import_decision(
+                session,
+                transfer.id,
+                action="new",
+                decision_token=transfer.checkpoint["decision_token"],
+                job_queue=Queue(),
+            )
+            await import_service.execute_import(
+                session,
+                transfer,
+                storage=storage,
+                engine_manager=RealEngine(),
+            )
+            assert transfer.status is OctxTransferStatus.READY
+            restored_source = await session.get(Source, transfer.target_source_id)
+            assert restored_source.id != source.id
+            new_partition = restored_source.sag_source_config_id
+            async with engine_sessions() as engine_session:
+                articles = list(
+                    (await engine_session.scalars(select(Article).where(Article.data_source_id == new_partition))).all()
+                )
+                assert len(articles) == 1
+                assert "real structured snapshot" in articles[0].content
+                for model in (ArticleSection, SourceChunk, SourceEvent, Entity, EventEntity):
+                    query = select(model)
+                    if model is ArticleSection:
+                        query = query.where(ArticleSection.article_id == articles[0].id)
+                    elif model is EventEntity:
+                        query = query.join(SourceEvent, SourceEvent.id == EventEntity.event_id).where(
+                            SourceEvent.data_source_id == new_partition
+                        )
+                    else:
+                        query = query.where(model.data_source_id == new_partition)
+                    assert len(list((await engine_session.scalars(query)).all())) == 1
+            assert set(restored_vectors.records) == {
+                "source_chunks",
+                "event_vectors_wide",
+                "entity_vectors",
+                "event_entity_vectors",
+            }
+            assert embedding.calls == []
+            assert transfer.checkpoint["imported_sources"][0]["vector_mode"] == "reused"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_update_import_rejects_target_changed_after_decision(bundle_sessions, tmp_path):
+    from sag_api.core.errors import ConflictError
+    from sag_api.db.base import new_id
+    from sag_api.db.models import OctxTransfer, Source
+    from sag_api.enums import OctxImportAction, OctxTransferDirection, OctxTransferStatus
+    from sag_api.services import knowledge_bundle_import as import_service
+    from sag_api.services.knowledge_bundle_export import KnowledgeBundleStorage
+
+    async with bundle_sessions() as session:
+        source = Source(
+            id=new_id(),
+            name="Local changes",
+            sag_source_config_id=f"src_{new_id()[:16]}",
+            config={},
+        )
+        session.add(source)
+        await session.commit()
+        await session.refresh(source)
+        origin_id = new_id()
+        source.config = {"knowledge_bundle": {"origin_source_id": origin_id}}
+        await session.commit()
+        await session.refresh(source)
+        old_revision = int(source.updated_at.timestamp() * 1_000_000)
+        transfer = OctxTransfer(
+            direction=OctxTransferDirection.IMPORT,
+            status=OctxTransferStatus.QUEUED,
+            selected_action=OctxImportAction.UPDATE,
+            checkpoint={
+                "transfer_kind": "knowledge_bundle",
+                "bundle_metadata": {
+                    "sources": [
+                        {
+                            "id": origin_id,
+                            "name": "Imported",
+                            "documents": [{"id": "old-doc", "snapshot_document_id": str(uuid.uuid4())}],
+                        }
+                    ]
+                },
+                "restore_targets": [
+                    {
+                        "source_id": origin_id,
+                        "target_source_id": source.id,
+                        "source_config_id": "kb_stale",
+                        "id_namespace": str(uuid.uuid4()),
+                        "document_ids": {"old-doc": new_id()},
+                    }
+                ],
+                "confirmed_target_revisions": {source.id: old_revision},
+            },
+        )
+        session.add(transfer)
+        source.name = "Changed locally after confirmation"
+        await session.commit()
+        await session.refresh(source)
+
+        with pytest.raises(ConflictError, match="changed after"):
+            await import_service.execute_import(
+                session,
+                transfer,
+                storage=KnowledgeBundleStorage(tmp_path / "transfers", max_upload_bytes=1024),
+                engine_manager=object(),
+            )
+
+
+@pytest.mark.asyncio
+async def test_knowledge_bundle_rest_endpoints(bundle_sessions, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+
+    from sag_api.api.v1 import knowledge_bundle as bundle_routes
+    from sag_api.core.db import get_session
+    from sag_api.core.deps import get_current_user, get_job_queue
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.main import app
+    from sag_api.services.knowledge_bundle_export import KnowledgeBundleStorage
+
+    storage = KnowledgeBundleStorage(tmp_path / "rest-transfers", max_upload_bytes=1024 * 1024)
+    monkeypatch.setattr(bundle_routes, "default_knowledge_bundle_storage", lambda: storage)
+    queue = Queue()
+    async with bundle_sessions() as session:
+        source, _ready, _pending = await _source_with_documents(session, tmp_path)
+
+        async def override_session():
+            yield session
+
+        async def override_user():
+            return SimpleNamespace(id="bundle-api-user")
+
+        app.dependency_overrides[get_session] = override_session
+        app.dependency_overrides[get_current_user] = override_user
+        app.dependency_overrides[get_job_queue] = lambda: queue
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+            ) as client:
+                exported = await client.post(
+                    "/api/v1/knowledge-bundle/exports",
+                    json={
+                        "source_ids": [source.id],
+                        "all_sources": False,
+                        "include_originals": False,
+                        "include_vectors": False,
+                    },
+                )
+                assert exported.status_code == 202
+                export_id = exported.json()["transfer_id"]
+                assert exported.json()["status"] == "queued"
+                assert exported.json()["include_vectors"] is False
+
+                status = await client.get(f"/api/v1/knowledge-bundle/transfers/{export_id}")
+                assert status.status_code == 200
+                assert status.json()["transfer_id"] == export_id
+                assert status.json()["source_ids"] == [source.id]
+
+                imported = await client.post(
+                    "/api/v1/knowledge-bundle/imports",
+                    files={"file": ("knowledge-bundle-api.zip", b"staged-zip", "application/zip")},
+                )
+                assert imported.status_code == 202
+                assert imported.json()["status"] == "validating"
+                assert imported.json()["direction"] == "import"
+
+                artifact_transfer = OctxTransfer(
+                    direction=OctxTransferDirection.EXPORT,
+                    status=OctxTransferStatus.READY,
+                    checkpoint={"transfer_kind": "knowledge_bundle"},
+                )
+                session.add(artifact_transfer)
+                await session.flush()
+                temporary = tmp_path / "download.zip"
+                with zipfile.ZipFile(temporary, "w") as archive:
+                    archive.writestr("bundle-manifest.json", "{}")
+                artifact_transfer.artifact_key = storage.publish_artifact(temporary, artifact_transfer.id)
+                artifact_transfer.package_digest = "sha256:" + "d" * 64
+                await session.commit()
+
+                downloaded = await client.get(
+                    f"/api/v1/knowledge-bundle/exports/{artifact_transfer.id}/artifact"
+                )
+                assert downloaded.status_code == 200
+                assert downloaded.headers["content-type"] == "application/zip"
+                assert f"knowledge-bundle-{artifact_transfer.id}.zip" in downloaded.headers["content-disposition"]
+                with zipfile.ZipFile(BytesIO(downloaded.content)) as archive:
+                    assert archive.namelist() == ["bundle-manifest.json"]
+        finally:
+            app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_conflict_analysis_matches_one_same_name_source(bundle_sessions):
+    from sag_api.db.base import new_id
+    from sag_api.db.models import Source
+    from sag_api.services.knowledge_bundle_import import _analyze_conflicts
+
+    async with bundle_sessions() as session:
+        existing = Source(
+            id=new_id(),
+            name="Flight Manual",
+            sag_source_config_id=f"src_{new_id()[:16]}",
+            config={},
+        )
+        session.add(existing)
+        await session.commit()
+
+        conflicts, targets, revisions = await _analyze_conflicts(
+            session,
+            {"sources": [{"id": new_id(), "name": "flight manual", "documents": []}]},
+        )
+
+        assert conflicts[0]["bundle_source_id"] != existing.id
+        assert targets == {conflicts[0]["bundle_source_id"]: existing.id}
+        assert revisions == {existing.id: conflicts[0]["target_revision"]}

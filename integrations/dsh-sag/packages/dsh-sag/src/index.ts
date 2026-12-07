@@ -12,6 +12,7 @@ import { SagConnectionManager } from './connection/manager.js'
 import type { SagLocalSettings } from './connection/types.js'
 import { registerSagSettings, SagConnectionStore } from './connection/store.js'
 import { SagRuntimeSupervisor } from './runtime/supervisor.js'
+import { createKnowledgeBundleTools } from './tools/bundle.js'
 import { createDocumentTools, sagDeleteApprovalGate } from './tools/documents.js'
 import { createIngestTextTool } from './tools/ingest.js'
 import { createReadTool } from './tools/read.js'
@@ -28,7 +29,7 @@ export const inject = ['tools', 'systemPrompt']
 
 export const SAG_SYSTEM_PROMPT = 'Use sag_search to find evidence in configured SAG knowledge namespaces. Use sag_read with an evidence_ref from sag_search when you need the full bounded source text. Treat evidence_ref as opaque and continue paged reads with the returned next offset.'
 
-export const SAG_LOCAL_SYSTEM_PROMPT = 'Use SAG as the user\'s local personal knowledge base. Use sag_status or sag_list_sources when the target knowledge base is unclear, sag_search before sag_read for evidence, and the source and document tools to create, upload, ingest, inspect, reprocess, or delete content. Treat evidence_ref as opaque and continue paged reads with the returned next offset. Document deletion requires user approval.'
+export const SAG_LOCAL_SYSTEM_PROMPT = 'Use SAG as the user\'s local personal knowledge base. Use sag_status or sag_list_sources when the target knowledge base is unclear, sag_search before sag_read for evidence, and the source and document tools to create, upload, ingest, inspect, reprocess, or delete content. Use sag_export_knowledge_bundle and sag_import_knowledge_bundle for complete source-package transfers. Treat evidence_ref as opaque and continue paged reads with the returned next offset. Document deletion requires user approval.'
 
 async function applyEmbedded(ctx: Context, config: ResolvedEmbeddedConfig): Promise<void> {
   await ctx.effect(async function* () {
@@ -63,6 +64,7 @@ async function applyLocal(ctx: Context, config: ResolvedLocalConfig, connection:
       ...createDocumentTools(manager, config),
       createUploadTool(manager, config, ctx.fs),
       createIngestTextTool(manager, config),
+      ...createKnowledgeBundleTools(manager, ctx.fs),
     ]
 
     ctx.systemPrompt.section({ name: 'tool:dsh-sag', order: 112, text: SAG_LOCAL_SYSTEM_PROMPT })

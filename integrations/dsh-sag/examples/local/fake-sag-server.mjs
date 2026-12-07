@@ -99,6 +99,8 @@ export async function startFakeSagServer(options = {}) {
   const advertisedCapabilities = options.capabilities ?? capabilities
   const advertisedMcpTools = options.mcpTools ?? mcpTools
   let uploaded = false
+  let bundleImportDecided = false
+  const bundleArchive = Buffer.from([80, 75, 3, 4, 1, 2, 3, 4])
   const server = createServer(async (request, response) => {
     try {
       const origin = `http://${request.headers.host}`
@@ -177,6 +179,45 @@ export async function startFakeSagServer(options = {}) {
       } else if (route === 'GET /api/v1/sources') {
         if (options.disableSources === true) json(response, 404, { error: { code: 'not_found', message: 'sources disabled' } })
         else json(response, 200, [source()])
+      } else if (route === 'POST /api/v1/knowledge-bundle/exports') {
+        const body = JSON.parse((await requestBody(request)).toString('utf8'))
+        if (body.all_sources !== true || body.include_originals !== false || body.include_vectors !== false) {
+          json(response, 422, { error: { code: 'validation_error', message: 'unexpected bundle export fixture' } })
+          return
+        }
+        json(response, 202, { transfer_id: 'bundle-export', status: 'queued', progress: 0 })
+      } else if (route === 'GET /api/v1/knowledge-bundle/transfers/bundle-export') {
+        json(response, 200, {
+          transfer_id: 'bundle-export', status: 'ready', progress: 1,
+          source_ids: [SOURCE_ID], imported_sources: [], error: null,
+        })
+      } else if (route === 'GET /api/v1/knowledge-bundle/exports/bundle-export/artifact') {
+        response.writeHead(200, { 'Content-Type': 'application/zip' })
+        response.end(bundleArchive)
+      } else if (route === 'POST /api/v1/knowledge-bundle/imports') {
+        const file = multipartFile(await requestBody(request), request.headers['content-type'] ?? '')
+        if (file.fieldName !== 'file' || file.filename !== 'knowledge-bundle.zip' || file.contentType !== 'application/zip' || !file.bytes.equals(bundleArchive)) {
+          json(response, 422, { error: { code: 'validation_error', message: 'unexpected bundle import fixture' } })
+          return
+        }
+        json(response, 202, { transfer_id: 'bundle-import', status: 'validating', progress: 0.02 })
+      } else if (route === 'GET /api/v1/knowledge-bundle/transfers/bundle-import') {
+        json(response, 200, bundleImportDecided ? {
+          transfer_id: 'bundle-import', status: 'ready', progress: 1, source_ids: [],
+          imported_sources: [{ source_id: 'imported-source', name: 'Imported source' }], error: null,
+        } : {
+          transfer_id: 'bundle-import', status: 'decision_required', progress: 0.1, source_ids: [SOURCE_ID],
+          imported_sources: [], allowed_actions: ['new', 'update', 'cancel'], decision_token: 'fixture-decision', error: null,
+        })
+      } else if (route === 'POST /api/v1/knowledge-bundle/imports/bundle-import/decision') {
+        const body = JSON.parse((await requestBody(request)).toString('utf8'))
+        if (body.action !== 'update' || body.decision_token !== 'fixture-decision') {
+          json(response, 422, { error: { code: 'validation_error', message: 'unexpected bundle decision fixture' } })
+          return
+        }
+        bundleImportDecided = true
+        requests.push(`DECISION action=${body.action}`)
+        json(response, 200, { transfer_id: 'bundle-import', status: 'queued', progress: 0.15 })
       } else if (route === `POST /api/v1/sources/${SOURCE_ID}/documents`) {
         const file = multipartFile(await requestBody(request), request.headers['content-type'] ?? '')
         requests.push(`UPLOAD field=${file.fieldName} filename=${file.filename} contentType=${file.contentType} bytes=${file.bytes.length}`)

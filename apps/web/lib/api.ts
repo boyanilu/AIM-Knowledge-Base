@@ -29,6 +29,9 @@ import type {
   ModelProviderSpec,
   ModelSetupStatus,
   KnowledgeMcpDescriptor,
+  KnowledgeBundleExportRequest,
+  KnowledgeBundleImportDecision,
+  KnowledgeBundleTransfer,
   Persona,
   SearchResponse,
   Section,
@@ -657,6 +660,71 @@ async function startOctxDocumentExport(
   }
 }
 
+type KnowledgeBundleTransferWire = Omit<KnowledgeBundleTransfer, "id" | "status"> & {
+  id?: string;
+  status: string;
+};
+
+function normalizeKnowledgeBundleTransfer(
+  value: KnowledgeBundleTransferWire,
+): KnowledgeBundleTransfer {
+  const id = value.id ?? value.transfer_id;
+  if (!id) {
+    throw new ApiError(
+      0,
+      "invalid_knowledge_bundle_transfer",
+      "The server returned a knowledge bundle transfer without an id",
+    );
+  }
+  return {
+    ...value,
+    id,
+    status: value.status.toUpperCase() as KnowledgeBundleTransfer["status"],
+  };
+}
+
+function requestKnowledgeBundleTransfer(
+  path: string,
+  options: RequestOptions = {},
+): Promise<KnowledgeBundleTransfer> {
+  return request<KnowledgeBundleTransferWire>(path, options).then(normalizeKnowledgeBundleTransfer);
+}
+
+function getKnowledgeBundleTransfer(transferId: string) {
+  return requestKnowledgeBundleTransfer(
+    `/api/v1/knowledge-bundle/transfers/${encodeURIComponent(transferId)}`,
+  );
+}
+
+async function decideKnowledgeBundleImport(
+  transferId: string,
+  body: KnowledgeBundleImportDecision,
+) {
+  const current = await getKnowledgeBundleTransfer(transferId);
+  if (!current.decision_token) {
+    throw new ApiError(
+      409,
+      "knowledge_bundle_decision_required",
+      serverErrorMessage(
+        "knowledge_bundle_decision_required",
+        "Knowledge bundle decision token is missing",
+        409,
+      ),
+    );
+  }
+  return requestKnowledgeBundleTransfer(
+    `/api/v1/knowledge-bundle/imports/${encodeURIComponent(transferId)}/decision`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        action: body.action === "create_new" ? "new" : "update",
+        decision_token: current.decision_token,
+        ...(body.target_source_id ? { target_source_id: body.target_source_id } : {}),
+      }),
+    },
+  );
+}
+
 export const api = {
   // auth / system
   authStatus: () => request<AuthStatus>("/api/v1/auth/status"),
@@ -1218,6 +1286,57 @@ export const api = {
     }
     return res.blob();
   },
+
+  // 知识包批量导入/导出
+  exportKnowledgeBundle: (body: KnowledgeBundleExportRequest) =>
+    requestKnowledgeBundleTransfer("/api/v1/knowledge-bundle/exports", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getKnowledgeBundleTransfer,
+  downloadKnowledgeBundleArtifact: async (transferId: string): Promise<Blob> => {
+    const token = getToken();
+    const res = await fetch(
+      `${API_BASE}/api/v1/knowledge-bundle/exports/${encodeURIComponent(transferId)}/artifact`,
+      {
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          "Accept-Language": readClientLocale(),
+        },
+      },
+    );
+    if (res.status === 401 && typeof window !== "undefined") {
+      redirectExpiredSession();
+    }
+    if (!res.ok) {
+      let code = "download_failed";
+      let message = res.statusText || clientErrorMessage("requestFailed");
+      try {
+        const body = await res.json();
+        code = body?.error?.code ?? code;
+        message = body?.error?.message ?? body?.detail ?? message;
+      } catch {
+        /* Keep the stable fallback for non-JSON proxy errors. */
+      }
+      throw new ApiError(
+        res.status,
+        code,
+        serverErrorMessage(code, message, res.status),
+        res.headers.get("X-Request-Id") ?? undefined,
+      );
+    }
+    return res.blob();
+  },
+  uploadKnowledgeBundle: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return requestKnowledgeBundleTransfer("/api/v1/knowledge-bundle/imports", {
+      method: "POST",
+      body: fd,
+      timeoutMs: 120_000,
+    });
+  },
+  decideKnowledgeBundleImport,
 
   // OCTX 数据包导入/导出
   startOctxExport,

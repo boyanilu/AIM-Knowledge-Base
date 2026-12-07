@@ -8,8 +8,10 @@ import { toast } from "sonner";
 
 import type { Source } from "@/lib/types";
 import { relativeTime } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { EditSourceDialog } from "@/components/features/edit-source-dialog";
 import { SourceModelNames } from "@/components/features/model-names";
 import { useOctxExports } from "@/components/features/octx-export-provider";
@@ -19,8 +21,19 @@ import { Spinner } from "@/components/ui/spinner";
 import { SourceDeletionStatus, useSourceDeletion } from "./source-deletion";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
-export function SourceCard({ source, onChanged }: { source: Source; onChanged?: () => void }) {
+export function SourceCard({
+  source,
+  onChanged,
+  selected,
+  onSelectedChange,
+}: {
+  source: Source;
+  onChanged?: () => void;
+  selected?: boolean;
+  onSelectedChange?: (selected: boolean) => void;
+}) {
   const t = useTranslations("SourceCard");
+  const knowledgeT = useTranslations("Knowledge");
   const locale = useLocale();
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const { capabilities, timezone } = useApp();
@@ -41,7 +54,20 @@ export function SourceCard({ source, onChanged }: { source: Source; onChanged?: 
   );
 
   return (
-    <div className="group/source relative flex h-full min-w-0 flex-col rounded-lg border bg-card p-5 shadow-soft transition-all duration-150 ease-smooth hover:border-foreground/15 hover:shadow-lift">
+    <div className={cn(
+      "group/source relative flex h-full min-w-0 flex-col rounded-lg border bg-card p-5 shadow-soft transition-all duration-150 ease-smooth hover:border-foreground/15 hover:shadow-lift",
+      selected && "border-primary/60 bg-primary/[0.025] ring-1 ring-primary/30",
+    )}>
+      {onSelectedChange && <div className="absolute left-5 top-5 z-20 grid size-6 place-items-center">
+        <Checkbox
+          checked={selected}
+          disabled={deletion.active}
+          aria-label={knowledgeT("selectSource", { name: source.name })}
+          onCheckedChange={(value) => onSelectedChange(value === true)}
+          onClick={(event) => event.stopPropagation()}
+          className="bg-background/95 shadow-soft"
+        />
+      </div>}
       {!deletion.active && <Link
         href={`/knowledge/${source.id}`}
         className="absolute inset-0 z-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -51,7 +77,10 @@ export function SourceCard({ source, onChanged }: { source: Source; onChanged?: 
       </Link>}
 
       <div className="pointer-events-none relative z-10 flex h-full min-w-0 flex-col">
-        <div className="flex min-w-0 items-start justify-between gap-3 pr-28">
+        <div className={cn(
+          "flex min-w-0 items-start justify-between gap-3 pr-28",
+          onSelectedChange && "pl-7",
+        )}>
           <h3 className="min-w-0 break-words font-display text-lg font-medium leading-tight text-foreground">
             {source.name}
           </h3>

@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -12,6 +12,7 @@ import {
 } from '../src/cli.js'
 import { startCliRuntime } from '../src/cli/runtime.js'
 import type { ConnectionInspection } from '../src/connection/manager.js'
+import type { SagGateway } from '../src/local/gateway.ts'
 import type { SagConnectionStore } from '../src/connection/store.js'
 import type { SagConnectionDescriptor } from '../src/connection/types.js'
 
@@ -240,6 +241,116 @@ describe('dsh-sag CLI', () => {
     expect(captured.stderr.join('')).toContain('SAG 检查失败')
     expect(captured.stderr.join('')).toContain('清理 dsh-sag 运行环境失败')
     expect(captured.stderr.join('')).not.toContain(descriptor.accessToken)
+  })
+})
+
+describe('knowledge-bundle CLI commands', () => {
+  const archive = Uint8Array.from([80, 75, 3, 4, 1, 2, 3, 4])
+
+  function bundleApi() {
+    return {
+      listSources: vi.fn(async () => [{ id: 'source-1', name: 'One' }]),
+      exportKnowledgeBundle: vi.fn(async () => ({ transferId: 'export-1', status: 'queued' })),
+      getBundleTransfer: vi.fn(async () => ({ id: 'export-1', status: 'ready', progress: 1, sourceCount: 1 })),
+      downloadBundleArtifact: vi.fn(async () => Uint8Array.from(archive).buffer),
+      uploadBundlePackage: vi.fn(async () => ({ transferId: 'import-1', status: 'validating' })),
+      decideBundleImport: vi.fn(async () => ({ id: 'import-1', status: 'running', progress: 50 })),
+    }
+  }
+
+  function withGateway(api: ReturnType<typeof bundleApi>) {
+    const { deps, runtime } = dependencies({ saved: descriptor })
+    deps.createGateway = () => api as unknown as SagGateway
+    deps.bundlePollIntervalMs = 0
+    return { deps, runtime }
+  }
+
+  it('exports all sources with content switches, a friendly summary, and exact archive bytes', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-sag-cli-export-'))
+    const outputPath = join(directory, 'bundle.zip')
+    const api = bundleApi()
+    const { deps } = withGateway(api)
+    const captured = output()
+
+    await expect(runCli([
+      'export', '--all', '--output', outputPath, '--no-originals', '--no-vectors',
+    ], captured.io, deps)).resolves.toBe(0)
+
+    expect(api.exportKnowledgeBundle).toHaveBeenCalledWith({
+      allSources: true, includeOriginals: false, includeVectors: false,
+    }, expect.any(AbortSignal))
+    expect(new Uint8Array(await readFile(outputPath))).toEqual(archive)
+    expect(captured.stdout.join('')).toContain('100%')
+    expect(captured.stdout.join('')).toContain('导出完成')
+    expect(captured.stdout.join('')).toContain('1 个信源')
+    expect(captured.stdout.join('')).toContain(outputPath)
+  })
+
+  it('uses the default archive name and collects repeated source options', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-sag-cli-default-export-'))
+    const api = bundleApi()
+    const { deps } = withGateway(api)
+    deps.cwd = () => directory
+    const captured = output()
+
+    await expect(runCli([
+      'export', '--source', 'source-1', '--source', 'source-2',
+    ], captured.io, deps)).resolves.toBe(0)
+
+    expect(api.exportKnowledgeBundle).toHaveBeenCalledWith(expect.objectContaining({
+      sourceIds: ['source-1', 'source-2'], allSources: false,
+    }), expect.any(AbortSignal))
+    expect(await readdir(directory)).toHaveLength(1)
+    expect((await readdir(directory))[0]).toMatch(/^knowledge-bundle-.*\.zip$/)
+  })
+
+  it('imports with overwrite conflict handling and prints every imported source', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-sag-cli-import-'))
+    const packagePath = join(directory, 'knowledge-bundle.zip')
+    await writeFile(packagePath, archive)
+    const api = bundleApi()
+    api.getBundleTransfer
+      .mockResolvedValueOnce({ id: 'import-1', status: 'decision_required', progress: 0.2, decisionToken: 'decision-secret' })
+      .mockResolvedValueOnce({
+        id: 'import-1', status: 'ready', progress: 1,
+        importedSources: [{ id: 'new-1', name: 'Imported One' }, { id: 'new-2', name: 'Imported Two' }],
+      })
+    const { deps } = withGateway(api)
+    const captured = output()
+
+    await expect(runCli(['import', packagePath, '--overwrite'], captured.io, deps)).resolves.toBe(0)
+
+    expect(api.uploadBundlePackage).toHaveBeenCalledWith(expect.any(Uint8Array), 'knowledge-bundle.zip', expect.any(AbortSignal))
+    expect(api.decideBundleImport).toHaveBeenCalledExactlyOnceWith('import-1', 'overwrite', 'decision-secret', expect.any(AbortSignal))
+    expect(captured.stdout.join('')).toContain('导入完成')
+    expect(captured.stdout.join('')).toContain('Imported One')
+    expect(captured.stdout.join('')).toContain('Imported Two')
+  })
+
+  it('checks the connection before export and provides recovery guidance', async () => {
+    const { deps } = dependencies()
+    const captured = output()
+
+    await expect(runCli(['export', '--all'], captured.io, deps)).resolves.toBe(1)
+
+    expect(captured.stderr.join('')).toContain('SAG 未就绪')
+    expect(captured.stderr.join('')).toContain('dsh plugin --profile web exec dsh-sag setup')
+  })
+
+  it('reports transfer failures with retry guidance and rejects ambiguous arguments', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-sag-cli-failure-'))
+    const api = bundleApi()
+    api.getBundleTransfer.mockResolvedValue({ id: 'export-1', status: 'failed', progress: 40, error: 'disk full' })
+    const { deps } = withGateway(api)
+    const captured = output()
+    await expect(runCli(['export', '--all', '--output', join(directory, 'out.zip')], captured.io, deps)).resolves.toBe(1)
+    expect(captured.stderr.join('')).toContain('disk full')
+    expect(captured.stderr.join('')).toContain('dsh-sag doctor')
+
+    const invalid = output()
+    await expect(runCli(['export'], invalid.io, deps)).resolves.toBe(2)
+    await expect(runCli(['export', '--all', '--source', 'source-1'], invalid.io, deps)).resolves.toBe(2)
+    await expect(runCli(['import'], invalid.io, deps)).resolves.toBe(2)
   })
 })
 

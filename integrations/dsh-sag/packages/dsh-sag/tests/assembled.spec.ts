@@ -1,5 +1,6 @@
-import { readFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createVolatile, updateVolatile } from '@deepseek-ai/cosmokit'
@@ -76,6 +77,7 @@ function provideLocalServices(ctx: Context, uploadPath: string, bytes: Uint8Arra
   } as unknown as Context['credentials'])
   ctx.provide('fs', {
     async resolve(path: string) { return { targetKey: path as never, displayPath: path } },
+    processPath(target: { readonly displayPath: string }) { return target.displayPath },
     async readText() { throw new Error('connection file is absent') },
     async stat(target: { readonly displayPath: string }) {
       if (target.displayPath !== uploadPath) return undefined
@@ -221,6 +223,60 @@ describe('assembled keyless plugin', () => {
           'GET /api/v1/sources/source-1/documents/document-1',
           'POST /api/v1/search',
           'GET /api/v1/sources/source-1/chunks/chunk-1',
+        ]))
+      } finally {
+        await disposeAll(resources)
+      }
+    })
+  })
+
+  it('exports and imports knowledge bundles through real tool execution and REST transfers', async () => {
+    const fakeModule = await import('../../../examples/local/fake-sag-server.mjs') as FakeSagModule
+    await fakeModule.withFakeSagServer(async server => {
+      const resources: Disposable[] = []
+      try {
+        const directory = await mkdtemp(join(tmpdir(), 'assembled-knowledge-bundle-'))
+        const outputPath = join(directory, 'exported.zip')
+        const packagePath = join(directory, 'knowledge-bundle.zip')
+        const archive = Uint8Array.from([80, 75, 3, 4, 1, 2, 3, 4])
+        await writeFile(packagePath, archive)
+        const ctx = new Context()
+        const system = ctx.plugin(SystemPrompt)
+        const tools = ctx.plugin(ToolRuntime)
+        const settings = ctx.plugin(MemorySettingsProvider)
+        resources.push(system, tools, settings)
+        provideLocalServices(ctx, packagePath, archive)
+        await Promise.all([system, tools, settings])
+        const plugin = ctx.plugin(DshSag, { discoveryUrls: [server.origin] })
+        resources.push(plugin)
+        await plugin
+
+        const exported = await ctx.tools.execute({
+          callId: ToolCallId('bundle-export'), name: 'sag_export_knowledge_bundle', signal: new AbortController().signal,
+          arguments: { all_sources: true, include_originals: false, include_vectors: false, output_path: outputPath },
+        })
+        const imported = await ctx.tools.execute({
+          callId: ToolCallId('bundle-import'), name: 'sag_import_knowledge_bundle', signal: new AbortController().signal,
+          arguments: { package_path: packagePath, action: 'overwrite' },
+        })
+
+        expect(exported).toMatchObject({
+          isError: false,
+          value: { transferId: 'bundle-export', sourceCount: 1, fileSize: archive.length, outputPath },
+        })
+        expect(imported).toMatchObject({
+          isError: false,
+          value: { transferId: 'bundle-import', importedSources: [{ id: 'imported-source', name: 'Imported source' }] },
+        })
+        expect(new Uint8Array(await readFile(outputPath))).toEqual(archive)
+        expect(server.requests).toEqual(expect.arrayContaining([
+          'POST /api/v1/knowledge-bundle/exports',
+          'GET /api/v1/knowledge-bundle/transfers/bundle-export',
+          'GET /api/v1/knowledge-bundle/exports/bundle-export/artifact',
+          'POST /api/v1/knowledge-bundle/imports',
+          'GET /api/v1/knowledge-bundle/transfers/bundle-import',
+          'POST /api/v1/knowledge-bundle/imports/bundle-import/decision',
+          'DECISION action=update',
         ]))
       } finally {
         await disposeAll(resources)
