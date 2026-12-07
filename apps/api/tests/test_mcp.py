@@ -469,6 +469,8 @@ async def test_mcp_binding_validation_and_source_descriptor():
             assert "source_id" not in global_body["http"]["url"]
             assert global_body["http"]["url"].endswith("/mcp/")
             assert global_body["stdio"]["env"] == {}
+            assert "SAG_MCP_SOURCE_ID" not in global_body["stdio"]["note"]
+            assert global_body["stdio"]["args"] == ["-m", "sag_api.mcp.server"]
             assert set(global_body["tools"]) == set(MCP_TOOL_NAMES)
             assert global_body["tool_details"] == list(MCP_TOOL_DETAILS)
 

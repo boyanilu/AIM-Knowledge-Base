@@ -56,6 +56,12 @@ describe("knowledge universe settings contract", () => {
       max: 20,
       default: 13,
     });
+    expect(UNIVERSE_VIEW_LIMITS.temporalPageSize).toMatchObject({
+      min: 10,
+      max: 24,
+      step: 1,
+      default: 20,
+    });
   });
 
   it("repairs filters while preserving all-documents and all-types semantics", () => {

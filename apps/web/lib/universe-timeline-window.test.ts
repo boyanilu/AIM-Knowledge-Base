@@ -555,6 +555,14 @@ describe("universe timeline virtual window", () => {
     )).toBeNull();
   });
 
+  it("caps requested pages at the backend's actual hard limit", () => {
+    expect(universeTimelinePageBundleLimit(
+      50,
+      8,
+      { nodes: 10_000, edges: 12_000 },
+    )).toBe(24);
+  });
+
   it("continues one bundle at a time under a 40-node capacity pause", () => {
     const budget = { nodes: 40, edges: 40 };
     expect(universeTimelinePageBundleLimit(6, 8, budget)).toBe(4);

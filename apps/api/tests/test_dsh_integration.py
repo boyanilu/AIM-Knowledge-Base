@@ -181,7 +181,7 @@ def test_connection_file_path_uses_override_and_platform_config_directories(
     override = tmp_path / "custom.json"
     assert connection_file_path(SimpleNamespace(dsh_connection_file=str(override))) == override
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     monkeypatch.setattr(sys, "platform", "darwin")
     assert connection_file_path(SimpleNamespace(dsh_connection_file=None)) == (
         tmp_path / "home" / "Library" / "Application Support" / "SAG" / "dsh-connection.json"
@@ -1065,7 +1065,7 @@ async def test_authenticated_dsh_capabilities_settings_and_export():
     assert capabilities.json()["defaultSourceId"] == source_id
     assert "accessToken" not in capabilities.json()
     assert exported.status_code == 200
-    assert exported.headers["content-disposition"] == 'attachment; filename="sag-dsh.json"'
+    assert exported.headers["content-disposition"] == 'attachment; filename="agent-connection.json"'
     assert exported.headers["content-type"].startswith("application/json")
     assert exported.json()["accessToken"] == discovered.json()["accessToken"]
     assert exported.json()["defaultSourceId"] == source_id

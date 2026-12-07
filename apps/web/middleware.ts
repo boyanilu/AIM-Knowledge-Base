@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
 import { tokenCookieName } from "@/lib/auth-cookie";
+import { safeReturnPath } from "@/lib/auth";
 
 const PUBLIC_PATHS = ["/login"];
 
@@ -18,8 +19,11 @@ export function middleware(req: NextRequest) {
   const isPublic = PUBLIC_PATHS.some((p) => pathname.startsWith(p));
 
   if (!token && !isPublic) {
+    const destination = `${pathname}${req.nextUrl.search}`;
     const url = req.nextUrl.clone();
     url.pathname = "/login";
+    url.search = "";
+    url.searchParams.set("next", safeReturnPath(destination));
     return NextResponse.redirect(url);
   }
   if (token && isPublic) {

@@ -39,13 +39,13 @@ dsh --profile web
 dsh plugin --profile web exec dsh-sag setup
 
 # 使用 SAG“连接 dsh”设置导出的文件
-dsh plugin --profile web exec dsh-sag setup ./sag-dsh.json
+dsh plugin --profile web exec dsh-sag setup ./agent-connection.json
 
 # 指定 SAG 的本机地址
 dsh plugin --profile web exec dsh-sag setup --url http://127.0.0.1:8000
 ```
 
-使用导出文件时，请在文件所在目录执行命令，或将 `./sag-dsh.json` 替换为实际路径。配置后运行 `dsh plugin --profile web exec dsh-sag doctor`，再启动或重启 dsh。
+使用导出文件时，请在文件所在目录执行命令，或将 `./agent-connection.json` 替换为实际路径。配置后运行 `dsh plugin --profile web exec dsh-sag doctor`，再启动或重启 dsh。
 
 所有步骤使用同一 profile 和相同的 `DSH_HOME`。自定义 profile 请一致替换所有命令中的 `web`。
 

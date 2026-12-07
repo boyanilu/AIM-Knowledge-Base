@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { UniverseActivation } from "@/lib/types";
+import * as model from "./knowledge-universe-model";
 import {
   LOCAL_ENTITY_SPREAD_MIN,
   LOCAL_ENTITY_SPREAD_RANGE,
@@ -116,5 +117,15 @@ describe("knowledge universe model", () => {
         { kind: "event", source_id: "b" },
       ],
     } as unknown as UniverseActivation)).toBe("b");
+  });
+
+  it("uses unscaled layout dimensions when selecting backend policy", () => {
+    expect(typeof model.readUniverseLayoutSize).toBe("function");
+    const element = {
+      clientWidth: 900,
+      clientHeight: 700,
+      getBoundingClientRect: () => ({ width: 684, height: 532 }),
+    } as unknown as HTMLElement;
+    expect(model.readUniverseLayoutSize(element)).toEqual({ width: 900, height: 700 });
   });
 });

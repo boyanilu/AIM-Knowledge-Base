@@ -103,6 +103,10 @@ export function restoreThemeAfterExplore(
   return isThemePreference(saved) ? saved : null;
 }
 
+export function requiresNormalMode(pathname: string): boolean {
+  return pathname === "/settings" || pathname.startsWith("/settings/");
+}
+
 export function readInitialAppState(
   storage: InitializationStorage | null | undefined,
 ): { mode: AppMode; section: WorkspaceSection } {

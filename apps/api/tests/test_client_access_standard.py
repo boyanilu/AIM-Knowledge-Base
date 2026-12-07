@@ -109,6 +109,17 @@ async def test_standard_session_routes_revoke_and_management_boundaries(standard
     assert (await client.get("/client/v1/api/sources", headers=access)).status_code == 401
 
 
+async def test_verification_uri_points_to_integrations_page(standard_client, monkeypatch):
+    client, app = standard_client
+    monkeypatch.setattr(settings, "client_web_url", "https://workspace.example")
+    app.state.client_authority = None
+
+    info = await client.get("/client/v1/info")
+
+    assert info.status_code == 200, info.text
+    assert info.json()["verification_uri"] == "https://workspace.example/settings?tab=integrations"
+
+
 async def test_standard_rotation_is_recoverable_and_never_grants_management(standard_client):
     client, _app = standard_client
     record = await pair(client, await web_user(client))

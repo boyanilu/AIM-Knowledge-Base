@@ -155,6 +155,7 @@ import {
   emptySourceBrowseSession,
   expansionLineageRootKey,
   isConcreteUniverseNode,
+  readUniverseLayoutSize,
   stableOffset,
   stableAccumulationEventOffset,
   stableRootEventOffset,
@@ -467,12 +468,21 @@ export function KnowledgeUniverse({
     () => effectiveUniverseBundleWindow(viewPreferences, mobile),
     [mobile, viewPreferences],
   );
-  const policyBudget = mobile
+  const fallbackBudget = mobile
     ? UNIVERSE_SCENE_BUDGET.mobile
     : UNIVERSE_SCENE_BUDGET.desktop;
+  const configuredNodeBudget = (mobile
+    ? manifest?.policy.node_budget_mobile
+    : manifest?.policy.node_budget_desktop) ?? fallbackBudget.nodes;
+  const configuredEdgeBudget = (mobile
+    ? manifest?.policy.edge_budget_mobile
+    : manifest?.policy.edge_budget_desktop) ?? fallbackBudget.edges;
   const budget = React.useMemo(
-    () => effectiveUniverseBudget(policyBudget),
-    [policyBudget],
+    () => effectiveUniverseBudget({
+      nodes: configuredNodeBudget,
+      edges: configuredEdgeBudget,
+    }),
+    [configuredNodeBudget, configuredEdgeBudget],
   );
   const timelineBundleEntityLimit = Math.max(0, Math.min(
     EVENT_ENTITY_PROJECTION_LIMIT,
@@ -690,11 +700,7 @@ export function KnowledgeUniverse({
     const container = containerRef.current;
     if (!container) return;
     const update = () => {
-      const bounds = container.getBoundingClientRect();
-      setDimensions({
-        width: Math.max(1, Math.round(bounds.width)),
-        height: Math.max(1, Math.round(bounds.height)),
-      });
+      setDimensions(readUniverseLayoutSize(container));
     };
     update();
     const observer = new ResizeObserver(update);

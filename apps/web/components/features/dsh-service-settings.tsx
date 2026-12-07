@@ -5,8 +5,6 @@ import { Download, Plug, RotateCw } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
-import { CodeBlock } from "@/components/features/code-block";
-import { CopyButton } from "@/components/features/copy-button";
 import { SettingsRow, SettingsSection } from "@/components/features/settings-section";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -35,16 +33,8 @@ const NO_DEFAULT_SOURCE_VALUE = "no-default-source";
 
 export type DshConnectionGuidanceKey = "connectionReady" | "connectionDownload";
 
-export function dshInstallCommand() {
-  return "dsh plugin --profile web add @zleap-ai/dsh-sag";
-}
-
-export function dshSetupCommand() {
-  return "dsh plugin --profile web exec dsh-sag setup ./sag-dsh.json";
-}
-
 export function dshConnectionFilename() {
-  return "sag-dsh.json";
+  return "agent-connection.json";
 }
 
 export function dshConnectionGuidance(
@@ -162,10 +152,6 @@ export function DshServiceSettings() {
 
   return (
     <SettingsSection title={t("title")} description={t(dshConnectionGuidance("ready"))}>
-      <SettingsRow title={t("installPlugin")} description={t("installDescription")}>
-        <CodeBlock>{dshInstallCommand()}</CodeBlock>
-      </SettingsRow>
-
       <SettingsRow
         title={t("defaultKnowledge")}
         description={t("defaultKnowledgeDescription")}
@@ -191,18 +177,10 @@ export function DshServiceSettings() {
         title={t("downloadConnection")}
         description={t(dshConnectionGuidance("download"))}
       >
-        <div className="grid gap-3">
-          <div className="grid gap-2">
-            <div className="flex justify-end">
-              <CopyButton text={dshSetupCommand()} label={t("setupCommand")} />
-            </div>
-            <CodeBlock>{dshSetupCommand()}</CodeBlock>
-          </div>
-          <Button type="button" onClick={() => void downloadConnection()} disabled={downloading}>
-            {downloading ? <Spinner /> : <Download />}
-            {downloading ? t("downloading") : t("download")}
-          </Button>
-        </div>
+        <Button type="button" onClick={() => void downloadConnection()} disabled={downloading}>
+          {downloading ? <Spinner /> : <Download />}
+          {downloading ? t("downloading") : t("download")}
+        </Button>
       </SettingsRow>
 
       <SettingsRow title={t("regenerate")} description={t("regenerateDescription")}>

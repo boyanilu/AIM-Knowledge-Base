@@ -22,11 +22,11 @@ dsh --profile web
 
 ```sh
 dsh plugin --profile web exec dsh-sag setup
-dsh plugin --profile web exec dsh-sag setup ./sag-dsh.json
+dsh plugin --profile web exec dsh-sag setup ./agent-connection.json
 dsh plugin --profile web exec dsh-sag setup --url http://127.0.0.1:8000
 ```
 
-使用导出文件时，请在文件所在目录执行命令，或将 `./sag-dsh.json` 替换为实际路径。
+使用导出文件时，请在文件所在目录执行命令，或将 `./agent-connection.json` 替换为实际路径。
 
 插件能力与使用指南：[中文](docs/usage.zh.md) · [English](docs/usage.md)。包安装指南：[中文](packages/dsh-sag/README.zh.md) · [English](packages/dsh-sag/README.md) · [embedded 模式](packages/dsh-sag/docs/embedded.md)。
 

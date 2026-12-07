@@ -22,3 +22,14 @@ export function clearToken() {
   if (typeof document === "undefined") return;
   document.cookie = `${tokenKey()}=; path=/; max-age=0`;
 }
+
+export function safeReturnPath(value: string | null | undefined): string {
+  if (!value || !value.startsWith("/") || value.startsWith("//")) return "/chat";
+  try {
+    const url = new URL(value, "https://return.local");
+    if (url.origin !== "https://return.local") return "/chat";
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return "/chat";
+  }
+}

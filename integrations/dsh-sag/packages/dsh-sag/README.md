@@ -36,13 +36,13 @@ If discovery fails, save a connection using one of these routes:
 dsh plugin --profile web exec dsh-sag setup
 
 # Use a connection file exported from SAG's Connect dsh settings
-dsh plugin --profile web exec dsh-sag setup ./sag-dsh.json
+dsh plugin --profile web exec dsh-sag setup ./agent-connection.json
 
 # Specify the local SAG address
 dsh plugin --profile web exec dsh-sag setup --url http://127.0.0.1:8000
 ```
 
-For the exported-file option, run the command in that file's directory or replace `./sag-dsh.json` with its actual path. Run `dsh plugin --profile web exec dsh-sag doctor`, then restart dsh. Use the same profile and `DSH_HOME` for every command. Replace `web` consistently for a custom profile.
+For the exported-file option, run the command in that file's directory or replace `./agent-connection.json` with its actual path. Run `dsh plugin --profile web exec dsh-sag doctor`, then restart dsh. Use the same profile and `DSH_HOME` for every command. Replace `web` consistently for a custom profile.
 
 ## Ask dsh naturally
 
