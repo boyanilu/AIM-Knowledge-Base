@@ -249,7 +249,7 @@ export function OctxExportProvider({ children }: { children: React.ReactNode }) 
             frontend,
             desktop,
           }),
-          `sag-octx-diagnostics-${transferId}.json`,
+          `octx-diagnostics-${transferId}.json`,
         );
         toast.success(t("exportDiagnosticsReady"));
       } catch (error) {

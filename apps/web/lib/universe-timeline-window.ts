@@ -1,3 +1,4 @@
+import { UNIVERSE_VIEW_LIMITS } from "./universe-view-preferences";
 import {
   universeNodeKey,
   universeRelationKey,
@@ -242,7 +243,12 @@ export function universeTimelinePageBundleLimit(
     : 0;
   const nodeBound = Math.max(1, Math.floor(nodes / (entities + 1)));
   const edgeBound = Math.max(1, Math.floor(edges / entities));
-  return Math.max(1, Math.min(policy, nodeBound, edgeBound));
+  return Math.max(1, Math.min(
+    policy,
+    UNIVERSE_VIEW_LIMITS.temporalPageSize.max,
+    nodeBound,
+    edgeBound,
+  ));
 }
 
 export function createUniverseTimelineWindow(

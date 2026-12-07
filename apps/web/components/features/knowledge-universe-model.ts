@@ -102,6 +102,15 @@ export const LOCAL_ENTITY_SPREAD_RANGE = 88;
 export const EMPTY_TIMELINE_BUNDLE_IDS: string[] = [];
 export const TEMPORAL_AXIS_UNITS_PER_EVENT = UNIVERSE_TEMPORAL_AXIS_UNITS_PER_EVENT;
 
+export function readUniverseLayoutSize(
+  element: Pick<HTMLElement, "clientWidth" | "clientHeight">,
+) {
+  return {
+    width: Math.max(1, Math.round(element.clientWidth)),
+    height: Math.max(1, Math.round(element.clientHeight)),
+  };
+}
+
 export function emptySourceTimelinePageState(
   eventWindowSize: number,
   cacheCapacity: number,

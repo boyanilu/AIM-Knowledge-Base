@@ -6,7 +6,7 @@ dsh-sag 让 DeepSeek Harness 使用 SAG 个人知识库，包括检索、阅读�
 
 - 本源码插件：`0.2.0`；DeepSeek Harness：`0.2.0-rc.2`。
 - Node.js：`^22.19.0` 或 `>=24.0.0`，推荐 Node.js 24；`dsh` 和 `pnpm` 需要在 PATH 中。
-- SAG：包含“连接 dsh”设置和本地连接器 API。
+- SAG：包含「设置 → 集成 → Agent 插件」和本地连接器 API。
 - embedded 引擎：`zleap-sag==0.15.0`，详见[高级配置](docs/embedded.md)。
 
 旧插件 `0.1.1` 用于旧版 dsh，不能安装到 dsh 0.2。其他宿主版本未验证。
@@ -35,14 +35,14 @@ dsh --profile web
 # 自动发现已经启动的 SAG
 dsh plugin --profile web exec dsh-sag setup
 
-# 使用 SAG“连接 dsh”设置导出的连接文件
-dsh plugin --profile web exec dsh-sag setup ./sag-dsh.json
+# 使用「设置 → 集成 → Agent 插件」下载的连接文件
+dsh plugin --profile web exec dsh-sag setup ./agent-connection.json
 
 # 指定 SAG 的本机地址
 dsh plugin --profile web exec dsh-sag setup --url http://127.0.0.1:8000
 ```
 
-使用导出文件时，请在文件所在目录执行命令，或将 `./sag-dsh.json` 替换为实际路径。配置后运行 `dsh plugin --profile web exec dsh-sag doctor`，再重启 dsh。所有命令使用同一 profile 和相同的 `DSH_HOME`；自定义 profile 请一致替换 `web`。
+使用导出文件时，请在文件所在目录执行命令，或将 `./agent-connection.json` 替换为实际路径。配置后运行 `dsh plugin --profile web exec dsh-sag doctor`，再重启 dsh。所有命令使用同一 profile 和相同的 `DSH_HOME`；自定义 profile 请一致替换 `web`。
 
 ## 直接告诉 dsh
 

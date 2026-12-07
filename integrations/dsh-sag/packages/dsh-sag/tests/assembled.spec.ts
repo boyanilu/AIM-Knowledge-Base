@@ -15,6 +15,7 @@ import * as DshSag from '../src/index.ts'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const fakeRoot = resolve(root, 'examples/local/fake-runtime')
 const previousPythonPath = process.env.PYTHONPATH
+const previousPythonIoEncoding = process.env.PYTHONIOENCODING
 
 interface FakeSagServer {
   readonly origin: string
@@ -94,6 +95,8 @@ function value<T>(result: { readonly value?: unknown }): T {
 afterEach(() => {
   if (previousPythonPath === undefined) delete process.env.PYTHONPATH
   else process.env.PYTHONPATH = previousPythonPath
+  if (previousPythonIoEncoding === undefined) delete process.env.PYTHONIOENCODING
+  else process.env.PYTHONIOENCODING = previousPythonIoEncoding
 })
 
 describe('assembled keyless plugin', () => {
@@ -269,6 +272,7 @@ describe('assembled keyless plugin', () => {
 
   it('runs model-visible search and read through a real managed process', async () => {
     process.env.PYTHONPATH = fakeRoot
+    process.env.PYTHONIOENCODING = 'utf-8'
     const expected = JSON.parse(await readFile(resolve(root, 'examples/local/expected/search-read.json'), 'utf8'))
     const ctx = new Context()
     const system = ctx.plugin(SystemPrompt)
@@ -277,7 +281,7 @@ describe('assembled keyless plugin', () => {
     await Promise.all([system, tools, subprocess])
     const plugin = ctx.plugin(DshSag, {
       mode: 'embedded',
-      pythonCommand: 'python3', envFile: '/unused/fake.env', cwd: fakeRoot,
+      pythonCommand: process.platform === 'win32' ? 'python' : 'python3', envFile: '/unused/fake.env', cwd: fakeRoot,
       namespaces: [{ id: 'product-docs', label: '产品文档' }],
     })
     await plugin

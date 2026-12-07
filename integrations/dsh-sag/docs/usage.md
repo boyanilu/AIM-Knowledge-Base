@@ -10,7 +10,7 @@ The default `local` mode connects to a running SAG application. It uses SAG REST
 
 The current dsh-sag **0.2.0** supports DeepSeek Harness **0.2.0-rc.2**.
 
-Prepare Node.js 24 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. SAG must include **Settings → Integrations → Connect dsh** and the local connector API.
+Prepare Node.js 24 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. SAG must include **Settings → Integrations → Agent plugin** and the local connector API.
 
 ## Install and start
 
@@ -38,14 +38,14 @@ If discovery fails, choose one of these routes.
 # Discover a running local SAG
 dsh plugin --profile web exec dsh-sag setup
 
-# Use the file exported from SAG's Connect dsh settings
-dsh plugin --profile web exec dsh-sag setup ./sag-dsh.json
+# Use the file downloaded from Settings → Integrations → Agent plugin
+dsh plugin --profile web exec dsh-sag setup ./agent-connection.json
 
 # Specify the local SAG address
 dsh plugin --profile web exec dsh-sag setup --url http://127.0.0.1:8000
 ```
 
-For the exported-file route, run the command in that file's directory or replace `./sag-dsh.json` with its actual path. Run `dsh plugin --profile web exec dsh-sag doctor`, then start or restart dsh.
+For the exported-file route, run the command in that file's directory or replace `./agent-connection.json` with its actual path. Run `dsh plugin --profile web exec dsh-sag doctor`, then start or restart dsh.
 
 Use the same profile and `DSH_HOME` throughout. For a custom profile, replace `web` consistently in every command.
 

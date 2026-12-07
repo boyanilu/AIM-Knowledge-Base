@@ -1,5 +1,5 @@
 import { resolveApiBase } from "./api-base";
-import { clearToken, getToken } from "./auth";
+import { getToken, redirectExpiredSession } from "./auth";
 import { getDiagnosticsStore } from "./diagnostics";
 import { generateUuidV4 } from "./uuid";
 import { readClientLocale } from "../i18n/client";
@@ -277,8 +277,7 @@ async function streamGlobalSearch(
   }
 
   if (response.status === 401 && typeof window !== "undefined") {
-    clearToken();
-    window.location.href = "/login";
+    redirectExpiredSession();
   }
   if (!response.ok || !response.body) {
     clearStreamTimeout();
@@ -510,8 +509,7 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     !path.includes("/auth/") &&
     redirectOnUnauthorized
   ) {
-    clearToken();
-    window.location.href = "/login";
+    redirectExpiredSession();
   }
 
   if (!res.ok) {
@@ -1184,10 +1182,10 @@ export const api = {
   sourceMcp: (sourceId: string) =>
     request<SourceMcpDescriptor>(`/api/v1/sources/${sourceId}/mcp`),
 
-  // 整个 SAG 知识库的 MCP 挂载信息
+  // 整个知识库的 MCP 挂载信息
   knowledgeMcp: () => request<KnowledgeMcpDescriptor>("/api/v1/system/mcp"),
 
-  // DeepSeek Harness 本机连接
+  // Agent 插件本机连接
   dshIntegration: () => request<DshIntegrationDescriptor>("/api/v1/system/dsh"),
   updateDshIntegration: (defaultSourceId: string | null) =>
     request<DshIntegrationDescriptor>("/api/v1/system/dsh/settings", {

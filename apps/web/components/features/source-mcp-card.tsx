@@ -27,7 +27,7 @@ export function SourceMcpCard({ sourceId }: { sourceId: string }) {
 
   const serverKey = mcpServerKey(
     desc.source_name,
-    `sag-source-${desc.source_id}`,
+    `source-${desc.source_id}`,
   );
   const stdioSnippet = JSON.stringify(
     {

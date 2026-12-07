@@ -213,7 +213,7 @@ describe("StorageBootstrapGateView", () => {
     expect(html).toContain("备份");
     expect(html).toContain("会话");
     expect(html).toContain("智能体");
-    expect(html).toContain("不会出现在新的 SAG 中");
+    expect(html).toContain("不会出现在新的知识库中");
     expect(html).toContain("需要重新上传文档");
     expect(html).toContain("不支持自动合并");
     expect(html).toContain("/Users/owner/legacy-engine");

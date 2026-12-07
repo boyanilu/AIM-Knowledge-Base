@@ -256,7 +256,7 @@ export function downloadDiagnostics(export_: DiagExport): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `sag-diagnostics-${export_.exported_at.replace(/[:.]/g, "-")}.json`;
+  a.download = `diagnostics-${export_.exported_at.replace(/[:.]/g, "-")}.json`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

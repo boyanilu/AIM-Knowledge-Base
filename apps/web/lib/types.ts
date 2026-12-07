@@ -873,6 +873,7 @@ export interface Capabilities {
   llm_responses_api_version?: string;
   llm_responses_send_temperature?: boolean;
   llm_model: string;
+  extraction_model?: string;
   context_window?: number;
   embedding_model: string;
   image_embedding_enabled?: boolean;

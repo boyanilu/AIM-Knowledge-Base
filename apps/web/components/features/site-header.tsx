@@ -5,7 +5,6 @@ import { useTranslations } from "next-intl";
 import { usePathname } from "next/navigation";
 import { TriangleAlert } from "lucide-react";
 
-import { PRODUCT_NAME } from "@/lib/branding";
 import {
   workspaceSectionFromPathname,
 } from "@/lib/workspace";
@@ -27,17 +26,18 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 
 function sectionLabel(
   pathname: string,
-  labels: { search: string; answer: string; knowledge: string; settings: string },
+  labels: { search: string; answer: string; knowledge: string; settings: string; productName: string },
 ): string {
   const workspaceSection = workspaceSectionFromPathname(pathname);
   if (workspaceSection) return labels[workspaceSection];
   if (pathname === "/settings" || pathname.startsWith("/settings/")) return labels.settings;
-  return PRODUCT_NAME;
+  return labels.productName;
 }
 
 export function SiteHeader() {
   const t = useTranslations("SiteHeader");
   const nav = useTranslations("Navigation");
+  const productName = useTranslations("Metadata")("productName");
   const pathname = usePathname();
   const {
     capabilities,
@@ -51,6 +51,7 @@ export function SiteHeader() {
     answer: nav("answer"),
     knowledge: nav("knowledge"),
     settings: nav("settings"),
+    productName,
   });
   return (
     <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/60">
@@ -60,7 +61,7 @@ export function SiteHeader() {
         <BreadcrumbList>
           <BreadcrumbItem className="hidden sm:block">
             <BreadcrumbLink asChild>
-              <Link href="/chat">{PRODUCT_NAME}</Link>
+              <Link href="/chat">{productName}</Link>
             </BreadcrumbLink>
           </BreadcrumbItem>
           <BreadcrumbSeparator className="hidden sm:block" />

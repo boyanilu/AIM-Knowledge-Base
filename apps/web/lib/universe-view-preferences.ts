@@ -3,7 +3,6 @@
 import * as React from "react";
 
 import {
-  UNIVERSE_SCENE_BUDGET,
   universeNodeKey,
   type UniverseWorkingSet,
 } from "./universe-working-set";
@@ -56,8 +55,8 @@ export const UNIVERSE_VIEW_LIMITS = {
   },
   temporalPageSize: {
     min: 10,
-    max: 50,
-    step: 5,
+    max: 24,
+    step: 1,
     default: 20,
   },
   temporalPrefetchPages: {
@@ -269,21 +268,13 @@ export interface UniverseSceneBudget {
   edges: number;
 }
 
-/** Applies the renderer's hard safety budget independently from view settings. */
+/** Normalizes backend-provided renderer budgets independently from view settings. */
 export function effectiveUniverseBudget(
   policyBudget: UniverseSceneBudget,
 ): UniverseSceneBudget {
-  const policyNodes = Math.min(
-    UNIVERSE_SCENE_BUDGET.desktop.nodes,
-    Math.max(0, finiteInteger(policyBudget.nodes, 0)),
-  );
-  const policyEdges = Math.min(
-    UNIVERSE_SCENE_BUDGET.desktop.edges,
-    Math.max(0, finiteInteger(policyBudget.edges, 0)),
-  );
   return {
-    nodes: policyNodes,
-    edges: policyEdges,
+    nodes: Math.max(0, finiteInteger(policyBudget.nodes, 0)),
+    edges: Math.max(0, finiteInteger(policyBudget.edges, 0)),
   };
 }
 

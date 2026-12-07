@@ -78,7 +78,7 @@ for (const filename of readmePaths) {
     || !contents.includes('dsh plugin --profile web exec dsh-sag doctor')) {
     throw new Error(`${filename} is missing the quick setup or doctor command`)
   }
-  if (!contents.includes('dsh plugin --profile web exec dsh-sag setup ./sag-dsh.json')) {
+  if (!contents.includes('dsh plugin --profile web exec dsh-sag setup ./agent-connection.json')) {
     throw new Error(`${filename} does not anchor the exported connection file to the invoking directory`)
   }
   if (/^dsh-sag (?:setup|doctor)/gmu.test(contents)) throw new Error(`${filename} contains an unreachable bare dsh-sag command`)

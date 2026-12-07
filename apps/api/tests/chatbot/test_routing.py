@@ -269,6 +269,20 @@ async def test_history_budget_and_capabilities_follow_snapshot(isolate, monkeypa
         assert capabilities["llm_model"] == "query-model"
 
 
+@pytest.mark.parametrize("separate_chat", [False, True])
+async def test_capabilities_identify_the_document_extractor_independently(isolate, monkeypatch, separate_chat):
+    from sag_api.api.v1 import system
+    from sag_api.sag.document_identity import configured_extraction_model
+
+    monkeypatch.setattr(system, "settings", isolate.stock)
+    if separate_chat:
+        configure(isolate)
+
+    capabilities = await system.capabilities()
+    assert capabilities["llm_model"] == ("query-model" if separate_chat else "stock-model")
+    assert capabilities["extraction_model"] == configured_extraction_model(isolate.stock)["model"]
+
+
 async def test_real_document_import_rebuild_and_concurrent_search(isolate, monkeypatch, tmp_path):
     """Real stock pipelines and local vector storage; only provider transports are controlled."""
     import json

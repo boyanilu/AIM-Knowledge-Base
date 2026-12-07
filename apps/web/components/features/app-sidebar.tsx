@@ -17,7 +17,7 @@ import {
 import { toast } from "sonner";
 
 import { api, ApiError } from "@/lib/api";
-import { PRODUCT_ICON, PRODUCT_NAME } from "@/lib/branding";
+import { PRODUCT_ICON } from "@/lib/branding";
 import { relativeTime } from "@/lib/format";
 import {
   WORKSPACE_SECTIONS,
@@ -53,11 +53,12 @@ import {
 
 function Brand() {
   const t = useTranslations("AppSidebar");
+  const productName = useTranslations("Metadata")("productName");
   return (
     <SidebarMenu>
       <SidebarMenuItem>
-        <SidebarMenuButton size="lg" className="h-14 gap-2.5" tooltip={PRODUCT_NAME} asChild>
-          <Link href="/chat" aria-label={PRODUCT_NAME}>
+        <SidebarMenuButton size="lg" className="h-14 gap-2.5" tooltip={productName} asChild>
+          <Link href="/chat" aria-label={productName}>
             <Image
               src={PRODUCT_ICON}
               alt=""
@@ -69,7 +70,7 @@ function Brand() {
             />
             <div className="grid flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
               <span className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate text-base font-semibold">{PRODUCT_NAME}</span>
+                <span className="truncate text-base font-semibold">{productName}</span>
                 <AppVersionBadge />
               </span>
               <span className="truncate text-xs text-muted-foreground">{t("brandTagline")}</span>

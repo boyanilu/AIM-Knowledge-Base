@@ -10,13 +10,14 @@ import { motion } from "motion/react";
 import { toast } from "sonner";
 
 import { api, ApiError } from "@/lib/api";
-import { clearToken, getToken } from "@/lib/auth";
+import { clearToken, getToken, redirectExpiredSession } from "@/lib/auth";
 import {
   APP_INITIALIZATION_DEFAULTS,
   dismissQuickModelSetup,
   persistAppMode,
   readInitialAppState,
   rememberThemeBeforeExplore,
+  requiresNormalMode,
   resolveThemePreference,
   restoreThemeAfterExplore,
   shouldShowQuickModelSetup,
@@ -384,6 +385,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   React.useEffect(() => {
+    if (!requiresNormalMode(pathname)) return;
+    setAppMode("normal");
+    persistAppMode(window.localStorage, "normal");
+  }, [pathname]);
+
+  React.useEffect(() => {
     if (!WINDOW_SCALING_ENABLED) {
       setIsDesktop(false);
       return;
@@ -623,7 +630,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     let alive = true;
     (async () => {
       if (!getToken()) {
-        router.replace("/login");
+        redirectExpiredSession();
         return;
       }
       try {
@@ -661,9 +668,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         threadLimitRef.current = SIDEBAR_THREADS_PAGE_SIZE;
         loadThreadLimit(a, SIDEBAR_THREADS_PAGE_SIZE).catch(() => {});
       } catch (e) {
-        if (e instanceof ApiError && e.status === 401) {
-          clearToken();
-          router.replace("/login");
+        if (alive && e instanceof ApiError && e.status === 401) {
+          redirectExpiredSession();
           return;
         }
       } finally {
@@ -674,7 +680,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       alive = false;
       threadRequestIdRef.current += 1;
     };
-  }, [loadThreadLimit, router, recordDiag]);
+  }, [loadThreadLimit, recordDiag]);
 
   // 快捷键直接进入探索模式，并打开对应的紧凑工作区。
   React.useEffect(() => {
@@ -855,7 +861,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 className={cn(
                   // grid-cols-[minmax(0,1fr)]：非-windowed 分支下 grid 项默认 min-width:auto
                   // 会读子内容的 min-content 撑破 track——PDF 解析出的宽 markdown 就会让
-                  // motion.div 撑到 2198px，右侧内容漂出 SAG 窗口（devtools 实测）。
+                  // motion.div 撑到 2198px，右侧内容漂出应用窗口（devtools 实测）。
                   // minmax(0, 1fr) 显式把 track 最小值钳到 0，等价于给 grid 项加 min-w-0。
                   "bg-space-field relative grid h-svh min-h-0 grid-cols-[minmax(0,1fr)] overflow-hidden",
                   windowed && "place-items-center p-4",

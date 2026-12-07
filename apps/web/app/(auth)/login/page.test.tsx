@@ -11,8 +11,10 @@ import { api } from "@/lib/api";
 import type { AuthStatus } from "@/lib/types";
 import LaunchPage from "./page";
 
+const routerReplace = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: vi.fn() }),
+  useRouter: () => ({ replace: routerReplace }),
+  useSearchParams: () => new URLSearchParams("next=/settings?tab=integrations"),
 }));
 
 beforeEach(() => {
@@ -63,6 +65,7 @@ it("shows email and password fields when password authentication is enabled", as
   expect(container.querySelector('input[type="email"]')).not.toBeNull();
   expect(container.querySelector('input[type="password"]')).not.toBeNull();
   expect(container.querySelector('input[autocomplete="name"]')).toBeNull();
+  expect(container.textContent).not.toMatch(/SAG|Zleap|AIMLab|DeepSeek Harness/i);
 
   await act(async () => root.unmount());
 });
@@ -87,6 +90,7 @@ it("submits email and password without a display name for an existing account", 
   });
 
   expect(login).toHaveBeenCalledWith({ email: "owner@example.test", password: "StrongPassword123" });
+  expect(routerReplace).toHaveBeenCalledWith("/settings?tab=integrations");
   await act(async () => root.unmount());
 });
 

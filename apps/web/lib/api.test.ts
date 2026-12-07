@@ -80,16 +80,36 @@ describe("unauthorized request ownership", () => {
     expect(location.href).toBe("http://localhost/");
   });
 
-  it("clears credentials and redirects an ordinary endpoint 401", async () => {
-    const location = { href: "http://localhost/", host: "localhost" };
+  it.each([
+    ["request", () => api.capabilities()],
+    ["stream", () => api.streamGlobalSearch({ query: "test" }, {
+      onResult: vi.fn(), onSummaryDelta: vi.fn(), onCompleted: vi.fn(),
+    })],
+  ] as const)("clears expired credentials and preserves the browser destination for a %s", async (_name, run) => {
+    const destination = "/settings?tab=integrations&section=devices#active";
+    const { host, pathname, search, hash, href } = new URL(destination, "http://localhost");
+    const location = { host, pathname, search, hash, href, replace: vi.fn() };
     vi.stubGlobal("window", { location });
     setToken("expired-token");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(unauthorizedResponse()));
 
-    await expect(api.capabilities()).rejects.toMatchObject({ status: 401 });
+    await expect(run()).rejects.toMatchObject({ status: 401 });
 
     expect(document.cookie).not.toContain("expired-token");
-    expect(location.href).toBe("/login");
+    expect(location.replace).toHaveBeenCalledOnce();
+    const login = new URL(location.replace.mock.lastCall?.[0], href);
+    expect(login.pathname).toBe("/login");
+    expect(login.searchParams.get("next")).toBe(destination);
+  });
+
+  it("does not overwrite the pending destination on the login page", async () => {
+    const href = "http://localhost/login?next=%2Fknowledge";
+    const location = { href, host: "localhost", pathname: "/login", search: "?next=%2Fknowledge", hash: "" };
+    vi.stubGlobal("window", { location });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(unauthorizedResponse()));
+
+    await expect(api.capabilities()).rejects.toMatchObject({ status: 401 });
+    expect(location.href).toBe(href);
   });
 });
 
