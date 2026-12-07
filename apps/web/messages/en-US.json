@@ -1,5 +1,7 @@
 {
   "Metadata": {
+    "productName": "火箭设计智能体",
+    "versionLabel": "{name} version {version}",
     "description": "Upload knowledge, create assistants, and chat with citations · Open-source knowledge assistant platform"
   },
   "Common": {

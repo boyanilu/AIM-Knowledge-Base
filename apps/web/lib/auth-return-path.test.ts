@@ -9,7 +9,15 @@ describe("safe login return paths", () => {
       .toBe("/settings?tab=integrations");
   });
 
+  it("preserves the query and fragment after normalizing an internal path", () => {
+    expect(auth.safeReturnPath("/knowledge/../settings?tab=integrations#devices"))
+      .toBe("/settings?tab=integrations#devices");
+  });
+
   it.each([
+    "/settings/..//",
+    "/login?next=/login",
+    "/login/",
     "//evil.example",
     "https://evil.example/steal",
     "\\\\evil.example\\steal",

@@ -23,13 +23,28 @@ export function clearToken() {
   document.cookie = `${tokenKey()}=; path=/; max-age=0`;
 }
 
+export function isLoginPath(pathname: string): boolean {
+  return pathname === "/login" || pathname === "/login/";
+}
+
 export function safeReturnPath(value: string | null | undefined): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//")) return "/chat";
+  if (!value?.startsWith("/") || value.startsWith("//")) return "/chat";
   try {
-    const url = new URL(value, "https://return.local");
-    if (url.origin !== "https://return.local") return "/chat";
+    const origin = "https://return.local";
+    const url = new URL(value, origin);
+    if (url.origin !== origin || url.pathname.startsWith("//") || isLoginPath(url.pathname)) return "/chat";
     return `${url.pathname}${url.search}${url.hash}`;
   } catch {
     return "/chat";
   }
+}
+
+export function loginHref({ pathname, search, hash }: Pick<URL, "pathname" | "search" | "hash">): string {
+  const next = safeReturnPath(`${pathname}${search}${hash}`);
+  return `/login?${new URLSearchParams({ next })}`;
+}
+
+export function redirectExpiredSession() {
+  clearToken();
+  if (!isLoginPath(window.location.pathname)) window.location.replace(loginHref(window.location));
 }

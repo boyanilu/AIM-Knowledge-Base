@@ -10,7 +10,7 @@
 
 当前 dsh-sag **0.2.0** 支持 DeepSeek Harness **0.2.0-rc.2**。
 
-准备 Node.js 24 和 pnpm 11.7.0，确保 `dsh` 与 `pnpm` 在 PATH 中。SAG 需要包含 **设置 → 集成 → 连接 dsh** 和本地连接器 API。
+准备 Node.js 24 和 pnpm 11.7.0，确保 `dsh` 与 `pnpm` 在 PATH 中。SAG 需要包含 **设置 → 集成 → Agent 插件** 和本地连接器 API。
 
 ## 安装并启动
 
@@ -38,7 +38,7 @@ dsh --profile web
 # 自动发现已经启动的本机 SAG
 dsh plugin --profile web exec dsh-sag setup
 
-# 使用 SAG“连接 dsh”设置导出的文件
+# 使用「设置 → 集成 → Agent 插件」下载的连接文件
 dsh plugin --profile web exec dsh-sag setup ./agent-connection.json
 
 # 指定 SAG 的本机地址

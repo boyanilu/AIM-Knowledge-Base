@@ -1,5 +1,5 @@
 import { resolveApiBase } from "./api-base";
-import { clearToken, getToken } from "./auth";
+import { getToken, redirectExpiredSession } from "./auth";
 import { getDiagnosticsStore } from "./diagnostics";
 import { generateUuidV4 } from "./uuid";
 import { readClientLocale } from "../i18n/client";
@@ -277,8 +277,7 @@ async function streamGlobalSearch(
   }
 
   if (response.status === 401 && typeof window !== "undefined") {
-    clearToken();
-    window.location.href = "/login";
+    redirectExpiredSession();
   }
   if (!response.ok || !response.body) {
     clearStreamTimeout();
@@ -510,8 +509,7 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     !path.includes("/auth/") &&
     redirectOnUnauthorized
   ) {
-    clearToken();
-    window.location.href = "/login";
+    redirectExpiredSession();
   }
 
   if (!res.ok) {

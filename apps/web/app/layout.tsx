@@ -5,14 +5,14 @@ import type { Metadata } from "next";
 import { NextIntlClientProvider } from "next-intl";
 import { getLocale, getMessages, getTranslations } from "next-intl/server";
 
-import { PRODUCT_ICON, PRODUCT_NAME } from "@/lib/branding";
+import { PRODUCT_ICON } from "@/lib/branding";
 import { Providers } from "@/components/providers";
 import { localeDocumentTag } from "@/i18n/config";
 import { fontVars } from "./fonts";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("Metadata");
-  return { title: PRODUCT_NAME, description: t("description"), icons: { icon: PRODUCT_ICON } };
+  return { title: t("productName"), description: t("description"), icons: { icon: PRODUCT_ICON } };
 }
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {

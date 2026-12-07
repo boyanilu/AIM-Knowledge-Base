@@ -10,7 +10,7 @@ import { motion } from "motion/react";
 import { toast } from "sonner";
 
 import { api, ApiError } from "@/lib/api";
-import { clearToken, getToken } from "@/lib/auth";
+import { clearToken, getToken, redirectExpiredSession } from "@/lib/auth";
 import {
   APP_INITIALIZATION_DEFAULTS,
   dismissQuickModelSetup,
@@ -385,10 +385,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   React.useEffect(() => {
-    if (!requiresNormalMode(pathname) || appMode === "normal") return;
+    if (!requiresNormalMode(pathname)) return;
     setAppMode("normal");
     persistAppMode(window.localStorage, "normal");
-  }, [appMode, pathname]);
+  }, [pathname]);
 
   React.useEffect(() => {
     if (!WINDOW_SCALING_ENABLED) {
@@ -630,7 +630,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     let alive = true;
     (async () => {
       if (!getToken()) {
-        router.replace("/login");
+        redirectExpiredSession();
         return;
       }
       try {
@@ -668,9 +668,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         threadLimitRef.current = SIDEBAR_THREADS_PAGE_SIZE;
         loadThreadLimit(a, SIDEBAR_THREADS_PAGE_SIZE).catch(() => {});
       } catch (e) {
-        if (e instanceof ApiError && e.status === 401) {
-          clearToken();
-          router.replace("/login");
+        if (alive && e instanceof ApiError && e.status === 401) {
+          redirectExpiredSession();
           return;
         }
       } finally {
@@ -681,7 +680,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       alive = false;
       threadRequestIdRef.current += 1;
     };
-  }, [loadThreadLimit, router, recordDiag]);
+  }, [loadThreadLimit, recordDiag]);
 
   // 快捷键直接进入探索模式，并打开对应的紧凑工作区。
   React.useEffect(() => {

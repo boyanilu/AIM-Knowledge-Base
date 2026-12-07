@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { useApp } from "@/components/features/app-shell";
 import { CompactDocumentDetailWorkspace } from "@/components/features/document-detail-workspace";
 import { DocumentList } from "@/components/features/document-list";
-import { ModelNames } from "@/components/features/model-names";
+import { SourceModelNames } from "@/components/features/model-names";
 import { SyncPanel } from "@/components/features/sync-panel";
 import { UploadZone } from "@/components/features/upload-zone";
 import { useSourceContent } from "@/components/features/use-source-content";
@@ -192,7 +192,7 @@ export function KnowledgeSourceWorkspace({
             exit={{ opacity: 0, x: 8 }}
             className="min-h-0 flex-1 overflow-y-auto p-2"
           >
-            {source && <ModelNames extraction={capabilities?.llm_model} embedding={source.embedding_models} stacked wrap className="mb-2 px-2" />}
+            {source && <SourceModelNames source={source} currentExtractor={capabilities?.extraction_model} wrap className="mb-2 px-2" />}
             {error && (
               <div className="mb-2 flex items-center justify-between gap-2 rounded-md bg-destructive/8 px-3 py-2 text-xs text-destructive">
                 <span className="min-w-0 flex-1">{error}</span>

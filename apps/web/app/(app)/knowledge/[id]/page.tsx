@@ -21,7 +21,7 @@ import {
 import { useApp } from "@/components/features/app-shell";
 import { DocumentList } from "@/components/features/document-list";
 import { EmptyState } from "@/components/features/empty-state";
-import { ModelNames } from "@/components/features/model-names";
+import { SourceModelNames } from "@/components/features/model-names";
 import {
   dismissFolderImportDialog,
   FolderImportDialog,
@@ -135,7 +135,7 @@ export default function SourceDetailPage() {
                 })}
                 {source.description ? ` · ${source.description}` : ""}
               </p>
-              <ModelNames extraction={capabilities?.llm_model} embedding={source.embedding_models} stacked wrap className="mt-1" />
+              <SourceModelNames source={source} currentExtractor={capabilities?.extraction_model} wrap className="mt-1" />
               <SourceIdCopy
                 sourceId={source.id}
                 className="mt-3 w-fit max-w-full sm:min-w-80"

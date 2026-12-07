@@ -2,9 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
 import { tokenCookieName } from "@/lib/auth-cookie";
-import { safeReturnPath } from "@/lib/auth";
-
-const PUBLIC_PATHS = ["/login"];
+import { isLoginPath, loginHref, safeReturnPath } from "@/lib/auth";
 
 export function middleware(req: NextRequest) {
   const token = req.cookies.get(tokenCookieName(req.headers.get("host") ?? ""))?.value;
@@ -16,20 +14,13 @@ export function middleware(req: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  const isPublic = PUBLIC_PATHS.some((p) => pathname.startsWith(p));
-
+  const isPublic = isLoginPath(pathname);
   if (!token && !isPublic) {
-    const destination = `${pathname}${req.nextUrl.search}`;
-    const url = req.nextUrl.clone();
-    url.pathname = "/login";
-    url.search = "";
-    url.searchParams.set("next", safeReturnPath(destination));
-    return NextResponse.redirect(url);
+    return NextResponse.redirect(new URL(loginHref(req.nextUrl), req.nextUrl));
   }
   if (token && isPublic) {
-    const url = req.nextUrl.clone();
-    url.pathname = "/chat";
-    return NextResponse.redirect(url);
+    const next = safeReturnPath(req.nextUrl.searchParams.get("next"));
+    return NextResponse.redirect(new URL(next, req.nextUrl));
   }
   return NextResponse.next();
 }

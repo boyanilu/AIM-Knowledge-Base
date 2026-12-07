@@ -161,6 +161,7 @@ def _capabilities(*, current: bool = False) -> dict:
         "llm_configured": active.llm_configured,
         "llm_provider": active.llm_provider,
         "llm_model": active.llm_model,
+        "extraction_model": settings.llm_model,
         "context_window": active.llm_context_window,
         "embedding_model": settings.embedding_model,
         "image_embedding_enabled": is_image_embedding_enabled(settings),

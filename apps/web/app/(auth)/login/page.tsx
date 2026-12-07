@@ -8,7 +8,6 @@ import { toast } from "sonner";
 
 import { api, ApiError } from "@/lib/api";
 import { safeReturnPath, setToken } from "@/lib/auth";
-import { PRODUCT_NAME } from "@/lib/branding";
 import { LanguageToggle } from "@/components/features/language-toggle";
 import { ThemeToggle } from "@/components/features/theme-toggle";
 import { Button } from "@/components/ui/button";
@@ -19,6 +18,7 @@ import type { AuthStatus } from "@/lib/types";
 
 export default function LaunchPage() {
   const t = useTranslations("Login");
+  const productName = useTranslations("Metadata")("productName");
   const router = useRouter();
   const searchParams = useSearchParams();
   const [name, setName] = React.useState("");
@@ -68,11 +68,11 @@ export default function LaunchPage() {
   return (
     <main className="relative flex min-h-[100svh] w-full flex-col px-5 py-5 sm:px-9 sm:py-7">
       <header className="relative z-30 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5" aria-label={PRODUCT_NAME}>
+        <div className="flex items-center gap-2.5" aria-label={productName}>
           <span className="grid size-8 place-items-center rounded-md border bg-background/70 shadow-soft backdrop-blur-md">
             <Sparkles className="size-4" />
           </span>
-          <span className="font-display text-sm font-semibold">{PRODUCT_NAME}</span>
+          <span className="font-display text-sm font-semibold">{productName}</span>
         </div>
         <div className="flex items-center gap-1">
           <LanguageToggle className="bg-background/68 shadow-soft backdrop-blur-md" />

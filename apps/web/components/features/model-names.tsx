@@ -1,6 +1,22 @@
 import { useTranslations } from "next-intl";
 
+import type { Source } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+export function SourceModelNames({ source, currentExtractor, wrap, className }: {
+  source: Source;
+  currentExtractor?: string;
+  wrap?: boolean;
+  className?: string;
+}) {
+  return (
+    <ModelNames
+      extraction={currentExtractor ?? source.extraction_models}
+      embedding={source.embedding_models}
+      stacked wrap={wrap} className={className}
+    />
+  );
+}
 
 type EmbeddingModelItem = string | { model: string; dimensions?: number | null };
 

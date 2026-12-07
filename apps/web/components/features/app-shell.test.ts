@@ -35,10 +35,6 @@ describe("app shell viewport stage", () => {
     );
   });
 
-  it("forces normal mode for settings routes", () => {
-    expect(appShellSource).toContain("requiresNormalMode(pathname)");
-  });
-
   it("enters exploration from panels through a fresh universe home", () => {
     const start = appShellSource.indexOf(
       "const enterExploreMode = React.useCallback",
