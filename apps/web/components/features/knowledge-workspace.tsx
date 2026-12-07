@@ -51,7 +51,7 @@ export async function loadKnowledgeWorkspace(
 export function SourceRow({ source, first, onChanged }: { source: Source; first: boolean; onChanged?: () => void }) {
   const t = useTranslations("Knowledge");
   const locale = useLocale();
-  const { timezone } = useApp();
+  const { capabilities, timezone } = useApp();
   const deletion = useSourceDeletion(source, onChanged);
   return (
     <div
@@ -75,7 +75,7 @@ export function SourceRow({ source, first, onChanged }: { source: Source; first:
         {source.description && (
           <div className="truncate text-xs text-muted-foreground">{source.description}</div>
         )}
-        <ModelNames extraction={source.extraction_models} embedding={source.embedding_models} stacked className="mt-0.5" />
+        <ModelNames extraction={capabilities?.llm_model} embedding={source.embedding_models} stacked className="mt-0.5" />
       </div>
       <SourceIdCopy
         sourceId={source.id}
@@ -104,13 +104,13 @@ function CompactSourceRow({
 }) {
   const t = useTranslations("Knowledge");
   const locale = useLocale();
-  const { timezone } = useApp();
+  const { capabilities, timezone } = useApp();
   const deletion = useSourceDeletion(source, onChanged);
   if (deletion.active) {
     return <div className="flex flex-wrap items-center gap-3 rounded-lg px-2.5 py-2.5">
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium">{source.name}</div>
-        <ModelNames extraction={source.extraction_models} embedding={source.embedding_models} stacked className="mt-0.5" />
+        <ModelNames extraction={capabilities?.llm_model} embedding={source.embedding_models} stacked className="mt-0.5" />
       </div>
       <SourceDeletionStatus deletion={deletion} />
     </div>;
@@ -133,7 +133,7 @@ function CompactSourceRow({
           <span>·</span>
           <span>{relativeTime(source.updated_at, timezone, locale)}</span>
         </div>
-        <ModelNames extraction={source.extraction_models} embedding={source.embedding_models} stacked className="mt-0.5" />
+        <ModelNames extraction={capabilities?.llm_model} embedding={source.embedding_models} stacked className="mt-0.5" />
       </div>
       <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/70 transition-transform group-hover/source:translate-x-0.5" />
     </button>

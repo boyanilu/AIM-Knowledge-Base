@@ -1,13 +1,21 @@
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NextIntlClientProvider } from "next-intl";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import messages from "@/messages/zh-CN.json";
 import type { Source } from "@/lib/types";
 import { OctxExportProvider } from "@/components/features/octx-export-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SourceCard } from "./source-card";
+
+vi.mock("@/components/features/app-shell", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/components/features/app-shell")>(),
+  useApp: () => ({
+    capabilities: { llm_model: "current-extractor" },
+    timezone: "Asia/Shanghai",
+  }),
+}));
 
 const source: Source = {
   id: "3fe9533639544615bc732d8d7a8f648e",
@@ -45,7 +53,9 @@ describe("source card", () => {
     const copyButton = html.indexOf('aria-label="复制信源 ID"');
 
     expect(html).toContain("信源 ID");
-    expect(html).toContain(">抽取模型：extract-a、extract-b</div>");
+    expect(html).toContain(">抽取模型：current-extractor</div>");
+    expect(html).not.toContain("extract-a");
+    expect(html).not.toContain("extract-b");
     expect(html).toContain(">向量模型：embed-b (2048维)</div>");
     expect(html).toContain(
       'title="3fe9533639544615bc732d8d7a8f648e"',

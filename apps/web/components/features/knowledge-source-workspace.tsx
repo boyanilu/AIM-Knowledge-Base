@@ -192,7 +192,7 @@ export function KnowledgeSourceWorkspace({
             exit={{ opacity: 0, x: 8 }}
             className="min-h-0 flex-1 overflow-y-auto p-2"
           >
-            {source && <ModelNames extraction={source.extraction_models} embedding={source.embedding_models} stacked wrap className="mb-2 px-2" />}
+            {source && <ModelNames extraction={capabilities?.llm_model} embedding={source.embedding_models} stacked wrap className="mb-2 px-2" />}
             {error && (
               <div className="mb-2 flex items-center justify-between gap-2 rounded-md bg-destructive/8 px-3 py-2 text-xs text-destructive">
                 <span className="min-w-0 flex-1">{error}</span>

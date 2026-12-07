@@ -135,7 +135,7 @@ export default function SourceDetailPage() {
                 })}
                 {source.description ? ` · ${source.description}` : ""}
               </p>
-              <ModelNames extraction={source.extraction_models} embedding={source.embedding_models} stacked wrap className="mt-1" />
+              <ModelNames extraction={capabilities?.llm_model} embedding={source.embedding_models} stacked wrap className="mt-1" />
               <SourceIdCopy
                 sourceId={source.id}
                 className="mt-3 w-fit max-w-full sm:min-w-80"

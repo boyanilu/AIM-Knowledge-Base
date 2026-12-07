@@ -23,7 +23,7 @@ export function SourceCard({ source, onChanged }: { source: Source; onChanged?: 
   const t = useTranslations("SourceCard");
   const locale = useLocale();
   const [confirmDelete, setConfirmDelete] = React.useState(false);
-  const { timezone } = useApp();
+  const { capabilities, timezone } = useApp();
   const deletion = useSourceDeletion(source, onChanged);
 
   const { startExport, isSourceExporting } = useOctxExports();
@@ -59,7 +59,7 @@ export function SourceCard({ source, onChanged }: { source: Source; onChanged?: 
         <p className="mb-3 mt-1.5 line-clamp-2 min-h-[2.5rem] text-sm text-muted-foreground">
           {source.description || t("noDescription")}
         </p>
-        <ModelNames extraction={source.extraction_models} embedding={source.embedding_models} stacked className="mb-3" />
+        <ModelNames extraction={capabilities?.llm_model} embedding={source.embedding_models} stacked className="mb-3" />
         <SourceIdCopy
           sourceId={source.id}
           className="pointer-events-auto mb-3"
