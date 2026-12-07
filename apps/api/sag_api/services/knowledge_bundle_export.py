@@ -479,9 +479,9 @@ def _snapshot_progress_callback(
         completed = int(detail.get("completed") or 0)
         total = max(1, int(detail.get("total") or 0))
         fraction = 1.0 if detail.get("phase") == "snapshot_complete" else min(1.0, completed / total)
-        value = max(state["value"], 0.02 + 0.68 * (index + fraction) / source_count)
+        value = max(state["value"], 0.02 + 0.23 * (index + fraction) / source_count)
         state["value"] = value
-        transfer.progress = value
+        transfer.progress = round(value, 3)
         merge_checkpoint(transfer, progress_detail={**detail, "source_id": source_id})
         await session.commit()
 
@@ -609,6 +609,18 @@ async def execute_export(
         for item in document_models:
             if original := originals.get(item["id"]):
                 item["original"] = original
+        source_finish_progress = 0.25 + 0.25 * (index + 1) / len(selections)
+        transfer.progress = round(source_finish_progress, 3)
+        merge_checkpoint(
+            transfer,
+            progress_detail={
+                "phase": "originals_complete",
+                "source_id": source.id,
+                "completed_sources": index + 1,
+                "total_sources": len(selections),
+            },
+        )
+        await session.commit()
         metadata_sources.append(
             {
                 "id": source.id,
@@ -678,15 +690,39 @@ async def execute_export(
     }
     _write_json(bundle_root / "bundle-manifest.json", manifest)
     transition_transfer(transfer, OctxTransferStatus.PACKAGING)
-    transfer.progress = 0.85
+    transfer.progress = 0.50
     merge_checkpoint(transfer, progress_detail={"phase": "packaging"}, record_counts=total_counts)
     await session.commit()
 
     temporary = attempt_dir / f"knowledge-bundle-{transfer.id}.zip"
+    all_files = [p for p in sorted(bundle_root.rglob("*")) if p.is_file()]
+    total_bytes = max(1, sum(p.stat().st_size for p in all_files))
+    written_bytes = 0
+    last_reported = 0.50
+
     with zipfile.ZipFile(temporary, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for path in sorted(bundle_root.rglob("*")):
-            if path.is_file():
-                archive.write(path, path.relative_to(bundle_root).as_posix())
+        for path in all_files:
+            archive.write(path, path.relative_to(bundle_root).as_posix())
+            written_bytes += path.stat().st_size
+            current_progress = 0.50 + 0.40 * (written_bytes / total_bytes)
+            if current_progress - last_reported >= 0.02 or written_bytes == total_bytes:
+                transfer.progress = round(current_progress, 3)
+                last_reported = current_progress
+                merge_checkpoint(
+                    transfer,
+                    progress_detail={
+                        "phase": "packaging",
+                        "written_bytes": written_bytes,
+                        "total_bytes": total_bytes,
+                        "file_count": len(all_files),
+                    },
+                )
+                await session.commit()
+
+    transfer.progress = 0.94
+    merge_checkpoint(transfer, progress_detail={"phase": "hashing"})
+    await session.commit()
+
     digest = "sha256:" + _sha256(temporary)
     transfer.artifact_key = storage.publish_artifact(temporary, transfer.id)
     transfer.package_digest = digest

@@ -9,7 +9,7 @@ import {
 } from "@/lib/knowledge-bundle";
 import type { KnowledgeBundleTransfer } from "@/lib/types";
 
-export const KNOWLEDGE_BUNDLE_POLL_INTERVAL_MS = 1200;
+export const KNOWLEDGE_BUNDLE_POLL_INTERVAL_MS = 600;
 
 export function useKnowledgeBundleTransferPolling({
   open,
@@ -37,7 +37,7 @@ export function useKnowledgeBundleTransferPolling({
         onError(null);
         onTransfer(next);
         const nextStatus = normalizedKnowledgeBundleStatus(next.status);
-        if (isKnowledgeBundleTransferPending(nextStatus) && nextStatus === status) {
+        if (isKnowledgeBundleTransferPending(nextStatus)) {
           timer = window.setTimeout(poll, KNOWLEDGE_BUNDLE_POLL_INTERVAL_MS);
         }
       } catch (error) {

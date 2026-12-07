@@ -6,7 +6,6 @@ import { useTranslations } from "next-intl";
 import { useParams, useRouter } from "next/navigation";
 import {
   ArrowLeft,
-  Download,
   FileText,
   FlaskConical,
   List,
@@ -33,8 +32,6 @@ import { SourceGraph } from "@/components/features/source-graph";
 import { SyncPanel } from "@/components/features/sync-panel";
 import { UploadZone } from "@/components/features/upload-zone";
 import { useSourceContent } from "@/components/features/use-source-content";
-import { useOctxExports } from "@/components/features/octx-export-provider";
-import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,7 +41,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Spinner } from "@/components/ui/spinner";
 import {
   Tooltip,
   TooltipContent,
@@ -58,7 +54,6 @@ type ContentView = "list" | "graph" | "graph3d";
 
 export default function SourceDetailPage() {
   const t = useTranslations("Knowledge");
-  const tCard = useTranslations("SourceCard");
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const { capabilities } = useApp();
@@ -96,15 +91,6 @@ export default function SourceDetailPage() {
   const folderImportDialogRef = React.useRef<FolderImportDialogHandle>(null);
   const [retrievalOpen, setRetrievalOpen] = React.useState(false);
   const isFileSource = !source || source.connector_kind === "file_upload";
-
-  const { startExport, isSourceExporting } = useOctxExports();
-  const exportRunning = source ? isSourceExporting(source.id) : false;
-
-  const handleExport = React.useCallback(() => {
-    if (!source || exportRunning) return;
-    toast.message(tCard("exporting"));
-    void startExport(source.id, source.name);
-  }, [exportRunning, source, startExport, tCard]);
 
   return (
     <div
@@ -181,25 +167,6 @@ export default function SourceDetailPage() {
               </Button>
             </TooltipTrigger>
             <TooltipContent side="bottom">{t("retrievalTest")}</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="outline"
-                size="icon"
-                onClick={handleExport}
-                disabled={!source || exportRunning}
-                aria-label={tCard("export")}
-                title={tCard("export")}
-              >
-                {exportRunning ? (
-                  <Spinner className="size-4" />
-                ) : (
-                  <Download className="size-4" />
-                )}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">{tCard("export")}</TooltipContent>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>

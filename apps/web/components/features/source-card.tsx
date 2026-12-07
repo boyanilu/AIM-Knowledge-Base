@@ -2,9 +2,8 @@
 
 import Link from "next/link";
 import * as React from "react";
-import { Download, FileText, Network, Puzzle, Trash2 } from "lucide-react";
+import { FileText, Network, Puzzle, Trash2 } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
-import { toast } from "sonner";
 
 import type { Source } from "@/lib/types";
 import { relativeTime } from "@/lib/format";
@@ -14,10 +13,8 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EditSourceDialog } from "@/components/features/edit-source-dialog";
 import { SourceModelNames } from "@/components/features/model-names";
-import { useOctxExports } from "@/components/features/octx-export-provider";
 import { useApp } from "@/components/features/app-shell";
 import { SourceIdCopy } from "@/components/features/source-id-copy";
-import { Spinner } from "@/components/ui/spinner";
 import { SourceDeletionStatus, useSourceDeletion } from "./source-deletion";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
@@ -38,20 +35,6 @@ export function SourceCard({
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const { capabilities, timezone } = useApp();
   const deletion = useSourceDeletion(source, onChanged);
-
-  const { startExport, isSourceExporting } = useOctxExports();
-  const exportRunning = isSourceExporting(source.id);
-
-  const handleExport = React.useCallback(
-    (event: React.MouseEvent<HTMLButtonElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (exportRunning || deletion.active) return;
-      toast.message(t("exporting"));
-      void startExport(source.id, source.name);
-    },
-    [deletion.active, exportRunning, source.id, source.name, startExport, t],
-  );
 
   return (
     <div className={cn(
@@ -114,23 +97,6 @@ export function SourceCard({
       </div>
 
       <div className="absolute right-5 top-5 z-20 flex items-center gap-1 opacity-0 transition-opacity group-hover/source:opacity-100 group-focus-within/source:opacity-100">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={t("export")}
-              title={t("export")}
-              onClick={handleExport}
-              disabled={exportRunning || deletion.active}
-              className="bg-background/95 text-muted-foreground shadow-soft backdrop-blur-sm hover:text-foreground"
-            >
-              {exportRunning ? <Spinner className="size-4" /> : <Download className="size-4" />}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{t("export")}</TooltipContent>
-        </Tooltip>
         {!deletion.active && <EditSourceDialog
           source={source}
           onUpdated={onChanged}

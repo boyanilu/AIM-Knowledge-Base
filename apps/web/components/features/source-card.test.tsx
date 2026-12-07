@@ -91,6 +91,7 @@ describe("source card", () => {
 
     expect(html).toContain('aria-label="选择信源 AI"');
     expect(html).toContain('aria-checked="true"');
-    expect(html).toContain('aria-label="导出为 .octx"');
+    expect(html).toContain('aria-label="修改信源"');
+    expect(html).not.toContain('aria-label="导出为 .octx"');
   });
 });
