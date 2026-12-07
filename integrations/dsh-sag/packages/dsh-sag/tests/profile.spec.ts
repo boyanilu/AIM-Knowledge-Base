@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { boot, readProfilePatches, type ProfileContext } from '@deepseek-ai/dsh-app-boot'
 import ConfigEditor from '@deepseek-ai/dsh-config-editor'
 import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local'
@@ -70,6 +71,24 @@ async function host(home: string, dir: string) {
   return { ctx, dispose: () => ctx.fiber.dispose() }
 }
 
+async function installedHostOnPath(home: string) {
+  const installed = join(home, 'installed-host', 'node_modules', '@deepseek-ai', 'dsh')
+  const bin = join(home, 'installed-host', 'bin')
+  await mkdir(join(installed, 'lib'), { recursive: true })
+  await mkdir(bin)
+  await writeFile(join(installed, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.0-rc.2' }))
+  await writeFile(join(installed, 'lib', 'bin.js'), '')
+  return { bin, installed }
+}
+
+async function expectInstalledHostOnPath(dir: string, installed: string, bin: string) {
+  expect(resolveCliHostInstallation(dir, { PATH: bin })).toEqual({
+    anchor: await realpath(join(installed, 'package.json')), version: '0.2.0-rc.2',
+  })
+  await writeFile(join(installed, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh' }))
+  expect(() => resolveCliHostInstallation(dir, { PATH: bin })).toThrow(/cannot resolve the installed dsh package/)
+}
+
 afterEach(async () => { for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }) })
 
 describe('0.2 selected-profile connection persistence', () => {
@@ -108,7 +127,7 @@ describe('0.2 selected-profile connection persistence', () => {
     const { build } = await import('esbuild')
     const output = join(bundleRoot, 'lib', 'dsh-sag-cli.js')
     await build({
-      entryPoints: [new URL('../src/cli.ts', import.meta.url).pathname], outfile: output,
+      entryPoints: [fileURLToPath(new URL('../src/cli.ts', import.meta.url))], outfile: output,
       bundle: true, platform: 'node', format: 'esm', target: 'node22',
       banner: { js: "import { createRequire as dshSagCreateRequire } from 'node:module'; const require = dshSagCreateRequire(import.meta.url);" },
     })
@@ -120,21 +139,27 @@ describe('0.2 selected-profile connection persistence', () => {
     expect(result.stderr).not.toMatch(/profile containing dsh-sag|Cannot find|package version/)
   })
 
-  it('resolves the actual PATH symlink when the selected profile carries no host modules', async () => {
+  it.runIf(process.platform === 'win32')('resolves a Windows PATH command shim when the selected profile carries no host modules', async () => {
     const { home, dir } = await profile()
     await rm(join(dir, 'node_modules', '@deepseek-ai', 'dsh'), { recursive: true })
-    const installed = join(home, 'installed-host', 'node_modules', '@deepseek-ai', 'dsh')
-    const bin = join(home, 'installed-host', 'bin')
-    await mkdir(join(installed, 'lib'), { recursive: true })
-    await mkdir(bin)
-    await writeFile(join(installed, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.0-rc.2' }))
-    await writeFile(join(installed, 'lib', 'bin.js'), '')
-    await symlink(join(installed, 'lib', 'bin.js'), join(bin, process.platform === 'win32' ? 'dsh.cmd' : 'dsh'))
-    expect(resolveCliHostInstallation(dir, { PATH: bin })).toEqual({
-      anchor: await realpath(join(installed, 'package.json')), version: '0.2.0-rc.2',
-    })
-    await writeFile(join(installed, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh' }))
-    expect(() => resolveCliHostInstallation(dir, { PATH: bin })).toThrow(/cannot resolve the installed dsh package/)
+    const { bin, installed } = await installedHostOnPath(home)
+    await writeFile(join(bin, 'dsh.cmd'), `@"${process.execPath}" "${join(installed, 'lib', 'bin.js')}" %*\r\n`)
+    await expectInstalledHostOnPath(dir, installed, bin)
+  })
+
+  it('resolves the actual PATH symlink when the selected profile carries no host modules', async context => {
+    const { home, dir } = await profile()
+    await rm(join(dir, 'node_modules', '@deepseek-ai', 'dsh'), { recursive: true })
+    const { bin, installed } = await installedHostOnPath(home)
+    try {
+      await symlink(join(installed, 'lib', 'bin.js'), join(bin, process.platform === 'win32' ? 'dsh.cmd' : 'dsh'))
+    } catch (error) {
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+        context.skip('creating a file symlink requires Windows symlink privileges')
+      }
+      throw error
+    }
+    await expectInstalledHostOnPath(dir, installed, bin)
   })
 
   it('refuses bundle peers that reject the installed host before touching profile or credential', async () => {
