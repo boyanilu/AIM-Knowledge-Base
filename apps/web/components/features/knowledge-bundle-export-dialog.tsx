@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { CheckCircle2, Download, Package } from "lucide-react";
+import { AlertCircle, CheckCircle2, Circle, Download, Package } from "lucide-react";
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
@@ -14,16 +14,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import { api } from "@/lib/api";
 import {
   isKnowledgeBundleTransferPending,
   knowledgeBundleArtifactFilename,
-  knowledgeBundleProgressPercent,
   normalizedKnowledgeBundleStatus,
 } from "@/lib/knowledge-bundle";
 import type { KnowledgeBundleTransfer, Source } from "@/lib/types";
+import { cn } from "@/lib/utils";
 import { useKnowledgeBundleTransferPolling } from "./knowledge-bundle-transfer";
 
 function errorMessage(error: unknown, fallback: string) {
@@ -39,6 +38,15 @@ function triggerBrowserDownload(blob: Blob, filename: string) {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+type TaskState = "pending" | "in_progress" | "done" | "failed";
+
+interface ExportTask {
+  id: string;
+  label: string;
+  state: TaskState;
+  detail?: string;
 }
 
 export function KnowledgeBundleExportDialog({
@@ -87,7 +95,113 @@ export function KnowledgeBundleExportDialog({
   const status = transfer ? normalizedKnowledgeBundleStatus(transfer.status) : null;
   const pending = status ? isKnowledgeBundleTransferPending(status) : false;
   const ready = status === "READY";
-  const progress = knowledgeBundleProgressPercent(transfer?.progress ?? 0);
+
+  const tasks = React.useMemo<ExportTask[]>(() => {
+    if (!transfer) return [];
+    const normalizedStatus = normalizedKnowledgeBundleStatus(transfer.status);
+    const isFailed = normalizedStatus === "FAILED" || normalizedStatus === "CANCELLED" || normalizedStatus === "EXPIRED";
+    const isReady = normalizedStatus === "READY";
+    const detail = transfer.progress_detail ?? {};
+    const phase = String(detail.phase ?? "");
+
+    let initTask: TaskState = "pending";
+    if (isReady || normalizedStatus === "EXPORTING" || normalizedStatus === "PACKAGING") {
+      initTask = "done";
+    } else if (normalizedStatus === "QUEUED") {
+      initTask = isFailed ? "failed" : "in_progress";
+    } else if (isFailed) {
+      initTask = "failed";
+    }
+
+    let snapshotTask: TaskState = "pending";
+    let snapshotDetail: string | undefined;
+    if (isReady || normalizedStatus === "PACKAGING" || phase === "originals_complete" || phase === "packaging" || phase === "hashing" || phase === "complete") {
+      snapshotTask = "done";
+      snapshotDetail = t("taskSnapshotDone");
+    } else if (phase === "snapshot" || (normalizedStatus === "EXPORTING" && initTask === "done")) {
+      snapshotTask = isFailed ? "failed" : "in_progress";
+      const completed = detail.completed_sources ?? detail.completed;
+      const total = detail.total_sources ?? detail.total ?? sources.length;
+      if (typeof completed === "number" && typeof total === "number" && total > 0) {
+        snapshotDetail = t("taskSnapshotProgress", { completed, total });
+      } else {
+        snapshotDetail = t("taskInProgress");
+      }
+    }
+
+    let originalsTask: TaskState = "pending";
+    let originalsDetail: string | undefined;
+    if (includeOriginals) {
+      if (isReady || normalizedStatus === "PACKAGING" || phase === "packaging" || phase === "hashing" || phase === "complete") {
+        originalsTask = "done";
+        originalsDetail = t("taskOriginalsDone");
+      } else if (phase === "originals_complete" || (snapshotTask === "done" && normalizedStatus === "EXPORTING")) {
+        originalsTask = isFailed ? "failed" : "in_progress";
+        originalsDetail = t("taskInProgress");
+      }
+    }
+
+    let packagingTask: TaskState = "pending";
+    let packagingDetail: string | undefined;
+    if (isReady || phase === "hashing" || phase === "complete") {
+      packagingTask = "done";
+      packagingDetail = t("taskPackagingDone");
+    } else if (normalizedStatus === "PACKAGING" || phase === "packaging") {
+      packagingTask = isFailed ? "failed" : "in_progress";
+      packagingDetail = t("taskInProgress");
+    }
+
+    let readyTask: TaskState = "pending";
+    let readyDetail: string | undefined;
+    if (isReady) {
+      readyTask = "done";
+      readyDetail = t("taskReadyDone");
+    } else if (phase === "hashing") {
+      readyTask = isFailed ? "failed" : "in_progress";
+      readyDetail = t("taskHashing");
+    }
+
+    const list: ExportTask[] = [
+      {
+        id: "init",
+        label: t("taskInitLabel"),
+        state: initTask,
+        detail: initTask === "done" ? t("taskInitDone", { count: sources.length }) : undefined,
+      },
+      {
+        id: "snapshot",
+        label: t("taskSnapshotLabel"),
+        state: snapshotTask,
+        detail: snapshotDetail,
+      },
+    ];
+
+    if (includeOriginals) {
+      list.push({
+        id: "originals",
+        label: t("taskOriginalsLabel"),
+        state: originalsTask,
+        detail: originalsDetail,
+      });
+    }
+
+    list.push(
+      {
+        id: "packaging",
+        label: t("taskPackagingLabel"),
+        state: packagingTask,
+        detail: packagingDetail,
+      },
+      {
+        id: "ready",
+        label: t("taskReadyLabel"),
+        state: readyTask,
+        detail: readyDetail,
+      },
+    );
+
+    return list;
+  }, [includeOriginals, sources.length, t, transfer]);
 
   const startExport = async () => {
     if (submitting || pending || sources.length === 0) return;
@@ -200,18 +314,54 @@ export function KnowledgeBundleExportDialog({
           </fieldset>
 
           {transfer && (
-            <section className="rounded-lg border bg-muted/20 p-4" aria-labelledby="knowledge-bundle-export-progress">
-              <div className="mb-2 flex items-center gap-2 text-sm">
-                {pending && <Spinner className="size-4" />}
-                {ready && <CheckCircle2 className="size-4 text-emerald-600" aria-hidden="true" />}
-                <span id="knowledge-bundle-export-progress" className="min-w-0 flex-1 font-medium">
-                  {status ? t(`status.${status}`) : null}
+            <section
+              className="space-y-3 rounded-lg border bg-muted/20 p-4"
+              aria-labelledby="knowledge-bundle-export-tasks"
+            >
+              <div className="flex items-center justify-between gap-2 border-b pb-2 text-sm">
+                <span id="knowledge-bundle-export-tasks" className="font-medium text-foreground">
+                  {t("tasksTitle")}
                 </span>
-                <span className="text-xs tabular-nums text-muted-foreground">{progress}%</span>
+                <span className="text-xs text-muted-foreground">
+                  {ready ? t("taskReadyDone") : status ? t(`status.${status}`) : null}
+                </span>
               </div>
-              <Progress value={progress} aria-label={t("exportProgress")} />
+              <ul className="space-y-2">
+                {tasks.map((task) => (
+                  <li key={task.id} className="flex items-center justify-between gap-3 text-sm">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {task.state === "done" && (
+                        <CheckCircle2 className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                      )}
+                      {task.state === "in_progress" && (
+                        <Spinner className="size-4 shrink-0 text-primary" />
+                      )}
+                      {task.state === "pending" && (
+                        <Circle className="size-4 shrink-0 text-muted-foreground/35" aria-hidden="true" />
+                      )}
+                      {task.state === "failed" && (
+                        <AlertCircle className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+                      )}
+                      <span
+                        className={cn(
+                          "truncate",
+                          task.state === "done" && "text-foreground font-medium",
+                          task.state === "in_progress" && "text-primary font-medium",
+                          task.state === "pending" && "text-muted-foreground",
+                          task.state === "failed" && "text-destructive font-medium",
+                        )}
+                      >
+                        {task.label}
+                      </span>
+                    </div>
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                      {task.detail ?? (task.state === "pending" ? t("taskWaiting") : null)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
               {ready && downloaded && (
-                <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-400" aria-live="polite">
+                <p className="border-t pt-2 text-xs text-emerald-700 dark:text-emerald-400" aria-live="polite">
                   {t("downloadStarted")}
                 </p>
               )}
