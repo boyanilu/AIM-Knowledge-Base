@@ -530,8 +530,13 @@
     "modelUnknown": "Not provided",
     "vectorStatus": {
       "compatible": "Vectors can be reused",
+      "partial": "Some vectors can be reused; the rest will be rebuilt",
+      "partialWithCounts": "{reuseCount, number}/{totalCount, number} vector roles can be reused; the rest will be rebuilt",
       "missing": "Vector data is empty",
-      "incompatible": "Vectors do not match the current configuration"
+      "incompatible": "Vectors do not match the current configuration",
+      "disabled": "Vector reuse is disabled for this deployment; all vectors will be rebuilt",
+      "disabledCompatible": "Models match, but vector reuse is disabled for this deployment; all vectors will be rebuilt",
+      "disabledPartial": "Some vector models match, but reuse is disabled for this deployment; all vectors will be rebuilt"
     },
     "vectorResetTitle": "Some sources require vector rebuilding",
     "vectorResetDescription": "The bundle contains empty vectors or vectors that do not match the current configuration. Only vectors that cannot be reused are rebuilt by default.",

@@ -341,18 +341,20 @@ async def test_export_can_exclude_vectors_and_originals(bundle_sessions, tmp_pat
 
 
 @pytest.mark.parametrize(
-    ("vector_valid", "vectors_included", "identity_override", "expected"),
+    ("identity_override", "profile_override", "expected"),
     [
-        (False, False, {}, "missing"),
-        (True, False, {}, "missing"),
-        (True, True, {"model": "another-model"}, "incompatible"),
-        (True, True, {"model_fingerprint": "sha256:another-endpoint"}, "incompatible"),
-        (True, True, None, "incompatible"),
-        (True, True, {}, "compatible"),
+        ({"model": "another-model"}, {}, "incompatible"),
+        ({}, {"fingerprint": "sha256:another-endpoint"}, "incompatible"),
+        ({}, {"reuse_policy": "rebuild_required"}, "incompatible"),
+        ({}, {}, "compatible"),
     ],
 )
-def test_vector_reset_status(vector_valid, vectors_included, identity_override, expected):
-    from sag_api.services.knowledge_bundle_import import _vector_status
+def test_vector_reuse_status_uses_inner_profile_policy_and_fingerprint(
+    identity_override, profile_override, expected
+):
+    from sag_api.sag.octx_vector_protocol import vector_profile_from_identity
+    from sag_api.sag.octx_vector_reuse import assess_vector_profiles
+    from sag_api.services.knowledge_bundle_import import _vector_reuse_summary
 
     local_identity = {
         "provider": "openai-compatible",
@@ -362,14 +364,66 @@ def test_vector_reset_status(vector_valid, vectors_included, identity_override, 
         "dtype": "float32",
         "normalized": False,
     }
-    bundle_identity = None if identity_override is None else {**local_identity, **identity_override}
+    profile = vector_profile_from_identity("chunk.content", {**local_identity, **identity_override}, 1024)
+    profile.update(profile_override)
+    compatibility = assess_vector_profiles([profile], local_identity=local_identity)
 
-    assert _vector_status(
-        vector_valid=vector_valid,
-        vectors_included=vectors_included,
-        bundle_identity=bundle_identity,
-        local_identity=local_identity,
-    ) == expected
+    summary = _vector_reuse_summary(
+        vector_valid=True,
+        vectors_included=True,
+        compatibility=compatibility,
+        reuse_enabled=True,
+    )
+
+    assert summary["vector_status"] == expected
+    assert summary["vector_identity_status"] == expected
+    assert summary["vector_reuse_roles"] == (["chunk.content"] if expected == "compatible" else [])
+    assert summary["vector_rebuild_roles"] == ([] if expected == "compatible" else ["chunk.content"])
+
+
+def test_vector_reuse_summary_distinguishes_disabled_and_partial_reuse():
+    from sag_api.sag.octx_vector_protocol import vector_profile_from_identity
+    from sag_api.sag.octx_vector_reuse import assess_vector_profiles
+    from sag_api.services.knowledge_bundle_import import _vector_reuse_summary
+
+    identity = {
+        "provider": "openai-compatible",
+        "model": "embedding-current",
+        "dimensions": 1024,
+        "model_fingerprint": "sag-config:sha256:current",
+        "dtype": "float32",
+        "normalized": False,
+    }
+    reusable = vector_profile_from_identity("chunk.content", identity, 1024)
+    rebuild = vector_profile_from_identity("event.title", identity, 1024)
+    rebuild["reuse_policy"] = "rebuild_required"
+    compatibility = assess_vector_profiles([reusable, rebuild], local_identity=identity)
+
+    partial = _vector_reuse_summary(
+        vector_valid=True,
+        vectors_included=True,
+        compatibility=compatibility,
+        reuse_enabled=True,
+    )
+    disabled = _vector_reuse_summary(
+        vector_valid=True,
+        vectors_included=True,
+        compatibility=compatibility,
+        reuse_enabled=False,
+    )
+
+    assert partial == {
+        "vector_status": "partial",
+        "vector_identity_status": "partial",
+        "vector_reuse_roles": ["chunk.content"],
+        "vector_rebuild_roles": ["event.title"],
+    }
+    assert disabled == {
+        "vector_status": "disabled",
+        "vector_identity_status": "partial",
+        "vector_reuse_roles": [],
+        "vector_rebuild_roles": ["chunk.content", "event.title"],
+    }
 
 
 @pytest.mark.asyncio
@@ -571,7 +625,14 @@ def test_archive_validation_rejects_traversal(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sessions, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "vector_scenario",
+    ["compatible", "disabled", "missing_identity"],
+    ids=["compatible", "reuse-disabled", "missing-historical-identity"],
+)
+async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
+    bundle_sessions, tmp_path, monkeypatch, vector_scenario
+):
     from decimal import Decimal
 
     from octx import open_octx
@@ -593,7 +654,7 @@ async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sess
     from sag_api.db.models import Source
     from sag_api.enums import OctxTransferStatus
     from sag_api.octx.runner import OctxRunner
-    from sag_api.sag.octx_vector_protocol import embedding_identity
+    from sag_api.sag.octx_vector_protocol import configured_embedding_identity, embedding_identity
     from sag_api.services import knowledge_bundle_export as export_service
     from sag_api.services import knowledge_bundle_import as import_service
 
@@ -669,8 +730,10 @@ async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sess
         embedding_base_url="https://embedding.invalid/v1",
         embedding_schema_dimensions=3,
         octx_worker_timeout_seconds=120,
+        octx_arrow_vector_reuse_enabled=vector_scenario != "disabled",
     )
     monkeypatch.setattr(import_service, "settings", custom_settings)
+    monkeypatch.setattr(export_service, "settings", custom_settings)
 
     async def fake_smoke(*_args, **_kwargs):
         return {"sample_chunk_id": None, "search_stats": {}}
@@ -682,8 +745,12 @@ async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sess
         async with bundle_sessions() as session:
             source, ready, _pending = await _source_with_documents(session, tmp_path)
             identity = embedding_identity(embedding)
-            source.config = {**source.config, "octx_vector_identity": identity}
-            ready.vector_identity = identity
+            if vector_scenario == "missing_identity":
+                source.config = {key: value for key, value in source.config.items() if key != "octx_vector_identity"}
+                ready.vector_identity = None
+            else:
+                source.config = {**source.config, "octx_vector_identity": identity}
+                ready.vector_identity = identity
             article_id = str(ready.sag_source_id)
             chunk_id = str(uuid.uuid4())
             event_id = str(uuid.uuid4())
@@ -807,6 +874,29 @@ async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sess
             )
             await import_service.preflight_import(session, transfer, storage=storage, runner=runner)
             assert transfer.checkpoint["conflicts"][0]["target_source_id"] == source.id
+            bundle_source = transfer.checkpoint["bundle_sources"][0]
+            from sag_api.sag.octx_vector_protocol import ROLE_TARGETS
+            from sag_api.schemas.knowledge_bundle import KnowledgeBundleTransferOut
+
+            expected_identity_status = "incompatible" if vector_scenario == "missing_identity" else "compatible"
+            expected_status = {
+                "compatible": "compatible",
+                "disabled": "disabled",
+                "missing_identity": "incompatible",
+            }[vector_scenario]
+            expected_reuse_roles = set(ROLE_TARGETS) if vector_scenario == "compatible" else set()
+            assert bundle_source["vector_status"] == expected_status
+            assert bundle_source["vector_identity_status"] == expected_identity_status
+            assert set(bundle_source["vector_reuse_roles"]) == expected_reuse_roles
+            assert set(bundle_source["vector_rebuild_roles"]) == set(ROLE_TARGETS) - expected_reuse_roles
+            serialized_source = KnowledgeBundleTransferOut.from_transfer(transfer).sources[0]
+            assert serialized_source["vector_status"] == expected_status
+            assert serialized_source["vector_identity_status"] == expected_identity_status
+            assert set(serialized_source["vector_reuse_roles"]) == expected_reuse_roles
+            assert set(serialized_source["vector_rebuild_roles"]) == set(ROLE_TARGETS) - expected_reuse_roles
+            if vector_scenario == "missing_identity":
+                outer_profile = transfer.checkpoint["model_profiles"]["sources"][0]
+                assert outer_profile["embedding_model"] == configured_embedding_identity(custom_settings)
             await import_service.submit_import_decision(
                 session,
                 transfer.id,
@@ -847,8 +937,13 @@ async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sess
                 "entity_vectors",
                 "event_entity_vectors",
             }
-            assert embedding.calls == []
-            assert transfer.checkpoint["imported_sources"][0]["vector_mode"] == "reused"
+            if vector_scenario == "compatible":
+                assert embedding.calls == []
+                expected_vector_mode = "reused"
+            else:
+                assert len(embedding.calls) == len(ROLE_TARGETS)
+                expected_vector_mode = "rebuilt"
+            assert transfer.checkpoint["imported_sources"][0]["vector_mode"] == expected_vector_mode
     finally:
         await engine.dispose()
 

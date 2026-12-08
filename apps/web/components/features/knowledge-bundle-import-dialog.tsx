@@ -82,6 +82,18 @@ export function KnowledgeBundleImportSummary({ transfer }: { transfer: Knowledge
             source.embedding_model && typeof source.embedding_model !== "string"
               ? source.embedding_model.dimensions
               : undefined;
+          const hasPartialVectorCounts = source.vector_status === "partial"
+            && source.vector_reuse_roles !== undefined
+            && source.vector_rebuild_roles !== undefined;
+          const vectorStatusKey = source.vector_status === "disabled"
+            ? source.vector_identity_status === "compatible"
+              ? "disabledCompatible"
+              : source.vector_identity_status === "partial"
+                ? "disabledPartial"
+                : "disabled"
+            : hasPartialVectorCounts
+              ? "partialWithCounts"
+              : source.vector_status ?? "missing";
           return (
             <li key={source.source_id ?? source.id ?? index} className="rounded-lg border p-3.5">
               <div className="flex min-w-0 items-center gap-3">
@@ -105,7 +117,10 @@ export function KnowledgeBundleImportSummary({ transfer }: { transfer: Knowledge
               <div className="mt-3 space-y-1 border-t pt-2.5 text-xs text-muted-foreground">
                 {source.vector_status && (
                   <p className="font-medium text-foreground">
-                    {t(`vectorStatus.${source.vector_status}`)}
+                    {t(`vectorStatus.${vectorStatusKey}`, {
+                      reuseCount: source.vector_reuse_roles?.length ?? 0,
+                      totalCount: (source.vector_reuse_roles?.length ?? 0) + (source.vector_rebuild_roles?.length ?? 0),
+                    })}
                   </p>
                 )}
                 <p className="break-words">
@@ -181,7 +196,7 @@ export function KnowledgeBundleImportDialog({
     && conflicts.every((conflict) => Boolean(conflict.target_source_id));
   const decisionRequired = status === "DECISION_REQUIRED";
   const vectorResetOffered = decisionRequired && (transfer?.sources ?? []).some(
-    (source) => source.vector_status === "missing" || source.vector_status === "incompatible",
+    (source) => ["missing", "incompatible", "partial"].includes(source.vector_status ?? ""),
   );
 
   React.useEffect(() => {

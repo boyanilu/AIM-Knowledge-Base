@@ -44,6 +44,7 @@ from sag_api.sag.octx_plan_store import OctxPlanStore
 from sag_api.sag.octx_smoke_test import smoke_test_installation
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity, replace_vector_identity_record
 from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
+from sag_api.sag.octx_vector_reuse import VectorRoleCompatibility, inspect_vector_compatibility
 from sag_api.services.knowledge_bundle_export import (
     BUNDLE_FORMAT,
     BUNDLE_VERSION,
@@ -216,27 +217,33 @@ def inspect_bundle_archive(archive_path: str | Path, destination: str | Path) ->
     return {"root": destination, "manifest": manifest, "metadata": metadata, "model_profiles": profiles}
 
 
-def _vector_status(
+def _vector_reuse_summary(
     *,
     vector_valid: bool,
     vectors_included: bool,
-    bundle_identity: Any,
-    local_identity: dict[str, Any] | None,
-) -> str:
+    compatibility: VectorRoleCompatibility,
+    reuse_enabled: bool,
+) -> dict[str, Any]:
     if not vector_valid or not vectors_included:
-        return "missing"
-    if not isinstance(bundle_identity, dict) or not isinstance(local_identity, dict):
-        return "incompatible"
-    for key in ("provider", "model", "model_fingerprint", "dtype", "normalized"):
-        if bundle_identity.get(key) != local_identity.get(key):
-            return "incompatible"
-    try:
-        dimensions_match = int(bundle_identity.get("dimensions") or 0) == int(
-            local_identity.get("dimensions") or 0
-        )
-    except (TypeError, ValueError):
-        return "incompatible"
-    return "compatible" if dimensions_match else "incompatible"
+        identity_status = "missing"
+    elif compatibility.compatible_roles == compatibility.roles and compatibility.roles:
+        identity_status = "compatible"
+    elif compatibility.compatible_roles:
+        identity_status = "partial"
+    else:
+        identity_status = "incompatible"
+    status = "disabled" if identity_status != "missing" and not reuse_enabled else identity_status
+    reusable_roles = (
+        compatibility.compatible_roles
+        if reuse_enabled and identity_status != "missing"
+        else frozenset()
+    )
+    return {
+        "vector_status": status,
+        "vector_identity_status": identity_status,
+        "vector_reuse_roles": sorted(reusable_roles),
+        "vector_rebuild_roles": sorted(compatibility.roles - reusable_roles),
+    }
 
 
 def _source_revision(source: Source) -> int:
@@ -404,15 +411,20 @@ async def preflight_import(
         vector_valid = bool(isinstance(vector_layer, dict) and vector_layer.get("valid") is True)
         profile = profiles_by_id.get(str(source["source_id"]), {})
         vectors_included = profile.get("vectors_included") is True
+        compatibility = (
+            inspect_vector_compatibility(path, local_identity=local_identity)
+            if vector_valid and vectors_included
+            else VectorRoleCompatibility(frozenset(), frozenset())
+        )
         bundle_sources.append(
             {
                 **source,
                 "vector_valid": vector_valid,
-                "vector_status": _vector_status(
+                **_vector_reuse_summary(
                     vector_valid=vector_valid,
                     vectors_included=vectors_included,
-                    bundle_identity=profile.get("embedding_model"),
-                    local_identity=local_identity,
+                    compatibility=compatibility,
+                    reuse_enabled=settings.octx_arrow_vector_reuse_enabled,
                 ),
             }
         )

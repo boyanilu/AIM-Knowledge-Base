@@ -87,7 +87,15 @@ class KnowledgeBundleTransferOut(BaseModel):
             source_id = str(item.get("source_id") or item.get("id") or "")
             item["source_id"] = source_id
             if manifest := manifests.get(source_id):
-                for key in ("counts", "originals_included", "vector_valid", "vector_status"):
+                for key in (
+                    "counts",
+                    "originals_included",
+                    "vector_valid",
+                    "vector_status",
+                    "vector_identity_status",
+                    "vector_reuse_roles",
+                    "vector_rebuild_roles",
+                ):
                     if key in manifest:
                         item[key] = manifest[key]
             if profile := profiles.get(source_id):

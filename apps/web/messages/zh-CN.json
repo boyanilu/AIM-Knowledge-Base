@@ -530,8 +530,13 @@
     "modelUnknown": "未提供",
     "vectorStatus": {
       "compatible": "向量可复用",
+      "partial": "部分向量可复用，其余将重建",
+      "partialWithCounts": "{reuseCount, number}/{totalCount, number} 类向量可复用，其余将重建",
       "missing": "向量数据为空",
-      "incompatible": "向量与当前配置不匹配"
+      "incompatible": "向量与当前配置不匹配",
+      "disabled": "当前部署已禁用向量复用，本次全部重建",
+      "disabledCompatible": "模型匹配，但当前部署已禁用向量复用，本次全部重建",
+      "disabledPartial": "部分向量模型匹配，但当前部署已禁用向量复用，本次全部重建"
     },
     "vectorResetTitle": "部分信源需要重建向量",
     "vectorResetDescription": "数据包中存在空向量或与当前配置不匹配的向量。默认仅重建不可复用的部分。",

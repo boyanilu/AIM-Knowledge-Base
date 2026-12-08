@@ -937,7 +937,10 @@ export interface KnowledgeBundleSource {
   extraction_models?: KnowledgeBundleModel[];
   embedding_model?: KnowledgeBundleModel | null;
   vectors_included?: boolean;
-  vector_status?: "compatible" | "missing" | "incompatible";
+  vector_status?: "compatible" | "partial" | "missing" | "incompatible" | "disabled";
+  vector_identity_status?: "compatible" | "partial" | "missing" | "incompatible";
+  vector_reuse_roles?: string[];
+  vector_rebuild_roles?: string[];
 }
 
 export interface KnowledgeBundleConflict {

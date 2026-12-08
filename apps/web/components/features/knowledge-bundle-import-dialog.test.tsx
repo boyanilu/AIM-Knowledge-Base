@@ -93,6 +93,45 @@ describe("KnowledgeBundleImportSummary", () => {
     expect(html).toContain("src-x");
   });
 
+  it("distinguishes model compatibility from deployment-disabled vector reuse", () => {
+    const html = renderSummary(
+      transferFixture({
+        sources: [
+          {
+            source_id: "src-disabled",
+            name: "Disabled",
+            vector_status: "disabled",
+            vector_identity_status: "compatible",
+            vector_reuse_roles: [],
+            vector_rebuild_roles: ["chunk.content"],
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain("模型匹配，但当前部署已禁用向量复用，本次全部重建");
+    expect(html).not.toContain("向量可复用");
+  });
+
+  it("shows how many vector roles are reused and rebuilt", () => {
+    const html = renderSummary(
+      transferFixture({
+        sources: [
+          {
+            source_id: "src-partial",
+            name: "Partial",
+            vector_status: "partial",
+            vector_identity_status: "partial",
+            vector_reuse_roles: ["chunk.heading", "chunk.content"],
+            vector_rebuild_roles: ["event.title"],
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain("2/3 类向量可复用，其余将重建");
+  });
+
   it("renders an empty sources list without fabricating sources", () => {
     const html = renderSummary(transferFixture({ sources: [], source_ids: [] }));
 
@@ -375,6 +414,26 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
       action: "create_new",
       reset_vectors: true,
     });
+  });
+
+  it("offers a forced reset when only some vector roles are reusable", async () => {
+    await mountDialog({
+      transfer: decisionTransfer({
+        sources: [
+          {
+            source_id: "src-a",
+            name: "Alpha",
+            vector_status: "partial",
+            vector_identity_status: "partial",
+            vector_reuse_roles: ["chunk.content"],
+            vector_rebuild_roles: ["event.title"],
+          },
+        ],
+      }),
+    });
+    await chooseFile();
+
+    expect(document.querySelector("#knowledge-bundle-reset-vectors")).not.toBeNull();
   });
 
   it("does not offer a forced reset when every source has compatible vectors", async () => {
