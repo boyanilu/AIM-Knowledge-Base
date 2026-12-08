@@ -48,6 +48,7 @@ from sag_api.services.knowledge_bundle_export import (
     BUNDLE_FORMAT,
     BUNDLE_VERSION,
     KnowledgeBundleStorage,
+    file_sha256,
     is_knowledge_bundle_transfer,
     sanitize_config,
     stored_upload,
@@ -89,14 +90,6 @@ def _load_json(path: Path) -> dict[str, Any]:
     return value
 
 
-def _digest(path: Path) -> str:
-    value = hashlib.sha256()
-    with path.open("rb") as stream:
-        while block := stream.read(1024 * 1024):
-            value.update(block)
-    return value.hexdigest()
-
-
 def _validate_manifest(root: Path, manifest: dict[str, Any], actual_names: set[str]) -> tuple[dict, dict]:
     if manifest.get("format") != BUNDLE_FORMAT or manifest.get("format_version") != BUNDLE_VERSION:
         raise _validation("unsupported knowledge bundle format")
@@ -127,7 +120,11 @@ def _validate_manifest(root: Path, manifest: dict[str, Any], actual_names: set[s
         raise _validation("knowledge bundle files do not match its manifest")
     for name, item in declared.items():
         path = root.joinpath(*PurePosixPath(name).parts)
-        if not path.is_file() or path.stat().st_size != item.get("size_bytes") or _digest(path) != item.get("sha256"):
+        if (
+            not path.is_file()
+            or path.stat().st_size != item.get("size_bytes")
+            or file_sha256(path) != item.get("sha256")
+        ):
             raise _validation(f"knowledge bundle file integrity check failed: {name}")
     metadata = _load_json(root / "metadata.json")
     profiles = _load_json(root / "model-profiles.json")
@@ -151,7 +148,7 @@ def _validate_manifest(root: Path, manifest: dict[str, Any], actual_names: set[s
         if knowledge_name != f"sources/{slug}/knowledge.octx":
             raise _validation("knowledge bundle structured payload path is invalid")
         digest = str(item.get("knowledge_sha256") or "")
-        if digest != "sha256:" + _digest(root.joinpath(*PurePosixPath(knowledge_name).parts)):
+        if digest != "sha256:" + file_sha256(root.joinpath(*PurePosixPath(knowledge_name).parts)):
             raise _validation("knowledge bundle structured payload digest is invalid")
         documents = metadata_by_id[source_id].get("documents")
         if not isinstance(documents, list) or not documents:
@@ -365,7 +362,7 @@ async def preflight_import(
             StoredUpload(
                 path=path,
                 key=source["knowledge_path"],
-                sha256=_digest(path),
+                sha256=file_sha256(path),
                 size_bytes=signature.size,
                 signature=signature,
             )

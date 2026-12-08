@@ -182,6 +182,16 @@ class ExportEngine:
         yield
 
 
+@pytest.mark.parametrize("size", [0, 3, 1024 * 1024 + 17])
+def test_bundle_file_sha256(tmp_path, size):
+    from sag_api.services.knowledge_bundle_export import file_sha256
+
+    content = (b"\x00\xffa" * ((size + 2) // 3))[:size]
+    path = tmp_path / "payload.bin"
+    path.write_bytes(content)
+    assert file_sha256(path) == hashlib.sha256(content).hexdigest()
+
+
 @pytest.mark.asyncio
 async def test_export_freezes_ready_documents_and_writes_safe_portable_bundle(bundle_sessions, tmp_path, monkeypatch):
     from sag_api.enums import OctxTransferStatus

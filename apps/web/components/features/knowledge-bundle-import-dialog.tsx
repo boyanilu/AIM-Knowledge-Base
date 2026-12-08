@@ -18,12 +18,10 @@ import { Spinner } from "@/components/ui/spinner";
 import { api } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import {
-  detectKnowledgeBundleConflicts,
   isKnowledgeBundleTransferPending,
   isLegacyKnowledgeBundleFile,
   isSupportedKnowledgeBundleFile,
   knowledgeBundleProgressPercent,
-  knowledgeBundleSources,
   normalizedKnowledgeBundleStatus,
 } from "@/lib/knowledge-bundle";
 import type {
@@ -31,7 +29,6 @@ import type {
   KnowledgeBundleModel,
   KnowledgeBundleSource,
   KnowledgeBundleTransfer,
-  Source,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useKnowledgeBundleTransferPolling } from "./knowledge-bundle-transfer";
@@ -45,28 +42,13 @@ function modelLabel(model: KnowledgeBundleModel) {
 }
 
 function sourceIncludesOriginals(source: KnowledgeBundleSource, transfer: KnowledgeBundleTransfer) {
-  return source.include_originals
-    ?? source.includes_originals
-    ?? source.originals_included
-    ?? transfer.include_originals
-    ?? transfer.includes_originals
-    ?? transfer.manifest?.include_originals
-    ?? transfer.manifest?.includes_originals;
-}
-
-function transferIncludesVectors(transfer: KnowledgeBundleTransfer) {
-  return transfer.include_vectors
-    ?? transfer.includes_vectors
-    ?? transfer.manifest?.include_vectors
-    ?? transfer.manifest?.includes_vectors;
+  return source.originals_included ?? transfer.include_originals;
 }
 
 export function KnowledgeBundleImportSummary({ transfer }: { transfer: KnowledgeBundleTransfer }) {
   const t = useTranslations("KnowledgeBundle");
-  const sources = knowledgeBundleSources(transfer);
-  const includesVectors = transferIncludesVectors(transfer);
-  const globalExtractionModels = transfer.extraction_models ?? transfer.manifest?.extraction_models ?? [];
-  const globalEmbeddingModels = transfer.embedding_models ?? transfer.manifest?.embedding_models ?? [];
+  const sources = transfer.sources;
+  const includesVectors = transfer.include_vectors;
 
   return (
     <section className="space-y-3" aria-labelledby="knowledge-bundle-import-summary">
@@ -90,26 +72,23 @@ export function KnowledgeBundleImportSummary({ transfer }: { transfer: Knowledge
       </div>
       <ul className="max-h-52 space-y-2 overflow-y-auto pr-1">
         {sources.map((source, index) => {
-          const embedding = source.embedding_model
-            ? modelLabel(source.embedding_model)
-            : globalEmbeddingModels.map(modelLabel).join("、");
+          const embedding = source.embedding_model ? modelLabel(source.embedding_model) : "";
           const extraction = source.extraction_model
             ? modelLabel(source.extraction_model)
-            : source.extraction_models?.map(modelLabel).join("、")
-              || globalExtractionModels.map(modelLabel).join("、");
+            : (source.extraction_models?.map(modelLabel).join("、") ?? "");
           const documentCount = source.document_count ?? source.counts?.documents ?? source.documents?.length;
-          const embeddingDimensions = source.embedding_dimensions
-            ?? (source.embedding_model && typeof source.embedding_model !== "string"
+          const embeddingDimensions =
+            source.embedding_model && typeof source.embedding_model !== "string"
               ? source.embedding_model.dimensions
-              : undefined);
+              : undefined;
           return (
-            <li key={source.source_id ?? source.id ?? `${source.name}-${index}`} className="rounded-lg border p-3.5">
+            <li key={source.source_id ?? source.id ?? index} className="rounded-lg border p-3.5">
               <div className="flex min-w-0 items-center gap-3">
                 <div className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
                   <Database className="size-4" aria-hidden="true" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{source.name}</p>
+                  <p className="truncate text-sm font-medium">{source.name ?? source.source_id}</p>
                   {documentCount !== undefined && (
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       {t("documentCount", { count: documentCount })}
@@ -142,13 +121,11 @@ export function KnowledgeBundleImportSummary({ transfer }: { transfer: Knowledge
 export function KnowledgeBundleImportDialog({
   open,
   onOpenChange,
-  sources,
   onImported,
   onLegacyImport,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  sources: Source[];
   onImported: () => void;
   onLegacyImport: (file: File) => void | Promise<void>;
 }) {
@@ -190,10 +167,11 @@ export function KnowledgeBundleImportDialog({
   const pending = status ? isKnowledgeBundleTransferPending(status) : false;
   const ready = status === "READY";
   const progress = knowledgeBundleProgressPercent(transfer?.progress ?? 0);
-  const conflicts = transfer ? detectKnowledgeBundleConflicts(transfer, sources) : [];
-  const currentConflict = conflicts[0];
+  const conflicts = transfer?.conflicts ?? [];
+  const canOverwrite = Boolean(transfer?.allowed_actions.includes("update"))
+    && conflicts.length > 0
+    && conflicts.every((conflict) => Boolean(conflict.target_source_id));
   const decisionRequired = status === "DECISION_REQUIRED";
-  const targetSourceId = currentConflict?.targetSourceId;
 
   React.useEffect(() => {
     setAction("create_new");
@@ -232,14 +210,11 @@ export function KnowledgeBundleImportDialog({
   };
 
   const decide = async () => {
-    if (!transfer || deciding || (action === "overwrite" && !targetSourceId)) return;
+    if (!transfer || deciding || (action === "overwrite" && !canOverwrite)) return;
     setDeciding(true);
     setError(null);
     try {
-      const next = await api.decideKnowledgeBundleImport(transfer.id, {
-        action,
-        ...(action === "overwrite" && targetSourceId ? { target_source_id: targetSourceId } : {}),
-      });
+      const next = await api.decideKnowledgeBundleImport(transfer.id, { action });
       setTransfer(next);
     } catch (reason) {
       setError(reason);
@@ -336,15 +311,32 @@ export function KnowledgeBundleImportDialog({
 
           {transfer && <KnowledgeBundleImportSummary transfer={transfer} />}
 
-          {transfer && currentConflict && (
+          {transfer && conflicts.length > 0 && (
             <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-4">
               <p className="flex items-center gap-2 text-sm font-medium text-amber-800 dark:text-amber-300">
                 <TriangleAlert className="size-4" aria-hidden="true" />
-                {t("conflictTitle")}
+                {t("conflictTitle", { count: conflicts.length })}
               </p>
               <p className="mt-1.5 text-xs leading-5 text-muted-foreground">
-                {t("conflictDescription", { name: currentConflict.source.name })}
+                {t("conflictDescription", { count: conflicts.length })}
               </p>
+              <ul
+                aria-label={t("conflictTitle", { count: conflicts.length })}
+                className="mt-2 space-y-1"
+              >
+                {conflicts.map((conflict) => {
+                  const bundleLabel = conflict.source_name || conflict.bundle_source_id || "";
+                  const targetLabel = conflict.target_source_name || conflict.target_source_id || "";
+                  const key = conflict.bundle_source_id
+                    ?? conflict.target_source_id
+                    ?? conflict.source_name;
+                  return (
+                    <li key={key} className="break-words text-xs leading-5">
+                      {bundleLabel} → {targetLabel}
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
           )}
 
@@ -367,21 +359,21 @@ export function KnowledgeBundleImportDialog({
               </label>
               <label className={cn(
                 "flex items-start gap-3 rounded-lg border p-3.5 has-checked:border-primary/60 has-checked:bg-primary/5",
-                targetSourceId ? "cursor-pointer" : "opacity-50",
+                canOverwrite ? "cursor-pointer" : "opacity-50",
               )}>
                 <input
                   type="radio"
                   name="knowledge-bundle-import-action"
                   value="overwrite"
                   checked={action === "overwrite"}
-                  disabled={!targetSourceId}
+                  disabled={!canOverwrite}
                   onChange={() => setAction("overwrite")}
                   className="mt-1"
                 />
                 <span>
                   <span className="block text-sm font-medium">{t("overwrite")}</span>
                   <span className="mt-1 block text-xs leading-5 text-muted-foreground">
-                    {t("overwriteHint", { name: currentConflict?.existingSource?.name ?? currentConflict?.source.name ?? "" })}
+                    {t("overwriteHint", { count: conflicts.length })}
                   </span>
                 </span>
               </label>
@@ -418,7 +410,7 @@ export function KnowledgeBundleImportDialog({
             <Button
               type="button"
               onClick={() => void decide()}
-              disabled={deciding || (action === "overwrite" && !targetSourceId)}
+              disabled={deciding || (action === "overwrite" && !canOverwrite)}
             >
               {deciding && <Spinner />}
               {deciding ? t("deciding") : action === "overwrite" ? t("overwrite") : t("createNew")}

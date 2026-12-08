@@ -661,15 +661,15 @@ async function startOctxDocumentExport(
 }
 
 type KnowledgeBundleTransferWire = Omit<KnowledgeBundleTransfer, "id" | "status"> & {
-  id?: string;
+  transfer_id: string;
   status: string;
 };
 
 function normalizeKnowledgeBundleTransfer(
   value: KnowledgeBundleTransferWire,
 ): KnowledgeBundleTransfer {
-  const id = value.id ?? value.transfer_id;
-  if (!id) {
+  const { transfer_id, status, ...fields } = value;
+  if (!transfer_id) {
     throw new ApiError(
       0,
       "invalid_knowledge_bundle_transfer",
@@ -677,9 +677,9 @@ function normalizeKnowledgeBundleTransfer(
     );
   }
   return {
-    ...value,
-    id,
-    status: value.status.toUpperCase() as KnowledgeBundleTransfer["status"],
+    ...fields,
+    id: transfer_id,
+    status: status.toUpperCase() as KnowledgeBundleTransfer["status"],
   };
 }
 
@@ -719,7 +719,6 @@ async function decideKnowledgeBundleImport(
       body: JSON.stringify({
         action: body.action === "create_new" ? "new" : "update",
         decision_token: current.decision_token,
-        ...(body.target_source_id ? { target_source_id: body.target_source_id } : {}),
       }),
     },
   );

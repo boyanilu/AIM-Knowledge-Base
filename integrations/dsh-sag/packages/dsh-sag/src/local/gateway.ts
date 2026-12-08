@@ -6,7 +6,6 @@ import {
   type KnowledgeBundleImportAction,
   type KnowledgeBundleTransfer,
   type KnowledgeBundleTransferAccepted,
-  type KnowledgeBundleUploadAccepted,
   type SagApiClient,
   type SagChunk,
   type SagDeleteJob,
@@ -61,7 +60,7 @@ export interface SagGateway {
   exportKnowledgeBundle(request: KnowledgeBundleExportRequest, signal?: AbortSignal): Promise<KnowledgeBundleTransferAccepted>
   getBundleTransfer(transferId: string, signal?: AbortSignal): Promise<KnowledgeBundleTransfer>
   downloadBundleArtifact(transferId: string, signal?: AbortSignal): Promise<ArrayBuffer>
-  uploadBundlePackage(bytes: Uint8Array, filename: string, signal?: AbortSignal): Promise<KnowledgeBundleUploadAccepted>
+  uploadBundlePackage(bytes: Uint8Array, filename: string, signal?: AbortSignal): Promise<KnowledgeBundleTransferAccepted>
   decideBundleImport(transferId: string, action: KnowledgeBundleImportAction, decisionToken: string, signal?: AbortSignal): Promise<KnowledgeBundleTransfer>
 }
 

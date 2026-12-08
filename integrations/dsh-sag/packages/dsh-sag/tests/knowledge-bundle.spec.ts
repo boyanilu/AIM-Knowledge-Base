@@ -30,7 +30,7 @@ function gateway() {
     exportKnowledgeBundle: vi.fn(async () => ({ transferId: 'export-1', status: 'queued' })),
     getBundleTransfer: vi.fn(async () => ({ id: 'export-1', status: 'ready', progress: 1, sourceCount: 2 })),
     downloadBundleArtifact: vi.fn(async () => Uint8Array.from(zipBytes).buffer),
-    uploadBundlePackage: vi.fn(async () => ({ transferId: 'import-1', status: 'queued', manifest: { sources: [] } })),
+    uploadBundlePackage: vi.fn(async () => ({ transferId: 'import-1', status: 'queued' })),
     decideBundleImport: vi.fn(async () => ({ id: 'import-1', status: 'running', progress: 50 })),
   }
 }

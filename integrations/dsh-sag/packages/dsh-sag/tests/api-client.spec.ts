@@ -210,9 +210,7 @@ describe('SagApiClient', () => {
       const url = String(input)
       calls.push({ url, init })
       if (url.endsWith('/knowledge-bundle/exports')) return json({ transfer_id: 'transfer 1', status: 'queued' }, 202)
-      if (url.endsWith('/knowledge-bundle/imports')) return json({
-        transfer_id: 'transfer-import', status: 'decision_required', decision_token: 'decision-secret', manifest: { sources: [{ id: 'source-1' }] },
-      }, 202)
+      if (url.endsWith('/knowledge-bundle/imports')) return json({ transfer_id: 'transfer-import', status: 'validating' }, 202)
       if (url.endsWith('/artifact')) return new Response(Uint8Array.from([80, 75, 3, 4]).buffer, {
         status: 200, headers: { 'Content-Type': 'application/zip' },
       })
@@ -234,7 +232,7 @@ describe('SagApiClient', () => {
     })
     await expect(client.downloadBundleArtifact('transfer 1', signal)).resolves.toEqual(Uint8Array.from([80, 75, 3, 4]).buffer)
     await expect(client.uploadBundlePackage(Uint8Array.from([80, 75, 3, 4]), 'knowledge-bundle.zip', signal)).resolves.toEqual({
-      transferId: 'transfer-import', status: 'decision_required', manifest: { sources: [{ id: 'source-1' }] },
+      transferId: 'transfer-import', status: 'validating',
     })
     await expect(client.decideBundleImport('transfer-import', 'overwrite', 'decision-secret', signal)).resolves.toMatchObject({
       id: 'transfer-import', status: 'queued', progress: 0.5,

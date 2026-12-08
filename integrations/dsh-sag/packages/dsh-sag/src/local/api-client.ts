@@ -109,10 +109,6 @@ export interface KnowledgeBundleTransfer {
 
 export type KnowledgeBundleImportAction = 'create_new' | 'overwrite'
 
-export interface KnowledgeBundleUploadAccepted extends KnowledgeBundleTransferAccepted {
-  readonly manifest?: unknown
-}
-
 /** A source-bound SAG document or processing job. */
 export interface SagDocument {
   readonly id: string
@@ -604,15 +600,14 @@ export class SagApiClient {
     return response.arrayBuffer()
   }
 
-  async uploadBundlePackage(bytes: Uint8Array, filename: string, signal?: AbortSignal): Promise<KnowledgeBundleUploadAccepted> {
+  async uploadBundlePackage(bytes: Uint8Array, filename: string, signal?: AbortSignal): Promise<KnowledgeBundleTransferAccepted> {
     const form = new FormData()
     const copy = Uint8Array.from(bytes)
     form.set('file', new Blob([copy.buffer], { type: 'application/zip' }), filename)
-    const root = object(await this.requestJson('/knowledge-bundle/imports', { method: 'POST', body: form }, signal ?? new AbortController().signal), 'knowledge-bundle import response')
-    return {
-      ...parseBundleAccepted(root),
-      ...(root.manifest === undefined ? {} : { manifest: root.manifest }),
-    }
+    return parseBundleAccepted(await this.requestJson(
+      '/knowledge-bundle/imports', { method: 'POST', body: form },
+      signal ?? new AbortController().signal,
+    ))
   }
 
   async decideBundleImport(transferId: string, action: KnowledgeBundleImportAction, decisionToken: string, signal?: AbortSignal): Promise<KnowledgeBundleTransfer> {

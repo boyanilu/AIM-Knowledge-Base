@@ -588,7 +588,6 @@ export function KnowledgeWorkspace({
       <KnowledgeBundleImportDialog
         open={importOpen}
         onOpenChange={setImportOpen}
-        sources={sources ?? []}
         onImported={() => void refresh()}
         onLegacyImport={octxImport.startImport}
       />

@@ -927,62 +927,41 @@ export type KnowledgeBundleModel = string | KnowledgeBundleModelInfo;
 export interface KnowledgeBundleSource {
   id?: string;
   source_id?: string;
-  name: string;
+  slug?: string;
+  name?: string;
   document_count?: number;
   documents?: Record<string, unknown>[];
   counts?: Record<string, number>;
-  include_originals?: boolean;
-  includes_originals?: boolean;
   originals_included?: boolean;
   extraction_model?: KnowledgeBundleModel | null;
   extraction_models?: KnowledgeBundleModel[];
   embedding_model?: KnowledgeBundleModel | null;
-  embedding_dimensions?: number | null;
 }
 
 export interface KnowledgeBundleConflict {
-  source_id?: string;
   bundle_source_id?: string;
   source_name?: string;
-  name?: string;
-  existing_source_id?: string;
   target_source_id?: string;
   target_source_name?: string;
 }
 
 export interface KnowledgeBundleTransfer {
   id: string;
-  transfer_id?: string;
   direction: KnowledgeBundleTransferDirection;
   status: KnowledgeBundleTransferStatus;
   progress: number;
   source_ids?: string[];
-  sources?: KnowledgeBundleSource[];
-  imported_sources?: KnowledgeBundleSource[];
-  bundle_metadata?: { sources?: KnowledgeBundleSource[] } | null;
-  decision_token?: string | null;
-  manifest?: {
-    sources?: KnowledgeBundleSource[];
-    include_originals?: boolean;
-    includes_originals?: boolean;
-    include_vectors?: boolean;
-    includes_vectors?: boolean;
-    extraction_models?: KnowledgeBundleModel[];
-    embedding_models?: KnowledgeBundleModel[];
-  } | null;
-  include_originals?: boolean;
-  includes_originals?: boolean;
-  include_vectors?: boolean;
-  includes_vectors?: boolean;
-  extraction_models?: KnowledgeBundleModel[];
-  embedding_models?: KnowledgeBundleModel[];
-  conflicts?: KnowledgeBundleConflict[];
-  allowed_actions?: string[];
-  artifact_filename?: string | null;
-  artifact_name?: string | null;
+  sources: KnowledgeBundleSource[];
+  imported_sources: KnowledgeBundleSource[];
+  include_originals: boolean;
+  include_vectors: boolean;
+  conflicts: KnowledgeBundleConflict[];
+  allowed_actions: string[];
+  decision_token: string | null;
+  artifact_name: string | null;
   record_counts?: Record<string, number>;
   progress_detail?: Record<string, unknown>;
-  validation_report?: { sources?: KnowledgeBundleSource[] } & Record<string, unknown> | null;
+  validation_report?: Record<string, unknown> | null;
   error?: { code?: string; message?: string } | null;
   created_at?: string;
   updated_at?: string;
@@ -997,7 +976,6 @@ export interface KnowledgeBundleExportRequest {
 
 export interface KnowledgeBundleImportDecision {
   action: "create_new" | "overwrite";
-  target_source_id?: string;
 }
 
 export type OctxTransferDirection = "import" | "export";

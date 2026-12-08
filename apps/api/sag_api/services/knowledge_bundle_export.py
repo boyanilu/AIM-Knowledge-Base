@@ -96,7 +96,7 @@ def _write_json(path: Path, value: Any) -> None:
     path.write_text(_json(value) + "\n", encoding="utf-8")
 
 
-def _sha256(path: Path) -> str:
+def file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         while block := stream.read(1024 * 1024):
@@ -435,7 +435,7 @@ def _copy_originals(
         shutil.copyfile(raw, target)
         record: dict[str, Any] = {
             "path": relative_original.as_posix(),
-            "sha256": _sha256(target),
+            "sha256": file_sha256(target),
             "size_bytes": target.stat().st_size,
         }
         candidates = sorted(jobs_by_document.get(document.id, []), key=lambda job: job.created_at, reverse=True)
@@ -660,7 +660,7 @@ async def execute_export(
                 "source_id": source.id,
                 "slug": selection["slug"],
                 "knowledge_path": f"sources/{selection['slug']}/knowledge.octx",
-                "knowledge_sha256": "sha256:" + _sha256(knowledge_path),
+                "knowledge_sha256": "sha256:" + file_sha256(knowledge_path),
                 "counts": counts,
                 "originals_included": include_originals,
             }
@@ -674,7 +674,7 @@ async def execute_export(
             files.append(
                 {
                     "path": path.relative_to(bundle_root).as_posix(),
-                    "sha256": _sha256(path),
+                    "sha256": file_sha256(path),
                     "size_bytes": path.stat().st_size,
                 }
             )
@@ -723,7 +723,7 @@ async def execute_export(
     merge_checkpoint(transfer, progress_detail={"phase": "hashing"})
     await session.commit()
 
-    digest = "sha256:" + _sha256(temporary)
+    digest = "sha256:" + file_sha256(temporary)
     transfer.artifact_key = storage.publish_artifact(temporary, transfer.id)
     transfer.package_digest = digest
     transfer.package_version = BUNDLE_VERSION
