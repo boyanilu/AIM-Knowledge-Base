@@ -96,6 +96,17 @@ export function KnowledgeBundleExportDialog({
   const pending = status ? isKnowledgeBundleTransferPending(status) : false;
   const ready = status === "READY";
 
+  const skippedSources = transfer?.skipped_sources ?? [];
+  const warningCounts = React.useMemo(() => {
+    let missingOriginals = 0;
+    let vectorsUnavailable = 0;
+    for (const warning of transfer?.warnings ?? []) {
+      if (warning?.code === "original_missing") missingOriginals += 1;
+      else if (warning?.code === "vectors_unavailable") vectorsUnavailable += 1;
+    }
+    return { missingOriginals, vectorsUnavailable };
+  }, [transfer?.warnings]);
+
   const tasks = React.useMemo<ExportTask[]>(() => {
     if (!transfer) return [];
     const normalizedStatus = normalizedKnowledgeBundleStatus(transfer.status);
@@ -363,6 +374,40 @@ export function KnowledgeBundleExportDialog({
               {ready && downloaded && (
                 <p className="border-t pt-2 text-xs text-emerald-700 dark:text-emerald-400" aria-live="polite">
                   {t("downloadStarted")}
+                </p>
+              )}
+            </section>
+          )}
+
+          {transfer && (skippedSources.length > 0 || warningCounts.missingOriginals > 0 || warningCounts.vectorsUnavailable > 0) && (
+            <section
+              className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-4 text-sm"
+              aria-labelledby="knowledge-bundle-export-notes"
+            >
+              <div className="flex items-center gap-2 font-medium text-amber-700 dark:text-amber-400">
+                <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+                <span id="knowledge-bundle-export-notes">{t("exportNotesTitle")}</span>
+              </div>
+              {skippedSources.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-muted-foreground">
+                    {t("skippedSourcesHint", { count: skippedSources.length })}
+                  </p>
+                  <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
+                    {skippedSources.map((item) => (
+                      <li key={item.source_id ?? item.name}>{item.name ?? item.source_id}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {warningCounts.missingOriginals > 0 && (
+                <p className="text-muted-foreground">
+                  {t("missingOriginalsHint", { count: warningCounts.missingOriginals })}
+                </p>
+              )}
+              {warningCounts.vectorsUnavailable > 0 && (
+                <p className="text-muted-foreground">
+                  {t("vectorsUnavailableHint", { count: warningCounts.vectorsUnavailable })}
                 </p>
               )}
             </section>

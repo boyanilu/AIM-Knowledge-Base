@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
@@ -13,7 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from fastapi import UploadFile
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
@@ -51,10 +52,12 @@ from sag_api.services.knowledge_bundle_export import (
     KnowledgeBundleStorage,
     file_sha256,
     is_knowledge_bundle_transfer,
+    long_path,
     sanitize_config,
     stored_upload,
 )
 from sag_api.services.octx_checkpoint import merge_checkpoint
+from sag_api.services.octx_gc_service import delete_source_partition
 from sag_api.services.octx_transfer_common import _create_job
 
 if TYPE_CHECKING:
@@ -168,7 +171,7 @@ def _validate_manifest(root: Path, manifest: dict[str, Any], actual_names: set[s
 
 def inspect_bundle_archive(archive_path: str | Path, destination: str | Path) -> dict[str, Any]:
     archive_path = Path(archive_path)
-    destination = Path(destination)
+    destination = long_path(Path(destination))
     if destination.exists():
         raise _validation("knowledge bundle extraction directory already exists")
     max_entries = settings.octx_max_entries
@@ -211,7 +214,12 @@ def inspect_bundle_archive(archive_path: str | Path, destination: str | Path) ->
     except ValidationError:
         shutil.rmtree(destination, ignore_errors=True)
         raise
-    except (OSError, zipfile.BadZipFile, NotImplementedError) as error:
+    except OSError as error:
+        shutil.rmtree(destination, ignore_errors=True)
+        if getattr(error, "winerror", None) == 206 or error.errno == errno.ENAMETOOLONG:
+            raise _validation("knowledge bundle path exceeds the filesystem limit") from error
+        raise _validation("invalid or unsafe knowledge bundle Zip archive") from error
+    except (zipfile.BadZipFile, NotImplementedError) as error:
         shutil.rmtree(destination, ignore_errors=True)
         raise _validation("invalid or unsafe knowledge bundle Zip archive") from error
     return {"root": destination, "manifest": manifest, "metadata": metadata, "model_profiles": profiles}
@@ -377,10 +385,12 @@ async def preflight_import(
     upload = stored_upload(transfer, storage)
     if not upload.unchanged():
         raise ValidationError("knowledge bundle upload changed after staging")
-    extraction = storage.staging_dir(transfer.id) / "preflight"
-    if extraction.exists():
-        shutil.rmtree(extraction)
+    extraction = storage.staging_dir(transfer.id) / "import-0" / "bundle"
+    existing_extraction = long_path(extraction)
+    if existing_extraction.exists():
+        shutil.rmtree(existing_extraction)
     inspected = inspect_bundle_archive(upload.path, extraction)
+    bundle_root = inspected["root"]
     manifest = inspected["manifest"]
     metadata = inspected["metadata"]
     bundle_sources = []
@@ -392,7 +402,7 @@ async def preflight_import(
     }
     local_identity = configured_embedding_identity(settings)
     for source in manifest["sources"]:
-        path = extraction.joinpath(*PurePosixPath(source["knowledge_path"]).parts)
+        path = bundle_root.joinpath(*PurePosixPath(source["knowledge_path"]).parts)
         signature = FileSignature.from_path(path)
         validated = await runner.validate_package(
             StoredUpload(
@@ -541,7 +551,31 @@ async def submit_import_decision(
     return transfer
 
 
+_MAX_RESTORE_NAME = 180
+
+
+def _restore_filename(value: Any, fallback: str) -> str:
+    """Bound a manifest-supplied name to a single safe path component.
+
+    Manifest names are attacker-controlled and become file names under the upload directory.
+    ``Path(".").name`` is empty, which would otherwise collapse the target to the destination
+    directory itself, and long names would exceed the filesystem component limit.
+    """
+    if not isinstance(value, str) or not value:
+        return fallback
+    name = _safe_archive_name(value).name
+    if not name:
+        return fallback
+    if len(name) <= _MAX_RESTORE_NAME:
+        return name
+    suffix = PurePosixPath(name).suffix
+    if len(suffix) > 16:
+        suffix = ""
+    return f"{name[: _MAX_RESTORE_NAME - len(suffix)]}{suffix}"
+
+
 def _copy_file(source: Path, target: Path) -> None:
+    target = long_path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
     target.chmod(0o600)
@@ -557,7 +591,7 @@ def _restore_document_files(
 ) -> dict[str, dict[str, Any]]:
     restored: dict[str, dict[str, Any]] = {}
     destination = upload_root / target["target_source_id"]
-    destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+    long_path(destination).mkdir(parents=True, exist_ok=True, mode=0o700)
     plan_documents = {str(item["id"]): item for item in plan.iter_records("document")}
     for document in source_metadata["documents"]:
         original_id = str(document["id"])
@@ -574,24 +608,26 @@ def _restore_document_files(
             parser = original.get("parser_artifact")
             if isinstance(parser, dict) and isinstance(parser.get("path"), str):
                 parsed_source = bundle_source_root.joinpath(*_safe_archive_name(parser["path"]).parts)
-                parser_path = destination / parsed_source.name
+                parser_path = destination / _restore_filename(parser.get("filename"), parsed_source.name)
                 _copy_file(parsed_source, parser_path)
                 if isinstance(parser.get("assets_path"), str):
                     assets_source = bundle_source_root.joinpath(*_safe_archive_name(parser["assets_path"]).parts)
-                    assets_target = destination / assets_source.name
-                    if assets_target.exists():
-                        shutil.rmtree(assets_target)
-                    shutil.copytree(assets_source, assets_target)
+                    assets_target = destination / _restore_filename(parser.get("assets_filename"), assets_source.name)
+                    write_target = long_path(assets_target)
+                    if write_target.exists():
+                        shutil.rmtree(write_target)
+                    shutil.copytree(assets_source, write_target)
         if storage_path is None:
             body = str(plan_documents[snapshot_id].get("body") or "")
             storage_path = destination / f"{new_document_id}_snapshot.md"
-            storage_path.write_text(body, encoding="utf-8")
-            storage_path.chmod(0o600)
+            write_target = long_path(storage_path)
+            write_target.write_text(body, encoding="utf-8")
+            write_target.chmod(0o600)
         operation_id = new_id()
         restored[original_id] = {
             "document_id": new_document_id,
             "storage_path": str(storage_path),
-            "size_bytes": storage_path.stat().st_size,
+            "size_bytes": long_path(storage_path).stat().st_size,
             "published_operation_id": operation_id,
             "parsed_path": str(parser_path) if parser_path else None,
         }
@@ -742,6 +778,7 @@ async def execute_import(
 
     imported_sources = []
     old_partition_ids = []
+    old_cleanup_targets: list[dict] = []
     for item in staged:
         target = item["target"]
         source_metadata = item["metadata"]
@@ -764,7 +801,14 @@ async def execute_import(
             session.add(source)
             await session.flush()
         else:
+            from sag_api.services.document_service import _document_cleanup_targets
+
             old_partition_ids.append(source.sag_source_config_id)
+            replaced_documents = list(
+                (await session.scalars(select(Document).where(Document.source_id == source.id))).all()
+            )
+            for document in replaced_documents:
+                old_cleanup_targets.append(await _document_cleanup_targets(session, document))
             portable = sanitize_config(source_metadata.get("config") or {})
             source.config = {**dict(source.config or {}), **portable}
             source.name = str(source_metadata.get("name") or source.name)[:200]
@@ -775,11 +819,9 @@ async def execute_import(
             )
             source.sag_source_config_id = target["source_config_id"]
             source.status = SourceStatus.ACTIVE
-            await session.execute(
-                update(Document)
-                .where(Document.source_id == source.id, Document.is_active.is_(True))
-                .values(is_active=False)
-            )
+            for document in replaced_documents:
+                await session.delete(document)
+            await session.flush()
         source.config = {
             **dict(source.config or {}),
             "knowledge_bundle": {"origin_source_id": target["source_id"], "format_version": BUNDLE_VERSION},
@@ -867,9 +909,50 @@ async def execute_import(
     transition_transfer(transfer, OctxTransferStatus.READY)
     await session.commit()
     await session.refresh(transfer)
-    for partition_id in old_partition_ids:
+    await _collect_replaced_sources(
+        old_partition_ids,
+        old_cleanup_targets,
+        engine_manager=engine_manager,
+    )
+    return transfer
+
+
+async def _collect_replaced_sources(
+    partition_ids: list[str],
+    cleanup_targets: list[dict],
+    *,
+    engine_manager: Any,
+) -> None:
+    """Best-effort removal of the partition, documents, and files an update replaced."""
+    from sag_api.parsing.service import remove_parsed_sidecars
+
+    for partition_id in partition_ids:
+        try:
+            await delete_source_partition(
+                partition_id,
+                sag_session_factory=await engine_manager.get_sag_session_factory(partition_id),
+                vector_client=await engine_manager._vector_store(partition_id),
+            )
+        except Exception:
+            logger.warning(
+                "failed to delete replaced knowledge bundle partition=%s", partition_id, exc_info=True
+            )
         try:
             await engine_manager.release(partition_id)
         except Exception:
-            logger.warning("failed to release replaced knowledge bundle partition=%s", partition_id, exc_info=True)
-    return transfer
+            logger.warning(
+                "failed to release replaced knowledge bundle partition=%s", partition_id, exc_info=True
+            )
+    for targets in cleanup_targets:
+        for path in targets["artifact_paths"]:
+            try:
+                remove_parsed_sidecars(path)
+            except Exception:
+                logger.warning("failed to remove replaced knowledge bundle file=%s", path, exc_info=True)
+        for directory in targets["candidate_directories"]:
+            try:
+                shutil.rmtree(directory, ignore_errors=True)
+            except Exception:
+                logger.warning(
+                    "failed to remove replaced knowledge bundle directory=%s", directory, exc_info=True
+                )

@@ -226,6 +226,8 @@ async def recover_octx_state(session: AsyncSession) -> dict[str, int]:
         gc_scheduled += 1
 
     has_transfer_gc = any(job.type is JobType.OCTX_GC_TRANSFER for job in jobs)
+    from sag_api.services.knowledge_bundle_export import ARTIFACT_PREFIX
+
     expired_staging = await session.scalar(
         select(OctxTransfer.id)
         .where(
@@ -239,7 +241,10 @@ async def recover_octx_state(session: AsyncSession) -> dict[str, int]:
             ),
             OctxTransfer.expires_at.is_not(None),
             OctxTransfer.expires_at <= now,
-            OctxTransfer.staging_key.is_not(None),
+            or_(
+                OctxTransfer.staging_key.is_not(None),
+                OctxTransfer.artifact_key.like(f"{ARTIFACT_PREFIX}%"),
+            ),
         )
         .limit(1)
     )

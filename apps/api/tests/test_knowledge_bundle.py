@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import os
 import uuid
 import zipfile
 from contextlib import asynccontextmanager
@@ -197,6 +199,76 @@ def test_bundle_file_sha256(tmp_path, size):
     assert file_sha256(path) == hashlib.sha256(content).hexdigest()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended-length path behavior")
+def test_long_path_prefixes_local_and_unc_paths(tmp_path):
+    from sag_api.services import knowledge_bundle_export as export_service
+
+    long_path = getattr(export_service, "long_path", lambda path: path)
+    local = tmp_path / "deep" / "bundle"
+    absolute = os.path.abspath(local)
+    assert str(long_path(local)) == "\\\\?\\" + absolute
+    assert long_path(Path(absolute)) == long_path(local)
+    assert str(long_path(Path("\\\\?\\" + absolute))) == "\\\\?\\" + absolute
+    assert str(long_path(Path(r"\\server\share\bundle"))) == r"\\?\UNC\server\share\bundle"
+
+
+def test_bundle_slug_limits_user_controlled_component():
+    from sag_api.services.knowledge_bundle_export import _slug
+
+    assert _slug("A" * 100, "source-id", set()) == "a" * 32
+
+
+def test_copy_originals_uses_bounded_paths_and_preserves_restore_names(tmp_path):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from sag_api.parsing.mineru_artifacts import assets_dir_for
+    from sag_api.services.knowledge_bundle_export import _copy_originals
+
+    source_root = tmp_path / "uploads"
+    source_root.mkdir()
+    raw = source_root / ("n" * 80 + ".pdf")
+    raw.write_bytes(b"PDF")
+    parsed = raw.with_name(raw.name + ".parsed.test.md")
+    parsed.write_text("# parsed", encoding="utf-8")
+    assets = Path(assets_dir_for(str(parsed)))
+    (assets / "images").mkdir(parents=True)
+    (assets / "images" / "page.png").write_bytes(b"PNG")
+    document_id = str(uuid.uuid4())
+    document = SimpleNamespace(
+        id=document_id,
+        storage_path=str(raw),
+        published_operation_id="operation-id",
+    )
+    job = SimpleNamespace(
+        document_id=document_id,
+        created_at=datetime.now(UTC),
+        payload={
+            "process_request": {"context": {"operation_id": "operation-id"}},
+            "parsed_artifact": {"path": str(parsed)},
+        },
+    )
+
+    originals, warnings = _copy_originals(
+        [document],
+        [job],
+        source_root=source_root,
+        destination=tmp_path / "bundle",
+    )
+
+    assert warnings == []
+    record = originals[document_id]
+    assert record["path"] == f"raw/{document_id}.pdf"
+    assert record["parser_artifact"] == {
+        "path": f"parsed/{document_id}.md",
+        "filename": parsed.name,
+        "assets_path": f"assets/{document_id}",
+        "assets_filename": assets.name,
+    }
+    assert (tmp_path / "bundle" / record["path"]).read_bytes() == b"PDF"
+    assert (tmp_path / "bundle" / f"assets/{document_id}/images/page.png").read_bytes() == b"PNG"
+
+
 @pytest.mark.asyncio
 async def test_export_freezes_ready_documents_and_writes_safe_portable_bundle(bundle_sessions, tmp_path, monkeypatch):
     from sag_api.enums import OctxTransferStatus
@@ -268,11 +340,10 @@ async def test_export_freezes_ready_documents_and_writes_safe_portable_bundle(bu
             assert all("sag" not in PurePosixPath(name).name.casefold() for name in names if name.endswith(".json"))
             slug = transfer.checkpoint["sources"][0]["slug"]
             assert f"sources/{slug}/knowledge.octx" in names
-            assert f"sources/{slug}/originals/files/{ready.id}/{ready.id}_manual.pdf" in names
-            assert any(
-                name.startswith(f"sources/{slug}/originals/assets/{ready.id}/") and name.endswith("/images/page.png")
-                for name in names
-            )
+            assert f"sources/{slug}/raw/{ready.id}.pdf" in names
+            assert f"sources/{slug}/parsed/{ready.id}.md" in names
+            assert f"sources/{slug}/assets/{ready.id}/images/page.png" in names
+            assert not any("/originals/" in name for name in names)
             metadata = json.loads(archive.read("metadata.json"))
             profiles = json.loads(archive.read("model-profiles.json"))
             manifest = json.loads(archive.read("bundle-manifest.json"))
@@ -482,12 +553,21 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
             job_queue=queue,
         )
         assert transfer.status is OctxTransferStatus.VALIDATING
+        extraction_destinations = []
+        inspect_archive = import_service.inspect_bundle_archive
+
+        def record_extraction(archive_path, destination):
+            extraction_destinations.append(Path(destination))
+            return inspect_archive(archive_path, destination)
+
+        monkeypatch.setattr(import_service, "inspect_bundle_archive", record_extraction)
         await import_service.preflight_import(
             session,
             transfer,
             storage=storage,
             runner=runner,
         )
+        assert extraction_destinations[0].relative_to(storage.staging_dir(transfer.id)) == Path("import-0/bundle")
         assert transfer.status is OctxTransferStatus.DECISION_REQUIRED
         assert transfer.checkpoint["allowed_actions"] == ["new", "cancel"]
         assert transfer.checkpoint["bundle_sources"][0]["vector_status"] == "missing"
@@ -622,6 +702,223 @@ def test_archive_validation_rejects_traversal(tmp_path):
         archive.writestr("../escape.txt", b"bad")
     with pytest.raises(ValidationError):
         inspect_bundle_archive(archive_path, tmp_path / "out")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows MAX_PATH regression")
+def test_archive_validation_extracts_legacy_long_paths_beyond_max_path(tmp_path, monkeypatch):
+    from sag_api.services.knowledge_bundle_import import inspect_bundle_archive
+
+    mkdir = Path.mkdir
+
+    def enforce_max_path_without_prefix(self, *args, **kwargs):
+        if len(str(self)) > 260 and not str(self).startswith("\\\\?\\"):
+            error = OSError(errno.ENAMETOOLONG, "path too long")
+            error.winerror = 206
+            raise error
+        return mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", enforce_max_path_without_prefix)
+
+    document_id = str(uuid.uuid4())
+    long_original = f"sources/source/originals/files/{document_id}/{'n' * 200}.pdf"
+    knowledge = b"structured-knowledge"
+    payloads = {
+        "metadata.json": json.dumps(
+            {
+                "sources": [
+                    {
+                        "id": "source-id",
+                        "slug": "source",
+                        "documents": [{"snapshot_document_id": "snapshot-document-id"}],
+                    }
+                ]
+            }
+        ).encode(),
+        "model-profiles.json": json.dumps({"sources": [{"source_id": "source-id"}]}).encode(),
+        "sources/source/knowledge.octx": knowledge,
+        long_original: b"original",
+    }
+    manifest = {
+        "format": "knowledge-bundle",
+        "format_version": "1.0",
+        "sources": [
+            {
+                "source_id": "source-id",
+                "slug": "source",
+                "knowledge_path": "sources/source/knowledge.octx",
+                "knowledge_sha256": "sha256:" + hashlib.sha256(knowledge).hexdigest(),
+            }
+        ],
+        "files": [
+            {
+                "path": name,
+                "sha256": hashlib.sha256(content).hexdigest(),
+                "size_bytes": len(content),
+            }
+            for name, content in payloads.items()
+        ],
+    }
+    archive_path = tmp_path / "legacy-long-paths.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        for name, content in payloads.items():
+            archive.writestr(name, content)
+        archive.writestr("bundle-manifest.json", json.dumps(manifest))
+
+    destination = tmp_path / ("d" * max(1, 270 - len(str(tmp_path)))) / "import-0" / "bundle"
+    assert len(str(destination)) > 260
+    inspected = inspect_bundle_archive(archive_path, destination)
+
+    extracted = inspected["root"].joinpath(*PurePosixPath(long_original).parts)
+    assert extracted.read_bytes() == b"original"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows MAX_PATH regression")
+@pytest.mark.asyncio
+async def test_preflight_removes_previous_long_extraction_before_retry(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.services import knowledge_bundle_import as import_service
+    from sag_api.services.knowledge_bundle_export import long_path
+
+    transfer = OctxTransfer(
+        id=str(uuid.uuid4()),
+        direction=OctxTransferDirection.IMPORT,
+        status=OctxTransferStatus.VALIDATING,
+        checkpoint={"transfer_kind": "knowledge_bundle"},
+    )
+    staging = tmp_path / ("d" * max(1, 250 - len(str(tmp_path)))) / "staging"
+    extraction = staging / "import-0" / "bundle"
+    assert len(str(extraction)) > 260
+    long_path(extraction).mkdir(parents=True)
+    storage = SimpleNamespace(staging_dir=lambda _transfer_id: staging)
+    upload = SimpleNamespace(path=tmp_path / "upload.zip", unchanged=lambda: True)
+    monkeypatch.setattr(import_service, "stored_upload", lambda _transfer, _storage: upload)
+    path_exists = Path.exists
+
+    def enforce_max_path_without_prefix(self):
+        if len(str(self)) > 260 and not str(self).startswith("\\\\?\\"):
+            return False
+        return path_exists(self)
+
+    def stop_after_cleanup(_archive_path, destination):
+        assert not long_path(Path(destination)).exists()
+        raise RuntimeError("stop after cleanup")
+
+    monkeypatch.setattr(Path, "exists", enforce_max_path_without_prefix)
+    monkeypatch.setattr(import_service, "inspect_bundle_archive", stop_after_cleanup)
+
+    with pytest.raises(RuntimeError, match="stop after cleanup"):
+        await import_service.preflight_import(object(), transfer, storage=storage, runner=object())
+
+
+@pytest.mark.parametrize("error_kind", ["errno", "winerror"])
+def test_archive_validation_distinguishes_path_limit_errors(tmp_path, monkeypatch, error_kind):
+    from sag_api.core.errors import ValidationError
+    from sag_api.services.knowledge_bundle_import import inspect_bundle_archive
+
+    archive_path = tmp_path / "archive.zip"
+    with zipfile.ZipFile(archive_path, "w"):
+        pass
+    error = OSError(errno.ENAMETOOLONG, "path too long") if error_kind == "errno" else OSError("path too long")
+    if error_kind == "winerror":
+        error.winerror = 206
+    mkdir = Path.mkdir
+
+    def fail_destination_mkdir(self, *args, **kwargs):
+        if self.name == "out":
+            raise error
+        return mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", fail_destination_mkdir)
+    with pytest.raises(ValidationError, match="knowledge bundle path exceeds the filesystem limit"):
+        inspect_bundle_archive(archive_path, tmp_path / "out")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended-length path behavior")
+@pytest.mark.asyncio
+async def test_preflight_reads_extracted_bundle_through_extended_length_root(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.services import knowledge_bundle_import as import_service
+    from sag_api.services.knowledge_bundle_export import long_path
+
+    transfer = OctxTransfer(
+        id=str(uuid.uuid4()),
+        direction=OctxTransferDirection.IMPORT,
+        status=OctxTransferStatus.VALIDATING,
+        checkpoint={"transfer_kind": "knowledge_bundle"},
+    )
+    staging = tmp_path / "staging"
+    storage = SimpleNamespace(staging_dir=lambda _transfer_id: staging)
+    upload = SimpleNamespace(path=tmp_path / "upload.zip", unchanged=lambda: True)
+    monkeypatch.setattr(import_service, "stored_upload", lambda _transfer, _storage: upload)
+    bundle_root = long_path(staging / "import-0" / "bundle")
+    monkeypatch.setattr(
+        import_service,
+        "inspect_bundle_archive",
+        lambda _archive, _destination: {
+            "root": bundle_root,
+            "manifest": {"sources": [{"knowledge_path": "sources/source/knowledge.octx"}]},
+            "metadata": {"sources": [{"id": "source-id"}]},
+            "model_profiles": {"sources": [{"source_id": "source-id"}]},
+        },
+    )
+    seen: list[Path] = []
+
+    class StopPreflight(Exception):
+        pass
+
+    class Signature:
+        @classmethod
+        def from_path(cls, path):
+            seen.append(path)
+            raise StopPreflight
+
+    monkeypatch.setattr(import_service, "FileSignature", Signature)
+
+    with pytest.raises(StopPreflight):
+        await import_service.preflight_import(object(), transfer, storage=storage, runner=object())
+
+    assert seen == [bundle_root / "sources" / "source" / "knowledge.octx"]
+    assert str(seen[0]).startswith("\\\\?\\")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended-length path behavior")
+def test_bundle_files_walks_through_extended_length_root(tmp_path):
+    from sag_api.services.knowledge_bundle_export import bundle_files, long_path
+
+    bundle_root = tmp_path / ("d" * max(1, 300 - len(str(tmp_path)))) / "bundle"
+    long_path(bundle_root).mkdir(parents=True)
+    long_path(bundle_root / "top.txt").write_text("x", encoding="utf-8")
+    nested = bundle_root / "sources" / "source" / "raw"
+    long_path(nested).mkdir(parents=True)
+    long_path(nested / "doc.pdf").write_bytes(b"PDF")
+
+    listed = bundle_files(bundle_root)
+
+    assert [relative for _path, relative in listed] == ["sources/source/raw/doc.pdf", "top.txt"]
+    assert all(str(path).startswith("\\\\?\\") for path, _relative in listed)
+    assert listed[0][0].read_bytes() == b"PDF"
+
+
+def test_restore_filename_bounds_manifest_supplied_names():
+    from sag_api.core.errors import ValidationError
+    from sag_api.services.knowledge_bundle_import import _restore_filename
+
+    assert _restore_filename(None, "fallback.md") == "fallback.md"
+    assert _restore_filename("", "fallback.md") == "fallback.md"
+    assert _restore_filename(".", "fallback.md") == "fallback.md"
+    assert _restore_filename("nested/report.md", "fallback.md") == "report.md"
+    bounded = _restore_filename("n" * 400 + ".md", "fallback.md")
+    assert len(bounded) == 180
+    assert bounded.endswith(".md")
+    for unsafe in ("..", "../escape.md", "a\\b.md", "/abs.md"):
+        with pytest.raises(ValidationError):
+            _restore_filename(unsafe, "fallback.md")
 
 
 @pytest.mark.asyncio
@@ -1205,3 +1502,426 @@ async def test_conflict_analysis_matches_one_same_name_source(bundle_sessions):
         assert conflicts[0]["bundle_source_id"] != existing.id
         assert targets == {conflicts[0]["bundle_source_id"]: existing.id}
         assert revisions == {existing.id: conflicts[0]["target_revision"]}
+
+
+@pytest.mark.asyncio
+async def test_gc_expired_transfers_removes_knowledge_bundle_artifact(bundle_sessions, tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    from sag_api.db.base import new_id
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.services.knowledge_bundle_export import KnowledgeBundleStorage
+    from sag_api.services.octx_gc_service import gc_expired_transfers
+
+    storage = KnowledgeBundleStorage(tmp_path / "octx", max_upload_bytes=1024)
+    expired = OctxTransfer(
+        id=new_id(),
+        direction=OctxTransferDirection.EXPORT,
+        status=OctxTransferStatus.READY,
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+    expired.artifact_key = f"knowledge-bundles/artifacts/{expired.id}/knowledge-bundle-{expired.id}.zip"
+    active = OctxTransfer(
+        id=new_id(),
+        direction=OctxTransferDirection.EXPORT,
+        status=OctxTransferStatus.READY,
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+    active.artifact_key = f"knowledge-bundles/artifacts/{active.id}/knowledge-bundle-{active.id}.zip"
+    release = OctxTransfer(
+        id=new_id(),
+        direction=OctxTransferDirection.EXPORT,
+        status=OctxTransferStatus.READY,
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+        artifact_key="releases/asset-1/1.0.0/package.octx",
+    )
+    for key in (expired.artifact_key, active.artifact_key, release.artifact_key):
+        target = storage.resolve_key(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"zip")
+
+    async with bundle_sessions() as session:
+        session.add_all([expired, active, release])
+        await session.commit()
+
+        await gc_expired_transfers(session, storage=storage)
+
+        await session.refresh(expired)
+        await session.refresh(active)
+        await session.refresh(release)
+        assert expired.artifact_key is None
+        assert not storage.resolve_key(f"knowledge-bundles/artifacts/{expired.id}").exists()
+        assert active.artifact_key is not None
+        assert storage.resolve_key(active.artifact_key).is_file()
+        assert release.artifact_key == "releases/asset-1/1.0.0/package.octx"
+        assert storage.resolve_key(release.artifact_key).is_file()
+
+
+@pytest.mark.asyncio
+async def test_recovery_schedules_gc_for_expired_export_artifact(bundle_sessions):
+    from datetime import UTC, datetime, timedelta
+
+    from sag_api.db.base import new_id
+    from sag_api.db.models import Job, OctxTransfer
+    from sag_api.enums import JobType, OctxTransferDirection, OctxTransferStatus
+    from sag_api.services.octx_recovery_service import recover_octx_state
+
+    async with bundle_sessions() as session:
+        transfer = OctxTransfer(
+            id=new_id(),
+            direction=OctxTransferDirection.EXPORT,
+            status=OctxTransferStatus.READY,
+            artifact_key=f"knowledge-bundles/artifacts/{new_id()}/knowledge-bundle.zip",
+            expires_at=datetime.now(UTC) - timedelta(minutes=5),
+        )
+        session.add(transfer)
+        await session.commit()
+
+        await recover_octx_state(session)
+
+        job = await session.scalar(select(Job).where(Job.type == JobType.OCTX_GC_TRANSFER))
+        assert job is not None
+
+
+@pytest.mark.asyncio
+async def test_expired_export_artifact_cannot_be_downloaded(bundle_sessions, tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from sag_api.api.v1 import knowledge_bundle as bundle_api
+    from sag_api.core.errors import NotFoundError
+    from sag_api.db.base import new_id
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.services.knowledge_bundle_export import KnowledgeBundleStorage
+
+    storage = KnowledgeBundleStorage(tmp_path / "octx", max_upload_bytes=1024)
+    monkeypatch.setattr(bundle_api, "default_knowledge_bundle_storage", lambda: storage)
+
+    async with bundle_sessions() as session:
+        transfer = OctxTransfer(
+            id=new_id(),
+            direction=OctxTransferDirection.EXPORT,
+            status=OctxTransferStatus.READY,
+            checkpoint={"transfer_kind": "knowledge_bundle"},
+            expires_at=datetime.now(UTC) - timedelta(minutes=1),
+        )
+        transfer.artifact_key = f"knowledge-bundles/artifacts/{transfer.id}/knowledge-bundle-{transfer.id}.zip"
+        target = storage.resolve_key(transfer.artifact_key)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"zip")
+        session.add(transfer)
+        await session.commit()
+
+        with pytest.raises(NotFoundError):
+            await bundle_api.download_artifact(transfer.id, _user=None, session=session)
+
+
+@pytest.mark.asyncio
+async def test_update_import_collects_replaced_partition_documents_and_files(bundle_sessions, tmp_path, monkeypatch):
+    from dataclasses import dataclass
+
+    from sag_api.db.models import Document, Job
+    from sag_api.enums import DocumentStatus, OctxTransferStatus
+    from sag_api.sag.octx_snapshot import SnapshotStats as SnapshotStatsForImport
+    from sag_api.services import knowledge_bundle_export as export_service
+    from sag_api.services import knowledge_bundle_import as import_service
+
+    async def fake_snapshot(_source, documents, workspace, **kwargs):
+        root = Path(workspace)
+        (root / "knowledge" / "documents").mkdir(parents=True)
+        (root / "data").mkdir()
+        (root / "relations").mkdir()
+        Path(kwargs["producer_state_path"]).write_text(
+            json.dumps({"version": 1, "mappings": {f"document:{documents[0].sag_source_id}": _exchange_id()}}),
+            encoding="utf-8",
+        )
+        return SnapshotStatsForImport(
+            counts={"documents": 1, "chunks": 1, "events": 1, "entities": 0, "chunk_events": 0, "event_entities": 0}
+        )
+
+    monkeypatch.setattr(export_service, "export_snapshot", fake_snapshot)
+    storage = export_service.KnowledgeBundleStorage(tmp_path / "transfers", max_upload_bytes=10 * 1024 * 1024)
+    runner = SnapshotRunner()
+    async with bundle_sessions() as session:
+        source, ready, pending = await _source_with_documents(session, tmp_path)
+        old_source_config_id = source.sag_source_config_id
+        old_storage_path = Path(ready.storage_path)
+        old_parsed_path = next(old_storage_path.parent.glob(old_storage_path.name + ".parsed.*"))
+        old_assets_dir = old_parsed_path.with_suffix(".assets")
+        assert old_storage_path.is_file() and old_parsed_path.exists() and old_assets_dir.is_dir()
+
+        export = await export_service.create_export_transfer(
+            session,
+            source_ids=[source.id],
+            all_sources=False,
+            include_originals=True,
+            include_vectors=True,
+            job_queue=Queue(),
+        )
+        await export_service.execute_export(
+            session,
+            export,
+            storage=storage,
+            runner=runner,
+            engine_manager=ExportEngine(),
+            upload_dir=tmp_path / "uploads",
+        )
+        artifact_bytes = storage.resolve_key(export.artifact_key).read_bytes()
+
+        queue = Queue()
+        upload = UploadFile(filename="knowledge-bundle-test.zip", file=BytesIO(artifact_bytes))
+        transfer = await import_service.create_import_transfer(
+            session,
+            upload,
+            storage=storage,
+            job_queue=queue,
+        )
+        await import_service.preflight_import(
+            session,
+            transfer,
+            storage=storage,
+            runner=runner,
+        )
+        assert "update" in transfer.checkpoint["allowed_actions"]
+        await import_service.submit_import_decision(
+            session,
+            transfer.id,
+            action="update",
+            decision_token=transfer.checkpoint["decision_token"],
+            job_queue=queue,
+        )
+        assert transfer.status is OctxTransferStatus.QUEUED
+
+        def fake_plan(_package_path, plan_path, _id_namespace, **_kwargs):
+            Path(plan_path).touch()
+            return None
+
+        async def fake_structured(*_args, **_kwargs):
+            return ImportResultForTest(
+                counts={"documents": 1, "chunks": 1, "events": 1, "entities": 0, "event_entities": 0}
+            )
+
+        async def fake_vectors(*_args, **_kwargs):
+            return {"chunks": 1, "events": 1, "entities": 0, "event_entities": 0}
+
+        async def fake_smoke(*_args, **_kwargs):
+            return {"sample_chunk_id": "chunk", "search_stats": {}}
+
+        class Plan:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def iter_records(self, kind):
+                assert kind == "document"
+                snapshot_id = transfer.checkpoint["bundle_metadata"]["sources"][0]["documents"][0][
+                    "snapshot_document_id"
+                ]
+                yield {"id": snapshot_id, "body": "# Manual\n\nrestored"}
+
+            def local_id(self, _kind, _record_id):
+                return str(uuid.uuid4())
+
+            def document_counts(self, _record_id):
+                return 1, 1
+
+        @dataclass
+        class ImportResultForTest:
+            counts: dict
+
+        released = []
+        deleted_partitions = []
+
+        class UpdateEngine(ExportEngine):
+            async def provision(self, *_args):
+                return None
+
+            async def get_sag_embedding(self, *_args):
+                return object()
+
+            async def release(self, partition_id):
+                released.append(partition_id)
+
+        async def fake_delete_partition(source_config_id, **kwargs):
+            deleted_partitions.append((source_config_id, kwargs))
+
+        monkeypatch.setattr(import_service, "build_structured_plan", fake_plan)
+        monkeypatch.setattr(import_service, "import_structured_plan", fake_structured)
+        monkeypatch.setattr(import_service, "rebuild_vectors", fake_vectors)
+        monkeypatch.setattr(import_service, "smoke_test_installation", fake_smoke)
+        monkeypatch.setattr(import_service, "OctxPlanStore", Plan)
+        monkeypatch.setattr(import_service, "delete_source_partition", fake_delete_partition)
+        monkeypatch.setattr(import_service.settings, "upload_dir", str(tmp_path / "restored-uploads"))
+        monkeypatch.setattr(import_service.settings, "secret_key", "test-secret")
+
+        await import_service.execute_import(
+            session,
+            transfer,
+            storage=storage,
+            engine_manager=UpdateEngine(),
+        )
+
+        assert transfer.status is OctxTransferStatus.READY
+        await session.refresh(source)
+        assert source.sag_source_config_id != old_source_config_id
+        documents = list((await session.scalars(select(Document).where(Document.source_id == source.id))).all())
+        assert {document.id for document in documents}.isdisjoint({ready.id, pending.id})
+        assert [document.status for document in documents] == [DocumentStatus.READY]
+        old_jobs = await session.scalar(select(Job).where(Job.document_id == ready.id))
+        assert old_jobs is None
+        assert not old_storage_path.exists()
+        assert not old_parsed_path.exists()
+        assert not old_assets_dir.exists()
+        assert [partition for partition, _kwargs in deleted_partitions] == [old_source_config_id]
+        assert deleted_partitions[0][1]["sag_session_factory"] is not None
+        assert deleted_partitions[0][1]["vector_client"] is not None
+        assert released == [old_source_config_id]
+
+
+@pytest.mark.asyncio
+async def test_bundle_import_rejects_oversized_body_before_parsing(monkeypatch):
+    import httpx
+
+    from sag_api.core.config import settings
+    from sag_api.main import app
+
+    monkeypatch.setattr(settings, "octx_max_upload_mb", 1)
+    payload = b"x" * (1024 * 1024 + 1)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/api/v1/knowledge-bundle/imports",
+            files={"file": ("big.zip", payload, "application/zip")},
+        )
+
+    assert response.status_code == 413
+    error = response.json()["error"]
+    assert error["code"] == "request_too_large"
+    assert error["stage"] == "octx_upload"
+    assert error["layer"] == "api"
+
+
+@pytest.mark.asyncio
+async def test_body_limit_middleware_rejects_declared_length_without_reading():
+    from sag_api.core.body_limit import RequestBodyLimitMiddleware
+
+    async def downstream(_scope, _receive, _send):
+        raise AssertionError("downstream app must not be reached")
+
+    async def receive():
+        raise AssertionError("body must not be read")
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/v1/knowledge-bundle/imports",
+        "headers": [(b"content-length", b"100")],
+        "query_string": b"",
+    }
+    middleware = RequestBodyLimitMiddleware(downstream, path=scope["path"], max_bytes=10)
+    await middleware(scope, receive, send)
+
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[0]["status"] == 413
+    assert b"request_too_large" in sent[1]["body"]
+
+
+@pytest.mark.asyncio
+async def test_body_limit_middleware_stops_chunked_upload_midway():
+    from sag_api.core.body_limit import RequestBodyLimitMiddleware
+
+    async def downstream(_scope, receive, send):
+        while True:
+            message = await receive()
+            if message["type"] != "http.request" or not message.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    chunks = [b"x" * 8, b"y" * 8]
+
+    async def receive():
+        return {"type": "http.request", "body": chunks.pop(0), "more_body": bool(chunks)}
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/v1/knowledge-bundle/imports",
+        "headers": [],
+        "query_string": b"",
+    }
+    middleware = RequestBodyLimitMiddleware(downstream, path=scope["path"], max_bytes=10)
+    await middleware(scope, receive, send)
+
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[0]["status"] == 413
+    assert b"request_too_large" in sent[1]["body"]
+
+
+def test_transfer_payload_hides_document_detail_until_decision():
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.schemas.knowledge_bundle import KnowledgeBundleTransferOut
+
+    checkpoint = {
+        "bundle_metadata": {
+            "sources": [
+                {
+                    "source_id": "bundle-source",
+                    "name": "Alpha",
+                    "documents": [{"document_id": "doc-1", "filename": "a.md"}],
+                }
+            ]
+        },
+        "bundle_sources": [{"source_id": "bundle-source", "counts": {"documents": 1}}],
+        "skipped_sources": [
+            {"source_id": "empty-source", "name": "Empty", "reason": "no_ready_documents"}
+        ],
+    }
+
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC)
+
+    def transfer_at(status: OctxTransferStatus) -> OctxTransfer:
+        return OctxTransfer(
+            id=str(uuid.uuid4()),
+            direction=OctxTransferDirection.IMPORT,
+            status=status,
+            progress=0.0,
+            checkpoint=checkpoint,
+            created_at=now,
+            updated_at=now,
+        )
+
+    pending = KnowledgeBundleTransferOut.from_transfer(transfer_at(OctxTransferStatus.IMPORTING))
+    assert pending.sources[0]["document_count"] == 1
+    assert "documents" not in pending.sources[0]
+    assert pending.skipped_sources == [
+        {"source_id": "empty-source", "name": "Empty", "reason": "no_ready_documents"}
+    ]
+
+    for status in (OctxTransferStatus.DECISION_REQUIRED, OctxTransferStatus.READY):
+        detailed = KnowledgeBundleTransferOut.from_transfer(transfer_at(status))
+        assert detailed.sources[0]["documents"] == [{"document_id": "doc-1", "filename": "a.md"}]
+
+    finished = KnowledgeBundleTransferOut.from_transfer(transfer_at(OctxTransferStatus.FAILED))
+    assert "documents" not in finished.sources[0]

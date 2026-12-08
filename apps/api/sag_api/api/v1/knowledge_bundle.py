@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +25,9 @@ from sag_api.services.knowledge_bundle_export import (
 from sag_api.services.knowledge_bundle_import import create_import_transfer, submit_import_decision
 
 router = APIRouter(prefix="/knowledge-bundle", tags=["knowledge-bundle"])
+
+# 上传体上限中间件按完整挂载路径匹配（与 ``api_router`` 的前缀保持一致）。
+KNOWLEDGE_BUNDLE_IMPORT_PATH = "/api/v1/knowledge-bundle/imports"
 
 
 async def _transfer(session: AsyncSession, transfer_id: str) -> OctxTransfer:
@@ -69,6 +74,12 @@ async def download_artifact(
     transfer = await _transfer(session, transfer_id)
     if transfer.direction is not OctxTransferDirection.EXPORT or transfer.status is not OctxTransferStatus.READY:
         raise ConflictError("knowledge bundle artifact is not ready")
+    if transfer.expires_at is not None:
+        expires_at = transfer.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        if expires_at <= datetime.now(UTC):
+            raise NotFoundError("knowledge bundle artifact has expired")
     if not transfer.artifact_key:
         raise NotFoundError("knowledge bundle artifact is missing")
     path = default_knowledge_bundle_storage().resolve_key(transfer.artifact_key)

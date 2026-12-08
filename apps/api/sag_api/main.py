@@ -11,7 +11,9 @@ from fastapi.responses import JSONResponse
 
 from sag_api import __version__
 from sag_api.api.v1 import api_router
+from sag_api.api.v1.knowledge_bundle import KNOWLEDGE_BUNDLE_IMPORT_PATH
 from sag_api.branding import PRODUCT_NAME
+from sag_api.core.body_limit import RequestBodyLimitMiddleware
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal, dispose_db, init_db
 from sag_api.core.error_taxonomy import ErrorCode, ErrorLayer, ErrorStage
@@ -109,6 +111,8 @@ def create_app() -> FastAPI:
             r"172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}"
             r")(:\d+)?"
         )
+    # 上传体大小在 ASGI 层预判，先于 multipart 解析落盘；放最内层，413 响应仍经 CORS 装饰
+    app.add_middleware(RequestBodyLimitMiddleware, path=KNOWLEDGE_BUNDLE_IMPORT_PATH)
     app.add_middleware(CORSMiddleware, **cors_kwargs)
     # [storage-bootstrap] 存储重建期间拦截未就绪请求
     install_storage_bootstrap_middleware(app)

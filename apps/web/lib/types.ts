@@ -950,6 +950,18 @@ export interface KnowledgeBundleConflict {
   target_source_name?: string;
 }
 
+export interface KnowledgeBundleSkippedSource {
+  source_id?: string;
+  name?: string;
+  reason?: string;
+}
+
+export interface KnowledgeBundleWarning {
+  source_id?: string;
+  document_id?: string;
+  code?: string;
+}
+
 export interface KnowledgeBundleTransfer {
   id: string;
   direction: KnowledgeBundleTransferDirection;
@@ -957,6 +969,7 @@ export interface KnowledgeBundleTransfer {
   progress: number;
   source_ids?: string[];
   sources: KnowledgeBundleSource[];
+  skipped_sources?: KnowledgeBundleSkippedSource[];
   imported_sources: KnowledgeBundleSource[];
   include_originals: boolean;
   include_vectors: boolean;
@@ -968,6 +981,7 @@ export interface KnowledgeBundleTransfer {
   record_counts?: Record<string, number>;
   progress_detail?: Record<string, unknown>;
   validation_report?: Record<string, unknown> | null;
+  warnings?: KnowledgeBundleWarning[];
   error?: { code?: string; message?: string } | null;
   created_at?: string;
   updated_at?: string;
