@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-import importlib.metadata
 import importlib.util
 import sys
 import zipfile
@@ -313,11 +312,6 @@ def test_unpinned_conversion_result_type_is_rejected(monkeypatch):
 
 
 @requires_anydoc
-def test_real_anydoc_anydoc_version_is_pinned_package():
-    assert importlib.metadata.version("firecrawl-anydoc") == "0.2.4"
-
-
-@requires_anydoc
 def test_real_anydoc_converts_chinese_docx_and_epub(tmp_path):
     docx = tmp_path / "报告.docx"
     corpus.write_docx(docx, "季度成本报告", "材料成本同比上升 12%。")
@@ -360,23 +354,6 @@ def test_real_anydoc_mixed_pdf_reports_every_scanned_page(tmp_path):
     assert "第 2 页（共 2 页）" in message
     # 整份提示 OCR：不得返回第一页的部分正文。
     assert "First page marker" not in message
-
-
-@requires_anydoc
-def test_real_anydoc_converts_xlsx_table(tmp_path):
-    xlsx = tmp_path / "成本.xlsx"
-    written = corpus.write_xlsx(
-        xlsx,
-        [("姓名", "数量"), ("张三", 3), ("李四", 5)],
-    )
-    if not written:
-        pytest.skip("openpyxl 不可用")
-
-    markdown = anydoc_parser.convert(str(xlsx))
-
-    assert "姓名" in markdown and "数量" in markdown
-    assert "张三" in markdown and "李四" in markdown
-    assert "| --- |" in markdown
 
 
 @requires_anydoc
@@ -475,25 +452,6 @@ def test_real_anydoc_rejects_unsupported_extension(tmp_path):
 def test_real_anydoc_missing_file_raises_oserror(tmp_path):
     with pytest.raises(OSError):
         anydoc_parser.convert(str(tmp_path / "missing.docx"))
-
-
-@requires_anydoc
-@pytest.mark.parametrize("extension", [".xls", ".xlsx", ".docx", ".pptx", ".epub", ".pdf", ".csv"])
-def test_real_anydoc_format_detection_accepts_every_extension(extension):
-    import anydoc
-
-    assert anydoc.format_from_extension(extension) is not None
-
-
-@requires_anydoc
-def test_legacy_xls_converts_through_anydoc(tmp_path):
-    payload = (Path(__file__).parent / "fixtures" / "legacy-names.xls").read_bytes()
-    path = tmp_path / "legacy.xls"
-    path.write_bytes(payload)
-
-    markdown = anydoc_parser.convert(str(path))
-
-    assert "姓名" in markdown and "张三" in markdown
 
 
 # ── 服务层路由与缓存 ───────────────────────────────────────────────

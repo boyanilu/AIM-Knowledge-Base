@@ -1,6 +1,6 @@
 # @zleap-ai/dsh-sag
 
-dsh-sag lets DeepSeek Harness use your SAG knowledge base for search, reading, upload, text ingestion, and document management.
+dsh-sag lets DeepSeek Harness use your SAG knowledge base for search, reading, upload, text ingestion, document management, and knowledge-bundle transfers.
 
 ## Compatibility
 
@@ -49,8 +49,30 @@ For the exported-file option, run the command in that file's directory or replac
 - “Search SAG for the upload limit and cite the original text.”
 - “Upload `/Users/me/Documents/product-manual.pdf` to SAG, then summarize it after processing finishes.”
 - “Save the following meeting decisions as a note in SAG: …”
+- “Export all SAG sources to `/Users/me/Documents/knowledge-bundle.zip`.”
+- “Import `/Users/me/Documents/knowledge-bundle.zip` without overwriting existing sources.”
 
 SAG advertises its available operations; missing capabilities are not called. Document deletion requires user approval.
+
+## Knowledge-bundle transfers
+
+The `sag_export_knowledge_bundle` and `sag_import_knowledge_bundle` tools wait for the backend transfer to finish. Exports require either `source_ids` or `all_sources: true`; originals and vectors are included by default. Imports default to `create_new`, while `overwrite` updates conflicting sources.
+
+The CLI provides the same workflow and checks the SAG connection before starting:
+
+```sh
+# Save to ./knowledge-bundle-<timestamp>.zip
+dsh-sag export --all
+
+# Select sources and omit originals or vectors when needed
+dsh-sag export --source source-1 --source source-2 --output ./knowledge-bundle.zip --no-originals --no-vectors
+
+# Create new sources by default, or explicitly overwrite conflicts
+dsh-sag import ./knowledge-bundle.zip
+dsh-sag import ./knowledge-bundle.zip --overwrite
+```
+
+When the plugin is invoked through a dsh profile, prefix these commands with `dsh plugin --profile web exec`, for example `dsh plugin --profile web exec dsh-sag export --all`.
 
 ## Source installation for development
 

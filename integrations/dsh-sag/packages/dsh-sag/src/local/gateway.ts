@@ -2,6 +2,10 @@ import {
   decodeLocalEvidenceRef,
   encodeLocalEvidenceRef,
   type CreateSourceRequest,
+  type KnowledgeBundleExportRequest,
+  type KnowledgeBundleImportAction,
+  type KnowledgeBundleTransfer,
+  type KnowledgeBundleTransferAccepted,
   type SagApiClient,
   type SagChunk,
   type SagDeleteJob,
@@ -53,6 +57,11 @@ export interface SagGateway {
   ingestText(request: SagTextIngest, signal: AbortSignal): Promise<SagDocument>
   reprocessDocument(sourceId: string, documentId: string, signal: AbortSignal): Promise<SagReprocessJob>
   deleteDocument(sourceId: string, documentId: string, signal: AbortSignal): Promise<SagDeleteJob>
+  exportKnowledgeBundle(request: KnowledgeBundleExportRequest, signal?: AbortSignal): Promise<KnowledgeBundleTransferAccepted>
+  getBundleTransfer(transferId: string, signal?: AbortSignal): Promise<KnowledgeBundleTransfer>
+  downloadBundleArtifact(transferId: string, signal?: AbortSignal): Promise<ArrayBuffer>
+  uploadBundlePackage(bytes: Uint8Array, filename: string, signal?: AbortSignal): Promise<KnowledgeBundleTransferAccepted>
+  decideBundleImport(transferId: string, action: KnowledgeBundleImportAction, decisionToken: string, signal?: AbortSignal): Promise<KnowledgeBundleTransfer>
 }
 
 /** Adapt the SAG REST client to stable camel-case domain operations. */
@@ -86,5 +95,10 @@ export function createSagGateway(api: SagApiClient): SagGateway {
     ingestText: (request, signal) => api.ingestText(request, signal),
     reprocessDocument: (sourceId, documentId, signal) => api.reprocessDocument(sourceId, documentId, signal),
     deleteDocument: (sourceId, documentId, signal) => api.deleteDocument(sourceId, documentId, signal),
+    exportKnowledgeBundle: (request, signal) => api.exportKnowledgeBundle(request, signal),
+    getBundleTransfer: (transferId, signal) => api.getBundleTransfer(transferId, signal),
+    downloadBundleArtifact: (transferId, signal) => api.downloadBundleArtifact(transferId, signal),
+    uploadBundlePackage: (bytes, filename, signal) => api.uploadBundlePackage(bytes, filename, signal),
+    decideBundleImport: (transferId, action, decisionToken, signal) => api.decideBundleImport(transferId, action, decisionToken, signal),
   }
 }

@@ -203,6 +203,58 @@ describe('SagApiClient', () => {
 
     await expect(client.readChunk('source-1', 'chunk-1', new AbortController().signal)).rejects.toThrow(/chunk.*chunk_id/i)
   })
+
+  it('maps knowledge-bundle transfers, binary downloads, multipart uploads, and import decisions', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = []
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init = {}) => {
+      const url = String(input)
+      calls.push({ url, init })
+      if (url.endsWith('/knowledge-bundle/exports')) return json({ transfer_id: 'transfer 1', status: 'queued' }, 202)
+      if (url.endsWith('/knowledge-bundle/imports')) return json({ transfer_id: 'transfer-import', status: 'validating' }, 202)
+      if (url.endsWith('/artifact')) return new Response(Uint8Array.from([80, 75, 3, 4]).buffer, {
+        status: 200, headers: { 'Content-Type': 'application/zip' },
+      })
+      if (url.endsWith('/decision')) return json({ transfer_id: 'transfer-import', status: 'queued', progress: 0.5 })
+      return json({
+        transfer_id: 'transfer 1', status: 'ready', progress: 1, artifact_name: 'knowledge-bundle-transfer-1.zip', error: null,
+        source_ids: ['source-1', 'source-2'], imported_sources: [{ source_id: 'source-1', name: 'Notes' }, 'source-2'],
+      })
+    })
+    const client = new SagApiClient(descriptor, fetch)
+    const signal = new AbortController().signal
+
+    await expect(client.exportKnowledgeBundle({
+      sourceIds: ['source 1'], allSources: false, includeOriginals: false, includeVectors: true,
+    }, signal)).resolves.toEqual({ transferId: 'transfer 1', status: 'queued' })
+    await expect(client.getBundleTransfer('transfer 1', signal)).resolves.toMatchObject({
+      id: 'transfer 1', status: 'ready', progress: 1, artifactName: 'knowledge-bundle-transfer-1.zip', sourceCount: 2,
+      sourceIds: ['source-1', 'source-2'], importedSources: [{ id: 'source-1', name: 'Notes' }, { id: 'source-2' }],
+    })
+    await expect(client.downloadBundleArtifact('transfer 1', signal)).resolves.toEqual(Uint8Array.from([80, 75, 3, 4]).buffer)
+    await expect(client.uploadBundlePackage(Uint8Array.from([80, 75, 3, 4]), 'knowledge-bundle.zip', signal)).resolves.toEqual({
+      transferId: 'transfer-import', status: 'validating',
+    })
+    await expect(client.decideBundleImport('transfer-import', 'overwrite', 'decision-secret', signal)).resolves.toMatchObject({
+      id: 'transfer-import', status: 'queued', progress: 0.5,
+    })
+
+    expect(calls.map(call => call.url)).toEqual([
+      'http://127.0.0.1:8000/api/v1/knowledge-bundle/exports',
+      'http://127.0.0.1:8000/api/v1/knowledge-bundle/transfers/transfer%201',
+      'http://127.0.0.1:8000/api/v1/knowledge-bundle/exports/transfer%201/artifact',
+      'http://127.0.0.1:8000/api/v1/knowledge-bundle/imports',
+      'http://127.0.0.1:8000/api/v1/knowledge-bundle/imports/transfer-import/decision',
+    ])
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      source_ids: ['source 1'], all_sources: false, include_originals: false, include_vectors: true,
+    })
+    expect(JSON.parse(String(calls[4]!.init.body))).toEqual({ action: 'update', decision_token: 'decision-secret' })
+    const upload = calls[3]!.init.body
+    expect(upload).toBeInstanceOf(FormData)
+    expect((upload as FormData).get('file')).toBeInstanceOf(Blob)
+    expect(((upload as FormData).get('file') as File).name).toBe('knowledge-bundle.zip')
+    expect(calls.every(call => call.init.signal === signal)).toBe(true)
+  })
 })
 
 describe('local evidence references and gateway', () => {
@@ -215,6 +267,31 @@ describe('local evidence references and gateway', () => {
     expect(() => decodeLocalEvidenceRef('a'.repeat(4097))).toThrow(/too long/i)
     expect(() => decodeLocalEvidenceRef(Buffer.from(JSON.stringify({ v: 1, sourceId: 's', chunkId: 'c', extra: true })).toString('base64url'))).toThrow(/evidence reference/i)
     expect(() => decodeLocalEvidenceRef(Buffer.from(JSON.stringify({ v: 2, sourceId: 's', chunkId: 'c' })).toString('base64url'))).toThrow(/evidence reference/i)
+  })
+
+  it('exposes every knowledge-bundle operation through the local gateway', async () => {
+    const api = {
+      exportKnowledgeBundle: vi.fn(async () => ({ transferId: 'export-1', status: 'queued' })),
+      getBundleTransfer: vi.fn(async () => ({ id: 'export-1', status: 'running', progress: 25 })),
+      downloadBundleArtifact: vi.fn(async () => new ArrayBuffer(4)),
+      uploadBundlePackage: vi.fn(async () => ({ transferId: 'import-1', status: 'queued' })),
+      decideBundleImport: vi.fn(async () => ({ id: 'import-1', status: 'running', progress: 50 })),
+    }
+    const gateway = createSagGateway(api as never)
+    const signal = new AbortController().signal
+    const bytes = new Uint8Array([80, 75, 3, 4])
+
+    await gateway.exportKnowledgeBundle({ allSources: true }, signal)
+    await gateway.getBundleTransfer('export-1', signal)
+    await gateway.downloadBundleArtifact('export-1', signal)
+    await gateway.uploadBundlePackage(bytes, 'knowledge-bundle.zip', signal)
+    await gateway.decideBundleImport('import-1', 'create_new', 'decision-secret', signal)
+
+    expect(api.exportKnowledgeBundle).toHaveBeenCalledWith({ allSources: true }, signal)
+    expect(api.getBundleTransfer).toHaveBeenCalledWith('export-1', signal)
+    expect(api.downloadBundleArtifact).toHaveBeenCalledWith('export-1', signal)
+    expect(api.uploadBundlePackage).toHaveBeenCalledWith(bytes, 'knowledge-bundle.zip', signal)
+    expect(api.decideBundleImport).toHaveBeenCalledWith('import-1', 'create_new', 'decision-secret', signal)
   })
 
   it('turns structured search sections into evidence refs and reads only through source/chunk ids', async () => {

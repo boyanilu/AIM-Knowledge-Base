@@ -5,7 +5,14 @@ import { describe, expect, it } from "vitest";
 
 import messages from "@/messages/zh-CN.json";
 import type { Source } from "@/lib/types";
-import { loadKnowledgeWorkspace, SourceRow } from "./knowledge-workspace";
+import {
+  KnowledgeBundleExportButtons,
+  KnowledgeSourceSelectionBar,
+  loadKnowledgeWorkspace,
+  setAllKnowledgeSourcesSelected,
+  setKnowledgeSourceSelected,
+  SourceRow,
+} from "./knowledge-workspace";
 
 const source: Source = {
   id: "3fe9533639544615bc732d8d7a8f648e",
@@ -64,5 +71,60 @@ describe("knowledge source row", () => {
     );
     expect(navigationEnd).toBeGreaterThanOrEqual(0);
     expect(copyButton).toBeGreaterThan(navigationEnd);
+  });
+
+  it("adds an independently labelled selection checkbox to list rows", () => {
+    const html = renderToStaticMarkup(
+      <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
+        <SourceRow source={source} first selected onSelectedChange={() => {}} />
+      </NextIntlClientProvider>,
+    );
+
+    expect(html).toContain('role="checkbox"');
+    expect(html).toContain('aria-label="选择信源 AI"');
+    expect(html).toContain('aria-checked="true"');
+  });
+
+  it("selects and clears the complete source collection immutably", () => {
+    const initial = new Set([source.id]);
+    const toggled = setKnowledgeSourceSelected(initial, "source-2", true);
+    expect([...toggled]).toEqual([source.id, "source-2"]);
+    expect(initial).toEqual(new Set([source.id]));
+    expect([...setKnowledgeSourceSelected(toggled, source.id, false)]).toEqual(["source-2"]);
+    expect([...setAllKnowledgeSourcesSelected([source], true)]).toEqual([source.id]);
+    expect(setAllKnowledgeSourcesSelected([source], false).size).toBe(0);
+  });
+
+  it("shows selected counts and switches between select-all and clear-all", () => {
+    const html = renderToStaticMarkup(
+      <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
+        <KnowledgeSourceSelectionBar
+          sourceCount={1}
+          selectedCount={1}
+          onSelectAll={() => {}}
+        />
+      </NextIntlClientProvider>,
+    );
+
+    expect(html).toContain("取消全选");
+    expect(html).toContain("已选 1 项");
+    expect(html).toContain('aria-checked="true"');
+  });
+
+  it("offers batch and all-source export actions with the selected count", () => {
+    const html = renderToStaticMarkup(
+      <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
+        <KnowledgeBundleExportButtons
+          selectedCount={2}
+          disabled={false}
+          onBatchExport={() => {}}
+          onExportAll={() => {}}
+        />
+      </NextIntlClientProvider>,
+    );
+
+    expect(html).toContain("批量导出（2 项）");
+    expect(html).toContain("导出全部信源");
+    expect(html).not.toContain(">sag<");
   });
 });

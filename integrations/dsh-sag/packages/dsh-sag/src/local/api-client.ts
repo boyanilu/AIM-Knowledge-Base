@@ -76,6 +76,39 @@ export interface SagTextIngest {
   readonly messages?: readonly Readonly<Record<string, unknown>>[]
 }
 
+export interface KnowledgeBundleExportRequest {
+  readonly sourceIds?: readonly string[]
+  readonly allSources?: boolean
+  readonly includeOriginals?: boolean
+  readonly includeVectors?: boolean
+}
+
+export interface KnowledgeBundleTransferAccepted {
+  readonly transferId: string
+  readonly status: string
+}
+
+export interface KnowledgeBundleImportedSource {
+  readonly id: string
+  readonly name?: string
+}
+
+export interface KnowledgeBundleTransfer {
+  readonly id: string
+  readonly status: string
+  readonly progress: number
+  readonly artifactUrl?: string
+  readonly artifactName?: string
+  readonly error?: string
+  readonly sourceIds?: readonly string[]
+  readonly sourceCount?: number
+  readonly importedSources?: readonly KnowledgeBundleImportedSource[]
+  readonly allowedActions?: readonly string[]
+  readonly decisionToken?: string
+}
+
+export type KnowledgeBundleImportAction = 'create_new' | 'overwrite'
+
 /** A source-bound SAG document or processing job. */
 export interface SagDocument {
   readonly id: string
@@ -200,6 +233,58 @@ function parseDocument(value: unknown): SagDocument {
   return { ...result, id: string(result.id, 'document.id') } as SagDocument
 }
 
+function parseBundleAccepted(value: unknown): KnowledgeBundleTransferAccepted {
+  const root = object(value, 'knowledge-bundle response')
+  return {
+    transferId: string(root.transfer_id, 'knowledge-bundle transfer_id'),
+    status: string(root.status, 'knowledge-bundle status'),
+  }
+}
+
+function parseBundleSources(value: unknown): readonly KnowledgeBundleImportedSource[] {
+  if (!Array.isArray(value)) throw new Error('dsh-sag: knowledge-bundle imported_sources must be an array')
+  return value.map((item, index) => {
+    if (typeof item === 'string') return { id: string(item, `imported_sources[${index}]`) }
+    const source = object(item, `imported_sources[${index}]`)
+    return {
+      id: string(source.id ?? source.source_id, `imported_sources[${index}].id`),
+      ...(typeof source.name === 'string' ? { name: source.name } : {}),
+    }
+  })
+}
+
+function bundleStrings(value: unknown, label: string): readonly string[] {
+  if (!Array.isArray(value) || !value.every(item => typeof item === 'string')) throw new Error(`dsh-sag: ${label} must be an array of strings`)
+  return value as string[]
+}
+
+function bundleError(value: unknown): string {
+  if (typeof value === 'string') return string(value, 'knowledge-bundle error')
+  const root = object(value, 'knowledge-bundle error')
+  if (typeof root.message === 'string') return root.message
+  if (typeof root.code === 'string') return root.code
+  return JSON.stringify(root)
+}
+
+function parseBundleTransfer(value: unknown): KnowledgeBundleTransfer {
+  const root = object(value, 'knowledge-bundle transfer')
+  const sourceIds = root.source_ids === undefined ? undefined : bundleStrings(root.source_ids, 'knowledge-bundle source_ids')
+  const sourceCount = root.source_count === undefined ? sourceIds?.length : number(root.source_count, 'knowledge-bundle source_count')
+  return {
+    id: string(root.transfer_id ?? root.id, 'knowledge-bundle transfer.transfer_id'),
+    status: string(root.status, 'knowledge-bundle transfer.status'),
+    progress: number(root.progress, 'knowledge-bundle transfer.progress'),
+    ...(root.artifact_url === undefined || root.artifact_url === null ? {} : { artifactUrl: string(root.artifact_url, 'knowledge-bundle artifact_url') }),
+    ...(root.artifact_name === undefined || root.artifact_name === null ? {} : { artifactName: string(root.artifact_name, 'knowledge-bundle artifact_name') }),
+    ...(root.error === undefined || root.error === null ? {} : { error: bundleError(root.error) }),
+    ...(sourceIds === undefined ? {} : { sourceIds }),
+    ...(sourceCount === undefined ? {} : { sourceCount }),
+    ...(root.imported_sources === undefined ? {} : { importedSources: parseBundleSources(root.imported_sources) }),
+    ...(root.allowed_actions === undefined ? {} : { allowedActions: bundleStrings(root.allowed_actions, 'knowledge-bundle allowed_actions') }),
+    ...(root.decision_token === undefined || root.decision_token === null ? {} : { decisionToken: string(root.decision_token, 'knowledge-bundle decision_token') }),
+  }
+}
+
 function nullableString(value: unknown, label: string): string | null {
   if (value === null) return null
   return string(value, label)
@@ -288,7 +373,7 @@ function requestSignal(init: RequestInit, signal: AbortSignal): AbortSignal {
   return AbortSignal.any([init.signal, signal])
 }
 
-/** REST client for the public SAG dsh, source, search, chunk, and document endpoints. */
+/** REST client for the public SAG dsh, source, search, document, and knowledge-bundle endpoints. */
 export class SagApiClient {
   /** @param descriptor - resolved local SAG connection. @param fetch - injectable HTTP implementation. */
   constructor(
@@ -296,7 +381,7 @@ export class SagApiClient {
     private readonly fetch: typeof globalThis.fetch = globalThis.fetch,
   ) {}
 
-  private async requestJson(path: string, init: RequestInit, signal: AbortSignal): Promise<unknown> {
+  private async request(path: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
     const headers: Record<string, string> = {}
     if (init.headers instanceof Headers) {
       for (const [name, value] of init.headers.entries()) headers[name] = value
@@ -318,35 +403,42 @@ export class SagApiClient {
       const message = error instanceof Error ? error.message : String(error)
       throw new Error(`dsh-sag: SAG API request failed: ${this.redact(message)}`)
     }
+    if (response.ok) return response
+
     let payload: unknown
     try {
       payload = await response.json()
     } catch {
-      if (!response.ok) throw new SagApiError(response.status, 'http_error', this.redact(response.statusText || 'request failed'), undefined, undefined, undefined, undefined)
+      throw new SagApiError(response.status, 'http_error', this.redact(response.statusText || 'request failed'), undefined, undefined, undefined, undefined)
+    }
+    const root = typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : {}
+    const candidate = typeof root.error === 'object' && root.error !== null ? root.error as Record<string, unknown> : {}
+    const parsed: SagErrorPayload = {
+      code: typeof candidate.code === 'string' ? candidate.code : 'http_error',
+      message: typeof candidate.message === 'string' ? candidate.message : response.statusText || 'request failed',
+      ...(typeof candidate.retryable === 'boolean' ? { retryable: candidate.retryable } : {}),
+      ...(typeof candidate.request_id === 'string' ? { request_id: candidate.request_id } : {}),
+      ...(typeof candidate.layer === 'string' ? { layer: candidate.layer } : {}),
+      ...(typeof candidate.stage === 'string' ? { stage: candidate.stage } : {}),
+    }
+    throw new SagApiError(
+      response.status,
+      this.redact(parsed.code),
+      this.redact(parsed.message),
+      parsed.retryable,
+      parsed.request_id === undefined ? undefined : this.redact(parsed.request_id),
+      parsed.layer === undefined ? undefined : this.redact(parsed.layer),
+      parsed.stage === undefined ? undefined : this.redact(parsed.stage),
+    )
+  }
+
+  private async requestJson(path: string, init: RequestInit, signal: AbortSignal): Promise<unknown> {
+    const response = await this.request(path, init, signal)
+    try {
+      return await response.json()
+    } catch {
       throw new Error(`dsh-sag: SAG API ${response.status} returned invalid JSON`)
     }
-    if (!response.ok) {
-      const root = typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : {}
-      const candidate = typeof root.error === 'object' && root.error !== null ? root.error as Record<string, unknown> : {}
-      const parsed: SagErrorPayload = {
-        code: typeof candidate.code === 'string' ? candidate.code : 'http_error',
-        message: typeof candidate.message === 'string' ? candidate.message : response.statusText || 'request failed',
-        ...(typeof candidate.retryable === 'boolean' ? { retryable: candidate.retryable } : {}),
-        ...(typeof candidate.request_id === 'string' ? { request_id: candidate.request_id } : {}),
-        ...(typeof candidate.layer === 'string' ? { layer: candidate.layer } : {}),
-        ...(typeof candidate.stage === 'string' ? { stage: candidate.stage } : {}),
-      }
-      throw new SagApiError(
-        response.status,
-        this.redact(parsed.code),
-        this.redact(parsed.message),
-        parsed.retryable,
-        parsed.request_id === undefined ? undefined : this.redact(parsed.request_id),
-        parsed.layer === undefined ? undefined : this.redact(parsed.layer),
-        parsed.stage === undefined ? undefined : this.redact(parsed.stage),
-      )
-    }
-    return payload
   }
 
   private redact(message: string): string {
@@ -488,5 +580,41 @@ export class SagApiClient {
     const job = parseJob(await this.requestJson(`/sources/${encodePath(sourceId)}/documents/${encodePath(documentId)}`, { method: 'DELETE' }, signal))
     if (job.type !== 'delete_document') throw new Error('dsh-sag: delete job.type must be delete_document')
     return job as SagDeleteJob
+  }
+
+  async exportKnowledgeBundle(request: KnowledgeBundleExportRequest, signal?: AbortSignal): Promise<KnowledgeBundleTransferAccepted> {
+    return parseBundleAccepted(await this.requestJson('/knowledge-bundle/exports', this.json('POST', {
+      ...(request.sourceIds === undefined ? {} : { source_ids: request.sourceIds }),
+      ...(request.allSources === undefined ? {} : { all_sources: request.allSources }),
+      ...(request.includeOriginals === undefined ? {} : { include_originals: request.includeOriginals }),
+      ...(request.includeVectors === undefined ? {} : { include_vectors: request.includeVectors }),
+    }), signal ?? new AbortController().signal))
+  }
+
+  async getBundleTransfer(transferId: string, signal?: AbortSignal): Promise<KnowledgeBundleTransfer> {
+    return parseBundleTransfer(await this.requestJson(`/knowledge-bundle/transfers/${encodePath(transferId)}`, {}, signal ?? new AbortController().signal))
+  }
+
+  async downloadBundleArtifact(transferId: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+    const response = await this.request(`/knowledge-bundle/exports/${encodePath(transferId)}/artifact`, {}, signal ?? new AbortController().signal)
+    return response.arrayBuffer()
+  }
+
+  async uploadBundlePackage(bytes: Uint8Array, filename: string, signal?: AbortSignal): Promise<KnowledgeBundleTransferAccepted> {
+    const form = new FormData()
+    const copy = Uint8Array.from(bytes)
+    form.set('file', new Blob([copy.buffer], { type: 'application/zip' }), filename)
+    return parseBundleAccepted(await this.requestJson(
+      '/knowledge-bundle/imports', { method: 'POST', body: form },
+      signal ?? new AbortController().signal,
+    ))
+  }
+
+  async decideBundleImport(transferId: string, action: KnowledgeBundleImportAction, decisionToken: string, signal?: AbortSignal): Promise<KnowledgeBundleTransfer> {
+    return parseBundleTransfer(await this.requestJson(
+      `/knowledge-bundle/imports/${encodePath(transferId)}/decision`,
+      this.json('POST', { action: action === 'overwrite' ? 'update' : 'new', decision_token: decisionToken }),
+      signal ?? new AbortController().signal,
+    ))
   }
 }

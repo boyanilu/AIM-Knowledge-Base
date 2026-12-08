@@ -3,6 +3,7 @@ import type { SagConnectionManager, SagConnectionReport } from '../connection/ma
 import { SAG_DOCTOR_COMMAND, SAG_SETUP_COMMAND } from '../connection/guidance.js'
 import type { SagConnectionDescriptor, SagCapabilityDescriptor } from '../connection/types.js'
 import { SagApiError } from '../local/api-client.js'
+import { KnowledgeBundleError } from '../local/bundle.js'
 import type { SagGateway } from '../local/gateway.js'
 
 export const SAG_NOT_FOUND_MESSAGE = `没有发现正在运行的 SAG。请先启动 SAG 后重试；也可运行 ${SAG_SETUP_COMMAND} 重新发现。`
@@ -105,6 +106,9 @@ export async function localOperation<T>(
   } catch (error) {
     if (signal.aborted) throw signal.reason
     if (error instanceof LocalToolInputError || error instanceof FsError) throw error
+    if (error instanceof KnowledgeBundleError) {
+      throw new KnowledgeBundleError(error.message.split(connection.descriptor.accessToken).join('<redacted>'))
+    }
     if (error instanceof SagApiError) throw publicApiError(error, connection.descriptor.accessToken)
     throw new Error(`SAG 连接已中断或返回了不兼容的数据。请确认 SAG 正在运行，然后重试或运行 ${SAG_DOCTOR_COMMAND}。`)
   }

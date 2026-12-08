@@ -1,0 +1,344 @@
+/** @vitest-environment jsdom */
+import * as React from "react";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { NextIntlClientProvider } from "next-intl";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+
+import {
+  KnowledgeBundleImportDialog,
+  KnowledgeBundleImportSummary,
+} from "@/components/features/knowledge-bundle-import-dialog";
+import { api, ApiError } from "@/lib/api";
+import { knowledgeBundleArtifactFilename } from "@/lib/knowledge-bundle";
+import type { KnowledgeBundleTransfer } from "@/lib/types";
+import zh from "@/messages/zh-CN.json";
+
+function transferFixture(overrides: Partial<KnowledgeBundleTransfer> = {}): KnowledgeBundleTransfer {
+  return {
+    id: "import-1",
+    direction: "import",
+    status: "DECISION_REQUIRED",
+    progress: 0,
+    source_ids: ["src-a", "src-b"],
+    sources: [],
+    imported_sources: [],
+    include_originals: true,
+    include_vectors: false,
+    conflicts: [],
+    allowed_actions: [],
+    decision_token: null,
+    artifact_name: null,
+    record_counts: {},
+    progress_detail: {},
+    validation_report: null,
+    created_at: "2026-12-08T00:00:00Z",
+    updated_at: "2026-12-08T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function renderSummary(transfer: KnowledgeBundleTransfer) {
+  return renderToStaticMarkup(
+    <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={zh}>
+      <KnowledgeBundleImportSummary transfer={transfer} />
+    </NextIntlClientProvider>,
+  );
+}
+
+describe("KnowledgeBundleImportSummary", () => {
+  it("shows per-source originals, transfer-level vectors, and per-source models", () => {
+    const html = renderSummary(
+      transferFixture({
+        sources: [
+          {
+            source_id: "src-a",
+            name: "Alpha",
+            document_count: 3,
+            originals_included: false,
+            embedding_model: { model: "embed-a", dimensions: 128 },
+          },
+          {
+            source_id: "src-b",
+            name: "Beta",
+            extraction_models: [{ model: "extract-b1" }, { model: "extract-b2" }],
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain("2 个信源");
+    // A 显式声明不含原件，不被包级 include_originals: true 覆盖。
+    expect(html).toContain("不含原件");
+    // B 没有源级字段，继承包级 include_originals: true。
+    expect(html.match(/包含原件/g)).toHaveLength(2);
+    // 包级 include_vectors: false。
+    expect(html).toContain("不含向量");
+    // 维度取自模型对象。
+    expect(html).toContain("128 维");
+    expect(html).toContain("向量模型：embed-a");
+    // B 保持独立模型：缺向量模型显示「未提供」，不缺抽取模型两个都显示。
+    expect(html).toContain("向量模型：未提供");
+    expect(html).toContain("抽取模型：extract-b1、extract-b2");
+  });
+
+  it("renders source_id as the title when the current-stage source has no name", () => {
+    const html = renderSummary(
+      transferFixture({
+        sources: [{ source_id: "src-x", slug: "pending" }],
+      }),
+    );
+
+    expect(html).toContain("src-x");
+  });
+
+  it("renders an empty sources list without fabricating sources", () => {
+    const html = renderSummary(transferFixture({ sources: [], source_ids: [] }));
+
+    expect(html).toContain("0 个信源");
+    expect(html).not.toMatch(/<li(?:\s|>)/);
+  });
+});
+
+describe("knowledgeBundleArtifactFilename", () => {
+  it("keeps the server artifact_name", () => {
+    expect(
+      knowledgeBundleArtifactFilename(transferFixture({ artifact_name: "export.zip" })),
+    ).toBe("export.zip");
+  });
+
+  it("falls back to knowledge-bundle-{id}.zip when artifact_name is null", () => {
+    expect(
+      knowledgeBundleArtifactFilename(transferFixture({ artifact_name: null })),
+    ).toBe("knowledge-bundle-import-1.zip");
+  });
+
+  it("sanitizes illegal filename characters", () => {
+    expect(
+      knowledgeBundleArtifactFilename(transferFixture({ artifact_name: "expo<rt>:?.zip" })),
+    ).toBe("expo_rt___.zip");
+  });
+});
+
+const conflictA = {
+  bundle_source_id: "src-a",
+  source_name: "Alpha",
+  target_source_id: "local-a",
+  target_source_name: "本地 A",
+};
+const conflictB = {
+  bundle_source_id: "src-b",
+  source_name: "Beta",
+  target_source_id: "local-b",
+  target_source_name: "本地 B",
+};
+
+function decisionTransfer(overrides: Partial<KnowledgeBundleTransfer> = {}): KnowledgeBundleTransfer {
+  return transferFixture({
+    status: "DECISION_REQUIRED",
+    decision_token: "token-1",
+    allowed_actions: ["new", "update"],
+    sources: [
+      { source_id: "src-a", name: "Alpha" },
+      { source_id: "src-b", name: "Beta" },
+      { source_id: "src-c", name: "Gamma" },
+    ],
+    conflicts: [conflictA, conflictB],
+    ...overrides,
+  });
+}
+
+function readyTransfer(): KnowledgeBundleTransfer {
+  return transferFixture({ status: "READY", progress: 1, decision_token: "token-1" });
+}
+
+describe("KnowledgeBundleImportDialog overwrite scope", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let uploadMock: ReturnType<typeof vi.fn>;
+  let decideMock: ReturnType<typeof vi.fn>;
+  let getTransferMock: ReturnType<typeof vi.fn>;
+  let onImported: Mock<() => void>;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    }));
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    uploadMock = vi.spyOn(api, "uploadKnowledgeBundle");
+    decideMock = vi.spyOn(api, "decideKnowledgeBundleImport");
+    getTransferMock = vi.spyOn(api, "getKnowledgeBundleTransfer");
+    onImported = vi.fn();
+  });
+
+  afterEach(async () => {
+    if (root) await act(async () => root.unmount());
+    container?.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  async function mountDialog(options: { transfer: KnowledgeBundleTransfer }) {
+    uploadMock.mockResolvedValue(options.transfer);
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={zh}>
+          <KnowledgeBundleImportDialog
+            open
+            onOpenChange={() => {}}
+            onImported={onImported}
+            onLegacyImport={async () => {}}
+          />
+        </NextIntlClientProvider>,
+      );
+    });
+  }
+
+  async function chooseFile() {
+    // Radix Dialog 通过 portal 渲染到 document.body，而非 container。
+    const input = document.querySelector<HTMLInputElement>("#knowledge-bundle-import-file");
+    expect(input).not.toBeNull();
+    const file = new File(["zip-bytes"], "bundle.zip", { type: "application/zip" });
+    Object.defineProperty(input, "files", { configurable: true, value: [file] });
+    await act(async () => {
+      input!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {});
+  }
+
+  function overwriteRadio() {
+    return document.querySelector<HTMLInputElement>(
+      'input[name="knowledge-bundle-import-action"][value="overwrite"]',
+    );
+  }
+
+  function buttonByText(text: string) {
+    return Array.from(document.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === text,
+    );
+  }
+
+  it("lists every conflict target and keeps conflict-free sources out of the overwrite scope", async () => {
+    await mountDialog({ transfer: decisionTransfer() });
+    await chooseFile();
+
+    const list = document.querySelector('[aria-label="检测到 2 个信源冲突"]');
+    expect(list).not.toBeNull();
+    expect(list!.children).toHaveLength(2);
+    expect(list!.textContent).toContain("Alpha → 本地 A");
+    expect(list!.textContent).toContain("Beta → 本地 B");
+    expect(list!.textContent).not.toContain("Gamma");
+    expect(document.body.textContent).toContain("将覆盖以下 2 个已有信源；包内其余信源将新建。");
+  });
+
+  it("disables the overwrite option uniformly without the update permission", async () => {
+    decideMock.mockResolvedValue(readyTransfer());
+    await mountDialog({
+      transfer: decisionTransfer({ allowed_actions: ["new"] }),
+    });
+    await chooseFile();
+
+    expect(overwriteRadio()).not.toBeNull();
+    expect(overwriteRadio()!.disabled).toBe(true);
+    // 提交路径保持一致：只可能按 create_new 提交，永不提交 update。
+    await act(async () => {
+      buttonByText("创建为新信源")!.click();
+    });
+    await act(async () => {});
+    expect(decideMock).toHaveBeenCalledTimes(1);
+    expect(decideMock).toHaveBeenCalledWith("import-1", { action: "create_new" });
+  });
+
+  it("disables the overwrite option when any conflict is missing a target", async () => {
+    await mountDialog({
+      transfer: decisionTransfer({
+        allowed_actions: ["new", "update"],
+        conflicts: [conflictA, { bundle_source_id: "src-b", source_name: "Beta" }],
+      }),
+    });
+    await chooseFile();
+
+    expect(overwriteRadio()!.disabled).toBe(true);
+  });
+
+  it("never grants the overwrite option from a matching source name alone", async () => {
+    await mountDialog({
+      transfer: decisionTransfer({
+        allowed_actions: ["new", "update"],
+        conflicts: [{ bundle_source_id: "src-a", source_name: "Alpha" }],
+      }),
+    });
+    await chooseFile();
+
+    expect(overwriteRadio()!.disabled).toBe(true);
+  });
+
+  it("falls back to source ids when conflict names are missing", async () => {
+    await mountDialog({
+      transfer: decisionTransfer({
+        allowed_actions: ["new", "update"],
+        conflicts: [{ bundle_source_id: "src-a", target_source_id: "local-a" }],
+      }),
+    });
+    await chooseFile();
+
+    const list = document.querySelector('[aria-label="检测到 1 个信源冲突"]');
+    expect(list).not.toBeNull();
+    expect(list!.textContent).toContain("src-a → local-a");
+  });
+
+  it("submits a single overwrite decision for the whole bundle", async () => {
+    decideMock.mockResolvedValue(readyTransfer());
+    await mountDialog({ transfer: decisionTransfer() });
+    await chooseFile();
+
+    await act(async () => {
+      overwriteRadio()!.click();
+    });
+    expect(overwriteRadio()!.checked).toBe(true);
+    await act(async () => {
+      buttonByText("覆盖更新已有信源")!.click();
+    });
+    await act(async () => {});
+
+    expect(decideMock).toHaveBeenCalledTimes(1);
+    expect(decideMock).toHaveBeenCalledWith("import-1", { action: "overwrite" });
+    expect(onImported).toHaveBeenCalled();
+  });
+
+  it("shows the backend conflict error without re-uploading or retrying the decision", async () => {
+    decideMock.mockRejectedValue(
+      new ApiError(409, "knowledge_bundle_targets_changed", "目标信源在导出后已变化，请重新确认。"),
+    );
+    await mountDialog({ transfer: decisionTransfer() });
+    await chooseFile();
+
+    await act(async () => {
+      overwriteRadio()!.click();
+    });
+    await act(async () => {
+      buttonByText("覆盖更新已有信源")!.click();
+    });
+    await act(async () => {});
+
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      "目标信源在导出后已变化，请重新确认。",
+    );
+    expect(uploadMock).toHaveBeenCalledTimes(1);
+    expect(decideMock).toHaveBeenCalledTimes(1);
+    expect(getTransferMock).not.toHaveBeenCalled();
+  });
+});

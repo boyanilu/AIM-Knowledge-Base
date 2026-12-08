@@ -124,7 +124,7 @@ function managerFor(gateway: SagGateway) {
 }
 
 describe('Cordis lifecycle', () => {
-  it('defaults to local mode, starts no sidecar, registers eleven tools, and disposes every contribution', async () => {
+  it('defaults to local mode, starts no sidecar, registers thirteen tools, and disposes every contribution', async () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
@@ -140,7 +140,7 @@ describe('Cordis lifecycle', () => {
     expect(ctx.tools.schemas().map(tool => tool.name)).toEqual([
       'sag_status', 'sag_list_sources', 'sag_create_source', 'sag_search', 'sag_read',
       'sag_list_documents', 'sag_get_document', 'sag_reprocess_document', 'sag_delete_document',
-      'sag_upload_file', 'sag_ingest_text',
+      'sag_upload_file', 'sag_ingest_text', 'sag_export_knowledge_bundle', 'sag_import_knowledge_bundle',
     ])
     expect((await ctx.systemPrompt.assemble()).sections.some(section => section.name === 'tool:dsh-sag')).toBe(true)
 

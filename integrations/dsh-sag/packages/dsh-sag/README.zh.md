@@ -1,6 +1,6 @@
 # @zleap-ai/dsh-sag
 
-dsh-sag 让 DeepSeek Harness 使用 SAG 个人知识库，包括检索、阅读、上传、文本写入和文档管理。
+dsh-sag 让 DeepSeek Harness 使用 SAG 个人知识库，包括检索、阅读、上传、文本写入、文档管理和知识数据包传输。
 
 ## 兼容版本
 
@@ -49,8 +49,30 @@ dsh plugin --profile web exec dsh-sag setup --url http://127.0.0.1:8000
 - “在 SAG 知识库里查找上传限制，并给出原文依据。”
 - “把 `/Users/me/Documents/产品手册.pdf` 上传到 SAG，处理完成后总结内容。”
 - “把下面的会议结论作为笔记写入 SAG：……”
+- “把所有 SAG 信源导出到 `/Users/me/Documents/knowledge-bundle.zip`。”
+- “导入 `/Users/me/Documents/knowledge-bundle.zip`，不要覆盖现有信源。”
 
 SAG 会声明当前可用的操作；缺少的能力不会被调用。删除文档需要用户确认。
+
+## 知识数据包传输
+
+`sag_export_knowledge_bundle` 和 `sag_import_knowledge_bundle` 工具会等待后端传输完成。导出时必须指定 `source_ids` 或 `all_sources: true`，默认包含原件和向量。导入默认使用 `create_new`；选择 `overwrite` 时会更新冲突信源。
+
+CLI 提供相同的完整流程，并在开始前检查 SAG 连接：
+
+```sh
+# 默认保存到 ./knowledge-bundle-<timestamp>.zip
+dsh-sag export --all
+
+# 选择多个信源；按需排除原件或向量
+dsh-sag export --source source-1 --source source-2 --output ./knowledge-bundle.zip --no-originals --no-vectors
+
+# 默认创建新信源，也可显式覆盖冲突信源
+dsh-sag import ./knowledge-bundle.zip
+dsh-sag import ./knowledge-bundle.zip --overwrite
+```
+
+通过 dsh profile 调用插件时，在命令前添加 `dsh plugin --profile web exec`，例如 `dsh plugin --profile web exec dsh-sag export --all`。
 
 ## 开发与源码安装
 

@@ -899,6 +899,85 @@ export interface Capabilities {
   timezone: string;
 }
 
+export type KnowledgeBundleTransferDirection = "import" | "export";
+
+export type KnowledgeBundleTransferStatus =
+  | "UPLOADED"
+  | "VALIDATING"
+  | "QUEUED"
+  | "RUNNING"
+  | "DECISION_REQUIRED"
+  | "IMPORTING"
+  | "INDEXING"
+  | "SWITCHING"
+  | "EXPORTING"
+  | "PACKAGING"
+  | "READY"
+  | "FAILED"
+  | "CANCELLED"
+  | "EXPIRED";
+
+export interface KnowledgeBundleModelInfo {
+  model: string;
+  dimensions?: number | null;
+}
+
+export type KnowledgeBundleModel = string | KnowledgeBundleModelInfo;
+
+export interface KnowledgeBundleSource {
+  id?: string;
+  source_id?: string;
+  slug?: string;
+  name?: string;
+  document_count?: number;
+  documents?: Record<string, unknown>[];
+  counts?: Record<string, number>;
+  originals_included?: boolean;
+  extraction_model?: KnowledgeBundleModel | null;
+  extraction_models?: KnowledgeBundleModel[];
+  embedding_model?: KnowledgeBundleModel | null;
+}
+
+export interface KnowledgeBundleConflict {
+  bundle_source_id?: string;
+  source_name?: string;
+  target_source_id?: string;
+  target_source_name?: string;
+}
+
+export interface KnowledgeBundleTransfer {
+  id: string;
+  direction: KnowledgeBundleTransferDirection;
+  status: KnowledgeBundleTransferStatus;
+  progress: number;
+  source_ids?: string[];
+  sources: KnowledgeBundleSource[];
+  imported_sources: KnowledgeBundleSource[];
+  include_originals: boolean;
+  include_vectors: boolean;
+  conflicts: KnowledgeBundleConflict[];
+  allowed_actions: string[];
+  decision_token: string | null;
+  artifact_name: string | null;
+  record_counts?: Record<string, number>;
+  progress_detail?: Record<string, unknown>;
+  validation_report?: Record<string, unknown> | null;
+  error?: { code?: string; message?: string } | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface KnowledgeBundleExportRequest {
+  source_ids?: string[];
+  all_sources?: boolean;
+  include_originals?: boolean;
+  include_vectors?: boolean;
+}
+
+export interface KnowledgeBundleImportDecision {
+  action: "create_new" | "overwrite";
+}
+
 export type OctxTransferDirection = "import" | "export";
 
 export type OctxTransferStatus =

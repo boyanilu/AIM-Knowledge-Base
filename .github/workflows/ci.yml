@@ -74,8 +74,8 @@ jobs:
         run: uv sync --frozen --python 3.12 --extra dev
       - name: Lint（ruff）
         run: uv run --no-sync ruff check sag_api/ sag_agent/ tests/
-      - name: 测试（离线全套）
-        run: uv run --no-sync python -m pytest -vv -o faulthandler_timeout=180
+      - name: 测试（离线，证书由 Windows 专项覆盖）
+        run: uv run --no-sync python -m pytest -vv -o faulthandler_timeout=180 --ignore=tests/test_desktop_certificates.py
 
   backend-postgres-e2e:
     name: 后端 · PostgreSQL E2E
