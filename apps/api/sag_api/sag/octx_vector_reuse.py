@@ -5,6 +5,7 @@ import os
 import shutil
 import sqlite3
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -147,6 +148,87 @@ def _index_role(
     return True
 
 
+@dataclass(frozen=True, slots=True)
+class VectorRoleCompatibility:
+    roles: frozenset[str]
+    compatible_roles: frozenset[str]
+
+
+def _profile_matches_local(
+    profile: Any,
+    *,
+    local_identity: dict[str, Any] | None,
+    embedding_client: Any,
+) -> bool:
+    if not isinstance(profile, dict) or profile.get("reuse_policy", "compatible") != "compatible":
+        return False
+    try:
+        role = str(profile["role"])
+        profile_dimensions = int(profile["dimensions"])
+        if local_identity is not None:
+            local_dimensions = int(local_identity.get("dimensions") or 0)
+            local_profile = vector_profile_from_identity(role, local_identity, local_dimensions)
+        else:
+            local_dimensions = int(getattr(embedding_client, "dimensions", 0) or 0)
+            local_profile = vector_profile(role, embedding_client, local_dimensions)
+        if profile_dimensions != local_dimensions:
+            return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    local_fingerprint = local_profile.get("fingerprint")
+    return bool(local_fingerprint and local_fingerprint == profile.get("fingerprint"))
+
+
+def assess_vector_profiles(
+    profiles: Any,
+    *,
+    local_identity: dict[str, Any] | None,
+    embedding_client: Any = None,
+) -> VectorRoleCompatibility:
+    if not isinstance(profiles, list):
+        return VectorRoleCompatibility(frozenset(), frozenset())
+    roles = {
+        role
+        for profile in profiles
+        if isinstance(profile, dict)
+        and isinstance((role := profile.get("role")), str)
+        and role in ROLE_TARGETS
+    }
+    compatible_roles = {
+        str(profile["role"])
+        for profile in profiles
+        if _profile_matches_local(
+            profile,
+            local_identity=local_identity,
+            embedding_client=embedding_client,
+        )
+    }
+    return VectorRoleCompatibility(frozenset(roles), frozenset(compatible_roles))
+
+
+def _read_vector_profiles(package: Any) -> list[Any]:
+    try:
+        profiles_document = json.loads(package.read_payload("vectors/profiles.json"))
+        profiles = profiles_document["profiles"]
+    except (KeyError, TypeError, ValueError):
+        return []
+    return profiles if isinstance(profiles, list) else []
+
+
+def inspect_vector_compatibility(
+    package_path: str | Path,
+    *,
+    local_identity: dict[str, Any] | None,
+    embedding_client: Any = None,
+) -> VectorRoleCompatibility:
+    with open_octx(package_path, validate=False) as package:
+        return assess_vector_profiles(
+            _read_vector_profiles(package),
+            local_identity=local_identity,
+            embedding_client=embedding_client,
+        )
+
+
 def prepare_vector_reuse(
     package_path: str | Path,
     plan_path: str | Path,
@@ -182,46 +264,21 @@ def prepare_vector_reuse(
         _create_cache(connection)
         connection.execute("DELETE FROM vector_reuse_locations")
         connection.execute("DELETE FROM vector_reuse_sources")
-        try:
-            profiles_document = json.loads(package.read_payload("vectors/profiles.json"))
-            profiles = profiles_document["profiles"]
-        except (KeyError, TypeError, ValueError):
-            # A malformed profiles document disables reuse entirely; the vector
-            # rebuild stage regenerates every role from scratch.
-            return set()
-        if local_identity is not None:
-            try:
-                local_dimensions = int(local_identity.get("dimensions") or 0)
-            except (TypeError, ValueError):
-                local_dimensions = 0
-        else:
-            try:
-                # 回退路径：仅当调用方传入的对象确实暴露 dimensions 时可用。
-                local_dimensions = int(getattr(embedding_client, "dimensions", 0) or 0)
-            except (TypeError, ValueError):
-                local_dimensions = 0
+        profiles = _read_vector_profiles(package)
+        compatibility = assess_vector_profiles(
+            profiles,
+            local_identity=local_identity,
+            embedding_client=embedding_client,
+        )
         for profile in profiles:
-            if not isinstance(profile, dict) or profile.get("reuse_policy", "compatible") != "compatible":
+            role = str(profile.get("role") or "") if isinstance(profile, dict) else ""
+            if role not in compatibility.compatible_roles:
                 continue
             try:
-                role = str(profile["role"])
                 dimensions = int(profile["dimensions"])
-                # 复用判定必须对比*当前*配置，绝不采信包内声明的维度。
-                # 维度缺失或不一致就禁用复用，由重建阶段重算该角色。
-                if local_identity is not None:
-                    local_profile = vector_profile_from_identity(
-                        role, local_identity, local_dimensions
-                    )
-                else:
-                    local_profile = vector_profile(role, embedding_client, local_dimensions)
+                target = ROLE_TARGETS[role]
             except (KeyError, TypeError, ValueError):
-                # Malformed or incomplete profile identity: never reuse, let the
-                # vector rebuild stage regenerate this role from scratch.
                 continue
-            local_fingerprint = local_profile.get("fingerprint")
-            if not local_fingerprint or local_fingerprint != profile.get("fingerprint"):
-                continue
-            target = ROLE_TARGETS[role]
             logical_path = f"vectors/{target}.arrow"
             output_path = reuse_root / f"{target}.arrow"
             try:

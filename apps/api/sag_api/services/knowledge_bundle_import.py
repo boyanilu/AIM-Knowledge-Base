@@ -44,6 +44,7 @@ from sag_api.sag.octx_plan_store import OctxPlanStore
 from sag_api.sag.octx_smoke_test import smoke_test_installation
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity, replace_vector_identity_record
 from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
+from sag_api.sag.octx_vector_reuse import VectorRoleCompatibility, inspect_vector_compatibility
 from sag_api.services.knowledge_bundle_export import (
     BUNDLE_FORMAT,
     BUNDLE_VERSION,
@@ -216,6 +217,35 @@ def inspect_bundle_archive(archive_path: str | Path, destination: str | Path) ->
     return {"root": destination, "manifest": manifest, "metadata": metadata, "model_profiles": profiles}
 
 
+def _vector_reuse_summary(
+    *,
+    vector_valid: bool,
+    vectors_included: bool,
+    compatibility: VectorRoleCompatibility,
+    reuse_enabled: bool,
+) -> dict[str, Any]:
+    if not vector_valid or not vectors_included:
+        identity_status = "missing"
+    elif compatibility.compatible_roles == compatibility.roles and compatibility.roles:
+        identity_status = "compatible"
+    elif compatibility.compatible_roles:
+        identity_status = "partial"
+    else:
+        identity_status = "incompatible"
+    status = "disabled" if identity_status != "missing" and not reuse_enabled else identity_status
+    reusable_roles = (
+        compatibility.compatible_roles
+        if reuse_enabled and identity_status != "missing"
+        else frozenset()
+    )
+    return {
+        "vector_status": status,
+        "vector_identity_status": identity_status,
+        "vector_reuse_roles": sorted(reusable_roles),
+        "vector_rebuild_roles": sorted(compatibility.roles - reusable_roles),
+    }
+
+
 def _source_revision(source: Source) -> int:
     value = source.updated_at or datetime.now(UTC)
     if value.tzinfo is None:
@@ -355,6 +385,12 @@ async def preflight_import(
     metadata = inspected["metadata"]
     bundle_sources = []
     reports = []
+    profiles_by_id = {
+        str(item.get("source_id")): item
+        for item in inspected["model_profiles"]["sources"]
+        if isinstance(item, dict)
+    }
+    local_identity = configured_embedding_identity(settings)
     for source in manifest["sources"]:
         path = extraction.joinpath(*PurePosixPath(source["knowledge_path"]).parts)
         signature = FileSignature.from_path(path)
@@ -372,10 +408,24 @@ async def preflight_import(
         if version != "0.1":
             raise _validation("knowledge bundle structured capability is unsupported")
         vector_layer = (validated.report.get("capabilities") or {}).get("vectors")
+        vector_valid = bool(isinstance(vector_layer, dict) and vector_layer.get("valid") is True)
+        profile = profiles_by_id.get(str(source["source_id"]), {})
+        vectors_included = profile.get("vectors_included") is True
+        compatibility = (
+            inspect_vector_compatibility(path, local_identity=local_identity)
+            if vector_valid and vectors_included
+            else VectorRoleCompatibility(frozenset(), frozenset())
+        )
         bundle_sources.append(
             {
                 **source,
-                "vector_valid": bool(isinstance(vector_layer, dict) and vector_layer.get("valid") is True),
+                "vector_valid": vector_valid,
+                **_vector_reuse_summary(
+                    vector_valid=vector_valid,
+                    vectors_included=vectors_included,
+                    compatibility=compatibility,
+                    reuse_enabled=settings.octx_arrow_vector_reuse_enabled,
+                ),
             }
         )
         reports.append({"source_id": source["source_id"], "valid": True, "record_counts": validated.record_counts})
@@ -423,6 +473,7 @@ async def submit_import_decision(
     action: str,
     decision_token: str,
     job_queue: JobQueue,
+    reset_vectors: bool = False,
 ) -> OctxTransfer:
     transfer = await session.scalar(select(OctxTransfer).where(OctxTransfer.id == transfer_id).with_for_update())
     if (
@@ -471,11 +522,14 @@ async def submit_import_decision(
             }
         )
     transfer.selected_action = OctxImportAction.UPDATE if action == "update" else OctxImportAction.NEW
-    transfer.target_source_id = restore_targets[0]["target_source_id"] if len(restore_targets) == 1 else None
+    transfer.target_source_id = (
+        restore_targets[0]["target_source_id"] if action == "update" and len(restore_targets) == 1 else None
+    )
     merge_checkpoint(
         transfer,
         restore_targets=restore_targets,
         confirmed_target_revisions=revisions if action == "update" else {},
+        reset_vectors=reset_vectors,
         allowed_actions=[],
         progress_detail={"phase": "queued", "action": action},
     )
@@ -635,7 +689,8 @@ async def execute_import(
             target["source_config_id"],
             vector_checkpoint,
             reuse_batch_size=settings.octx_reused_vector_batch_size,
-            enable_vector_reuse=bool(checkpoint.get("include_vectors", True))
+            enable_vector_reuse=not bool(checkpoint.get("reset_vectors"))
+            and bool(checkpoint.get("include_vectors", True))
             and settings.octx_arrow_vector_reuse_enabled,
             session_factory=item["session_factory"],
             embedding_client=await engine_manager.get_sag_embedding(target["source_config_id"]),

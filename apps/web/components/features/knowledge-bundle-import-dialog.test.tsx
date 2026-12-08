@@ -93,6 +93,45 @@ describe("KnowledgeBundleImportSummary", () => {
     expect(html).toContain("src-x");
   });
 
+  it("distinguishes model compatibility from deployment-disabled vector reuse", () => {
+    const html = renderSummary(
+      transferFixture({
+        sources: [
+          {
+            source_id: "src-disabled",
+            name: "Disabled",
+            vector_status: "disabled",
+            vector_identity_status: "compatible",
+            vector_reuse_roles: [],
+            vector_rebuild_roles: ["chunk.content"],
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain("模型匹配，但当前部署已禁用向量复用，本次全部重建");
+    expect(html).not.toContain("向量可复用");
+  });
+
+  it("shows how many vector roles are reused and rebuilt", () => {
+    const html = renderSummary(
+      transferFixture({
+        sources: [
+          {
+            source_id: "src-partial",
+            name: "Partial",
+            vector_status: "partial",
+            vector_identity_status: "partial",
+            vector_reuse_roles: ["chunk.heading", "chunk.content"],
+            vector_rebuild_roles: ["event.title"],
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain("2/3 类向量可复用，其余将重建");
+  });
+
   it("renders an empty sources list without fabricating sources", () => {
     const html = renderSummary(transferFixture({ sources: [], source_ids: [] }));
 
@@ -340,5 +379,75 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     expect(uploadMock).toHaveBeenCalledTimes(1);
     expect(decideMock).toHaveBeenCalledTimes(1);
     expect(getTransferMock).not.toHaveBeenCalled();
+  });
+
+  it("offers an explicit vector reset for missing or incompatible vectors", async () => {
+    decideMock.mockResolvedValue(readyTransfer());
+    await mountDialog({
+      transfer: decisionTransfer({
+        sources: [
+          { source_id: "src-a", name: "Alpha", vector_status: "missing" },
+          { source_id: "src-b", name: "Beta", vector_status: "incompatible" },
+          { source_id: "src-c", name: "Gamma", vector_status: "compatible" },
+        ],
+      }),
+    });
+    await chooseFile();
+
+    expect(document.body.textContent).toContain("向量数据为空");
+    expect(document.body.textContent).toContain("向量与当前配置不匹配");
+    expect(document.body.textContent).toContain("向量可复用");
+    const reset = document.querySelector<HTMLButtonElement>(
+      'button[role="checkbox"]#knowledge-bundle-reset-vectors',
+    );
+    expect(reset).not.toBeNull();
+    await act(async () => {
+      reset!.click();
+    });
+    expect(reset!.getAttribute("aria-checked")).toBe("true");
+    await act(async () => {
+      buttonByText("创建为新信源")!.click();
+    });
+    await act(async () => {});
+
+    expect(decideMock).toHaveBeenCalledWith("import-1", {
+      action: "create_new",
+      reset_vectors: true,
+    });
+  });
+
+  it("offers a forced reset when only some vector roles are reusable", async () => {
+    await mountDialog({
+      transfer: decisionTransfer({
+        sources: [
+          {
+            source_id: "src-a",
+            name: "Alpha",
+            vector_status: "partial",
+            vector_identity_status: "partial",
+            vector_reuse_roles: ["chunk.content"],
+            vector_rebuild_roles: ["event.title"],
+          },
+        ],
+      }),
+    });
+    await chooseFile();
+
+    expect(document.querySelector("#knowledge-bundle-reset-vectors")).not.toBeNull();
+  });
+
+  it("does not offer a forced reset when every source has compatible vectors", async () => {
+    await mountDialog({
+      transfer: decisionTransfer({
+        sources: [
+          { source_id: "src-a", name: "Alpha", vector_status: "compatible" },
+          { source_id: "src-b", name: "Beta", vector_status: "compatible" },
+          { source_id: "src-c", name: "Gamma", vector_status: "compatible" },
+        ],
+      }),
+    });
+    await chooseFile();
+
+    expect(document.querySelector("#knowledge-bundle-reset-vectors")).toBeNull();
   });
 });

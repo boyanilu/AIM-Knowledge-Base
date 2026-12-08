@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.datastructures import UploadFile
 
@@ -29,6 +29,11 @@ async def bundle_sessions(tmp_path):
     from sag_api.db.base import Base
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'meta.db'}")
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _enable_foreign_keys(dbapi_connection, _connection_record):  # noqa: ANN001
+        dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
@@ -335,6 +340,92 @@ async def test_export_can_exclude_vectors_and_originals(bundle_sessions, tmp_pat
         assert engine.vector_calls == 0
 
 
+@pytest.mark.parametrize(
+    ("identity_override", "profile_override", "expected"),
+    [
+        ({"model": "another-model"}, {}, "incompatible"),
+        ({}, {"fingerprint": "sha256:another-endpoint"}, "incompatible"),
+        ({}, {"reuse_policy": "rebuild_required"}, "incompatible"),
+        ({}, {}, "compatible"),
+    ],
+)
+def test_vector_reuse_status_uses_inner_profile_policy_and_fingerprint(
+    identity_override, profile_override, expected
+):
+    from sag_api.sag.octx_vector_protocol import vector_profile_from_identity
+    from sag_api.sag.octx_vector_reuse import assess_vector_profiles
+    from sag_api.services.knowledge_bundle_import import _vector_reuse_summary
+
+    local_identity = {
+        "provider": "openai-compatible",
+        "model": "embedding-current",
+        "dimensions": 1024,
+        "model_fingerprint": "sag-config:sha256:current",
+        "dtype": "float32",
+        "normalized": False,
+    }
+    profile = vector_profile_from_identity("chunk.content", {**local_identity, **identity_override}, 1024)
+    profile.update(profile_override)
+    compatibility = assess_vector_profiles([profile], local_identity=local_identity)
+
+    summary = _vector_reuse_summary(
+        vector_valid=True,
+        vectors_included=True,
+        compatibility=compatibility,
+        reuse_enabled=True,
+    )
+
+    assert summary["vector_status"] == expected
+    assert summary["vector_identity_status"] == expected
+    assert summary["vector_reuse_roles"] == (["chunk.content"] if expected == "compatible" else [])
+    assert summary["vector_rebuild_roles"] == ([] if expected == "compatible" else ["chunk.content"])
+
+
+def test_vector_reuse_summary_distinguishes_disabled_and_partial_reuse():
+    from sag_api.sag.octx_vector_protocol import vector_profile_from_identity
+    from sag_api.sag.octx_vector_reuse import assess_vector_profiles
+    from sag_api.services.knowledge_bundle_import import _vector_reuse_summary
+
+    identity = {
+        "provider": "openai-compatible",
+        "model": "embedding-current",
+        "dimensions": 1024,
+        "model_fingerprint": "sag-config:sha256:current",
+        "dtype": "float32",
+        "normalized": False,
+    }
+    reusable = vector_profile_from_identity("chunk.content", identity, 1024)
+    rebuild = vector_profile_from_identity("event.title", identity, 1024)
+    rebuild["reuse_policy"] = "rebuild_required"
+    compatibility = assess_vector_profiles([reusable, rebuild], local_identity=identity)
+
+    partial = _vector_reuse_summary(
+        vector_valid=True,
+        vectors_included=True,
+        compatibility=compatibility,
+        reuse_enabled=True,
+    )
+    disabled = _vector_reuse_summary(
+        vector_valid=True,
+        vectors_included=True,
+        compatibility=compatibility,
+        reuse_enabled=False,
+    )
+
+    assert partial == {
+        "vector_status": "partial",
+        "vector_identity_status": "partial",
+        "vector_reuse_roles": ["chunk.content"],
+        "vector_rebuild_roles": ["event.title"],
+    }
+    assert disabled == {
+        "vector_status": "disabled",
+        "vector_identity_status": "partial",
+        "vector_reuse_roles": [],
+        "vector_rebuild_roles": ["chunk.content", "event.title"],
+    }
+
+
 @pytest.mark.asyncio
 async def test_import_validates_conflicts_and_restores_new_source(bundle_sessions, tmp_path, monkeypatch):
     from sag_api.db.models import Document, Job, Source
@@ -367,7 +458,7 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
             source_ids=[source.id],
             all_sources=False,
             include_originals=True,
-            include_vectors=False,
+            include_vectors=True,
             job_queue=Queue(),
         )
         await export_service.execute_export(
@@ -399,15 +490,27 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
         )
         assert transfer.status is OctxTransferStatus.DECISION_REQUIRED
         assert transfer.checkpoint["allowed_actions"] == ["new", "cancel"]
+        assert transfer.checkpoint["bundle_sources"][0]["vector_status"] == "missing"
+        from sag_api.schemas.knowledge_bundle import KnowledgeBundleTransferOut
+
+        serialized = KnowledgeBundleTransferOut.from_transfer(transfer)
+        assert serialized.sources[0]["vector_status"] == "missing"
+        assert serialized.sources[0]["vectors_included"] is False
         token = transfer.checkpoint["decision_token"]
         await import_service.submit_import_decision(
             session,
             transfer.id,
             action="new",
             decision_token=token,
+            reset_vectors=True,
             job_queue=queue,
         )
         assert transfer.status is OctxTransferStatus.QUEUED
+        assert transfer.target_source_id is None
+        assert transfer.checkpoint["restore_targets"][0]["target_source_id"]
+        import_job = await session.get(Job, queue.ids[-1])
+        assert import_job is not None
+        assert import_job.source_id is None
 
         def fake_plan(package_path, plan_path, id_namespace, **_kwargs):
             Path(plan_path).touch()
@@ -418,7 +521,10 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
                 counts={"documents": 1, "chunks": 1, "events": 1, "entities": 0, "event_entities": 0}
             )
 
-        async def fake_vectors(source_config_id, _checkpoint, **_kwargs):
+        vector_options = []
+
+        async def fake_vectors(source_config_id, _checkpoint, **kwargs):
+            vector_options.append(kwargs)
             return {"chunks": 1, "events": 1, "entities": 0, "event_entities": 0}
 
         async def fake_smoke(*_args, **_kwargs):
@@ -478,8 +584,11 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
             engine_manager=ImportEngine(),
         )
         assert transfer.status is OctxTransferStatus.READY
+        assert transfer.checkpoint["reset_vectors"] is True
+        assert vector_options[0]["enable_vector_reuse"] is False
         restored_source = await session.scalar(select(Source).where(Source.id != source.id))
         assert restored_source is not None
+        assert transfer.target_source_id == restored_source.id
         assert restored_source.name == "Flight Manual"
         assert restored_source.document_count == 1
         documents = list(
@@ -516,7 +625,14 @@ def test_archive_validation_rejects_traversal(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sessions, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "vector_scenario",
+    ["compatible", "disabled", "missing_identity"],
+    ids=["compatible", "reuse-disabled", "missing-historical-identity"],
+)
+async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
+    bundle_sessions, tmp_path, monkeypatch, vector_scenario
+):
     from decimal import Decimal
 
     from octx import open_octx
@@ -538,7 +654,7 @@ async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sess
     from sag_api.db.models import Source
     from sag_api.enums import OctxTransferStatus
     from sag_api.octx.runner import OctxRunner
-    from sag_api.sag.octx_vector_protocol import embedding_identity
+    from sag_api.sag.octx_vector_protocol import configured_embedding_identity, embedding_identity
     from sag_api.services import knowledge_bundle_export as export_service
     from sag_api.services import knowledge_bundle_import as import_service
 
@@ -614,8 +730,10 @@ async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sess
         embedding_base_url="https://embedding.invalid/v1",
         embedding_schema_dimensions=3,
         octx_worker_timeout_seconds=120,
+        octx_arrow_vector_reuse_enabled=vector_scenario != "disabled",
     )
     monkeypatch.setattr(import_service, "settings", custom_settings)
+    monkeypatch.setattr(export_service, "settings", custom_settings)
 
     async def fake_smoke(*_args, **_kwargs):
         return {"sample_chunk_id": None, "search_stats": {}}
@@ -627,8 +745,12 @@ async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sess
         async with bundle_sessions() as session:
             source, ready, _pending = await _source_with_documents(session, tmp_path)
             identity = embedding_identity(embedding)
-            source.config = {**source.config, "octx_vector_identity": identity}
-            ready.vector_identity = identity
+            if vector_scenario == "missing_identity":
+                source.config = {key: value for key, value in source.config.items() if key != "octx_vector_identity"}
+                ready.vector_identity = None
+            else:
+                source.config = {**source.config, "octx_vector_identity": identity}
+                ready.vector_identity = identity
             article_id = str(ready.sag_source_id)
             chunk_id = str(uuid.uuid4())
             event_id = str(uuid.uuid4())
@@ -752,6 +874,29 @@ async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sess
             )
             await import_service.preflight_import(session, transfer, storage=storage, runner=runner)
             assert transfer.checkpoint["conflicts"][0]["target_source_id"] == source.id
+            bundle_source = transfer.checkpoint["bundle_sources"][0]
+            from sag_api.sag.octx_vector_protocol import ROLE_TARGETS
+            from sag_api.schemas.knowledge_bundle import KnowledgeBundleTransferOut
+
+            expected_identity_status = "incompatible" if vector_scenario == "missing_identity" else "compatible"
+            expected_status = {
+                "compatible": "compatible",
+                "disabled": "disabled",
+                "missing_identity": "incompatible",
+            }[vector_scenario]
+            expected_reuse_roles = set(ROLE_TARGETS) if vector_scenario == "compatible" else set()
+            assert bundle_source["vector_status"] == expected_status
+            assert bundle_source["vector_identity_status"] == expected_identity_status
+            assert set(bundle_source["vector_reuse_roles"]) == expected_reuse_roles
+            assert set(bundle_source["vector_rebuild_roles"]) == set(ROLE_TARGETS) - expected_reuse_roles
+            serialized_source = KnowledgeBundleTransferOut.from_transfer(transfer).sources[0]
+            assert serialized_source["vector_status"] == expected_status
+            assert serialized_source["vector_identity_status"] == expected_identity_status
+            assert set(serialized_source["vector_reuse_roles"]) == expected_reuse_roles
+            assert set(serialized_source["vector_rebuild_roles"]) == set(ROLE_TARGETS) - expected_reuse_roles
+            if vector_scenario == "missing_identity":
+                outer_profile = transfer.checkpoint["model_profiles"]["sources"][0]
+                assert outer_profile["embedding_model"] == configured_embedding_identity(custom_settings)
             await import_service.submit_import_decision(
                 session,
                 transfer.id,
@@ -792,10 +937,74 @@ async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sess
                 "entity_vectors",
                 "event_entity_vectors",
             }
-            assert embedding.calls == []
-            assert transfer.checkpoint["imported_sources"][0]["vector_mode"] == "reused"
+            if vector_scenario == "compatible":
+                assert embedding.calls == []
+                expected_vector_mode = "reused"
+            else:
+                assert len(embedding.calls) == len(ROLE_TARGETS)
+                expected_vector_mode = "rebuilt"
+            assert transfer.checkpoint["imported_sources"][0]["vector_mode"] == expected_vector_mode
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_update_import_binds_existing_source_to_job(bundle_sessions, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from sag_api.db.base import new_id
+    from sag_api.db.models import Job, OctxTransfer, Source
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.octx.decision_token import DecisionTokenClaims, issue_decision_token
+    from sag_api.services import knowledge_bundle_import as import_service
+
+    monkeypatch.setattr(import_service.settings, "secret_key", "test-secret-0123456789abcdef0123456789")
+    async with bundle_sessions() as session:
+        source = Source(
+            id=new_id(),
+            name="Existing source",
+            sag_source_config_id=f"src_{new_id()[:16]}",
+        )
+        session.add(source)
+        await session.commit()
+        transfer = OctxTransfer(
+            direction=OctxTransferDirection.IMPORT,
+            status=OctxTransferStatus.DECISION_REQUIRED,
+            upload_sha256="a" * 64,
+            checkpoint={
+                "transfer_kind": "knowledge_bundle",
+                "bundle_metadata": {
+                    "sources": [{"id": source.id, "name": source.name, "documents": []}],
+                },
+            },
+        )
+        session.add(transfer)
+        await session.commit()
+        token = issue_decision_token(
+            DecisionTokenClaims(
+                transfer_id=transfer.id,
+                asset_id=transfer.upload_sha256,
+                source_revisions={source.id: import_service._source_revision(source)},
+                highest_version=import_service.BUNDLE_VERSION,
+                expires_at=datetime.now(UTC) + timedelta(minutes=15),
+            ),
+            secret=import_service.settings.secret_key,
+        )
+        queue = Queue()
+
+        await import_service.submit_import_decision(
+            session,
+            transfer.id,
+            action="update",
+            decision_token=token,
+            job_queue=queue,
+        )
+
+        assert transfer.target_source_id == source.id
+        assert transfer.checkpoint["restore_targets"][0]["target_source_id"] == source.id
+        import_job = await session.get(Job, queue.ids[-1])
+        assert import_job is not None
+        assert import_job.source_id == source.id
 
 
 @pytest.mark.asyncio
@@ -946,6 +1155,28 @@ async def test_knowledge_bundle_rest_endpoints(bundle_sessions, tmp_path, monkey
                 assert f"knowledge-bundle-{artifact_transfer.id}.zip" in downloaded.headers["content-disposition"]
                 with zipfile.ZipFile(BytesIO(downloaded.content)) as archive:
                     assert archive.namelist() == ["bundle-manifest.json"]
+
+                decision = OctxTransfer(
+                    direction=OctxTransferDirection.IMPORT,
+                    status=OctxTransferStatus.DECISION_REQUIRED,
+                    checkpoint={"transfer_kind": "knowledge_bundle"},
+                )
+                session.add(decision)
+                await session.commit()
+                decision_options = {}
+
+                async def fake_decision(_session, transfer_id, **kwargs):
+                    decision_options.update(kwargs)
+                    assert transfer_id == decision.id
+                    return decision
+
+                monkeypatch.setattr(bundle_routes, "submit_import_decision", fake_decision)
+                accepted = await client.post(
+                    f"/api/v1/knowledge-bundle/imports/{decision.id}/decision",
+                    json={"action": "new", "decision_token": "signed", "reset_vectors": True},
+                )
+                assert accepted.status_code == 200
+                assert decision_options["reset_vectors"] is True
         finally:
             app.dependency_overrides.clear()
 

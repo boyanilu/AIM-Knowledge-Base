@@ -112,6 +112,7 @@ async def decide_import(
         transfer_id,
         action=body.action,
         decision_token=body.decision_token,
+        reset_vectors=body.reset_vectors,
         job_queue=job_queue,
     )
     return KnowledgeBundleTransferOut.from_transfer(transfer)
