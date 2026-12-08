@@ -72,6 +72,25 @@ describe("knowledge bundle import decision API", () => {
     expect(result.status).toBe("QUEUED");
   });
 
+  it("forwards an explicitly selected vector reset with the import decision", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(knowledgeBundleTransfer("decision_required", "token-1")))
+      .mockResolvedValueOnce(jsonResponse(knowledgeBundleTransfer("queued")));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.decideKnowledgeBundleImport("import-1", {
+      action: "create_new",
+      reset_vectors: true,
+    });
+
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+      action: "new",
+      decision_token: "token-1",
+      reset_vectors: true,
+    });
+  });
+
   it("refuses to decide without a token and only issues the lookup GET", async () => {
     const fetchMock = vi
       .fn()

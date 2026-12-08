@@ -528,6 +528,15 @@
     "embeddingModel": "向量模型：{model}",
     "dimensions": "{dimensions, number} 维",
     "modelUnknown": "未提供",
+    "vectorStatus": {
+      "compatible": "向量可复用",
+      "missing": "向量数据为空",
+      "incompatible": "向量与当前配置不匹配"
+    },
+    "vectorResetTitle": "部分信源需要重建向量",
+    "vectorResetDescription": "数据包中存在空向量或与当前配置不匹配的向量。默认仅重建不可复用的部分。",
+    "resetVectors": "重置向量",
+    "resetVectorsHint": "使用当前向量配置重新生成全部导入信源的向量，不复用数据包中的向量。",
     "conflictTitle": "检测到 {count, number} 个信源冲突",
     "conflictDescription": "将覆盖以下 {count, number} 个已有信源；包内其余信源将新建。",
     "decisionLegend": "选择导入方式",

@@ -936,6 +936,8 @@ export interface KnowledgeBundleSource {
   extraction_model?: KnowledgeBundleModel | null;
   extraction_models?: KnowledgeBundleModel[];
   embedding_model?: KnowledgeBundleModel | null;
+  vectors_included?: boolean;
+  vector_status?: "compatible" | "missing" | "incompatible";
 }
 
 export interface KnowledgeBundleConflict {
@@ -955,6 +957,7 @@ export interface KnowledgeBundleTransfer {
   imported_sources: KnowledgeBundleSource[];
   include_originals: boolean;
   include_vectors: boolean;
+  reset_vectors?: boolean;
   conflicts: KnowledgeBundleConflict[];
   allowed_actions: string[];
   decision_token: string | null;
@@ -976,6 +979,7 @@ export interface KnowledgeBundleExportRequest {
 
 export interface KnowledgeBundleImportDecision {
   action: "create_new" | "overwrite";
+  reset_vectors?: boolean;
 }
 
 export type OctxTransferDirection = "import" | "export";

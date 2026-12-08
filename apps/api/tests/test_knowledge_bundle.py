@@ -335,6 +335,38 @@ async def test_export_can_exclude_vectors_and_originals(bundle_sessions, tmp_pat
         assert engine.vector_calls == 0
 
 
+@pytest.mark.parametrize(
+    ("vector_valid", "vectors_included", "identity_override", "expected"),
+    [
+        (False, False, {}, "missing"),
+        (True, False, {}, "missing"),
+        (True, True, {"model": "another-model"}, "incompatible"),
+        (True, True, {"model_fingerprint": "sha256:another-endpoint"}, "incompatible"),
+        (True, True, None, "incompatible"),
+        (True, True, {}, "compatible"),
+    ],
+)
+def test_vector_reset_status(vector_valid, vectors_included, identity_override, expected):
+    from sag_api.services.knowledge_bundle_import import _vector_status
+
+    local_identity = {
+        "provider": "openai-compatible",
+        "model": "embedding-current",
+        "dimensions": 1024,
+        "model_fingerprint": "sag-config:sha256:current",
+        "dtype": "float32",
+        "normalized": False,
+    }
+    bundle_identity = None if identity_override is None else {**local_identity, **identity_override}
+
+    assert _vector_status(
+        vector_valid=vector_valid,
+        vectors_included=vectors_included,
+        bundle_identity=bundle_identity,
+        local_identity=local_identity,
+    ) == expected
+
+
 @pytest.mark.asyncio
 async def test_import_validates_conflicts_and_restores_new_source(bundle_sessions, tmp_path, monkeypatch):
     from sag_api.db.models import Document, Job, Source
@@ -367,7 +399,7 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
             source_ids=[source.id],
             all_sources=False,
             include_originals=True,
-            include_vectors=False,
+            include_vectors=True,
             job_queue=Queue(),
         )
         await export_service.execute_export(
@@ -399,12 +431,19 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
         )
         assert transfer.status is OctxTransferStatus.DECISION_REQUIRED
         assert transfer.checkpoint["allowed_actions"] == ["new", "cancel"]
+        assert transfer.checkpoint["bundle_sources"][0]["vector_status"] == "missing"
+        from sag_api.schemas.knowledge_bundle import KnowledgeBundleTransferOut
+
+        serialized = KnowledgeBundleTransferOut.from_transfer(transfer)
+        assert serialized.sources[0]["vector_status"] == "missing"
+        assert serialized.sources[0]["vectors_included"] is False
         token = transfer.checkpoint["decision_token"]
         await import_service.submit_import_decision(
             session,
             transfer.id,
             action="new",
             decision_token=token,
+            reset_vectors=True,
             job_queue=queue,
         )
         assert transfer.status is OctxTransferStatus.QUEUED
@@ -418,7 +457,10 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
                 counts={"documents": 1, "chunks": 1, "events": 1, "entities": 0, "event_entities": 0}
             )
 
-        async def fake_vectors(source_config_id, _checkpoint, **_kwargs):
+        vector_options = []
+
+        async def fake_vectors(source_config_id, _checkpoint, **kwargs):
+            vector_options.append(kwargs)
             return {"chunks": 1, "events": 1, "entities": 0, "event_entities": 0}
 
         async def fake_smoke(*_args, **_kwargs):
@@ -478,6 +520,8 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
             engine_manager=ImportEngine(),
         )
         assert transfer.status is OctxTransferStatus.READY
+        assert transfer.checkpoint["reset_vectors"] is True
+        assert vector_options[0]["enable_vector_reuse"] is False
         restored_source = await session.scalar(select(Source).where(Source.id != source.id))
         assert restored_source is not None
         assert restored_source.name == "Flight Manual"
@@ -946,6 +990,28 @@ async def test_knowledge_bundle_rest_endpoints(bundle_sessions, tmp_path, monkey
                 assert f"knowledge-bundle-{artifact_transfer.id}.zip" in downloaded.headers["content-disposition"]
                 with zipfile.ZipFile(BytesIO(downloaded.content)) as archive:
                     assert archive.namelist() == ["bundle-manifest.json"]
+
+                decision = OctxTransfer(
+                    direction=OctxTransferDirection.IMPORT,
+                    status=OctxTransferStatus.DECISION_REQUIRED,
+                    checkpoint={"transfer_kind": "knowledge_bundle"},
+                )
+                session.add(decision)
+                await session.commit()
+                decision_options = {}
+
+                async def fake_decision(_session, transfer_id, **kwargs):
+                    decision_options.update(kwargs)
+                    assert transfer_id == decision.id
+                    return decision
+
+                monkeypatch.setattr(bundle_routes, "submit_import_decision", fake_decision)
+                accepted = await client.post(
+                    f"/api/v1/knowledge-bundle/imports/{decision.id}/decision",
+                    json={"action": "new", "decision_token": "signed", "reset_vectors": True},
+                )
+                assert accepted.status_code == 200
+                assert decision_options["reset_vectors"] is True
         finally:
             app.dependency_overrides.clear()
 

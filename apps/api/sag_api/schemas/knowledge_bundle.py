@@ -34,6 +34,7 @@ class KnowledgeBundleExportCreate(BaseModel):
 class KnowledgeBundleImportDecision(BaseModel):
     action: Literal["new", "update", "cancel"]
     decision_token: str = Field(min_length=1)
+    reset_vectors: bool = False
 
 
 class KnowledgeBundleTransferOut(BaseModel):
@@ -46,6 +47,7 @@ class KnowledgeBundleTransferOut(BaseModel):
     imported_sources: list[dict] = Field(default_factory=list)
     include_originals: bool = True
     include_vectors: bool = True
+    reset_vectors: bool = False
     allowed_actions: list[str] = Field(default_factory=list)
     decision_token: str | None = None
     conflicts: list[dict] = Field(default_factory=list)
@@ -85,11 +87,17 @@ class KnowledgeBundleTransferOut(BaseModel):
             source_id = str(item.get("source_id") or item.get("id") or "")
             item["source_id"] = source_id
             if manifest := manifests.get(source_id):
-                for key in ("counts", "originals_included"):
+                for key in ("counts", "originals_included", "vector_valid", "vector_status"):
                     if key in manifest:
                         item[key] = manifest[key]
             if profile := profiles.get(source_id):
-                for key in ("extraction_model", "extraction_models", "embedding_model"):
+                for key in (
+                    "extraction_model",
+                    "extraction_models",
+                    "embedding_model",
+                    "vectors_included",
+                    "vector_roles",
+                ):
                     if key in profile:
                         item[key] = profile[key]
             counts = item.get("counts")
@@ -106,6 +114,7 @@ class KnowledgeBundleTransferOut(BaseModel):
             imported_sources=list(checkpoint.get("imported_sources") or []),
             include_originals=bool(checkpoint.get("include_originals", True)),
             include_vectors=bool(checkpoint.get("include_vectors", True)),
+            reset_vectors=bool(checkpoint.get("reset_vectors", False)),
             allowed_actions=list(checkpoint.get("allowed_actions") or []),
             decision_token=checkpoint.get("decision_token"),
             conflicts=list(checkpoint.get("conflicts") or []),

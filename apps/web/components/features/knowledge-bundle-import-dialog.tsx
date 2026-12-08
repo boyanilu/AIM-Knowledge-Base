@@ -5,6 +5,7 @@ import { CheckCircle2, Database, FileArchive, PackageOpen, TriangleAlert, Upload
 import { useLocale, useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -102,6 +103,11 @@ export function KnowledgeBundleImportSummary({ transfer }: { transfer: Knowledge
                 </span>
               </div>
               <div className="mt-3 space-y-1 border-t pt-2.5 text-xs text-muted-foreground">
+                {source.vector_status && (
+                  <p className="font-medium text-foreground">
+                    {t(`vectorStatus.${source.vector_status}`)}
+                  </p>
+                )}
                 <p className="break-words">
                   {t("extractionModel", { model: extraction || t("modelUnknown") })}
                 </p>
@@ -139,6 +145,7 @@ export function KnowledgeBundleImportDialog({
   const [deciding, setDeciding] = React.useState(false);
   const [dragActive, setDragActive] = React.useState(false);
   const [action, setAction] = React.useState<KnowledgeBundleImportDecision["action"]>("create_new");
+  const [resetVectors, setResetVectors] = React.useState(false);
   const [error, setError] = React.useState<unknown | null>(null);
 
   React.useEffect(() => {
@@ -149,6 +156,7 @@ export function KnowledgeBundleImportDialog({
     setDeciding(false);
     setDragActive(false);
     setAction("create_new");
+    setResetVectors(false);
     setError(null);
     completionNotified.current = null;
   }, [open]);
@@ -172,9 +180,13 @@ export function KnowledgeBundleImportDialog({
     && conflicts.length > 0
     && conflicts.every((conflict) => Boolean(conflict.target_source_id));
   const decisionRequired = status === "DECISION_REQUIRED";
+  const vectorResetOffered = decisionRequired && (transfer?.sources ?? []).some(
+    (source) => source.vector_status === "missing" || source.vector_status === "incompatible",
+  );
 
   React.useEffect(() => {
     setAction("create_new");
+    setResetVectors(false);
   }, [transfer?.id]);
 
   React.useEffect(() => {
@@ -214,7 +226,10 @@ export function KnowledgeBundleImportDialog({
     setDeciding(true);
     setError(null);
     try {
-      const next = await api.decideKnowledgeBundleImport(transfer.id, { action });
+      const next = await api.decideKnowledgeBundleImport(transfer.id, {
+        action,
+        ...(vectorResetOffered && resetVectors ? { reset_vectors: true } : {}),
+      });
       setTransfer(next);
     } catch (reason) {
       setError(reason);
@@ -228,6 +243,7 @@ export function KnowledgeBundleImportDialog({
     setTransfer(null);
     setError(null);
     setAction("create_new");
+    setResetVectors(false);
     completionNotified.current = null;
   };
 
@@ -338,6 +354,44 @@ export function KnowledgeBundleImportDialog({
                 })}
               </ul>
             </div>
+          )}
+
+          {transfer && vectorResetOffered && (
+            <section
+              className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-4"
+              aria-labelledby="knowledge-bundle-vector-reset-title"
+            >
+              <p
+                id="knowledge-bundle-vector-reset-title"
+                className="flex items-center gap-2 text-sm font-medium text-amber-800 dark:text-amber-300"
+              >
+                <TriangleAlert className="size-4" aria-hidden="true" />
+                {t("vectorResetTitle")}
+              </p>
+              <p className="mt-1.5 text-xs leading-5 text-muted-foreground">
+                {t("vectorResetDescription")}
+              </p>
+              <div className="mt-3 flex items-start gap-3 rounded-md border bg-background/60 p-3">
+                <Checkbox
+                  id="knowledge-bundle-reset-vectors"
+                  name="reset_vectors"
+                  checked={resetVectors}
+                  disabled={deciding}
+                  onCheckedChange={(checked) => setResetVectors(checked === true)}
+                  aria-describedby="knowledge-bundle-reset-vectors-hint"
+                  className="mt-0.5"
+                />
+                <label
+                  htmlFor="knowledge-bundle-reset-vectors"
+                  className="cursor-pointer text-xs leading-5 text-muted-foreground"
+                >
+                  <span className="block text-sm font-medium text-foreground">{t("resetVectors")}</span>
+                  <span id="knowledge-bundle-reset-vectors-hint" className="mt-1 block">
+                    {t("resetVectorsHint")}
+                  </span>
+                </label>
+              </div>
+            </section>
           )}
 
           {transfer && decisionRequired && (

@@ -528,6 +528,15 @@
     "embeddingModel": "Embedding model: {model}",
     "dimensions": "{dimensions, number} dimensions",
     "modelUnknown": "Not provided",
+    "vectorStatus": {
+      "compatible": "Vectors can be reused",
+      "missing": "Vector data is empty",
+      "incompatible": "Vectors do not match the current configuration"
+    },
+    "vectorResetTitle": "Some sources require vector rebuilding",
+    "vectorResetDescription": "The bundle contains empty vectors or vectors that do not match the current configuration. Only vectors that cannot be reused are rebuilt by default.",
+    "resetVectors": "Reset vectors",
+    "resetVectorsHint": "Regenerate vectors for every imported source using the current configuration instead of reusing vectors from the bundle.",
     "conflictTitle": "{count, plural, one {# source conflicts with existing content} other {# sources conflict with existing content}}",
     "conflictDescription": "The following {count, plural, one {# existing source} other {# existing sources}} will be overwritten; the remaining sources in this bundle will be created as new.",
     "decisionLegend": "Choose how to import",

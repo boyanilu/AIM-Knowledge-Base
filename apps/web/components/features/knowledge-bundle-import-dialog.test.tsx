@@ -341,4 +341,54 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     expect(decideMock).toHaveBeenCalledTimes(1);
     expect(getTransferMock).not.toHaveBeenCalled();
   });
+
+  it("offers an explicit vector reset for missing or incompatible vectors", async () => {
+    decideMock.mockResolvedValue(readyTransfer());
+    await mountDialog({
+      transfer: decisionTransfer({
+        sources: [
+          { source_id: "src-a", name: "Alpha", vector_status: "missing" },
+          { source_id: "src-b", name: "Beta", vector_status: "incompatible" },
+          { source_id: "src-c", name: "Gamma", vector_status: "compatible" },
+        ],
+      }),
+    });
+    await chooseFile();
+
+    expect(document.body.textContent).toContain("向量数据为空");
+    expect(document.body.textContent).toContain("向量与当前配置不匹配");
+    expect(document.body.textContent).toContain("向量可复用");
+    const reset = document.querySelector<HTMLButtonElement>(
+      'button[role="checkbox"]#knowledge-bundle-reset-vectors',
+    );
+    expect(reset).not.toBeNull();
+    await act(async () => {
+      reset!.click();
+    });
+    expect(reset!.getAttribute("aria-checked")).toBe("true");
+    await act(async () => {
+      buttonByText("创建为新信源")!.click();
+    });
+    await act(async () => {});
+
+    expect(decideMock).toHaveBeenCalledWith("import-1", {
+      action: "create_new",
+      reset_vectors: true,
+    });
+  });
+
+  it("does not offer a forced reset when every source has compatible vectors", async () => {
+    await mountDialog({
+      transfer: decisionTransfer({
+        sources: [
+          { source_id: "src-a", name: "Alpha", vector_status: "compatible" },
+          { source_id: "src-b", name: "Beta", vector_status: "compatible" },
+          { source_id: "src-c", name: "Gamma", vector_status: "compatible" },
+        ],
+      }),
+    });
+    await chooseFile();
+
+    expect(document.querySelector("#knowledge-bundle-reset-vectors")).toBeNull();
+  });
 });

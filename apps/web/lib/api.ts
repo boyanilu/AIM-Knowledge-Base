@@ -719,6 +719,7 @@ async function decideKnowledgeBundleImport(
       body: JSON.stringify({
         action: body.action === "create_new" ? "new" : "update",
         decision_token: current.decision_token,
+        ...(body.reset_vectors ? { reset_vectors: true } : {}),
       }),
     },
   );
