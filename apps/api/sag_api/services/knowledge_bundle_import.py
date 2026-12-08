@@ -510,7 +510,9 @@ async def submit_import_decision(
             }
         )
     transfer.selected_action = OctxImportAction.UPDATE if action == "update" else OctxImportAction.NEW
-    transfer.target_source_id = restore_targets[0]["target_source_id"] if len(restore_targets) == 1 else None
+    transfer.target_source_id = (
+        restore_targets[0]["target_source_id"] if action == "update" and len(restore_targets) == 1 else None
+    )
     merge_checkpoint(
         transfer,
         restore_targets=restore_targets,

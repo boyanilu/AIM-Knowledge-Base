@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.datastructures import UploadFile
 
@@ -29,6 +29,11 @@ async def bundle_sessions(tmp_path):
     from sag_api.db.base import Base
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'meta.db'}")
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _enable_foreign_keys(dbapi_connection, _connection_record):  # noqa: ANN001
+        dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
@@ -447,6 +452,11 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
             job_queue=queue,
         )
         assert transfer.status is OctxTransferStatus.QUEUED
+        assert transfer.target_source_id is None
+        assert transfer.checkpoint["restore_targets"][0]["target_source_id"]
+        import_job = await session.get(Job, queue.ids[-1])
+        assert import_job is not None
+        assert import_job.source_id is None
 
         def fake_plan(package_path, plan_path, id_namespace, **_kwargs):
             Path(plan_path).touch()
@@ -524,6 +534,7 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
         assert vector_options[0]["enable_vector_reuse"] is False
         restored_source = await session.scalar(select(Source).where(Source.id != source.id))
         assert restored_source is not None
+        assert transfer.target_source_id == restored_source.id
         assert restored_source.name == "Flight Manual"
         assert restored_source.document_count == 1
         documents = list(
@@ -840,6 +851,65 @@ async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sess
             assert transfer.checkpoint["imported_sources"][0]["vector_mode"] == "reused"
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_update_import_binds_existing_source_to_job(bundle_sessions, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from sag_api.db.base import new_id
+    from sag_api.db.models import Job, OctxTransfer, Source
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.octx.decision_token import DecisionTokenClaims, issue_decision_token
+    from sag_api.services import knowledge_bundle_import as import_service
+
+    monkeypatch.setattr(import_service.settings, "secret_key", "test-secret-0123456789abcdef0123456789")
+    async with bundle_sessions() as session:
+        source = Source(
+            id=new_id(),
+            name="Existing source",
+            sag_source_config_id=f"src_{new_id()[:16]}",
+        )
+        session.add(source)
+        await session.commit()
+        transfer = OctxTransfer(
+            direction=OctxTransferDirection.IMPORT,
+            status=OctxTransferStatus.DECISION_REQUIRED,
+            upload_sha256="a" * 64,
+            checkpoint={
+                "transfer_kind": "knowledge_bundle",
+                "bundle_metadata": {
+                    "sources": [{"id": source.id, "name": source.name, "documents": []}],
+                },
+            },
+        )
+        session.add(transfer)
+        await session.commit()
+        token = issue_decision_token(
+            DecisionTokenClaims(
+                transfer_id=transfer.id,
+                asset_id=transfer.upload_sha256,
+                source_revisions={source.id: import_service._source_revision(source)},
+                highest_version=import_service.BUNDLE_VERSION,
+                expires_at=datetime.now(UTC) + timedelta(minutes=15),
+            ),
+            secret=import_service.settings.secret_key,
+        )
+        queue = Queue()
+
+        await import_service.submit_import_decision(
+            session,
+            transfer.id,
+            action="update",
+            decision_token=token,
+            job_queue=queue,
+        )
+
+        assert transfer.target_source_id == source.id
+        assert transfer.checkpoint["restore_targets"][0]["target_source_id"] == source.id
+        import_job = await session.get(Job, queue.ids[-1])
+        assert import_job is not None
+        assert import_job.source_id == source.id
 
 
 @pytest.mark.asyncio
