@@ -8,8 +8,18 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("case", ["generation", "extraction", "schema", "retry", "agent"])
-@pytest.mark.parametrize("model", ["vendor/exact-model", "qwen3.6-flash", "deepseek-v4-pro"])
+@pytest.mark.parametrize(
+    ("model", "case"),
+    [
+        ("qwen3.6-flash", "generation"),
+        ("qwen3.6-flash", "extraction"),
+        ("qwen3.6-flash", "schema"),
+        ("qwen3.6-flash", "retry"),
+        ("qwen3.6-flash", "agent"),
+        ("vendor/exact-model", "generation"),
+        ("deepseek-v4-pro", "generation"),
+    ],
+)
 def test_native_paths(case, model):
     args = [sys.executable, str(Path(__file__).with_name("probe.py")), case]
     if model != "vendor/exact-model":

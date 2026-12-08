@@ -603,6 +603,8 @@ async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sess
         async def maintenance(self, *_args, **_kwargs):
             yield
 
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "1")
+    monkeypatch.setenv("ARROW_DEFAULT_MEMORY_POOL", "system")
     custom_settings = Settings(
         _env_file=None,
         data_dir=str(tmp_path / "engine-data"),
@@ -611,7 +613,6 @@ async def test_real_octx_bundle_round_trip_reuses_compatible_vectors(bundle_sess
         embedding_model="embedding-v1",
         embedding_base_url="https://embedding.invalid/v1",
         embedding_schema_dimensions=3,
-        octx_worker_memory_mb=256,
         octx_worker_timeout_seconds=120,
     )
     monkeypatch.setattr(import_service, "settings", custom_settings)
