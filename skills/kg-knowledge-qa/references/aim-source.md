@@ -1,10 +1,10 @@
-# AIM 后端策略源码快照
+# AIM Backend Strategy Source Snapshot
 
-对应提交 `8009aaaba05c443f66851aac90aa9b57565ef371`。本文件供离线核对。引文中的工具名属于 AIM 后端，DSH 会话的实际工具名见 [SKILL.md](../SKILL.md)。
+Snapshot of commit `8009aaaba05c443f66851aac90aa9b57565ef371`, provided for offline verification. Tool names in the quoted material belong to the AIM backend; see [SKILL.md](../SKILL.md) for the actual tool names in a DSH session. Source code and prompt snapshots remain in their original language.
 
-### 中文问答准则 · `_GUIDANCE['zh']`
+### Chinese QA Guidelines · `_GUIDANCE['zh']`
 
-`apps/api/sag_api/generation/prompt.py` 第 74 行。
+`apps/api/sag_api/generation/prompt.py`, line 74.
 
 ```text
 【工作目标】
@@ -28,17 +28,17 @@
 - 输出前检查：是否回答了真实目标，关键事实是否足够新且有来源，日期与数字是否准确，引用是否能打开，是否明确了仍存在的不确定性。
 ```
 
-### 中文时间规则 · `_TIME_RULE['zh']`
+### Chinese Time Rule · `_TIME_RULE['zh']`
 
-`apps/api/sag_api/generation/prompt.py` 第 164 行。
+`apps/api/sag_api/generation/prompt.py`, line 164.
 
 ```text
 当前场景：系统时区为「{timezone}」。数据库和 API 时间戳统一为 UTC；面向用户解释和展示时按系统时区转换。当前日期和时间是动态事实，必须在相关任务中调用 get_time 获取，不得根据提示词、历史消息或模型知识猜测。
 ```
 
-### 首轮意图匹配式
+### First-Turn Intent Matchers
 
-`apps/api/sag_api/services/agent_tooling.py` 第 45 行。
+`apps/api/sag_api/services/agent_tooling.py`, line 45.
 
 ```python
 _DIRECT_INTENT = re.compile(
@@ -93,9 +93,9 @@ _RESEARCH_TOOL = re.compile(
 )
 ```
 
-### 首轮工具选择与辅助函数
+### First-Turn Tool Selection and Helper Functions
 
-`apps/api/sag_api/services/agent_tooling.py` 第 102 行。
+`apps/api/sag_api/services/agent_tooling.py`, line 102.
 
 ```python
 def _tool_supports_research(tool: AgentTool) -> bool:
@@ -148,9 +148,9 @@ def _initial_tool_choice(
     return "auto"
 ```
 
-### 场景提示的实际分支
+### Actual Scenario-Prompt Branches
 
-`apps/api/sag_api/services/agent_service.py` 第 91 行。
+`apps/api/sag_api/services/agent_service.py`, line 91.
 
 ```python
 if mcp_bundle.warnings:

@@ -58,7 +58,7 @@ The plugin registers these 11 tools. Knowledge-base and document operations chec
 | `kg_status` | Check the KG connection and report available capabilities. |
 | `kg_list_sources` | List knowledge bases and their stable IDs. |
 | `kg_create_source` | Create a knowledge base for uploaded files or text. |
-| `kg_search` | Search knowledge bases and return evidence references. |
+| `kg_search` | Search knowledge bases and return evidence references, image hits, and a truncation hint. |
 | `kg_read` | Read a bounded page of the source chunk identified by a search `evidence_ref`. |
 | `kg_list_documents` | List documents and their processing states in a knowledge base. |
 | `kg_get_document` | Inspect one document and its current processing state. |
@@ -70,6 +70,21 @@ The plugin registers these 11 tools. Knowledge-base and document operations chec
 Upload, text ingestion and reprocessing run asynchronously. Use document inspection to check progress, and search the document once its status is `ready`. KG declares the allowed file types; file size must satisfy both KG and plugin limits.
 
 For uploads, text ingestion and document operations, specify the target knowledge base when more than one exists and no default is configured. Use `kg_search` before `kg_read`; pass the returned `evidence_ref` unchanged and continue reading with the returned next offset.
+
+When KG matched more evidence than `kg_search` returned, the result sets `hasMore`; refine the query or raise the limit before concluding that nothing else matches. Deployments with image embeddings also return image hits, each carrying its caption, heading, source name, and original image URL.
+
+## Question-answering skill
+
+The repository's `skills/kg-knowledge-qa/` directory is a companion skill for knowledge-base Q&A. It fixes how the agent scopes a search, selects supporting evidence, numbers citations, and handles images, which removes most exploratory retrieval rounds. dsh discovers `<name>/SKILL.md` bundles in `<project>/.dsh/skills`, `~/.dsh/skills` (`$DSH_HOME/skills`), and `~/.agents/skills`.
+
+From the repository root, install it into the current project:
+
+```sh
+mkdir -p .dsh/skills
+cp -r skills/kg-knowledge-qa .dsh/skills/
+```
+
+Copy it to `~/.dsh/skills/` instead to enable it everywhere. Start a new session or restart dsh to load it; the skill applies only while the `kg_*` tools are registered.
 
 ## Ask dsh naturally
 

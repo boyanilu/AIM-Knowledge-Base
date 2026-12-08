@@ -7,6 +7,7 @@ import {
   type KgDeleteJob,
   type KgDocument,
   type KgFileUpload,
+  type KgImageHit,
   type KgReprocessJob,
   type KgSearchRequest,
   type KgSource,
@@ -30,6 +31,7 @@ export interface KgEvidence {
 export interface KgGatewaySearchResult {
   readonly query: string
   readonly evidences: readonly KgEvidence[]
+  readonly images: readonly KgImageHit[]
   readonly summary: string
   readonly stats: Readonly<Record<string, unknown>>
 }
@@ -67,6 +69,7 @@ export function createKgGateway(api: KgApiClient): KgGateway {
         query: result.query,
         summary: result.summary,
         stats: result.stats,
+        images: result.images,
         evidences: result.sections.map(section => ({
           ...section,
           evidenceRef: encodeLocalEvidenceRef({ v: 1, sourceId: section.sourceId, chunkId: section.chunkId }),

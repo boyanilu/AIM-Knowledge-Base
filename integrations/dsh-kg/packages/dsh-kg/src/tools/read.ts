@@ -78,7 +78,10 @@ function createLocalReadTool(manager: Pick<KgConnectionManager, 'ensureConnected
         const content = characters.slice(offset, offset + boundedMaxChars).join('')
         const consumed = Array.from(content).length
         const nextOffset = offset + consumed
-        return { title: `${chunk.sourceId}/${chunk.chunkId}`, content, offset,
+        const heading = typeof chunk.heading === 'string' ? chunk.heading.trim() : ''
+        const sourceName = typeof chunk.sourceName === 'string' ? chunk.sourceName.trim() : ''
+        const label = heading || sourceName
+        return { title: label ? `${label} (${chunk.chunkId})` : `${chunk.sourceId}/${chunk.chunkId}`, content, offset,
           ...(nextOffset < characters.length && consumed > 0 ? { nextOffset } : {}), totalChars: characters.length }
       })
     },

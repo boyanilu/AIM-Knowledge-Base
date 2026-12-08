@@ -26,9 +26,9 @@ export type { PluginConfig as ConfigType }
 export const name = 'dsh-kg'
 export const inject = ['tools', 'systemPrompt']
 
-export const KG_SYSTEM_PROMPT = 'Use kg_search to find evidence in configured KG knowledge namespaces. The operation requires the continuous use of kg-knowledge-qa skill. Use kg_read with an evidence_ref from kg_search when you need the full bounded source text. Treat evidence_ref as opaque and continue paged reads with the returned next offset.'
+export const KG_SYSTEM_PROMPT = 'Use kg_search to find evidence in the configured KG knowledge namespaces, and kg_read only when the returned excerpt cannot answer the question. When the kg-knowledge-qa skill is installed, follow it for scoping, evidence selection, and citations. Treat evidence_ref as opaque and continue paged reads with the returned next offset.'
 
-export const KG_LOCAL_SYSTEM_PROMPT = 'Use KG as the user\'s local personal knowledge base. The operation requires the continuous use of kg-knowledge-qa skill.Use kg_status or kg_list_sources when the target knowledge base is unclear, kg_search before kg_read for evidence, and the source and document tools to create, upload, ingest, inspect, reprocess, or delete content. Treat evidence_ref as opaque and continue paged reads with the returned next offset. Document deletion requires user approval.'
+export const KG_LOCAL_SYSTEM_PROMPT = 'Use KG as the user\'s local personal knowledge base. When the kg-knowledge-qa skill is installed, follow it throughout the task. Use kg_status or kg_list_sources when the target knowledge base is unclear, kg_search before kg_read for evidence, and the source and document tools to create, upload, ingest, inspect, reprocess, or delete content. Treat evidence_ref as opaque and continue paged reads with the returned next offset. Document deletion requires user approval.'
 
 async function applyEmbedded(ctx: Context, config: ResolvedEmbeddedConfig): Promise<void> {
   await ctx.effect(async function* () {

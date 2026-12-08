@@ -38,10 +38,23 @@ export interface KgSearchSection {
   readonly rank: number
 }
 
+/** One image hit returned by KG's multimodal channel. */
+export interface KgImageHit {
+  readonly id: string
+  readonly sourceId: string
+  readonly sourceName: string | null
+  readonly documentId: string
+  readonly imageUrl: string
+  readonly caption: string
+  readonly heading: string
+  readonly score: number
+}
+
 /** Structured search response used by the local gateway. */
 export interface KgSearchResult {
   readonly query: string
   readonly sections: readonly KgSearchSection[]
+  readonly images: readonly KgImageHit[]
   readonly summary: string
   readonly stats: Readonly<Record<string, unknown>>
 }
@@ -166,6 +179,7 @@ function recordWithCamelIds(value: unknown, label: string): Record<string, unkno
   const source = object(value, label)
   const result = { ...source }
   if (typeof source.source_id === 'string') result.sourceId = source.source_id
+  if (typeof source.source_name === 'string') result.sourceName = source.source_name
   if (typeof source.chunk_id === 'string') result.chunkId = source.chunk_id
   if (typeof source.document_count === 'number') result.documentCount = source.document_count
   if (typeof source.chunk_count === 'number') result.chunkCount = source.chunk_count
@@ -241,6 +255,24 @@ function parseCapability(value: unknown): KgCapabilityDescriptor {
     ...(upload === undefined ? {} : { upload }),
     ...(defaultSourceId === undefined ? {} : { defaultSourceId }),
   }
+}
+
+function parseSearchImages(value: unknown): readonly KgImageHit[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item, index): readonly KgImageHit[] => {
+    const image = object(item, `search response images[${index}]`)
+    if (typeof image.id !== 'string' || typeof image.image_url !== 'string' || !image.image_url) return []
+    return [{
+      id: image.id,
+      sourceId: typeof image.source_id === 'string' ? image.source_id : '',
+      sourceName: typeof image.source_name === 'string' ? image.source_name : null,
+      documentId: typeof image.document_id === 'string' ? image.document_id : '',
+      imageUrl: image.image_url,
+      caption: typeof image.caption === 'string' ? image.caption : '',
+      heading: typeof image.heading === 'string' ? image.heading : '',
+      score: typeof image.score === 'number' && Number.isFinite(image.score) ? image.score : 0,
+    }]
+  })
 }
 
 function encodePath(value: string): string {
@@ -339,6 +371,16 @@ export class KgApiClient {
     return message.split(this.descriptor.accessToken).join('<redacted>')
   }
 
+  /** Resolve KG's origin-relative asset paths so callers receive a complete address. */
+  private absoluteUrl(value: string): string {
+    const base = this.descriptor.apiUrl.endsWith('/') ? this.descriptor.apiUrl : `${this.descriptor.apiUrl}/`
+    try {
+      return new URL(value, base).href
+    } catch {
+      return value
+    }
+  }
+
   private json(method: string, body: unknown): RequestInit {
     return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
   }
@@ -398,6 +440,7 @@ export class KgApiClient {
     return {
       query: string(root.query, 'search response query'),
       sections,
+      images: parseSearchImages(root.images).map(image => ({ ...image, imageUrl: this.absoluteUrl(image.imageUrl) })),
       summary: typeof root.summary === 'string' ? root.summary : '',
       stats: object(root.stats, 'search response stats'),
     }

@@ -5,7 +5,7 @@ import type { KgConnectionDescriptor, KgCapabilityDescriptor } from '../connecti
 import { KgApiError } from '../local/api-client.js'
 import type { KgGateway } from '../local/gateway.js'
 
-export const KG_NOT_FOUND_MESKGE = `没有发现正在运行的 KG。请先启动 KG 后重试；也可运行 ${KG_SETUP_COMMAND} 重新发现。`
+export const KG_NOT_FOUND_MESSAGE = `没有发现正在运行的 KG。请先启动 KG 后重试；也可运行 ${KG_SETUP_COMMAND} 重新发现。`
 
 export interface LocalConnection {
   readonly descriptor: KgConnectionDescriptor
@@ -42,7 +42,7 @@ export function localInputError(message: string): never {
 function connectionError(report: KgConnectionReport): Error {
   switch (report.status) {
     case 'not-found':
-      return new Error(KG_NOT_FOUND_MESKGE)
+      return new Error(KG_NOT_FOUND_MESSAGE)
     case 'unreachable':
       return new Error(`KG 已发现但当前无法连接。请确认 KG 正在运行，然后重试或运行 ${KG_DOCTOR_COMMAND}。`)
     case 'incompatible':

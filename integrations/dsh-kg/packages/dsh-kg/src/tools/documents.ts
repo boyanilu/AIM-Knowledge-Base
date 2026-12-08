@@ -54,7 +54,7 @@ export function kgDeleteApprovalGate(
   next: () => Promise<PreToolDecision>,
 ): Promise<PreToolDecision> {
   if (exec.name !== 'kg_delete_document') return next()
-  return Promise.resolve({ kind: 'ask', reason: '删除 KG 文档后无法恢复' })
+  return Promise.resolve({ kind: 'ask', reason: 'Deleting a KG document cannot be undone' })
 }
 
 /** Build local KG document inspection, reprocessing, and deletion tools. */

@@ -28,6 +28,19 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 
 使用导出文件时，请在文件所在目录执行命令，或将 `./kg-dsh.json` 替换为实际路径。
 
+## 安装问答 skill
+
+`skills/kg-knowledge-qa/` 是配套的问答 skill，约定检索范围、证据取舍、引用编号和图片处理方式，减少会话中的试探性检索。dsh 会扫描项目根目录的 `.dsh/skills/`、`~/.dsh/skills/`（或 `$DSH_HOME/skills/`）以及 `~/.agents/skills/`，每个 skill 使用 `<name>/SKILL.md` 形式。
+
+在仓库根目录安装到当前项目：
+
+```sh
+mkdir -p .dsh/skills
+cp -r skills/kg-knowledge-qa .dsh/skills/
+```
+
+复制到 `~/.dsh/skills/` 可对所有项目生效。新开会话或重启 dsh 后加载；skill 只在 `kg_*` 工具可用时起作用。
+
 插件能力与使用指南：[中文](docs/usage.zh.md) · [English](docs/usage.md)。包安装指南：[中文](packages/dsh-kg/README.zh.md) · [English](packages/dsh-kg/README.md) · [embedded 模式](packages/dsh-kg/docs/embedded.md)。
 
 ## 工程结构

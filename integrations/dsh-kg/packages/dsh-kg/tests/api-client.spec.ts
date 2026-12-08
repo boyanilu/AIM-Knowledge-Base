@@ -67,6 +67,24 @@ describe('KgApiClient', () => {
     })
   })
 
+  it('resolves origin-relative image asset paths against the KG API origin', async () => {
+    const client = new KgApiClient(descriptor, async () => json({
+      query: '平面图', summary: '', stats: {},
+      sections: [],
+      images: [{
+        id: 'img-1', source_id: 'source-1', source_name: 'Notes', document_id: 'doc-1',
+        image_url: '/api/v1/sources/source-1/assets/a.assets/images/p1.png?publication=pub-1',
+        caption: '展厅平面图', heading: '平面图', score: 0.8,
+      }],
+    }))
+    await expect(client.search({ query: '平面图' }, new AbortController().signal)).resolves.toMatchObject({
+      images: [{
+        imageUrl: 'http://127.0.0.1:8000/api/v1/sources/source-1/assets/a.assets/images/p1.png?publication=pub-1',
+        caption: '展厅平面图',
+      }],
+    })
+  })
+
   it('reads capabilities with camel-case upload fields and does not expose settings endpoints', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async input => {
       expect(String(input)).toBe('http://127.0.0.1:8000/api/v1/system/dsh')

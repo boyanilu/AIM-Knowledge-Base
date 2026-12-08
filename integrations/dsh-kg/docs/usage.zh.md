@@ -58,7 +58,7 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 | `kg_status` | 检查 KG 连接并报告可用能力。 |
 | `kg_list_sources` | 列出知识库及其稳定 ID。 |
 | `kg_create_source` | 创建可接收文件或文本的知识库。 |
-| `kg_search` | 检索知识库并返回证据引用。 |
+| `kg_search` | 检索知识库，返回证据引用、图片命中和结果截断提示。 |
 | `kg_read` | 使用检索返回的 `evidence_ref` 分页阅读证据命中的原文片段。 |
 | `kg_list_documents` | 列出知识库中的文档和处理状态。 |
 | `kg_get_document` | 查看单个文档及其当前处理状态。 |
@@ -70,6 +70,21 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 文件上传、文本写入和重新处理均为异步操作。通过文档查看工具检查进度，状态变为 `ready` 后再检索。KG 声明允许的文件类型，文件大小需同时满足 KG 和插件的限制。
 
 上传文件、写入文本或管理文档时，若存在多个知识库且未配置默认项，请明确指定目标知识库。先使用 `kg_search`，再将返回的 `evidence_ref` 原样交给 `kg_read`，后续分页使用返回的下一页偏移量。
+
+当 KG 匹配到的证据多于 `kg_search` 返回的数量时，结果会标记 `hasMore`；此时应先细化查询或提高上限，再判断知识库中没有其他内容。启用图片向量的部署还会返回图片命中，包含说明、所在标题、来源名称和原图地址。
+
+## 安装问答 skill
+
+仓库的 `skills/kg-knowledge-qa/` 是配套的问答 skill，约定检索范围、证据取舍、引用编号和图片处理方式，减少会话中的试探性检索。dsh 会扫描 `<项目>/.dsh/skills`、`~/.dsh/skills`（`$DSH_HOME/skills`）和 `~/.agents/skills` 中的 `<name>/SKILL.md`。
+
+在仓库根目录安装到当前项目：
+
+```sh
+mkdir -p .dsh/skills
+cp -r skills/kg-knowledge-qa .dsh/skills/
+```
+
+复制到 `~/.dsh/skills/` 可对所有项目生效。新开会话或重启 dsh 后加载；skill 只在 `kg_*` 工具可用时起作用。
 
 ## 直接告诉 dsh
 

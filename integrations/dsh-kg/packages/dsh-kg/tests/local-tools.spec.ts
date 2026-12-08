@@ -49,7 +49,7 @@ function gateway() {
     ]),
     createSource: vi.fn().mockResolvedValue({ id: 'new', name: 'New' }),
     search: vi.fn().mockResolvedValue({
-      query: '上传限制', summary: '', stats: {}, evidences: [{
+      query: '上传限制', summary: '', stats: {}, images: [], evidences: [{
         evidenceRef: localRef, sourceId: 'default', sourceName: 'Default', chunkId: 'chunk-1',
         heading: '上传说明', content: '最大 100 MiB', score: 0.91, rank: 1,
       }],
@@ -93,7 +93,7 @@ describe('local KG tools', () => {
     const controller = new AbortController()
     const api = gateway()
     api.search.mockImplementation((_request, signal) => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => resolve({ query: 'q', summary: '', stats: {}, evidences: [] }), 35_000)
+      const timer = setTimeout(() => resolve({ query: 'q', summary: '', stats: {}, images: [], evidences: [] }), 35_000)
       signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason) }, { once: true })
     }))
     const tool = createSearchTool(managerWith(api), config)
@@ -115,7 +115,7 @@ describe('local KG tools', () => {
 
   it('accepts JEV mode and tells the caller when scoring fell back', async () => {
     const api = gateway()
-    api.search.mockResolvedValue({ query: 'q', summary: '', evidences: [], stats: {
+    api.search.mockResolvedValue({ query: 'q', summary: '', images: [], evidences: [], stats: {
       requested_strategy: 'multi_jev', effective_strategy: 'multi_jev', fallback_used: true,
       ranking: { method: 'jev', fallback_reason: 'ranking_timeout' },
     } })
@@ -149,7 +149,7 @@ describe('local KG tools', () => {
     const localSearch = tools.find(tool => tool.name === 'kg_search')!
     expect(Object.keys(localSearch.parameters.properties)).toEqual(['query', 'source_ids', 'strategy', 'limit'])
     expect(localSearch.parameters.properties.strategy).toMatchObject({ enum: ['vector', 'multi', 'multi_es_fast', 'multi_jev'] })
-    expect(Object.keys((localSearch.output.schema as { properties: Record<string, unknown> }).properties)).toEqual(['query', 'retrieval', 'evidences'])
+    expect(Object.keys((localSearch.output.schema as { properties: Record<string, unknown> }).properties)).toEqual(['query', 'retrieval', 'hasMore', 'evidences', 'images'])
     expect(JSON.stringify(localSearch.output.schema)).not.toContain('namespaceId')
     const localRead = tools.find(tool => tool.name === 'kg_read')!
     expect(Object.keys(localRead.parameters.properties)).toEqual(['evidence_ref', 'offset', 'max_chars'])
@@ -434,6 +434,38 @@ describe('local KG tools', () => {
     await expect(search.execute({ query: 'q', limit: 51 }, exec)).rejects.toThrow(/50/)
   })
 
+  it('projects image hits and a truncation hint into the model-facing search result', async () => {
+    const api = gateway()
+    const imageUrl = '/api/v1/sources/default/assets/a.assets/images/p1.png?publication=pub-1'
+    api.search.mockResolvedValue({
+      query: '平面图', summary: '', stats: { has_more: true },
+      images: [{
+        id: 'img-1', sourceId: 'default', sourceName: 'Default', documentId: 'doc-1',
+        imageUrl, caption: '展厅平面图', heading: '平面图', score: 0.8,
+      }],
+      evidences: [{
+        evidenceRef: localRef, sourceId: 'default', sourceName: 'Default', chunkId: 'chunk-1',
+        heading: '平面图', content: '图 1', score: 0.9, rank: 1,
+      }],
+    })
+    const tool = createSearchTool(managerWith(api), config)
+    const result = await tool.execute({ query: '平面图' }, exec)
+    expect(validateJsonSchemaValue(tool.output.schema, result as JsonValue)).toEqual([])
+    expect(result).toMatchObject({ hasMore: true, images: [{ imageUrl, caption: '展厅平面图' }] })
+    const rendered = tool.output.render({ query: '平面图' }, result as JsonValue)[0]!
+    expect(rendered.text).toContain('More evidence matched')
+    expect(rendered.text).toContain('展厅平面图')
+    expect(rendered.text).toContain(imageUrl)
+    expect(rendered.text).not.toContain('![')
+  })
+
+  it('labels a read page with the chunk heading when KG returns one', async () => {
+    const api = gateway()
+    api.read.mockResolvedValue({ sourceId: 'default', sourceName: 'Default', chunkId: 'chunk-1', heading: '上传说明', content: '最大 100 MiB' })
+    const read = createReadTool(managerWith(api), config)
+    await expect(read.execute({ evidence_ref: localRef }, exec)).resolves.toMatchObject({ title: '上传说明 (chunk-1)' })
+  })
+
   it('caps local read pages by configuration and emits continuation only when content remains', async () => {
     const api = gateway()
     api.read.mockResolvedValue({ sourceId: 'default', chunkId: 'chunk-1', content: '甲😀乙丙丁戊己庚辛壬' })
@@ -525,7 +557,7 @@ describe('local KG tools', () => {
   it('requires the delete operation to ask through tools/pre-execute', async () => {
     const next = vi.fn().mockResolvedValue({ kind: 'allow' })
     await expect(kgDeleteApprovalGate({ name: 'kg_delete_document' } as never, next)).resolves.toEqual({
-      kind: 'ask', reason: '删除 KG 文档后无法恢复',
+      kind: 'ask', reason: 'Deleting a KG document cannot be undone',
     })
     expect(next).not.toHaveBeenCalled()
     await expect(kgDeleteApprovalGate({ name: 'kg_get_document' } as never, next)).resolves.toEqual({ kind: 'allow' })

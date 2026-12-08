@@ -67,10 +67,11 @@
       "excerpt": "# Uploaded\n\nhello KG",
       "score": 0.99,
       "rank": 1
-    }]
+    }],
+    "images": []
   },
   "read": {
-    "title": "source-1/chunk-1",
+    "title": "Uploaded (chunk-1)",
     "content": "# Uploaded\n\nhello KG",
     "offset": 0,
     "totalChars": 20

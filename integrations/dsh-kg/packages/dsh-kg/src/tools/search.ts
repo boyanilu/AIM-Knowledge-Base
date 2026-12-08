@@ -19,6 +19,7 @@ const LOCAL_SEARCH_OUTPUT_SCHEMA = {
       requestedStrategy: { type: 'string', required: true }, effectiveStrategy: { type: 'string', required: true },
       fallbackUsed: { type: 'boolean', required: true },
     } },
+    hasMore: { type: 'boolean' },
     evidences: { type: 'array', required: true, items: {
       type: 'object', additionalProperties: false, properties: {
         evidenceRef: { type: 'string', required: true }, sourceId: { type: 'string', required: true },
@@ -27,17 +28,44 @@ const LOCAL_SEARCH_OUTPUT_SCHEMA = {
         excerpt: { type: 'string', required: true }, score: { type: 'number', required: true }, rank: { type: 'integer', required: true },
       },
     } },
+    images: { type: 'array', required: true, items: {
+      type: 'object', additionalProperties: false, properties: {
+        id: { type: 'string', required: true }, sourceId: { type: 'string', required: true },
+        sourceName: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
+        documentId: { type: 'string', required: true }, imageUrl: { type: 'string', required: true },
+        caption: { type: 'string', required: true }, heading: { type: 'string', required: true },
+        score: { type: 'number', required: true },
+      },
+    } },
   },
 } as const satisfies ValueSchemaSpec
 
+interface LocalSearchValue {
+  retrieval?: { requestedStrategy: string; effectiveStrategy: string; fallbackUsed: boolean }
+  hasMore?: boolean
+  evidences: Array<{ sourceName: string | null; sourceId: string; title: string; excerpt: string; score: number; evidenceRef: string }>
+  images: Array<{ sourceName: string | null; sourceId: string; documentId: string; caption: string; heading: string; imageUrl: string }>
+}
+
+function renderImage(image: LocalSearchValue['images'][number]): string {
+  const label = image.caption || image.heading || 'Knowledge base image'
+  const title = image.caption && image.heading ? `${label} — ${image.heading}` : label
+  const provenance = [image.sourceName, image.documentId ? `document ${image.documentId}` : ''].filter(Boolean).join(', ')
+  return `- ${title}${provenance ? ` (${provenance})` : ''}: ${image.imageUrl}`
+}
+
 function renderLocalSearch(value: unknown): string {
-  const result = value as { retrieval?: { requestedStrategy: string; effectiveStrategy: string; fallbackUsed: boolean }; evidences: Array<{ sourceName: string | null; sourceId: string; title: string; excerpt: string; score: number; evidenceRef: string }> }
+  const result = value as LocalSearchValue
   const notice = result.retrieval?.requestedStrategy === 'multi_jev' && result.retrieval.fallbackUsed
     ? 'JEV scoring did not complete; coarse retrieval results are shown.\n\n' : ''
-  if (result.evidences.length === 0) return notice + 'No KG evidence matched the query.'
-  return notice + result.evidences.map((evidence, index) =>
-    `${index + 1}. [${evidence.sourceName ?? evidence.sourceId}] ${evidence.title} (score ${evidence.score.toFixed(3)})\n   ${evidence.excerpt}\n   evidence_ref: ${evidence.evidenceRef}`,
-  ).join('\n\n')
+  const evidence = result.evidences.length === 0
+    ? 'No KG evidence matched the query.'
+    : result.evidences.map((item, index) =>
+      `${index + 1}. [${item.sourceName ?? item.sourceId}] ${item.title} (score ${item.score.toFixed(3)})\n   ${item.excerpt}\n   evidence_ref: ${item.evidenceRef}`,
+    ).join('\n\n')
+  const more = result.hasMore ? '\n\nMore evidence matched than KG returned; refine the query or raise limit to inspect it.' : ''
+  const images = result.images.length === 0 ? '' : '\n\nImages:\n' + result.images.map(renderImage).join('\n')
+  return notice + evidence + more + images
 }
 
 function searchResult(value: unknown): SearchOutput {
@@ -108,9 +136,12 @@ function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnect
           requestedStrategy: 'multi_jev',
           effectiveStrategy: typeof result.stats.effective_strategy === 'string' ? result.stats.effective_strategy : 'multi_jev',
           fallbackUsed: result.stats.fallback_used === true,
-        } } : {}), evidences: result.evidences.map(evidence => ({
+        } } : {}), ...(result.stats.has_more === true ? { hasMore: true } : {}), evidences: result.evidences.map(evidence => ({
           evidenceRef: evidence.evidenceRef, sourceId: evidence.sourceId, sourceName: evidence.sourceName, chunkId: evidence.chunkId,
           title: evidence.heading || evidence.sourceName || evidence.chunkId, excerpt: evidence.content, score: evidence.score, rank: evidence.rank,
+        })), images: result.images.map(image => ({
+          id: image.id, sourceId: image.sourceId, sourceName: image.sourceName, documentId: image.documentId,
+          imageUrl: image.imageUrl, caption: image.caption, heading: image.heading, score: image.score,
         })) }
       })
     },
