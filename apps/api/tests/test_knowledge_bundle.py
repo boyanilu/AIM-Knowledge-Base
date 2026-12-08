@@ -1485,3 +1485,146 @@ async def test_update_import_collects_replaced_partition_documents_and_files(bun
         assert deleted_partitions[0][1]["sag_session_factory"] is not None
         assert deleted_partitions[0][1]["vector_client"] is not None
         assert released == [old_source_config_id]
+
+
+@pytest.mark.asyncio
+async def test_bundle_import_rejects_oversized_body_before_parsing(monkeypatch):
+    import httpx
+
+    from sag_api.core.config import settings
+    from sag_api.main import app
+
+    monkeypatch.setattr(settings, "octx_max_upload_mb", 1)
+    payload = b"x" * (1024 * 1024 + 1)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/api/v1/knowledge-bundle/imports",
+            files={"file": ("big.zip", payload, "application/zip")},
+        )
+
+    assert response.status_code == 413
+    error = response.json()["error"]
+    assert error["code"] == "request_too_large"
+    assert error["stage"] == "octx_upload"
+    assert error["layer"] == "api"
+
+
+@pytest.mark.asyncio
+async def test_body_limit_middleware_rejects_declared_length_without_reading():
+    from sag_api.core.body_limit import RequestBodyLimitMiddleware
+
+    async def downstream(_scope, _receive, _send):
+        raise AssertionError("downstream app must not be reached")
+
+    async def receive():
+        raise AssertionError("body must not be read")
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/v1/knowledge-bundle/imports",
+        "headers": [(b"content-length", b"100")],
+        "query_string": b"",
+    }
+    middleware = RequestBodyLimitMiddleware(downstream, path=scope["path"], max_bytes=10)
+    await middleware(scope, receive, send)
+
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[0]["status"] == 413
+    assert b"request_too_large" in sent[1]["body"]
+
+
+@pytest.mark.asyncio
+async def test_body_limit_middleware_stops_chunked_upload_midway():
+    from sag_api.core.body_limit import RequestBodyLimitMiddleware
+
+    async def downstream(_scope, receive, send):
+        while True:
+            message = await receive()
+            if message["type"] != "http.request" or not message.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    chunks = [b"x" * 8, b"y" * 8]
+
+    async def receive():
+        return {"type": "http.request", "body": chunks.pop(0), "more_body": bool(chunks)}
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/v1/knowledge-bundle/imports",
+        "headers": [],
+        "query_string": b"",
+    }
+    middleware = RequestBodyLimitMiddleware(downstream, path=scope["path"], max_bytes=10)
+    await middleware(scope, receive, send)
+
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[0]["status"] == 413
+    assert b"request_too_large" in sent[1]["body"]
+
+
+def test_transfer_payload_hides_document_detail_until_decision():
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.schemas.knowledge_bundle import KnowledgeBundleTransferOut
+
+    checkpoint = {
+        "bundle_metadata": {
+            "sources": [
+                {
+                    "source_id": "bundle-source",
+                    "name": "Alpha",
+                    "documents": [{"document_id": "doc-1", "filename": "a.md"}],
+                }
+            ]
+        },
+        "bundle_sources": [{"source_id": "bundle-source", "counts": {"documents": 1}}],
+        "skipped_sources": [
+            {"source_id": "empty-source", "name": "Empty", "reason": "no_ready_documents"}
+        ],
+    }
+
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC)
+
+    def transfer_at(status: OctxTransferStatus) -> OctxTransfer:
+        return OctxTransfer(
+            id=str(uuid.uuid4()),
+            direction=OctxTransferDirection.IMPORT,
+            status=status,
+            progress=0.0,
+            checkpoint=checkpoint,
+            created_at=now,
+            updated_at=now,
+        )
+
+    pending = KnowledgeBundleTransferOut.from_transfer(transfer_at(OctxTransferStatus.IMPORTING))
+    assert pending.sources[0]["document_count"] == 1
+    assert "documents" not in pending.sources[0]
+    assert pending.skipped_sources == [
+        {"source_id": "empty-source", "name": "Empty", "reason": "no_ready_documents"}
+    ]
+
+    for status in (OctxTransferStatus.DECISION_REQUIRED, OctxTransferStatus.READY):
+        detailed = KnowledgeBundleTransferOut.from_transfer(transfer_at(status))
+        assert detailed.sources[0]["documents"] == [{"document_id": "doc-1", "filename": "a.md"}]
+
+    finished = KnowledgeBundleTransferOut.from_transfer(transfer_at(OctxTransferStatus.FAILED))
+    assert "documents" not in finished.sources[0]

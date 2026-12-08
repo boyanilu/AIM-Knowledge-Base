@@ -26,6 +26,9 @@ from sag_api.services.knowledge_bundle_import import create_import_transfer, sub
 
 router = APIRouter(prefix="/knowledge-bundle", tags=["knowledge-bundle"])
 
+# 上传体上限中间件按完整挂载路径匹配（与 ``api_router`` 的前缀保持一致）。
+KNOWLEDGE_BUNDLE_IMPORT_PATH = "/api/v1/knowledge-bundle/imports"
+
 
 async def _transfer(session: AsyncSession, transfer_id: str) -> OctxTransfer:
     transfer = await session.get(OctxTransfer, transfer_id)

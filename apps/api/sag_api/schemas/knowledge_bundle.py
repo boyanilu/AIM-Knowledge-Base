@@ -7,6 +7,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from sag_api.enums import OctxTransferDirection, OctxTransferStatus
 
+# 只有需要人工决策或已完成时，客户端才真正消费信源下的文档明细。
+# 其余状态下轮询频率高（600ms），只返回信源摘要，避免响应体随文档数量膨胀。
+_DETAIL_STATUSES = frozenset(
+    {OctxTransferStatus.DECISION_REQUIRED, OctxTransferStatus.READY}
+)
+
 
 class KnowledgeBundleExportCreate(BaseModel):
     source_ids: list[str] = Field(default_factory=list, max_length=256)
@@ -44,6 +50,7 @@ class KnowledgeBundleTransferOut(BaseModel):
     progress: float
     source_ids: list[str] = Field(default_factory=list)
     sources: list[dict] = Field(default_factory=list)
+    skipped_sources: list[dict] = Field(default_factory=list)
     imported_sources: list[dict] = Field(default_factory=list)
     include_originals: bool = True
     include_vectors: bool = True
@@ -111,6 +118,8 @@ class KnowledgeBundleTransferOut(BaseModel):
             counts = item.get("counts")
             if isinstance(counts, dict) and counts.get("documents") is not None:
                 item["document_count"] = counts["documents"]
+            if transfer.status not in _DETAIL_STATUSES:
+                item.pop("documents", None)
             sources.append(item)
         return cls(
             transfer_id=transfer.id,
@@ -119,6 +128,7 @@ class KnowledgeBundleTransferOut(BaseModel):
             progress=transfer.progress,
             source_ids=[str(item.get("source_id") or item.get("id")) for item in sources],
             sources=sources,
+            skipped_sources=list(checkpoint.get("skipped_sources") or []),
             imported_sources=list(checkpoint.get("imported_sources") or []),
             include_originals=bool(checkpoint.get("include_originals", True)),
             include_vectors=bool(checkpoint.get("include_vectors", True)),
