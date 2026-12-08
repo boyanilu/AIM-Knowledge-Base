@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import os
 import uuid
 import zipfile
 from contextlib import asynccontextmanager
@@ -197,6 +199,76 @@ def test_bundle_file_sha256(tmp_path, size):
     assert file_sha256(path) == hashlib.sha256(content).hexdigest()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended-length path behavior")
+def test_long_path_prefixes_local_and_unc_paths(tmp_path):
+    from sag_api.services import knowledge_bundle_export as export_service
+
+    long_path = getattr(export_service, "long_path", lambda path: path)
+    local = tmp_path / "deep" / "bundle"
+    absolute = os.path.abspath(local)
+    assert str(long_path(local)) == "\\\\?\\" + absolute
+    assert long_path(Path(absolute)) == long_path(local)
+    assert str(long_path(Path("\\\\?\\" + absolute))) == "\\\\?\\" + absolute
+    assert str(long_path(Path(r"\\server\share\bundle"))) == r"\\?\UNC\server\share\bundle"
+
+
+def test_bundle_slug_limits_user_controlled_component():
+    from sag_api.services.knowledge_bundle_export import _slug
+
+    assert _slug("A" * 100, "source-id", set()) == "a" * 32
+
+
+def test_copy_originals_uses_bounded_paths_and_preserves_restore_names(tmp_path):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from sag_api.parsing.mineru_artifacts import assets_dir_for
+    from sag_api.services.knowledge_bundle_export import _copy_originals
+
+    source_root = tmp_path / "uploads"
+    source_root.mkdir()
+    raw = source_root / ("n" * 80 + ".pdf")
+    raw.write_bytes(b"PDF")
+    parsed = raw.with_name(raw.name + ".parsed.test.md")
+    parsed.write_text("# parsed", encoding="utf-8")
+    assets = Path(assets_dir_for(str(parsed)))
+    (assets / "images").mkdir(parents=True)
+    (assets / "images" / "page.png").write_bytes(b"PNG")
+    document_id = str(uuid.uuid4())
+    document = SimpleNamespace(
+        id=document_id,
+        storage_path=str(raw),
+        published_operation_id="operation-id",
+    )
+    job = SimpleNamespace(
+        document_id=document_id,
+        created_at=datetime.now(UTC),
+        payload={
+            "process_request": {"context": {"operation_id": "operation-id"}},
+            "parsed_artifact": {"path": str(parsed)},
+        },
+    )
+
+    originals, warnings = _copy_originals(
+        [document],
+        [job],
+        source_root=source_root,
+        destination=tmp_path / "bundle",
+    )
+
+    assert warnings == []
+    record = originals[document_id]
+    assert record["path"] == f"raw/{document_id}.pdf"
+    assert record["parser_artifact"] == {
+        "path": f"parsed/{document_id}.md",
+        "filename": parsed.name,
+        "assets_path": f"assets/{document_id}",
+        "assets_filename": assets.name,
+    }
+    assert (tmp_path / "bundle" / record["path"]).read_bytes() == b"PDF"
+    assert (tmp_path / "bundle" / f"assets/{document_id}/images/page.png").read_bytes() == b"PNG"
+
+
 @pytest.mark.asyncio
 async def test_export_freezes_ready_documents_and_writes_safe_portable_bundle(bundle_sessions, tmp_path, monkeypatch):
     from sag_api.enums import OctxTransferStatus
@@ -268,11 +340,10 @@ async def test_export_freezes_ready_documents_and_writes_safe_portable_bundle(bu
             assert all("sag" not in PurePosixPath(name).name.casefold() for name in names if name.endswith(".json"))
             slug = transfer.checkpoint["sources"][0]["slug"]
             assert f"sources/{slug}/knowledge.octx" in names
-            assert f"sources/{slug}/originals/files/{ready.id}/{ready.id}_manual.pdf" in names
-            assert any(
-                name.startswith(f"sources/{slug}/originals/assets/{ready.id}/") and name.endswith("/images/page.png")
-                for name in names
-            )
+            assert f"sources/{slug}/raw/{ready.id}.pdf" in names
+            assert f"sources/{slug}/parsed/{ready.id}.md" in names
+            assert f"sources/{slug}/assets/{ready.id}/images/page.png" in names
+            assert not any("/originals/" in name for name in names)
             metadata = json.loads(archive.read("metadata.json"))
             profiles = json.loads(archive.read("model-profiles.json"))
             manifest = json.loads(archive.read("bundle-manifest.json"))
@@ -482,12 +553,21 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
             job_queue=queue,
         )
         assert transfer.status is OctxTransferStatus.VALIDATING
+        extraction_destinations = []
+        inspect_archive = import_service.inspect_bundle_archive
+
+        def record_extraction(archive_path, destination):
+            extraction_destinations.append(Path(destination))
+            return inspect_archive(archive_path, destination)
+
+        monkeypatch.setattr(import_service, "inspect_bundle_archive", record_extraction)
         await import_service.preflight_import(
             session,
             transfer,
             storage=storage,
             runner=runner,
         )
+        assert extraction_destinations[0].relative_to(storage.staging_dir(transfer.id)) == Path("import-0/bundle")
         assert transfer.status is OctxTransferStatus.DECISION_REQUIRED
         assert transfer.checkpoint["allowed_actions"] == ["new", "cancel"]
         assert transfer.checkpoint["bundle_sources"][0]["vector_status"] == "missing"
@@ -622,6 +702,223 @@ def test_archive_validation_rejects_traversal(tmp_path):
         archive.writestr("../escape.txt", b"bad")
     with pytest.raises(ValidationError):
         inspect_bundle_archive(archive_path, tmp_path / "out")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows MAX_PATH regression")
+def test_archive_validation_extracts_legacy_long_paths_beyond_max_path(tmp_path, monkeypatch):
+    from sag_api.services.knowledge_bundle_import import inspect_bundle_archive
+
+    mkdir = Path.mkdir
+
+    def enforce_max_path_without_prefix(self, *args, **kwargs):
+        if len(str(self)) > 260 and not str(self).startswith("\\\\?\\"):
+            error = OSError(errno.ENAMETOOLONG, "path too long")
+            error.winerror = 206
+            raise error
+        return mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", enforce_max_path_without_prefix)
+
+    document_id = str(uuid.uuid4())
+    long_original = f"sources/source/originals/files/{document_id}/{'n' * 200}.pdf"
+    knowledge = b"structured-knowledge"
+    payloads = {
+        "metadata.json": json.dumps(
+            {
+                "sources": [
+                    {
+                        "id": "source-id",
+                        "slug": "source",
+                        "documents": [{"snapshot_document_id": "snapshot-document-id"}],
+                    }
+                ]
+            }
+        ).encode(),
+        "model-profiles.json": json.dumps({"sources": [{"source_id": "source-id"}]}).encode(),
+        "sources/source/knowledge.octx": knowledge,
+        long_original: b"original",
+    }
+    manifest = {
+        "format": "knowledge-bundle",
+        "format_version": "1.0",
+        "sources": [
+            {
+                "source_id": "source-id",
+                "slug": "source",
+                "knowledge_path": "sources/source/knowledge.octx",
+                "knowledge_sha256": "sha256:" + hashlib.sha256(knowledge).hexdigest(),
+            }
+        ],
+        "files": [
+            {
+                "path": name,
+                "sha256": hashlib.sha256(content).hexdigest(),
+                "size_bytes": len(content),
+            }
+            for name, content in payloads.items()
+        ],
+    }
+    archive_path = tmp_path / "legacy-long-paths.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        for name, content in payloads.items():
+            archive.writestr(name, content)
+        archive.writestr("bundle-manifest.json", json.dumps(manifest))
+
+    destination = tmp_path / ("d" * max(1, 270 - len(str(tmp_path)))) / "import-0" / "bundle"
+    assert len(str(destination)) > 260
+    inspected = inspect_bundle_archive(archive_path, destination)
+
+    extracted = inspected["root"].joinpath(*PurePosixPath(long_original).parts)
+    assert extracted.read_bytes() == b"original"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows MAX_PATH regression")
+@pytest.mark.asyncio
+async def test_preflight_removes_previous_long_extraction_before_retry(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.services import knowledge_bundle_import as import_service
+    from sag_api.services.knowledge_bundle_export import long_path
+
+    transfer = OctxTransfer(
+        id=str(uuid.uuid4()),
+        direction=OctxTransferDirection.IMPORT,
+        status=OctxTransferStatus.VALIDATING,
+        checkpoint={"transfer_kind": "knowledge_bundle"},
+    )
+    staging = tmp_path / ("d" * max(1, 250 - len(str(tmp_path)))) / "staging"
+    extraction = staging / "import-0" / "bundle"
+    assert len(str(extraction)) > 260
+    long_path(extraction).mkdir(parents=True)
+    storage = SimpleNamespace(staging_dir=lambda _transfer_id: staging)
+    upload = SimpleNamespace(path=tmp_path / "upload.zip", unchanged=lambda: True)
+    monkeypatch.setattr(import_service, "stored_upload", lambda _transfer, _storage: upload)
+    path_exists = Path.exists
+
+    def enforce_max_path_without_prefix(self):
+        if len(str(self)) > 260 and not str(self).startswith("\\\\?\\"):
+            return False
+        return path_exists(self)
+
+    def stop_after_cleanup(_archive_path, destination):
+        assert not long_path(Path(destination)).exists()
+        raise RuntimeError("stop after cleanup")
+
+    monkeypatch.setattr(Path, "exists", enforce_max_path_without_prefix)
+    monkeypatch.setattr(import_service, "inspect_bundle_archive", stop_after_cleanup)
+
+    with pytest.raises(RuntimeError, match="stop after cleanup"):
+        await import_service.preflight_import(object(), transfer, storage=storage, runner=object())
+
+
+@pytest.mark.parametrize("error_kind", ["errno", "winerror"])
+def test_archive_validation_distinguishes_path_limit_errors(tmp_path, monkeypatch, error_kind):
+    from sag_api.core.errors import ValidationError
+    from sag_api.services.knowledge_bundle_import import inspect_bundle_archive
+
+    archive_path = tmp_path / "archive.zip"
+    with zipfile.ZipFile(archive_path, "w"):
+        pass
+    error = OSError(errno.ENAMETOOLONG, "path too long") if error_kind == "errno" else OSError("path too long")
+    if error_kind == "winerror":
+        error.winerror = 206
+    mkdir = Path.mkdir
+
+    def fail_destination_mkdir(self, *args, **kwargs):
+        if self.name == "out":
+            raise error
+        return mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", fail_destination_mkdir)
+    with pytest.raises(ValidationError, match="knowledge bundle path exceeds the filesystem limit"):
+        inspect_bundle_archive(archive_path, tmp_path / "out")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended-length path behavior")
+@pytest.mark.asyncio
+async def test_preflight_reads_extracted_bundle_through_extended_length_root(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.services import knowledge_bundle_import as import_service
+    from sag_api.services.knowledge_bundle_export import long_path
+
+    transfer = OctxTransfer(
+        id=str(uuid.uuid4()),
+        direction=OctxTransferDirection.IMPORT,
+        status=OctxTransferStatus.VALIDATING,
+        checkpoint={"transfer_kind": "knowledge_bundle"},
+    )
+    staging = tmp_path / "staging"
+    storage = SimpleNamespace(staging_dir=lambda _transfer_id: staging)
+    upload = SimpleNamespace(path=tmp_path / "upload.zip", unchanged=lambda: True)
+    monkeypatch.setattr(import_service, "stored_upload", lambda _transfer, _storage: upload)
+    bundle_root = long_path(staging / "import-0" / "bundle")
+    monkeypatch.setattr(
+        import_service,
+        "inspect_bundle_archive",
+        lambda _archive, _destination: {
+            "root": bundle_root,
+            "manifest": {"sources": [{"knowledge_path": "sources/source/knowledge.octx"}]},
+            "metadata": {"sources": [{"id": "source-id"}]},
+            "model_profiles": {"sources": [{"source_id": "source-id"}]},
+        },
+    )
+    seen: list[Path] = []
+
+    class StopPreflight(Exception):
+        pass
+
+    class Signature:
+        @classmethod
+        def from_path(cls, path):
+            seen.append(path)
+            raise StopPreflight
+
+    monkeypatch.setattr(import_service, "FileSignature", Signature)
+
+    with pytest.raises(StopPreflight):
+        await import_service.preflight_import(object(), transfer, storage=storage, runner=object())
+
+    assert seen == [bundle_root / "sources" / "source" / "knowledge.octx"]
+    assert str(seen[0]).startswith("\\\\?\\")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended-length path behavior")
+def test_bundle_files_walks_through_extended_length_root(tmp_path):
+    from sag_api.services.knowledge_bundle_export import bundle_files, long_path
+
+    bundle_root = tmp_path / ("d" * max(1, 300 - len(str(tmp_path)))) / "bundle"
+    long_path(bundle_root).mkdir(parents=True)
+    long_path(bundle_root / "top.txt").write_text("x", encoding="utf-8")
+    nested = bundle_root / "sources" / "source" / "raw"
+    long_path(nested).mkdir(parents=True)
+    long_path(nested / "doc.pdf").write_bytes(b"PDF")
+
+    listed = bundle_files(bundle_root)
+
+    assert [relative for _path, relative in listed] == ["sources/source/raw/doc.pdf", "top.txt"]
+    assert all(str(path).startswith("\\\\?\\") for path, _relative in listed)
+    assert listed[0][0].read_bytes() == b"PDF"
+
+
+def test_restore_filename_bounds_manifest_supplied_names():
+    from sag_api.core.errors import ValidationError
+    from sag_api.services.knowledge_bundle_import import _restore_filename
+
+    assert _restore_filename(None, "fallback.md") == "fallback.md"
+    assert _restore_filename("", "fallback.md") == "fallback.md"
+    assert _restore_filename(".", "fallback.md") == "fallback.md"
+    assert _restore_filename("nested/report.md", "fallback.md") == "report.md"
+    bounded = _restore_filename("n" * 400 + ".md", "fallback.md")
+    assert len(bounded) == 180
+    assert bounded.endswith(".md")
+    for unsafe in ("..", "../escape.md", "a\\b.md", "/abs.md"):
+        with pytest.raises(ValidationError):
+            _restore_filename(unsafe, "fallback.md")
 
 
 @pytest.mark.asyncio

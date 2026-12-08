@@ -97,17 +97,42 @@ def _write_json(path: Path, value: Any) -> None:
     path.write_text(_json(value) + "\n", encoding="utf-8")
 
 
+def long_path(path: Path) -> Path:
+    if os.name != "nt":
+        return path
+    absolute = os.path.abspath(path)
+    if absolute.startswith("\\\\?\\"):
+        return Path(absolute)
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)
+
+
 def file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
+    with long_path(path).open("rb") as stream:
         while block := stream.read(1024 * 1024):
             digest.update(block)
     return digest.hexdigest()
 
 
+def bundle_files(root: Path) -> list[tuple[Path, str]]:
+    """List staged bundle files with their archive-relative POSIX names.
+
+    Walking through :func:`long_path` keeps staging paths readable when the data directory plus the
+    bundle layout exceeds the Windows ``MAX_PATH`` limit.
+    """
+    walk_root = long_path(root)
+    return [
+        (path, path.relative_to(walk_root).as_posix())
+        for path in sorted(walk_root.rglob("*"))
+        if path.is_file()
+    ]
+
+
 def _slug(value: str, source_id: str, used: set[str]) -> str:
     normalized = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode()
-    stem = re.sub(r"[^a-zA-Z0-9]+", "-", normalized).strip("-").casefold()[:64]
+    stem = re.sub(r"[^a-zA-Z0-9]+", "-", normalized).strip("-").casefold()[:32]
     candidate = stem or "source"
     if candidate in used:
         candidate = f"{candidate}-{source_id[:8]}"
@@ -430,8 +455,8 @@ def _copy_originals(
         if raw is None:
             warnings.append({"document_id": document.id, "code": "original_missing"})
             continue
-        relative_original = PurePosixPath("originals/files") / document.id / raw.name
-        target = destination / Path(*relative_original.parts)
+        relative_original = PurePosixPath("raw") / f"{document.id}{raw.suffix[:10]}"
+        target = long_path(destination / Path(*relative_original.parts))
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(raw, target)
         record: dict[str, Any] = {
@@ -450,17 +475,18 @@ def _copy_originals(
             parsed = _safe_source_file(Path(parsed_value), source_root)
             if parsed is None or parsed.parent != raw.parent:
                 continue
-            parsed_relative = PurePosixPath("originals/assets") / document.id / parsed.name
-            parsed_target = destination / Path(*parsed_relative.parts)
+            parsed_relative = PurePosixPath("parsed") / f"{document.id}{parsed.suffix[:10]}"
+            parsed_target = long_path(destination / Path(*parsed_relative.parts))
             parsed_target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(parsed, parsed_target)
-            record["parser_artifact"] = {"path": parsed_relative.as_posix()}
+            record["parser_artifact"] = {"path": parsed_relative.as_posix(), "filename": parsed.name}
             assets = Path(assets_dir_for(str(parsed)))
             if assets.is_dir():
-                assets_relative = PurePosixPath("originals/assets") / document.id / assets.name
-                assets_target = destination / Path(*assets_relative.parts)
+                assets_relative = PurePosixPath("assets") / document.id
+                assets_target = long_path(destination / Path(*assets_relative.parts))
                 shutil.copytree(assets, assets_target)
                 record["parser_artifact"]["assets_path"] = assets_relative.as_posix()
+                record["parser_artifact"]["assets_filename"] = assets.name
             break
         originals[document.id] = record
     return originals, warnings
@@ -670,11 +696,11 @@ async def execute_export(
     _write_json(bundle_root / "metadata.json", {"version": BUNDLE_VERSION, "sources": metadata_sources})
     _write_json(bundle_root / "model-profiles.json", {"version": BUNDLE_VERSION, "sources": profile_sources})
     files = []
-    for path in sorted(bundle_root.rglob("*")):
-        if path.is_file() and path.name != "bundle-manifest.json":
+    for path, relative in bundle_files(bundle_root):
+        if path.name != "bundle-manifest.json":
             files.append(
                 {
-                    "path": path.relative_to(bundle_root).as_posix(),
+                    "path": relative,
                     "sha256": file_sha256(path),
                     "size_bytes": path.stat().st_size,
                 }
@@ -696,14 +722,14 @@ async def execute_export(
     await session.commit()
 
     temporary = attempt_dir / f"knowledge-bundle-{transfer.id}.zip"
-    all_files = [p for p in sorted(bundle_root.rglob("*")) if p.is_file()]
-    total_bytes = max(1, sum(p.stat().st_size for p in all_files))
+    all_files = bundle_files(bundle_root)
+    total_bytes = max(1, sum(path.stat().st_size for path, _relative in all_files))
     written_bytes = 0
     last_reported = 0.50
 
     with zipfile.ZipFile(temporary, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for path in all_files:
-            archive.write(path, path.relative_to(bundle_root).as_posix())
+        for path, relative in all_files:
+            archive.write(path, relative)
             written_bytes += path.stat().st_size
             current_progress = 0.50 + 0.40 * (written_bytes / total_bytes)
             if current_progress - last_reported >= 0.02 or written_bytes == total_bytes:
