@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dsh-kg-runtime"
+version = "0.1.0"
+description = "Managed KG engine sidecar for the dsh-kg plugin"
+requires-python = ">=3.11"
+dependencies = [
+  "pydantic>=2.5,<3",
+  "zleap-sag==0.15.0",
+]
+
+[project.scripts]
+dsh-kg-runtime = "dsh_kg_runtime.__main__:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.4,<9",
+  "pytest-asyncio>=1.1,<2",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dsh_kg_runtime"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
