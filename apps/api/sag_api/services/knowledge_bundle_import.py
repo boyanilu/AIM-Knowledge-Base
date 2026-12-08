@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from fastapi import UploadFile
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
@@ -55,6 +55,7 @@ from sag_api.services.knowledge_bundle_export import (
     stored_upload,
 )
 from sag_api.services.octx_checkpoint import merge_checkpoint
+from sag_api.services.octx_gc_service import delete_source_partition
 from sag_api.services.octx_transfer_common import _create_job
 
 if TYPE_CHECKING:
@@ -742,6 +743,7 @@ async def execute_import(
 
     imported_sources = []
     old_partition_ids = []
+    old_cleanup_targets: list[dict] = []
     for item in staged:
         target = item["target"]
         source_metadata = item["metadata"]
@@ -764,7 +766,14 @@ async def execute_import(
             session.add(source)
             await session.flush()
         else:
+            from sag_api.services.document_service import _document_cleanup_targets
+
             old_partition_ids.append(source.sag_source_config_id)
+            replaced_documents = list(
+                (await session.scalars(select(Document).where(Document.source_id == source.id))).all()
+            )
+            for document in replaced_documents:
+                old_cleanup_targets.append(await _document_cleanup_targets(session, document))
             portable = sanitize_config(source_metadata.get("config") or {})
             source.config = {**dict(source.config or {}), **portable}
             source.name = str(source_metadata.get("name") or source.name)[:200]
@@ -775,11 +784,9 @@ async def execute_import(
             )
             source.sag_source_config_id = target["source_config_id"]
             source.status = SourceStatus.ACTIVE
-            await session.execute(
-                update(Document)
-                .where(Document.source_id == source.id, Document.is_active.is_(True))
-                .values(is_active=False)
-            )
+            for document in replaced_documents:
+                await session.delete(document)
+            await session.flush()
         source.config = {
             **dict(source.config or {}),
             "knowledge_bundle": {"origin_source_id": target["source_id"], "format_version": BUNDLE_VERSION},
@@ -867,9 +874,50 @@ async def execute_import(
     transition_transfer(transfer, OctxTransferStatus.READY)
     await session.commit()
     await session.refresh(transfer)
-    for partition_id in old_partition_ids:
+    await _collect_replaced_sources(
+        old_partition_ids,
+        old_cleanup_targets,
+        engine_manager=engine_manager,
+    )
+    return transfer
+
+
+async def _collect_replaced_sources(
+    partition_ids: list[str],
+    cleanup_targets: list[dict],
+    *,
+    engine_manager: Any,
+) -> None:
+    """Best-effort removal of the partition, documents, and files an update replaced."""
+    from sag_api.parsing.service import remove_parsed_sidecars
+
+    for partition_id in partition_ids:
+        try:
+            await delete_source_partition(
+                partition_id,
+                sag_session_factory=await engine_manager.get_sag_session_factory(partition_id),
+                vector_client=await engine_manager._vector_store(partition_id),
+            )
+        except Exception:
+            logger.warning(
+                "failed to delete replaced knowledge bundle partition=%s", partition_id, exc_info=True
+            )
         try:
             await engine_manager.release(partition_id)
         except Exception:
-            logger.warning("failed to release replaced knowledge bundle partition=%s", partition_id, exc_info=True)
-    return transfer
+            logger.warning(
+                "failed to release replaced knowledge bundle partition=%s", partition_id, exc_info=True
+            )
+    for targets in cleanup_targets:
+        for path in targets["artifact_paths"]:
+            try:
+                remove_parsed_sidecars(path)
+            except Exception:
+                logger.warning("failed to remove replaced knowledge bundle file=%s", path, exc_info=True)
+        for directory in targets["candidate_directories"]:
+            try:
+                shutil.rmtree(directory, ignore_errors=True)
+            except Exception:
+                logger.warning(
+                    "failed to remove replaced knowledge bundle directory=%s", directory, exc_info=True
+                )

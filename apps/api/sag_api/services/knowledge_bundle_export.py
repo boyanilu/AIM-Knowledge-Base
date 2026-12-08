@@ -45,6 +45,7 @@ logger = logging.getLogger(__name__)
 BUNDLE_FORMAT = "knowledge-bundle"
 BUNDLE_VERSION = "1.0"
 TRANSFER_KIND = "knowledge_bundle"
+ARTIFACT_PREFIX = "knowledge-bundles/artifacts/"
 _SAFE_COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:+-]*$")
 _SENSITIVE_KEY_TOKENS = (
     "api_key",
@@ -184,7 +185,7 @@ class KnowledgeBundleStorage:
 
     def publish_artifact(self, temporary: Path, transfer_id: str) -> str:
         filename = f"knowledge-bundle-{self._component(transfer_id)}.zip"
-        key = f"knowledge-bundles/artifacts/{self._component(transfer_id)}/{filename}"
+        key = f"{ARTIFACT_PREFIX}{self._component(transfer_id)}/{filename}"
         target = self.resolve_key(key)
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.replace(temporary, target)

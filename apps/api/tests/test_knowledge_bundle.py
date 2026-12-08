@@ -1205,3 +1205,283 @@ async def test_conflict_analysis_matches_one_same_name_source(bundle_sessions):
         assert conflicts[0]["bundle_source_id"] != existing.id
         assert targets == {conflicts[0]["bundle_source_id"]: existing.id}
         assert revisions == {existing.id: conflicts[0]["target_revision"]}
+
+
+@pytest.mark.asyncio
+async def test_gc_expired_transfers_removes_knowledge_bundle_artifact(bundle_sessions, tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    from sag_api.db.base import new_id
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.services.knowledge_bundle_export import KnowledgeBundleStorage
+    from sag_api.services.octx_gc_service import gc_expired_transfers
+
+    storage = KnowledgeBundleStorage(tmp_path / "octx", max_upload_bytes=1024)
+    expired = OctxTransfer(
+        id=new_id(),
+        direction=OctxTransferDirection.EXPORT,
+        status=OctxTransferStatus.READY,
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+    expired.artifact_key = f"knowledge-bundles/artifacts/{expired.id}/knowledge-bundle-{expired.id}.zip"
+    active = OctxTransfer(
+        id=new_id(),
+        direction=OctxTransferDirection.EXPORT,
+        status=OctxTransferStatus.READY,
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+    active.artifact_key = f"knowledge-bundles/artifacts/{active.id}/knowledge-bundle-{active.id}.zip"
+    release = OctxTransfer(
+        id=new_id(),
+        direction=OctxTransferDirection.EXPORT,
+        status=OctxTransferStatus.READY,
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+        artifact_key="releases/asset-1/1.0.0/package.octx",
+    )
+    for key in (expired.artifact_key, active.artifact_key, release.artifact_key):
+        target = storage.resolve_key(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"zip")
+
+    async with bundle_sessions() as session:
+        session.add_all([expired, active, release])
+        await session.commit()
+
+        await gc_expired_transfers(session, storage=storage)
+
+        await session.refresh(expired)
+        await session.refresh(active)
+        await session.refresh(release)
+        assert expired.artifact_key is None
+        assert not storage.resolve_key(f"knowledge-bundles/artifacts/{expired.id}").exists()
+        assert active.artifact_key is not None
+        assert storage.resolve_key(active.artifact_key).is_file()
+        assert release.artifact_key == "releases/asset-1/1.0.0/package.octx"
+        assert storage.resolve_key(release.artifact_key).is_file()
+
+
+@pytest.mark.asyncio
+async def test_recovery_schedules_gc_for_expired_export_artifact(bundle_sessions):
+    from datetime import UTC, datetime, timedelta
+
+    from sag_api.db.base import new_id
+    from sag_api.db.models import Job, OctxTransfer
+    from sag_api.enums import JobType, OctxTransferDirection, OctxTransferStatus
+    from sag_api.services.octx_recovery_service import recover_octx_state
+
+    async with bundle_sessions() as session:
+        transfer = OctxTransfer(
+            id=new_id(),
+            direction=OctxTransferDirection.EXPORT,
+            status=OctxTransferStatus.READY,
+            artifact_key=f"knowledge-bundles/artifacts/{new_id()}/knowledge-bundle.zip",
+            expires_at=datetime.now(UTC) - timedelta(minutes=5),
+        )
+        session.add(transfer)
+        await session.commit()
+
+        await recover_octx_state(session)
+
+        job = await session.scalar(select(Job).where(Job.type == JobType.OCTX_GC_TRANSFER))
+        assert job is not None
+
+
+@pytest.mark.asyncio
+async def test_expired_export_artifact_cannot_be_downloaded(bundle_sessions, tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from sag_api.api.v1 import knowledge_bundle as bundle_api
+    from sag_api.core.errors import NotFoundError
+    from sag_api.db.base import new_id
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.services.knowledge_bundle_export import KnowledgeBundleStorage
+
+    storage = KnowledgeBundleStorage(tmp_path / "octx", max_upload_bytes=1024)
+    monkeypatch.setattr(bundle_api, "default_knowledge_bundle_storage", lambda: storage)
+
+    async with bundle_sessions() as session:
+        transfer = OctxTransfer(
+            id=new_id(),
+            direction=OctxTransferDirection.EXPORT,
+            status=OctxTransferStatus.READY,
+            checkpoint={"transfer_kind": "knowledge_bundle"},
+            expires_at=datetime.now(UTC) - timedelta(minutes=1),
+        )
+        transfer.artifact_key = f"knowledge-bundles/artifacts/{transfer.id}/knowledge-bundle-{transfer.id}.zip"
+        target = storage.resolve_key(transfer.artifact_key)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"zip")
+        session.add(transfer)
+        await session.commit()
+
+        with pytest.raises(NotFoundError):
+            await bundle_api.download_artifact(transfer.id, _user=None, session=session)
+
+
+@pytest.mark.asyncio
+async def test_update_import_collects_replaced_partition_documents_and_files(bundle_sessions, tmp_path, monkeypatch):
+    from dataclasses import dataclass
+
+    from sag_api.db.models import Document, Job
+    from sag_api.enums import DocumentStatus, OctxTransferStatus
+    from sag_api.sag.octx_snapshot import SnapshotStats as SnapshotStatsForImport
+    from sag_api.services import knowledge_bundle_export as export_service
+    from sag_api.services import knowledge_bundle_import as import_service
+
+    async def fake_snapshot(_source, documents, workspace, **kwargs):
+        root = Path(workspace)
+        (root / "knowledge" / "documents").mkdir(parents=True)
+        (root / "data").mkdir()
+        (root / "relations").mkdir()
+        Path(kwargs["producer_state_path"]).write_text(
+            json.dumps({"version": 1, "mappings": {f"document:{documents[0].sag_source_id}": _exchange_id()}}),
+            encoding="utf-8",
+        )
+        return SnapshotStatsForImport(
+            counts={"documents": 1, "chunks": 1, "events": 1, "entities": 0, "chunk_events": 0, "event_entities": 0}
+        )
+
+    monkeypatch.setattr(export_service, "export_snapshot", fake_snapshot)
+    storage = export_service.KnowledgeBundleStorage(tmp_path / "transfers", max_upload_bytes=10 * 1024 * 1024)
+    runner = SnapshotRunner()
+    async with bundle_sessions() as session:
+        source, ready, pending = await _source_with_documents(session, tmp_path)
+        old_source_config_id = source.sag_source_config_id
+        old_storage_path = Path(ready.storage_path)
+        old_parsed_path = next(old_storage_path.parent.glob(old_storage_path.name + ".parsed.*"))
+        old_assets_dir = old_parsed_path.with_suffix(".assets")
+        assert old_storage_path.is_file() and old_parsed_path.exists() and old_assets_dir.is_dir()
+
+        export = await export_service.create_export_transfer(
+            session,
+            source_ids=[source.id],
+            all_sources=False,
+            include_originals=True,
+            include_vectors=True,
+            job_queue=Queue(),
+        )
+        await export_service.execute_export(
+            session,
+            export,
+            storage=storage,
+            runner=runner,
+            engine_manager=ExportEngine(),
+            upload_dir=tmp_path / "uploads",
+        )
+        artifact_bytes = storage.resolve_key(export.artifact_key).read_bytes()
+
+        queue = Queue()
+        upload = UploadFile(filename="knowledge-bundle-test.zip", file=BytesIO(artifact_bytes))
+        transfer = await import_service.create_import_transfer(
+            session,
+            upload,
+            storage=storage,
+            job_queue=queue,
+        )
+        await import_service.preflight_import(
+            session,
+            transfer,
+            storage=storage,
+            runner=runner,
+        )
+        assert "update" in transfer.checkpoint["allowed_actions"]
+        await import_service.submit_import_decision(
+            session,
+            transfer.id,
+            action="update",
+            decision_token=transfer.checkpoint["decision_token"],
+            job_queue=queue,
+        )
+        assert transfer.status is OctxTransferStatus.QUEUED
+
+        def fake_plan(_package_path, plan_path, _id_namespace, **_kwargs):
+            Path(plan_path).touch()
+            return None
+
+        async def fake_structured(*_args, **_kwargs):
+            return ImportResultForTest(
+                counts={"documents": 1, "chunks": 1, "events": 1, "entities": 0, "event_entities": 0}
+            )
+
+        async def fake_vectors(*_args, **_kwargs):
+            return {"chunks": 1, "events": 1, "entities": 0, "event_entities": 0}
+
+        async def fake_smoke(*_args, **_kwargs):
+            return {"sample_chunk_id": "chunk", "search_stats": {}}
+
+        class Plan:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def iter_records(self, kind):
+                assert kind == "document"
+                snapshot_id = transfer.checkpoint["bundle_metadata"]["sources"][0]["documents"][0][
+                    "snapshot_document_id"
+                ]
+                yield {"id": snapshot_id, "body": "# Manual\n\nrestored"}
+
+            def local_id(self, _kind, _record_id):
+                return str(uuid.uuid4())
+
+            def document_counts(self, _record_id):
+                return 1, 1
+
+        @dataclass
+        class ImportResultForTest:
+            counts: dict
+
+        released = []
+        deleted_partitions = []
+
+        class UpdateEngine(ExportEngine):
+            async def provision(self, *_args):
+                return None
+
+            async def get_sag_embedding(self, *_args):
+                return object()
+
+            async def release(self, partition_id):
+                released.append(partition_id)
+
+        async def fake_delete_partition(source_config_id, **kwargs):
+            deleted_partitions.append((source_config_id, kwargs))
+
+        monkeypatch.setattr(import_service, "build_structured_plan", fake_plan)
+        monkeypatch.setattr(import_service, "import_structured_plan", fake_structured)
+        monkeypatch.setattr(import_service, "rebuild_vectors", fake_vectors)
+        monkeypatch.setattr(import_service, "smoke_test_installation", fake_smoke)
+        monkeypatch.setattr(import_service, "OctxPlanStore", Plan)
+        monkeypatch.setattr(import_service, "delete_source_partition", fake_delete_partition)
+        monkeypatch.setattr(import_service.settings, "upload_dir", str(tmp_path / "restored-uploads"))
+        monkeypatch.setattr(import_service.settings, "secret_key", "test-secret")
+
+        await import_service.execute_import(
+            session,
+            transfer,
+            storage=storage,
+            engine_manager=UpdateEngine(),
+        )
+
+        assert transfer.status is OctxTransferStatus.READY
+        await session.refresh(source)
+        assert source.sag_source_config_id != old_source_config_id
+        documents = list((await session.scalars(select(Document).where(Document.source_id == source.id))).all())
+        assert {document.id for document in documents}.isdisjoint({ready.id, pending.id})
+        assert [document.status for document in documents] == [DocumentStatus.READY]
+        old_jobs = await session.scalar(select(Job).where(Job.document_id == ready.id))
+        assert old_jobs is None
+        assert not old_storage_path.exists()
+        assert not old_parsed_path.exists()
+        assert not old_assets_dir.exists()
+        assert [partition for partition, _kwargs in deleted_partitions] == [old_source_config_id]
+        assert deleted_partitions[0][1]["sag_session_factory"] is not None
+        assert deleted_partitions[0][1]["vector_client"] is not None
+        assert released == [old_source_config_id]
