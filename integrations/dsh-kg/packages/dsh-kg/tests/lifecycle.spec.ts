@@ -92,6 +92,10 @@ function localServices(ctx: Context): void {
     resolve: () => Promise.reject(new Error('missing test file')),
     readText: () => Promise.reject(new Error('missing test file')),
   } as unknown as FileSystem)
+  ctx.provide('attachments', {
+    imageLimits: { maxImageBytes: 1024, maxMessageImageBytes: 2048 },
+    saveImage: vi.fn(),
+  } as never)
 }
 
 function fakeAgent(): Agent {
@@ -103,7 +107,7 @@ function deleteGateway(onDelete: () => void): KgGateway {
     health: () => Promise.resolve(), ready: () => Promise.resolve(),
     capabilities: () => Promise.reject(new Error('unused')), listSources: () => Promise.resolve([{ id: 'source', name: 'Source' }]),
     createSource: () => Promise.reject(new Error('unused')), search: () => Promise.reject(new Error('unused')),
-    read: () => Promise.reject(new Error('unused')), listDocuments: () => Promise.reject(new Error('unused')),
+    read: () => Promise.reject(new Error('unused')), readImage: () => Promise.reject(new Error('unused')), listDocuments: () => Promise.reject(new Error('unused')),
     getDocument: () => Promise.reject(new Error('unused')), uploadFile: () => Promise.reject(new Error('unused')),
     ingestText: () => Promise.reject(new Error('unused')), reprocessDocument: () => Promise.reject(new Error('unused')),
     deleteDocument: () => { onDelete(); return Promise.resolve({ id: 'delete-1', type: 'delete_document', status: 'queued', sourceId: 'source', documentId: 'doc' }) },
@@ -124,7 +128,7 @@ function managerFor(gateway: KgGateway) {
 }
 
 describe('Cordis lifecycle', () => {
-  it('defaults to local mode, starts no sidecar, registers eleven tools, and disposes every contribution', async () => {
+  it('defaults to local mode, starts no sidecar, registers twelve tools, and disposes every contribution', async () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
@@ -138,11 +142,12 @@ describe('Cordis lifecycle', () => {
     expect(ctx.subprocess.spawned).toBe(0)
     expect(ctx.subprocess.terminated).toBe(0)
     expect(ctx.tools.schemas().map(tool => tool.name)).toEqual([
-      'kg_status', 'kg_list_sources', 'kg_create_source', 'kg_search', 'kg_read',
+      'kg_status', 'kg_list_sources', 'kg_create_source', 'kg_search', 'kg_read', 'kg_read_image',
       'kg_list_documents', 'kg_get_document', 'kg_reprocess_document', 'kg_delete_document',
       'kg_upload_file', 'kg_ingest_text',
     ])
     expect((await ctx.systemPrompt.assemble()).sections.some(section => section.name === 'tool:dsh-kg')).toBe(true)
+    expect(DshKg.KG_LOCAL_SYSTEM_PROMPT).toContain('kg_read_image')
 
     let unrelatedCalls = 0
     ctx.tools.register(defineTool({

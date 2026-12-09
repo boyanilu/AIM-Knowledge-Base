@@ -1,3 +1,4 @@
+import { isAttachmentError } from '@deepseek-ai/dsh-attachment'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import type { KgConnectionManager, KgConnectionReport } from '../connection/manager.js'
 import { KG_DOCTOR_COMMAND, KG_SETUP_COMMAND } from '../connection/guidance.js'
@@ -22,6 +23,7 @@ export const KG_TOOL_CAPABILITY = {
   kg_create_source: 'sources.create',
   kg_search: 'knowledge.search',
   kg_read: 'knowledge.read',
+  kg_read_image: 'knowledge.read',
   kg_list_documents: 'documents.list',
   kg_get_document: 'documents.get',
   kg_upload_file: 'documents.upload',
@@ -104,7 +106,7 @@ export async function localOperation<T>(
     return await operation(connection)
   } catch (error) {
     if (signal.aborted) throw signal.reason
-    if (error instanceof LocalToolInputError || error instanceof FsError) throw error
+    if (error instanceof LocalToolInputError || error instanceof FsError || isAttachmentError(error)) throw error
     if (error instanceof KgApiError) throw publicApiError(error, connection.descriptor.accessToken)
     throw new Error(`KG 连接已中断或返回了不兼容的数据。请确认 KG 正在运行，然后重试或运行 ${KG_DOCTOR_COMMAND}。`)
   }

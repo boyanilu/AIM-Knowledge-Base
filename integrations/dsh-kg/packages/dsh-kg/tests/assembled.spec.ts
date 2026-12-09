@@ -9,7 +9,7 @@ import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as DshKg from '../src/index.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -85,6 +85,10 @@ function provideLocalServices(ctx: Context, uploadPath: string, bytes: Uint8Arra
       return bytes
     },
   } as unknown as FileSystem)
+  ctx.provide('attachments', {
+    imageLimits: { maxImageBytes: 1024, maxMessageImageBytes: 2048 },
+    saveImage: vi.fn(),
+  } as never)
 }
 
 function value<T>(result: { readonly value?: unknown }): T {
@@ -256,6 +260,7 @@ describe('assembled keyless plugin', () => {
       for (const [name, args] of [
         ['kg_list_sources', {}],
         ['kg_read', { evidence_ref: 'not-decoded' }],
+        ['kg_read_image', { image_url: '/api/v1/sources/source-1/assets/a.assets/images/p1.png' }],
         ['kg_get_document', { source_id: 'source-1', document_id: 'document-1' }],
       ] as const) {
         await expect(ctx.tools.execute({ callId: ToolCallId(`reduced-${name}`), name, signal: new AbortController().signal, arguments: args })).resolves.toMatchObject({ isError: true })

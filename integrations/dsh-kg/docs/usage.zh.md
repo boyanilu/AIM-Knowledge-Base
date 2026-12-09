@@ -51,7 +51,7 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 
 ## local 模式工具
 
-插件注册以下 11 个工具。知识库与文档操作调用接口前，都会检查当前 KG 声明的对应能力。
+插件注册以下 12 个工具。知识库与文档操作调用接口前，都会检查当前 KG 声明的对应能力。
 
 | 工具 | 用途 |
 | --- | --- |
@@ -60,6 +60,7 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 | `kg_create_source` | 创建可接收文件或文本的知识库。 |
 | `kg_search` | 检索知识库，返回证据引用、图片命中和结果截断提示。 |
 | `kg_read` | 使用检索返回的 `evidence_ref` 分页阅读证据命中的原文片段。 |
+| `kg_read_image` | 使用已保存的 Connector Token 下载定位到的 KG 图片，并以 DSH 图片附件展示。 |
 | `kg_list_documents` | 列出知识库中的文档和处理状态。 |
 | `kg_get_document` | 查看单个文档及其当前处理状态。 |
 | `kg_reprocess_document` | 提交文档重新处理任务并返回已接受的任务状态。 |
@@ -72,6 +73,8 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 上传文件、写入文本或管理文档时，若存在多个知识库且未配置默认项，请明确指定目标知识库。先使用 `kg_search`，再将返回的 `evidence_ref` 原样交给 `kg_read`，后续分页使用返回的下一页偏移量。
 
 当 KG 匹配到的证据多于 `kg_search` 返回的数量时，结果会标记 `hasMore`；此时应先细化查询或提高上限，再判断知识库中没有其他内容。启用图片向量的部署还会返回图片命中，包含说明、所在标题、来源名称和原图地址。
+
+需要显示图片时，将图片命中的原始 `imageUrl` 原样传给 `kg_read_image`；如果正文中有图注明确的 KG 资产图片链接，也可以使用该完整链接。插件只接受当前 KG 源下的图片资产地址，按 DSH 附件大小限制下载，并通过附件服务保存图片。浏览器视图使用会话级授权加载附件，不会暴露 Connector Token，也不要求公开图片 URL。
 
 ## 安装问答 skill
 

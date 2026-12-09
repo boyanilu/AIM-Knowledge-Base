@@ -67,6 +67,10 @@ async function host(home: string, dir: string) {
     child.loader.builtins.settings = SettingsForms
     child.loader.builtins['dsh-kg'] = DshKg
     child.provide('fs', { resolve: () => Promise.reject(new Error('no discovery file')), readText: () => Promise.reject(new Error('no discovery file')) } as never)
+    child.provide('attachments', {
+      imageLimits: { maxImageBytes: 1024, maxMessageImageBytes: 2048 },
+      saveImage: async () => { throw new Error('image storage is unused in this fixture') },
+    } as never)
   })
   return { ctx, dispose: () => ctx.fiber.dispose() }
 }

@@ -1,6 +1,6 @@
 # @zleap-ai/dsh-kg
 
-dsh-kg 让 DeepSeek Harness 使用 KG 个人知识库，包括检索、阅读、上传、文本写入和文档管理。
+dsh-kg 让 DeepSeek Harness 使用 KG 个人知识库，包括检索、阅读、图片展示、上传、文本写入和文档管理。
 
 ## 兼容版本
 
@@ -47,6 +47,7 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 ## 直接告诉 dsh
 
 - “在 KG 知识库里查找上传限制，并给出原文依据。”
+- “在导弹总体设计导论中找到图 1-3 并显示图片。”
 - “把 `/Users/me/Documents/产品手册.pdf` 上传到 KG，处理完成后总结内容。”
 - “把下面的会议结论作为笔记写入 KG：……”
 

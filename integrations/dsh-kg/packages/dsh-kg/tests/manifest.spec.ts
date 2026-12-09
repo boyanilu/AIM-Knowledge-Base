@@ -56,6 +56,19 @@ describe('package manifest', () => {
     expect(manifest.scripts.build).toContain('build-cli.mjs')
   })
 
+  it('ships the KG image browser view and declares the attachment host peer', async () => {
+    const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as any
+
+    expect(manifest.exports['./client']).toBe('./client.js')
+    expect(manifest.files).toContain('client.js')
+    expect(manifest.dsh.client).toMatchObject({
+      platform: 'web', immediately: true,
+      inject: ['@deepseek-ai/dsh-client-ui-tool'],
+    })
+    expect(manifest.peerDependencies['@deepseek-ai/dsh-attachment']).toBe('0.2.0-rc.2')
+    expect(manifest.devDependencies['@deepseek-ai/dsh-attachment']).toBe('0.2.0-rc.2')
+  })
+
   it('preserves bundled license comments and generates notices from installed manifests', async () => {
     const builder = await readText('../../../scripts/build-cli.mjs')
 

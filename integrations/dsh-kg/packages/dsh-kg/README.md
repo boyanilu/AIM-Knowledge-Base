@@ -1,6 +1,6 @@
 # @zleap-ai/dsh-kg
 
-dsh-kg lets DeepSeek Harness use your KG knowledge base for search, reading, upload, text ingestion, and document management.
+dsh-kg lets DeepSeek Harness use your KG knowledge base for search, reading, authenticated image display, upload, text ingestion, and document management.
 
 ## Compatibility
 
@@ -47,6 +47,7 @@ For the exported-file option, run the command in that file's directory or replac
 ## Ask dsh naturally
 
 - “Search KG for the upload limit and cite the original text.”
+- “Find Figure 1-3 in the missile design guide and display the image.”
 - “Upload `/Users/me/Documents/product-manual.pdf` to KG, then summarize it after processing finishes.”
 - “Save the following meeting decisions as a note in KG: …”
 

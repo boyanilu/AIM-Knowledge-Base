@@ -51,7 +51,7 @@ Use the same profile and `DSH_HOME` throughout. For a custom profile, replace `w
 
 ## Tools in local mode
 
-The plugin registers these 11 tools. Knowledge-base and document operations check the capabilities advertised by the connected KG before calling their endpoints.
+The plugin registers these 12 tools. Knowledge-base and document operations check the capabilities advertised by the connected KG before calling their endpoints.
 
 | Tool | What it does |
 | --- | --- |
@@ -60,6 +60,7 @@ The plugin registers these 11 tools. Knowledge-base and document operations chec
 | `kg_create_source` | Create a knowledge base for uploaded files or text. |
 | `kg_search` | Search knowledge bases and return evidence references, image hits, and a truncation hint. |
 | `kg_read` | Read a bounded page of the source chunk identified by a search `evidence_ref`. |
+| `kg_read_image` | Download a located KG image with the saved connector credential and return a durable DSH image attachment. |
 | `kg_list_documents` | List documents and their processing states in a knowledge base. |
 | `kg_get_document` | Inspect one document and its current processing state. |
 | `kg_reprocess_document` | Queue document reprocessing and return the accepted job state. |
@@ -72,6 +73,8 @@ Upload, text ingestion and reprocessing run asynchronously. Use document inspect
 For uploads, text ingestion and document operations, specify the target knowledge base when more than one exists and no default is configured. Use `kg_search` before `kg_read`; pass the returned `evidence_ref` unchanged and continue reading with the returned next offset.
 
 When KG matched more evidence than `kg_search` returned, the result sets `hasMore`; refine the query or raise the limit before concluding that nothing else matches. Deployments with image embeddings also return image hits, each carrying its caption, heading, source name, and original image URL.
+
+To display an image, call `kg_read_image` with the exact `imageUrl` from an image hit, or an explicit KG asset image link verified beside its caption in source text. The plugin accepts only image asset addresses on the connected KG origin, enforces the DSH attachment size limit, and saves the bytes through the DSH attachment service. The browser view loads that attachment through the session-authorized image loader; it does not expose the connector token or require a public image URL.
 
 ## Question-answering skill
 

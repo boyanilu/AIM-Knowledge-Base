@@ -7,6 +7,7 @@ import {
   type KgDeleteJob,
   type KgDocument,
   type KgFileUpload,
+  type KgDownloadedImage,
   type KgImageHit,
   type KgReprocessJob,
   type KgSearchRequest,
@@ -47,6 +48,7 @@ export interface KgGateway {
   createSource(request: CreateSourceRequest, signal: AbortSignal): Promise<KgSource>
   search(request: KgSearchRequest, signal: AbortSignal): Promise<KgGatewaySearchResult>
   read(request: { readonly evidenceRef: string }, signal: AbortSignal): Promise<KgChunk>
+  readImage(request: { readonly imageUrl: string; readonly maxBytes: number }, signal: AbortSignal): Promise<KgDownloadedImage>
   listDocuments(sourceId: string, signal: AbortSignal): Promise<readonly KgDocument[]>
   getDocument(sourceId: string, documentId: string, signal: AbortSignal): Promise<KgDocument>
   uploadFile(request: KgFileUpload, signal: AbortSignal): Promise<KgDocument>
@@ -80,6 +82,7 @@ export function createKgGateway(api: KgApiClient): KgGateway {
       const ref = decodeLocalEvidenceRef(request.evidenceRef)
       return api.readChunk(ref.sourceId, ref.chunkId, signal)
     },
+    readImage: (request, signal) => api.downloadImage(request.imageUrl, signal, request.maxBytes),
     listDocuments: (sourceId, signal) => api.listDocuments(sourceId, signal),
     getDocument: (sourceId, documentId, signal) => api.getDocument(sourceId, documentId, signal),
     uploadFile: (request, signal) => api.uploadFile(request, signal),

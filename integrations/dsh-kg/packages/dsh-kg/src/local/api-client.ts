@@ -50,6 +50,14 @@ export interface KgImageHit {
   readonly score: number
 }
 
+export interface KgDownloadedImage {
+  readonly imageUrl: string
+  readonly sourceId: string
+  readonly name: string
+  readonly mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+  readonly data: Uint8Array
+}
+
 /** Structured search response used by the local gateway. */
 export interface KgSearchResult {
   readonly query: string
@@ -306,6 +314,28 @@ function requestSignal(init: RequestInit, signal: AbortSignal): AbortSignal {
   return AbortSignal.any([init.signal, signal])
 }
 
+const DOWNLOAD_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+function invalidImageUrl(): never {
+  throw new KgApiError(400, 'invalid_image_url', 'Expected a KG source image asset URL on the connected origin', undefined, undefined, undefined, undefined)
+}
+
+function imageAssetTarget(apiUrl: string, value: string) {
+  const base = new URL(apiUrl)
+  let url: URL
+  try { url = new URL(value, base) } catch { return invalidImageUrl() }
+  const basePath = base.pathname.replace(/\/+$/u, '')
+  const match = url.pathname.startsWith(`${basePath}/sources/`)
+    ? /^\/sources\/([^/]+)\/assets\/[^/]+\/images\/(.+)$/u.exec(url.pathname.slice(basePath.length))
+    : null
+  if (url.origin !== base.origin || url.username || url.password || url.hash || match === null) invalidImageUrl()
+  if ([...url.searchParams.keys()].some(key => key !== 'publication')) invalidImageUrl()
+  const sourceId = decodeURIComponent(match[1]!)
+  const name = decodeURIComponent(match[2]!.split('/').at(-1)!)
+  if (!sourceId || !name) invalidImageUrl()
+  return { url, sourceId, name }
+}
+
 /** REST client for the public KG dsh, source, search, chunk, and document endpoints. */
 export class KgApiClient {
   /** @param descriptor - resolved local KG connection. @param fetch - injectable HTTP implementation. */
@@ -443,6 +473,40 @@ export class KgApiClient {
       images: parseSearchImages(root.images).map(image => ({ ...image, imageUrl: this.absoluteUrl(image.imageUrl) })),
       summary: typeof root.summary === 'string' ? root.summary : '',
       stats: object(root.stats, 'search response stats'),
+    }
+  }
+
+  async downloadImage(imageUrl: string, signal: AbortSignal, maxBytes: number): Promise<KgDownloadedImage> {
+    const target = imageAssetTarget(this.descriptor.apiUrl, imageUrl)
+    let response: Response
+    try {
+      response = await this.fetch(target.url.href, {
+        headers: { Authorization: `Bearer ${this.descriptor.accessToken}` },
+        signal,
+      })
+    } catch (error) {
+      if (signal.aborted) throw signal.reason
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(`dsh-kg: KG image request failed: ${this.redact(message)}`)
+    }
+    if (!response.ok) {
+      throw new KgApiError(response.status, 'image_download_failed', this.redact(response.statusText || 'image request failed'), undefined, undefined, undefined, undefined)
+    }
+    const mediaType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+    if (!DOWNLOAD_IMAGE_TYPES.has(mediaType)) {
+      throw new KgApiError(415, 'invalid_image_type', `KG image asset returned unsupported media type ${mediaType || 'unknown'}`, undefined, undefined, undefined, undefined)
+    }
+    const declaredLength = Number(response.headers.get('content-length'))
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      throw new KgApiError(413, 'image_too_large', `KG image exceeds the ${maxBytes}-byte attachment limit`, undefined, undefined, undefined, undefined)
+    }
+    const data = new Uint8Array(await response.arrayBuffer())
+    if (data.length > maxBytes) {
+      throw new KgApiError(413, 'image_too_large', `KG image exceeds the ${maxBytes}-byte attachment limit`, undefined, undefined, undefined, undefined)
+    }
+    return {
+      imageUrl: target.url.href, sourceId: target.sourceId, name: target.name,
+      mediaType: mediaType as KgDownloadedImage['mediaType'], data,
     }
   }
 
