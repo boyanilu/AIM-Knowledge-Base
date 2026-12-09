@@ -32,7 +32,7 @@ description: Use when querying a KG knowledge base, verifying source text and pr
 
 ## Search, Read Back, and Stop
 
-Use the parameters of the tools actually registered in the current session. The two interfaces below correspond to plugin version 0.2.0.
+Use the parameters of the tools actually registered in the current session. The two interfaces below correspond to plugin version 0.0.2.
 
 - **Local mode connected to the KG knowledge base service.** `kg_search` accepts `query`, `source_ids`, `strategy`, and `limit`. Pass `query` alone by default: KG then applies its configured retrieval strategy and result count, which is the setting the user already tuned. Pass `source_ids` only when the scope is known, and pass every selected ID in one request; omit it entirely rather than passing an empty array. Pass `strategy` only when the user names one or the evidence returned is clearly insufficient, and pass `limit` only when more evidence is needed; KG caps it at 50. When JEV is explicitly enabled, `multi_jev` is the configured choice; if the result reports a fallback, assess the coarse evidence actually returned.
 - **Embedded mode.** Use `namespaces` according to the configured namespace, with `query`, `mode` (`fast` or `precise`), and `limit` as search parameters. Usually start with the configured default mode. Use only known namespaces that map to the user's scope; ask the user to confirm when they do not.
