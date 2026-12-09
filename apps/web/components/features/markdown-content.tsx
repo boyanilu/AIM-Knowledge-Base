@@ -36,7 +36,7 @@ type HastNode = {
   children?: HastNode[];
 };
 
-/** Convert paired LaTeX delimiters only; never infer math from its contents. */
+/** Normalize explicit LaTeX delimiters and fused display fences; never infer math from contents. */
 function normalizeExplicitMathDelimiters(content: string): string {
   let normalized = "";
   let codeFence: string | null = null;
@@ -100,6 +100,17 @@ function normalizeExplicitMathDelimiters(content: string): string {
         normalized += content.slice(index, lineEnd);
         index = lineEnd;
         continue;
+      }
+
+      if (!codeFence) {
+        const fusedMathFence = /^( {0,3})\${4}[ \t]*(\r?\n|$)/.exec(content.slice(index));
+        if (fusedMathFence) {
+          const indent = fusedMathFence[1];
+          const lineEnding = fusedMathFence[2] || "\n";
+          normalized += `${indent}$$${lineEnding}${lineEnding}${indent}$$${fusedMathFence[2]}`;
+          index += fusedMathFence[0].length;
+          continue;
+        }
       }
 
       if (!codeFence && /^ {0,3}\[[^\]\n]+\]:\s*/.test(content.slice(index))) {

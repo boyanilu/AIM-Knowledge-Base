@@ -67,6 +67,19 @@ describe("splitMarkdownBlocks", () => {
     expectLossless(text);
   });
 
+  it("continues splitting long content after fused adjacent display formulas", () => {
+    const trailing = Array.from(
+      { length: 30 },
+      (_, index) => `段落 ${index}\n\n${"字".repeat(500)}`,
+    ).join("\n\n");
+    const text = `$$\nA = B\n$$$$\nC = D\n$$\n\n${trailing}`;
+    const blocks = splitMarkdownBlocks(text);
+    const trailingBlocks = blocks.filter((block) => block.includes("段落"));
+
+    expect(trailingBlocks.length).toBeGreaterThan(1);
+    expectLossless(text);
+  });
+
   it("accepts a closing math fence longer than its opening fence", () => {
     const text = `$$$\na\n$$$$\n\n${"x".repeat(4988)}\n\n$$$\nb\n\n+ c\n$$$\n\n${"tail ".repeat(50)}`;
     const blocks = splitMarkdownBlocks(text);
