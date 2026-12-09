@@ -26,10 +26,10 @@ const require = createRequire(actualProfile ? resolve(values['install-anchor']) 
 const load = name => import(pathToFileURL(require.resolve(name)).href)
 const [{ boot, readProfilePatches, loadProfileDirectory, createRuntimeResolution, PluginPackages },
   { default: ConfigEditor }, { LocalCredentialProvider }, { default: SettingsForms },
-  { default: SystemPrompt }, { default: ToolRuntime }, { ToolCallId }] = await Promise.all([
+  { default: SystemPrompt }, NativeToolExecutor, { default: ToolRuntime }, { ToolCallId }] = await Promise.all([
   load('@deepseek-ai/dsh-app-boot'), load('@deepseek-ai/dsh-config-editor'), load('@deepseek-ai/dsh-credentials-local'),
-  load('@deepseek-ai/dsh-settings'), load('@deepseek-ai/dsh-system-prompt'), load('@deepseek-ai/dsh-tools'),
-  load('@deepseek-ai/dsh-llm'),
+  load('@deepseek-ai/dsh-settings'), load('@deepseek-ai/dsh-system-prompt'), load('@deepseek-ai/dsh-tool-executor-native'),
+  load('@deepseek-ai/dsh-tools'), load('@deepseek-ai/dsh-llm'),
 ])
 const DshKg = actualProfile ? undefined : await import(pathToFileURL(join(packageRoot, 'lib/index.js')).href)
 const { createCliRuntime } = actualProfile ? {} : await import(pathToFileURL(join(packageRoot, 'lib/cli/runtime.js')).href)
@@ -44,7 +44,7 @@ process.env.KG_DSH_CONNECTION_FILE = resolve(values.connection)
 const hostVersions = {}
 for (const name of ['dsh-app-boot', 'dsh-settings', 'dsh-credentials-local', 'dsh-tools']) {
   hostVersions[name] = JSON.parse(await readFile(require.resolve(`@deepseek-ai/${name}/package.json`), 'utf8')).version
-  assert.equal(hostVersions[name], '0.2.0-rc.2')
+  assert.equal(hostVersions[name], '0.2.2-rc.5')
 }
 const resultPath = join(evidence, 'registered-tools.json')
 const previous = values['read-only'] ? JSON.parse(await readFile(resultPath, 'utf8')) : undefined
@@ -115,7 +115,7 @@ async function host() {
       readyListeners.add(listener)
       return () => readyListeners.delete(listener)
     } }
-    const ctx = await boot('dsh-kg-live', join(dir, 'cordis.yml'), readProfilePatches('dsh', profileContext, profile), async child => {
+    const ctx = await boot('dsh-kg-live', join(dir, 'cordis.yml'), await readProfilePatches('dsh', profileContext, profile), async child => {
       child.provide('profileContext', profileContext)
       await child.plugin(PluginPackages, { resolution })
       provideCmdline(child, { args: [], exit(code) { throw new Error(`Acceptance host requested exit ${code}`) }, ready })
@@ -131,10 +131,11 @@ async function host() {
   }
   const profileContext = { name: 'live-acceptance', home, dir, patchPath: join(dir, 'cordis.patch.yml'),
     cwd: dir, installAnchor: join(dir, 'package.json'), startedBundles: ['kg-live-bundle'], overlays: [], telemetryDisabledEnv: undefined }
-  const ctx = await boot('dsh-kg-live', join(dir, 'cordis.yml'), readProfilePatches('dsh', profileContext), async child => {
+  const ctx = await boot('dsh-kg-live', join(dir, 'cordis.yml'), await readProfilePatches('dsh', profileContext), async child => {
     child.provide('profileContext', profileContext)
     await child.plugin(SystemPrompt)
     await child.plugin(ToolRuntime)
+    await child.plugin(NativeToolExecutor)
     await child.plugin(LocalCredentialProvider, { dshHome: home, watch: false })
     Object.assign(child.loader.builtins, { 'config-editor': ConfigEditor, settings: SettingsForms, 'dsh-kg': DshKg })
     child.provide('fs', {
@@ -149,7 +150,11 @@ async function host() {
 }
 
 async function call(ctx, name, args, expectError = false) {
-  const response = await ctx.tools.execute({ callId: ToolCallId(`live-${++callSequence}`), name, arguments: args, signal: new AbortController().signal })
+  const batch = await ctx.tools.execute({
+    calls: [{ type: 'tool/call', id: ToolCallId(`live-${++callSequence}`), name, arguments: JSON.stringify(args) }],
+    signal: new AbortController().signal,
+  })
+  const response = batch.results[0].result
   report.toolCalls.push(redact({ name, arguments: args, isError: response.isError ?? false, value: response.value, content: response.content }))
   assert.equal(response.isError ?? false, expectError, JSON.stringify(redact(response)))
   return expectError ? response : response.value
