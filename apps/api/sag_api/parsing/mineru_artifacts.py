@@ -19,6 +19,7 @@ import posixpath
 import re
 import shutil
 import tempfile
+import uuid
 import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -381,12 +382,45 @@ def rewrite_api_image_links(markdown: str, source_id: str, publication_id: str |
     return _rewrite_images(markdown, resolve)
 
 
+def _quarantine(path: str) -> str | None:
+    """把已存在的目录改名让开并返回新名字；目录不存在时返回 None。
+
+    Windows 的 ``os.replace`` 不能覆盖已存在的目录（抛 ``WinError 5``），而目录改名只依赖
+    父目录的权限。先让旧目录让开、再改名新目录，就不会被旧目录里仍被占用或只读的文件挡住。
+    """
+    if not os.path.lexists(path):
+        return None
+    stale = f"{path}.old-{uuid.uuid4().hex[:12]}"
+    os.replace(path, stale)
+    return stale
+
+
+def _discard_tree(path: str) -> None:
+    """尽力删除目录树；旧目录里的只读文件会让 ``rmtree`` 失败，先去掉只读位再重试。"""
+    try:
+        shutil.rmtree(path)
+        return
+    except FileNotFoundError:
+        return
+    except OSError:
+        pass
+    for root, directories, filenames in os.walk(path):
+        for name in directories + filenames:
+            try:
+                os.chmod(os.path.join(root, name), 0o700)
+            except OSError:
+                pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def write_assets(cache_path: str, files: dict[str, bytes]) -> str | None:
     """原子地替换 sidecar 目录；没有 sidecar 时清掉旧目录并返回 None。"""
     target = assets_dir_for(cache_path)
     parent = os.path.dirname(target) or "."
     if not files:
-        shutil.rmtree(target, ignore_errors=True)
+        stale = _quarantine(target)
+        if stale is not None:
+            _discard_tree(stale)
         return None
     os.makedirs(parent, exist_ok=True)
     staging = tempfile.mkdtemp(prefix=os.path.basename(cache_path) + ".staging-", dir=parent)
@@ -396,8 +430,16 @@ def write_assets(cache_path: str, files: dict[str, bytes]) -> str | None:
             os.makedirs(os.path.dirname(destination), exist_ok=True)
             with open(destination, "wb") as output:
                 output.write(payload)
-        shutil.rmtree(target, ignore_errors=True)
-        os.replace(staging, target)
+        stale = _quarantine(target)
+        try:
+            os.replace(staging, target)
+        except OSError:
+            if stale is not None:
+                _discard_tree(target)
+                os.replace(stale, target)
+            raise
+        if stale is not None:
+            _discard_tree(stale)
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
