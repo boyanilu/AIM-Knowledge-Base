@@ -18,6 +18,7 @@ from sag_api.parsing.mineru_artifacts import (
     assets_dir_for,
     result_from_zip,
     rewrite_image_links,
+    write_assets,
 )
 
 PNG = b"\x89PNG\r\n\x1a\nfake-image"
@@ -244,3 +245,53 @@ async def test_prepare_document_without_sidecars_keeps_plain_markdown(tmp_path, 
 
     assert open(prepared.path, encoding="utf-8").read() == "# Plain\n"
     assert not os.path.exists(assets_dir_for(prepared.path))
+
+
+def test_write_assets_replaces_existing_sidecar_directory(tmp_path):
+    cache = str(tmp_path / "doc.pdf.parsed.mineru-v1-standard-auto.md")
+    target = write_assets(cache, {"images/old.jpg": PNG, "headings.json": b"[]"})
+    assert target == assets_dir_for(cache)
+
+    replaced = write_assets(cache, {"images/new.jpg": PNG, "middle.json": b"{}"})
+
+    assert replaced == target
+    assert sorted(os.listdir(os.path.join(target, "images"))) == ["new.jpg"]
+    assert sorted(os.listdir(target)) == ["images", "middle.json"]
+    assert not [name for name in os.listdir(tmp_path) if ".old-" in name]
+
+
+def test_write_assets_without_files_removes_existing_sidecar_directory(tmp_path):
+    cache = str(tmp_path / "doc.pdf.parsed.sig.md")
+    target = write_assets(cache, {"images/a.jpg": PNG})
+    assert os.path.isdir(target)
+
+    assert write_assets(cache, {}) is None
+
+    assert not os.path.exists(target)
+    assert not [name for name in os.listdir(tmp_path) if ".old-" in name]
+
+
+def test_write_assets_replaces_directory_holding_read_only_files(tmp_path):
+    cache = str(tmp_path / "scan.pdf.parsed.sig.md")
+    target = write_assets(cache, {"images/locked.jpg": PNG})
+    os.chmod(os.path.join(target, "images", "locked.jpg"), 0o444)
+
+    write_assets(cache, {"images/fresh.jpg": PNG})
+
+    assert sorted(os.listdir(os.path.join(target, "images"))) == ["fresh.jpg"]
+
+
+def test_write_assets_keeps_previous_sidecars_when_staging_fails(tmp_path, monkeypatch):
+    cache = str(tmp_path / "doc.pdf.parsed.sig.md")
+    target = write_assets(cache, {"images/keep.jpg": PNG})
+
+    def boom(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom)
+
+    with pytest.raises(OSError):
+        write_assets(cache, {"images/next.jpg": PNG})
+
+    assert sorted(os.listdir(os.path.join(target, "images"))) == ["keep.jpg"]
+    assert not [name for name in os.listdir(tmp_path) if ".staging-" in name]
