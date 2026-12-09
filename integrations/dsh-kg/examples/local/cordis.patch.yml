@@ -1,0 +1,9 @@
+- insert:
+    - id: dsh-kg
+      name: '@zleap-ai/dsh-kg'
+      config:
+        pythonCommand: python3
+        envFile: ./kg.env
+        namespaces:
+          - id: product-docs
+            label: 产品文档

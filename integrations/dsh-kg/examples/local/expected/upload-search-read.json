@@ -1,0 +1,79 @@
+{
+  "tools": [
+    "kg_status",
+    "kg_list_sources",
+    "kg_create_source",
+    "kg_search",
+    "kg_read",
+    "kg_list_documents",
+    "kg_get_document",
+    "kg_reprocess_document",
+    "kg_delete_document",
+    "kg_upload_file",
+    "kg_ingest_text"
+  ],
+  "sources": {
+    "sources": [{
+      "id": "source-1",
+      "name": "个人知识库",
+      "description": "本地 fixture",
+      "status": "active",
+      "documentCount": 1,
+      "chunkCount": 1
+    }]
+  },
+  "status": {
+    "status": "ready",
+    "name": "KG 知识库",
+    "sourceCount": 1,
+    "capabilities": [
+      "sources.list",
+      "sources.create",
+      "knowledge.search",
+      "knowledge.read",
+      "documents.list",
+      "documents.get",
+      "documents.upload",
+      "documents.ingest",
+      "documents.reprocess",
+      "documents.delete"
+    ]
+  },
+  "upload": {
+    "accepted": true,
+    "documentId": "document-1",
+    "sourceId": "source-1",
+    "status": "pending"
+  },
+  "document": {
+    "id": "document-1",
+    "sourceId": "source-1",
+    "filename": "uploaded.md",
+    "status": "ready",
+    "progress": 100,
+    "chunkCount": 1,
+    "error": null,
+    "errorLayer": null,
+    "errorStage": null
+  },
+  "search": {
+    "query": "hello KG",
+    "evidences": [{
+      "evidenceRef": "eyJ2IjoxLCJzb3VyY2VJZCI6InNvdXJjZS0xIiwiY2h1bmtJZCI6ImNodW5rLTEifQ",
+      "sourceId": "source-1",
+      "sourceName": "个人知识库",
+      "chunkId": "chunk-1",
+      "title": "Uploaded",
+      "excerpt": "# Uploaded\n\nhello KG",
+      "score": 0.99,
+      "rank": 1
+    }],
+    "images": []
+  },
+  "read": {
+    "title": "Uploaded (chunk-1)",
+    "content": "# Uploaded\n\nhello KG",
+    "offset": 0,
+    "totalChars": 20
+  }
+}
