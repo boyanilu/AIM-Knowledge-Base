@@ -1,10 +1,10 @@
-# @zleap-ai/dsh-kg
+# @aim-lab/dsh-kg
 
 dsh-kg lets DeepSeek Harness use your KG knowledge base for search, reading, authenticated image display, upload, text ingestion, and document management.
 
 ## Compatibility
 
-- This source package: `0.2.0`; DeepSeek Harness: `0.2.0-rc.2`.
+- This source package: `0.0.2`; DeepSeek Harness: `0.2.2-rc.5`.
 - Node.js: `^22.19.0` or `>=24.0.0`; Node.js 24 is recommended. Both `dsh` and `pnpm` must be on PATH.
 - KG must include the Connect dsh setting and local connector API.
 - Embedded engine: `zleap-sag==0.15.0`. See [advanced configuration](docs/embedded.md).
@@ -13,14 +13,14 @@ The previously published `0.1.1` plugin is for older dsh hosts and cannot be ins
 
 ## Quick start
 
-Start KG. For a fresh dsh installation, run `npm install --global @deepseek-ai/dsh@0.2.0-rc.2`.
+Start KG. For a fresh dsh installation, run `npm install --global @deepseek-ai/dsh@0.2.2-rc.5`.
 
 ### Install the local archive
 
 Run these commands from the directory containing the local package archive.
 
 ```sh
-dsh plugin --profile web add ./zleap-ai-dsh-kg-0.2.0.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.2.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -60,7 +60,7 @@ To develop or debug plugin changes, build a local package from the plugin worksp
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/zleap-ai-dsh-kg-0.2.0.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.2.tgz
 ```
 
 Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that profile.
@@ -72,7 +72,7 @@ After upgrading the host, explicitly install the matching plugin. An unversioned
 If a plugin prevents Web startup, remove it first:
 
 ```sh
-dsh plugin --profile web remove @zleap-ai/dsh-kg
+dsh plugin --profile web remove @aim-lab/dsh-kg
 dsh --profile web
 ```
 

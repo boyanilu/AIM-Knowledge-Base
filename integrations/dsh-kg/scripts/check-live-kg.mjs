@@ -103,7 +103,7 @@ async function host() {
     const installAnchor = resolve(values['install-anchor'])
     const profile = loadProfileDirectory('dsh-kg-live', dir, installAnchor)
     assert.deepEqual(profile.skippedBundles, [], 'The packed KG bundle must pass real host peer checks')
-    assert.ok(profile.layers.some(layer => layer.packageName === '@zleap-ai/dsh-kg'))
+    assert.ok(profile.layers.some(layer => layer.packageName === '@aim-lab/dsh-kg'))
     const profileContext = { name: 'live-acceptance', home, dir, patchPath: join(dir, 'cordis.patch.yml'),
       cwd: evidence, installAnchor, startedBundles: profile.layers.map(layer => layer.packageName), overlays: [], telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED }
     const resolution = await createRuntimeResolution({ installAnchor, profile, home })
@@ -126,7 +126,7 @@ async function host() {
     readyListeners.clear()
     const row = [...ctx.loader.entries()].find(entry => entry.options.id === 'dsh-kg')
     assert.equal(row?.fiber?.state, 2, 'The installed package must be active in the actual host composition')
-    assert.equal(row.options.name, '@zleap-ai/dsh-kg')
+    assert.equal(row.options.name, '@aim-lab/dsh-kg')
     return { ctx, dispose: () => ctx.fiber.dispose() }
   }
   const profileContext = { name: 'live-acceptance', home, dir, patchPath: join(dir, 'cordis.patch.yml'),

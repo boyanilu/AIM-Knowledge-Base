@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@zleap-ai/dsh-kg',
+  id: '@aim-lab/dsh-kg',
   factory(require) {
     const React = require('react')
     const h = React.createElement

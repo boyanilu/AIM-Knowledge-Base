@@ -2,13 +2,13 @@
 
 [English](usage.md) · [集成概览](../README.md)
 
-`@zleap-ai/dsh-kg` 让 DeepSeek Harness 检索和阅读 KG 知识库，上传文件、保存文本，并管理知识库与文档。此 KG 版本作为本地安装包分发。
+`@aim-lab/dsh-kg` 让 DeepSeek Harness 检索和阅读 KG 知识库，上传文件、保存文本，并管理知识库与文档。此 KG 版本作为本地安装包分发。
 
 默认 `local` 模式连接已经运行的 KG 应用，通过 KG REST 执行操作，并通过 MCP 检查检索能力。dsh 无需准备 Python 运行时。
 
 ## 兼容版本
 
-当前 dsh-kg **0.2.0** 支持 DeepSeek Harness **0.2.0-rc.2**。
+当前 dsh-kg **0.0.2** 支持 DeepSeek Harness **0.2.2-rc.5**。
 
 准备 Node.js 24 和 pnpm 11.7.0，确保 `dsh` 与 `pnpm` 在 PATH 中。KG 需要包含 **设置 → 集成 → 连接 dsh** 和本地连接器 API。
 
@@ -17,13 +17,13 @@
 先启动 KG。安装当前支持的 dsh 宿主时，执行以下命令。
 
 ```sh
-npm install --global @deepseek-ai/dsh@0.2.0-rc.2
+npm install --global @deepseek-ai/dsh@0.2.2-rc.5
 ```
 
 在安装包所在目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add ./zleap-ai-dsh-kg-0.2.0.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.2.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -111,7 +111,7 @@ dsh 会使用已注册的工具执行这些任务。删除文档时会请求用�
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/zleap-ai-dsh-kg-0.2.0.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.2.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。

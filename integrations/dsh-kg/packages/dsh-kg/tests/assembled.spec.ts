@@ -8,6 +8,7 @@ import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as DshKg from '../src/index.ts'
@@ -95,6 +96,14 @@ function value<T>(result: { readonly value?: unknown }): T {
   return result.value as T
 }
 
+async function executeTool(ctx: Context, call: { callId: ToolCallId; name: string; arguments: Record<string, unknown>; signal: AbortSignal }) {
+  const batch = await ctx.tools.execute({
+    calls: [{ type: 'tool/call', id: call.callId, name: call.name, arguments: JSON.stringify(call.arguments) }],
+    signal: call.signal,
+  })
+  return batch.results[0]!.result
+}
+
 afterEach(() => {
   if (previousPythonPath === undefined) delete process.env.PYTHONPATH
   else process.env.PYTHONPATH = previousPythonPath
@@ -166,36 +175,37 @@ describe('assembled keyless plugin', () => {
         const ctx = new Context()
         const system = ctx.plugin(SystemPrompt)
         const tools = ctx.plugin(ToolRuntime)
+        const executor = ctx.plugin(NativeToolExecutor)
         const settings = ctx.plugin(MemorySettingsProvider)
-        resources.push(system, tools, settings)
+        resources.push(system, tools, executor, settings)
         provideLocalServices(ctx, uploadPath, bytes)
-        await Promise.all([system, tools, settings])
+        await Promise.all([system, tools, executor, settings])
         const plugin = ctx.plugin(DshKg, { discoveryUrls: [server.origin] })
         resources.push(plugin)
         await plugin
-        const sources = await ctx.tools.execute({
+        const sources = await executeTool(ctx, {
           callId: ToolCallId('local-sources'), name: 'kg_list_sources', signal: new AbortController().signal, arguments: {},
         })
-        const status = await ctx.tools.execute({
+        const status = await executeTool(ctx, {
           callId: ToolCallId('local-status'), name: 'kg_status', signal: new AbortController().signal, arguments: {},
         })
-        const upload = await ctx.tools.execute({
+        const upload = await executeTool(ctx, {
           callId: ToolCallId('local-upload'), name: 'kg_upload_file', signal: new AbortController().signal,
           arguments: { path: uploadPath },
         })
         const uploadValue = value<{ readonly documentId: string }>(upload)
-        const document = await ctx.tools.execute({
+        const document = await executeTool(ctx, {
           callId: ToolCallId('local-document'), name: 'kg_get_document', signal: new AbortController().signal,
           arguments: { document_id: uploadValue.documentId },
         })
-        const search = await ctx.tools.execute({
+        const search = await executeTool(ctx, {
           callId: ToolCallId('local-search'), name: 'kg_search', signal: new AbortController().signal,
           arguments: { query: 'hello KG' },
         })
         const searchValue = value<{ readonly evidences: readonly { readonly evidenceRef: string }[] }>(search)
         const evidenceRef = searchValue.evidences[0]?.evidenceRef
         if (evidenceRef === undefined) throw new Error('fake KG returned no evidence')
-        const read = await ctx.tools.execute({
+        const read = await executeTool(ctx, {
           callId: ToolCallId('local-read'), name: 'kg_read', signal: new AbortController().signal,
           arguments: { evidence_ref: evidenceRef },
         })
@@ -242,16 +252,17 @@ describe('assembled keyless plugin', () => {
       const ctx = new Context()
       const system = ctx.plugin(SystemPrompt)
       const tools = ctx.plugin(ToolRuntime)
+      const executor = ctx.plugin(NativeToolExecutor)
       const settings = ctx.plugin(MemorySettingsProvider)
-      resources.push(system, tools, settings)
+      resources.push(system, tools, executor, settings)
       provideLocalServices(ctx, '/unused.md', new Uint8Array())
-      await Promise.all([system, tools, settings])
+      await Promise.all([system, tools, executor, settings])
       const plugin = ctx.plugin(DshKg, { discoveryUrls: [server.origin] })
       resources.push(plugin)
       await plugin
 
-      const status = await ctx.tools.execute({ callId: ToolCallId('reduced-status'), name: 'kg_status', signal: new AbortController().signal, arguments: {} })
-      const search = await ctx.tools.execute({ callId: ToolCallId('reduced-search'), name: 'kg_search', signal: new AbortController().signal, arguments: { query: 'hello KG' } })
+      const status = await executeTool(ctx, { callId: ToolCallId('reduced-status'), name: 'kg_status', signal: new AbortController().signal, arguments: {} })
+      const search = await executeTool(ctx, { callId: ToolCallId('reduced-search'), name: 'kg_search', signal: new AbortController().signal, arguments: { query: 'hello KG' } })
       expect(status).toMatchObject({ isError: false, value: { capabilities: ['knowledge.search', 'future.unknown'] } })
       expect(search).toMatchObject({ isError: false, value: { evidences: [expect.objectContaining({ sourceId: 'source-1' })] } })
       expect(server.requests).not.toContain('GET /api/v1/sources')
@@ -263,7 +274,7 @@ describe('assembled keyless plugin', () => {
         ['kg_read_image', { image_url: '/api/v1/sources/source-1/assets/a.assets/images/p1.png' }],
         ['kg_get_document', { source_id: 'source-1', document_id: 'document-1' }],
       ] as const) {
-        await expect(ctx.tools.execute({ callId: ToolCallId(`reduced-${name}`), name, signal: new AbortController().signal, arguments: args })).resolves.toMatchObject({ isError: true })
+        await expect(executeTool(ctx, { callId: ToolCallId(`reduced-${name}`), name, signal: new AbortController().signal, arguments: args })).resolves.toMatchObject({ isError: true })
       }
       expect(server.requests).toEqual(before)
     } finally {
@@ -278,8 +289,9 @@ describe('assembled keyless plugin', () => {
     const ctx = new Context()
     const system = ctx.plugin(SystemPrompt)
     const tools = ctx.plugin(ToolRuntime)
+    const executor = ctx.plugin(NativeToolExecutor)
     const subprocess = ctx.plugin(LocalSubprocessRuntime)
-    await Promise.all([system, tools, subprocess])
+    await Promise.all([system, tools, executor, subprocess])
     const plugin = ctx.plugin(DshKg, {
       mode: 'embedded',
       pythonCommand: process.platform === 'win32' ? 'python' : 'python3', envFile: '/unused/fake.env', cwd: fakeRoot,
@@ -287,13 +299,13 @@ describe('assembled keyless plugin', () => {
     })
     await plugin
     try {
-      const search = await ctx.tools.execute({
+      const search = await executeTool(ctx, {
         callId: ToolCallId('search-1'), name: 'kg_search', signal: new AbortController().signal,
         arguments: { query: 'DW-2412P30 上传限制' },
       })
       const evidenceRef = value<{ readonly evidences: readonly { readonly evidenceRef: string }[] }>(search).evidences[0]?.evidenceRef
       if (evidenceRef === undefined) throw new Error('fake embedded KG returned no evidence')
-      const read = await ctx.tools.execute({
+      const read = await executeTool(ctx, {
         callId: ToolCallId('read-1'), name: 'kg_read', signal: new AbortController().signal,
         arguments: { evidence_ref: evidenceRef },
       })
@@ -306,7 +318,7 @@ describe('assembled keyless plugin', () => {
 
       const expectedCancel = JSON.parse(await readFile(resolve(root, 'examples/local/expected/cancel.json'), 'utf8'))
       const controller = new AbortController()
-      const cancelled = ctx.tools.execute({
+      const cancelled = executeTool(ctx, {
         callId: ToolCallId('search-cancel'), name: 'kg_search', signal: controller.signal,
         arguments: { query: 'slow cancellation probe' },
       })
@@ -316,6 +328,7 @@ describe('assembled keyless plugin', () => {
     } finally {
       await plugin.dispose()
       await subprocess.dispose()
+      await executor.dispose()
       await tools.dispose()
       await system.dispose()
     }

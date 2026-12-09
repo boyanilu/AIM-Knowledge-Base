@@ -2,13 +2,13 @@
 
 [简体中文](usage.zh.md) · [Integration overview](../README.md)
 
-`@zleap-ai/dsh-kg` lets DeepSeek Harness search and read your KG knowledge base, upload files, save text, and manage sources and documents. This KG build is distributed as a local package archive.
+`@aim-lab/dsh-kg` lets DeepSeek Harness search and read your KG knowledge base, upload files, save text, and manage sources and documents. This KG build is distributed as a local package archive.
 
 The default `local` mode connects to a running KG application. It uses KG REST operations and checks retrieval capabilities through MCP; no Python runtime is needed in dsh.
 
 ## Compatibility
 
-The current dsh-kg **0.2.0** supports DeepSeek Harness **0.2.0-rc.2**.
+The current dsh-kg **0.0.2** supports DeepSeek Harness **0.2.2-rc.5**.
 
 Prepare Node.js 24 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must include **Settings → Integrations → Connect dsh** and the local connector API.
 
@@ -17,13 +17,13 @@ Prepare Node.js 24 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must inclu
 Start KG first. To install the supported dsh host, run the following command.
 
 ```sh
-npm install --global @deepseek-ai/dsh@0.2.0-rc.2
+npm install --global @deepseek-ai/dsh@0.2.2-rc.5
 ```
 
 Run these commands from the directory containing the local package archive.
 
 ```sh
-dsh plugin --profile web add ./zleap-ai-dsh-kg-0.2.0.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.2.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -111,7 +111,7 @@ To develop or debug plugin changes, build a local package from the plugin worksp
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/zleap-ai-dsh-kg-0.2.0.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.2.tgz
 ```
 
 Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that profile.

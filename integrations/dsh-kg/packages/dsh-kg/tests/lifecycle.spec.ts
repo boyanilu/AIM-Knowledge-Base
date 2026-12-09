@@ -7,6 +7,7 @@ import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SubprocessRuntime, { type SubprocessHandle, type SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import { describe, expect, it, vi } from 'vitest'
 import * as DshKg from '../src/index.ts'
@@ -55,6 +56,7 @@ async function base() {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(FakeSubprocess)
   return ctx
 }
@@ -98,6 +100,15 @@ function localServices(ctx: Context): void {
   } as never)
 }
 
+async function executeTool(ctx: Context, call: { callId: ToolCallId; name: string; arguments: Record<string, unknown>; signal: AbortSignal; agent?: Agent }) {
+  const batch = await ctx.tools.execute({
+    calls: [{ type: 'tool/call', id: call.callId, name: call.name, arguments: JSON.stringify(call.arguments) }],
+    signal: call.signal,
+    ...(call.agent === undefined ? {} : { agent: call.agent }),
+  })
+  return batch.results[0]!.result
+}
+
 function fakeAgent(): Agent {
   return { session: { events: [{ type: 'turn/start' }], append: () => ({}) } } as unknown as Agent
 }
@@ -132,6 +143,7 @@ describe('Cordis lifecycle', () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(MemorySettingsProvider)
     await ctx.plugin(FakeSubprocess)
     localServices(ctx)
@@ -155,7 +167,7 @@ describe('Cordis lifecycle', () => {
       output: { schema: { type: 'object', additionalProperties: false, properties: {} }, render: () => [] },
       execute: () => { unrelatedCalls += 1; return Promise.resolve({}) },
     }))
-    await expect(ctx.tools.execute({
+    await expect(executeTool(ctx, {
       callId: ToolCallId('unrelated'), name: 'unrelated', arguments: {}, signal: new AbortController().signal,
     })).resolves.toMatchObject({ isError: false })
     expect(unrelatedCalls).toBe(1)
@@ -180,6 +192,7 @@ describe('Cordis lifecycle', () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     let deletes = 0
     const local = resolveConfig({})
     if (local.mode !== 'local') throw new Error('expected local config')
@@ -189,18 +202,18 @@ describe('Cordis lifecycle', () => {
       name: 'kg_delete_document', arguments: { document_id: 'doc' }, signal: new AbortController().signal,
     }
 
-    const withoutApproval = await ctx.tools.execute({ ...input, callId: ToolCallId('delete-no-approval') })
+    const withoutApproval = await executeTool(ctx, { ...input, callId: ToolCallId('delete-no-approval') })
     expect(withoutApproval.isError).toBe(true)
     expect(deletes).toBe(0)
 
     const rejectedProvider = ctx.provide('approval', { request: vi.fn().mockResolvedValue('rejected') } as never)
-    const rejected = await ctx.tools.execute({ ...input, callId: ToolCallId('delete-rejected'), agent: fakeAgent() })
+    const rejected = await executeTool(ctx, { ...input, callId: ToolCallId('delete-rejected'), agent: fakeAgent() })
     expect(rejected.isError).toBe(true)
     expect(deletes).toBe(0)
     await rejectedProvider()
 
     ctx.provide('approval', { request: vi.fn().mockResolvedValue('allowed-once') } as never)
-    const allowed = await ctx.tools.execute({ ...input, callId: ToolCallId('delete-allowed'), agent: fakeAgent() })
+    const allowed = await executeTool(ctx, { ...input, callId: ToolCallId('delete-allowed'), agent: fakeAgent() })
     expect(allowed).toMatchObject({ isError: false, value: { accepted: true, jobId: 'delete-1', type: 'delete_document', status: 'queued' } })
     expect(deletes).toBe(1)
   })
