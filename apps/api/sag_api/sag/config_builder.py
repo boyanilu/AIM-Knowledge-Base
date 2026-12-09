@@ -127,6 +127,7 @@ def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None 
         # 旧 SAG_EMBEDDING_DIMENSIONS 同时喂给两者，见 Settings 的 effective_* 属性。
         schema_dimensions=settings.effective_embedding_schema_dimensions,
         request_dimensions=settings.effective_embedding_request_dimensions,
+        max_tokens=settings.embedding_max_tokens,
         timeout=settings.embedding_timeout,
     )
 

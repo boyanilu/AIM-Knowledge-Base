@@ -428,6 +428,7 @@ def build_multimodal_embedding_adapter(settings: Settings):
         base_url=settings.effective_embedding_base_url or "",
         schema_dimensions=settings.effective_embedding_schema_dimensions,
         request_dimensions=settings.effective_embedding_request_dimensions,
+        max_tokens=settings.embedding_max_tokens,
         timeout=settings.embedding_timeout,
     )
     return DashScopeEmbeddingAdapter(config, keyless=not bool(settings.effective_embedding_api_key))

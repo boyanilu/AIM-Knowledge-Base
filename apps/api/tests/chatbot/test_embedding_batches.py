@@ -238,3 +238,39 @@ async def test_qwen_vl_connection_probe_handles_native_responses(
     assert "provider-secret" not in str(result)
     assert requests[0][0].url.path.endswith(VL_PATH)
     assert clients and all(client.is_closed for client in clients)
+
+
+async def test_query_embedding_uses_configured_input_token_limit(isolate):
+    isolate.stock = isolate.stock.model_copy(update={"embedding_max_tokens": 4096})
+    snapshot = isolate.snapshot()
+    try:
+        assert snapshot.adapter("embedding").config.max_tokens == 4096
+    finally:
+        await snapshot.close()
+
+
+async def test_connection_probe_uses_configured_input_token_limit(isolate, monkeypatch):
+    from sag_api.sag import embedding_probe
+
+    captured = []
+
+    class ProbeAdapter:
+        async def generate(self, _text):
+            return [0.0, 0.0, 1.0]
+
+        async def close(self):
+            return None
+
+    def capture_config(_adapter, config):
+        captured.append(config)
+        return ProbeAdapter()
+
+    monkeypatch.setattr(embedding_probe, "apply_embedding_policy", capture_config)
+    configuration = isolate.stock.model_copy(
+        update={"embedding_api_key": "test-key", "embedding_max_tokens": 4096}
+    )
+
+    result = await embedding_probe.probe_embedding_connection(configuration)
+
+    assert result["ok"] is True
+    assert captured[0].max_tokens == 4096

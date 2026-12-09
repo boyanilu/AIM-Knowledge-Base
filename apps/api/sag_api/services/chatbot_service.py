@@ -132,6 +132,7 @@ class Snapshot:
                     base_url=connection.base_url,
                     schema_dimensions=self.stock.effective_embedding_schema_dimensions,
                     request_dimensions=self.stock.effective_embedding_request_dimensions,
+                    max_tokens=self.stock.embedding_max_tokens,
                     timeout=self.stock.embedding_timeout,
                 )
                 if connection.api_key:
