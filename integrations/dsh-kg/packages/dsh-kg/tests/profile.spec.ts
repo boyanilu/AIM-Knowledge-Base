@@ -8,6 +8,7 @@ import ConfigEditor from '@deepseek-ai/dsh-config-editor'
 import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local'
 import SettingsForms from '@deepseek-ai/dsh-settings'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -33,9 +34,9 @@ async function profile(name = 'chosen') {
   await mkdir(bundle, { recursive: true })
   const hostPackage = join(dir, 'node_modules', '@deepseek-ai', 'dsh')
   await mkdir(hostPackage, { recursive: true })
-  await writeFile(join(hostPackage, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.0-rc.2' }))
+  await writeFile(join(hostPackage, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.2-rc.5' }))
   await writeFile(join(dir, 'package.json'), JSON.stringify({ dsh: { profile: { bundles: ['fixture-bundle'] } } }))
-  await writeFile(join(bundle, 'package.json'), JSON.stringify({ name: 'fixture-bundle', version: '1.0.0', peerDependencies: { '@deepseek-ai/dsh-settings': '0.2.0-rc.2' }, dsh: { bundle: { patch: 'cordis.patch.yml' } } }))
+  await writeFile(join(bundle, 'package.json'), JSON.stringify({ name: 'fixture-bundle', version: '1.0.0', peerDependencies: { '@deepseek-ai/dsh-settings': '0.2.2-rc.5' }, dsh: { bundle: { patch: 'cordis.patch.yml' } } }))
   await writeFile(join(bundle, 'cordis.patch.yml'), `- insert:
     - id: config-editor
       name: cordis:config-editor
@@ -58,15 +59,20 @@ async function host(home: string, dir: string) {
     cwd: dir, installAnchor: join(dir, 'package.json'), startedBundles: ['fixture-bundle'],
     overlays: [], telemetryDisabledEnv: undefined,
   } satisfies ProfileContext
-  const ctx = await boot('dsh-kg-test', join(dir, 'cordis.yml'), readProfilePatches('dsh', profileContext), async child => {
+  const ctx = await boot('dsh-kg-test', join(dir, 'cordis.yml'), await readProfilePatches('dsh', profileContext), async child => {
     child.provide('profileContext', profileContext)
     await child.plugin(SystemPrompt)
     await child.plugin(ToolRuntime)
+    await child.plugin(NativeToolExecutor)
     await child.plugin(LocalCredentialProvider, { dshHome: home, watch: false })
     child.loader.builtins['config-editor'] = ConfigEditor
     child.loader.builtins.settings = SettingsForms
     child.loader.builtins['dsh-kg'] = DshKg
     child.provide('fs', { resolve: () => Promise.reject(new Error('no discovery file')), readText: () => Promise.reject(new Error('no discovery file')) } as never)
+    child.provide('attachments', {
+      imageLimits: { maxImageBytes: 1024, maxMessageImageBytes: 2048 },
+      saveImage: async () => { throw new Error('image storage is unused in this fixture') },
+    } as never)
   })
   return { ctx, dispose: () => ctx.fiber.dispose() }
 }
@@ -105,7 +111,7 @@ describe('0.2 selected-profile connection persistence', () => {
     try { await cli.store.save(descriptor) } finally { await cli.dispose() }
     const bundleRoot = join(home, 'standalone-plugin')
     await mkdir(join(bundleRoot, 'lib'), { recursive: true })
-    await writeFile(join(bundleRoot, 'package.json'), JSON.stringify({ type: 'module', version: '0.2.0' }))
+    await writeFile(join(bundleRoot, 'package.json'), JSON.stringify({ type: 'module', version: '0.0.2' }))
     const { build } = await import('esbuild')
     const output = join(bundleRoot, 'lib', 'dsh-kg-cli.js')
     await build({
@@ -230,8 +236,11 @@ describe('0.2 selected-profile connection persistence', () => {
     const hosted = await host(home, dir)
     try {
       await expect(hosted.ctx.credentials.readRecord(KG_CREDENTIAL_KEY)).resolves.toMatchObject({ payload: { accessToken: descriptor.accessToken } })
-      const status = await hosted.ctx.tools.execute({ callId: ToolCallId('saved-only'), name: 'kg_status', arguments: {}, signal: new AbortController().signal })
-      expect(status.isError).toBe(true)
+      const batch = await hosted.ctx.tools.execute({
+        calls: [{ type: 'tool/call', id: ToolCallId('saved-only'), name: 'kg_status', arguments: '{}' }],
+        signal: new AbortController().signal,
+      })
+      expect(batch.results[0]!.result.isError).toBe(true)
     } finally { await hosted.dispose() }
   })
 })

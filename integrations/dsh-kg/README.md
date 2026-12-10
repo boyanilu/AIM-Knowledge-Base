@@ -6,14 +6,14 @@ dsh-kg 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) �
 
 ## 安装和连接
 
-本源码版本为 `0.2.0`，适配 DeepSeek Harness `0.2.0-rc.2`。默认连接已运行的 KG，不需要 Python；高级 embedded 模式使用 `zleap-sag==0.15.0`。
+本源码版本为 `0.0.2`，适配 DeepSeek Harness `0.2.2-rc.5`。默认连接已运行的 KG，不需要 Python；高级 embedded 模式使用 `zleap-sag==0.15.0`。
 
-先启动 KG，准备 Node.js 24、pnpm 11.7.0 和 dsh 0.2.0-rc.2。如果尚未安装 dsh，可以运行 `npm install --global @deepseek-ai/dsh@0.2.0-rc.2`。
+先启动 KG，准备 Node.js 24、pnpm 11.7.0 和 dsh 0.2.2-rc.5。如果尚未安装 dsh，可以运行 `npm install --global @deepseek-ai/dsh@0.2.2-rc.5`。
 
 在安装包所在目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add ./zleap-ai-dsh-kg-0.2.0.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.2.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -60,7 +60,7 @@ cp -r skills/kg-knowledge-qa .dsh/skills/
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/zleap-ai-dsh-kg-0.2.0.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.2.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。
@@ -86,4 +86,4 @@ pnpm run build
 node scripts/run-live-kg.mjs
 ```
 
-脚本使用临时目录和动态本机端口，启动真实 KG API 与已发布的 0.15.0 引擎，验证全部 11 个插件工具、上传处理、检索阅读及 API 重启后的连接恢复，结束时停止所创建的服务。它输出证据目录；外部模型由本机确定性响应代替。
+脚本使用临时目录和动态本机端口，启动真实 KG API 与已发布的 0.15.0 引擎，验证核心插件工具、上传处理、检索阅读及 API 重启后的连接恢复，结束时停止所创建的服务。它输出证据目录；外部模型由本机确定性响应代替。

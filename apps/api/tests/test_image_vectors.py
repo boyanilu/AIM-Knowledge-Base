@@ -85,6 +85,22 @@ def test_model_compatibility_switch():
     assert is_image_embedding_enabled(text_settings) is False
 
 
+def test_multimodal_embedding_uses_configured_input_token_limit():
+    from sag_api.sag.image_vectors import build_multimodal_embedding_adapter
+
+    configured = Settings(
+        _env_file=None,
+        embedding_model="qwen3-vl-embedding",
+        embedding_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        embedding_api_key="sk-test",
+        embedding_max_tokens=4096,
+    )
+
+    adapter = build_multimodal_embedding_adapter(configured)
+
+    assert adapter.config.max_tokens == 4096
+
+
 @pytest.mark.asyncio
 async def test_text_only_model_skips_image_indexing_silently(tmp_path: Path):
     text_settings = Settings(

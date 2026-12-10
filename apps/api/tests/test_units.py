@@ -125,11 +125,25 @@ def test_engine_config_passes_embedding_runtime_limits():
         _env_file=None,
         embedding_concurrency=1,
         embedding_timeout=180,
+        embedding_max_tokens=2048,
     )
     cfg = build_engine_config(configured)
     assert cfg.embedding.timeout == 180
+    assert cfg.embedding.max_tokens == 2048
     assert cfg.runtime_limits.embedding_concurrency == 1
     assert cfg.runtime_limits.acquire_timeout_seconds == 180.0
+
+
+def test_embedding_max_tokens_defaults_to_512(monkeypatch):
+    monkeypatch.delenv("SAG_EMBEDDING_MAX_TOKENS", raising=False)
+
+    assert Settings(_env_file=None).embedding_max_tokens == 512
+
+
+def test_embedding_max_tokens_env_passes_through(monkeypatch):
+    monkeypatch.setenv("SAG_EMBEDDING_MAX_TOKENS", "32000")
+
+    assert Settings(_env_file=None).embedding_max_tokens == 32000
 
 
 @pytest.mark.parametrize("blank", ["", "   "])

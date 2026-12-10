@@ -1,10 +1,10 @@
-# @zleap-ai/dsh-kg
+# @aim-lab/dsh-kg
 
-dsh-kg 让 DeepSeek Harness 使用 KG 个人知识库，包括检索、阅读、上传、文本写入和文档管理。
+dsh-kg 让 DeepSeek Harness 使用 KG 个人知识库，包括检索、阅读、图片展示、上传、文本写入和文档管理。
 
 ## 兼容版本
 
-- 本源码插件：`0.2.0`；DeepSeek Harness：`0.2.0-rc.2`。
+- 本源码插件：`0.0.2`；DeepSeek Harness：`0.2.2-rc.5`。
 - Node.js：`^22.19.0` 或 `>=24.0.0`，推荐 Node.js 24；`dsh` 和 `pnpm` 需要在 PATH 中。
 - KG：包含“连接 dsh”设置和本地连接器 API。
 - embedded 引擎：`zleap-sag==0.15.0`，详见[高级配置](docs/embedded.md)。
@@ -13,14 +13,14 @@ dsh-kg 让 DeepSeek Harness 使用 KG 个人知识库，包括检索、阅读、
 
 ## 开始使用
 
-先启动 KG。首次安装 dsh 可运行 `npm install --global @deepseek-ai/dsh@0.2.0-rc.2`。
+先启动 KG。首次安装 dsh 可运行 `npm install --global @deepseek-ai/dsh@0.2.2-rc.5`。
 
 ### 安装本地包
 
 在安装包所在目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add ./zleap-ai-dsh-kg-0.2.0.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.2.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -47,6 +47,7 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 ## 直接告诉 dsh
 
 - “在 KG 知识库里查找上传限制，并给出原文依据。”
+- “在导弹总体设计导论中找到图 1-3 并显示图片。”
 - “把 `/Users/me/Documents/产品手册.pdf` 上传到 KG，处理完成后总结内容。”
 - “把下面的会议结论作为笔记写入 KG：……”
 
@@ -59,7 +60,7 @@ KG 会声明当前可用的操作；缺少的能力不会被调用。删除文�
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/zleap-ai-dsh-kg-0.2.0.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.2.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。
@@ -71,7 +72,7 @@ dsh plugin --profile web add ./artifacts/zleap-ai-dsh-kg-0.2.0.tgz
 若插件阻止 Web 启动，可以先运行：
 
 ```sh
-dsh plugin --profile web remove @zleap-ai/dsh-kg
+dsh plugin --profile web remove @aim-lab/dsh-kg
 dsh --profile web
 ```
 

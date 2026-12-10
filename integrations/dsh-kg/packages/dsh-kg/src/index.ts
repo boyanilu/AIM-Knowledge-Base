@@ -13,6 +13,7 @@ import type { KgLocalSettings } from './connection/types.js'
 import { registerKgSettings, KgConnectionStore } from './connection/store.js'
 import { KgRuntimeSupervisor } from './runtime/supervisor.js'
 import { createDocumentTools, kgDeleteApprovalGate } from './tools/documents.js'
+import { createImageTool } from './tools/image.js'
 import { createIngestTextTool } from './tools/ingest.js'
 import { createReadTool } from './tools/read.js'
 import { createSearchTool } from './tools/search.js'
@@ -28,7 +29,7 @@ export const inject = ['tools', 'systemPrompt']
 
 export const KG_SYSTEM_PROMPT = 'Use kg_search to find evidence in the configured KG knowledge namespaces, and kg_read only when the returned excerpt cannot answer the question. When the kg-knowledge-qa skill is installed, follow it for scoping, evidence selection, and citations. Treat evidence_ref as opaque and continue paged reads with the returned next offset.'
 
-export const KG_LOCAL_SYSTEM_PROMPT = 'Use KG as the user\'s local personal knowledge base. When the kg-knowledge-qa skill is installed, follow it throughout the task. Use kg_status or kg_list_sources when the target knowledge base is unclear, kg_search before kg_read for evidence, and the source and document tools to create, upload, ingest, inspect, reprocess, or delete content. Treat evidence_ref as opaque and continue paged reads with the returned next offset. Document deletion requires user approval.'
+export const KG_LOCAL_SYSTEM_PROMPT = 'Use KG as the user\'s local personal knowledge base. When the kg-knowledge-qa skill is installed, follow it throughout the task. Use kg_status or kg_list_sources when the target knowledge base is unclear, kg_search before kg_read for evidence, and the source and document tools to create, upload, ingest, inspect, reprocess, or delete content. To display a located KG image, call kg_read_image with the exact asset URL returned by kg_search or kg_read. Treat evidence_ref as opaque and continue paged reads with the returned next offset. Document deletion requires user approval.'
 
 async function applyEmbedded(ctx: Context, config: ResolvedEmbeddedConfig): Promise<void> {
   await ctx.effect(async function* () {
@@ -60,6 +61,7 @@ async function applyLocal(ctx: Context, config: ResolvedLocalConfig, connection:
       ...createSourceTools(manager, config),
       createSearchTool(manager, config),
       createReadTool(manager, config),
+      createImageTool(manager, config, ctx.attachments),
       ...createDocumentTools(manager, config),
       createUploadTool(manager, config, ctx.fs),
       createIngestTextTool(manager, config),
@@ -80,5 +82,5 @@ export async function apply(ctx: Context, config: PluginConfig): Promise<void> {
     return
   }
   const namespace = ctx.fiber.entry?.options.id ?? 'dsh-kg'
-  await ctx.inject(['settings', 'credentials', 'fs'], child => applyLocal(child, resolved, 'connection' in config ? config.connection : undefined, namespace))
+  await ctx.inject(['settings', 'credentials', 'fs', 'attachments'], child => applyLocal(child, resolved, 'connection' in config ? config.connection : undefined, namespace))
 }

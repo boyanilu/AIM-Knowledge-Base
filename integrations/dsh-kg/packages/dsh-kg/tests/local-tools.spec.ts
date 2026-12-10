@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { validateJsonSchemaValue, type JsonValue, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { KgConnectionReport } from '../src/connection/manager.ts'
@@ -7,6 +8,7 @@ import { resolveConfig } from '../src/config.ts'
 import { createKgGateway, type KgGateway } from '../src/local/gateway.ts'
 import { encodeLocalEvidenceRef, KgApiClient, KgApiError } from '../src/local/api-client.ts'
 import { createDocumentTools, kgDeleteApprovalGate } from '../src/tools/documents.ts'
+import { createImageTool } from '../src/tools/image.ts'
 import { createIngestTextTool } from '../src/tools/ingest.ts'
 import { createReadTool } from '../src/tools/read.ts'
 import { createSearchTool } from '../src/tools/search.ts'
@@ -55,6 +57,10 @@ function gateway() {
       }],
     }),
     read: vi.fn().mockResolvedValue({ sourceId: 'default', chunkId: 'chunk-1', content: '甲😀乙丙丁' }),
+    readImage: vi.fn().mockResolvedValue({
+      imageUrl: 'http://127.0.0.1:8000/api/v1/sources/default/assets/a.assets/images/p1.png?publication=pub-1',
+      sourceId: 'default', name: 'p1.png', mediaType: 'image/png', data: new Uint8Array([137, 80, 78, 71]),
+    }),
     listDocuments: vi.fn().mockResolvedValue([{ id: 'doc-1', sourceId: 'default', status: 'ready' }]),
     getDocument: vi.fn().mockResolvedValue({ id: 'doc-1', sourceId: 'default', status: 'ready' }),
     uploadFile: vi.fn().mockResolvedValue({ id: 'doc-upload', sourceId: 'default', status: 'pending' }),
@@ -84,6 +90,15 @@ function fakeFs(bytes = new TextEncoder().encode('# note')) {
     resolve: ReturnType<typeof vi.fn>
     stat: ReturnType<typeof vi.fn>
     readBytes: ReturnType<typeof vi.fn>
+  }
+}
+
+function fakeAttachments() {
+  return {
+    imageLimits: { maxImageBytes: 1024, maxMessageImageBytes: 2048 },
+    saveImage: vi.fn().mockResolvedValue({
+      attachmentId: 'attachment-1', mediaType: 'image/png', bytes: 4, width: 1, height: 1, name: 'p1.png',
+    }),
   }
 }
 
@@ -128,7 +143,7 @@ describe('local KG tools', () => {
     expect(output[0]).toMatchObject({ type: 'text', text: expect.stringContaining('JEV scoring did not complete') })
   })
 
-  it('publishes eleven explicit tool names with read and write scheduling intent', () => {
+  it('publishes twelve explicit tool names with read and write scheduling intent', () => {
     const api = gateway()
     const manager = managerWith(api)
     const fs = fakeFs()
@@ -137,12 +152,13 @@ describe('local KG tools', () => {
       ...createSourceTools(manager, config),
       createSearchTool(manager, config),
       createReadTool(manager, config),
+      createImageTool(manager, config, fakeAttachments() as never),
       ...createDocumentTools(manager, config),
       createUploadTool(manager, config, fs),
       createIngestTextTool(manager, config),
     ]
     expect(tools.map(tool => tool.name)).toEqual([
-      'kg_status', 'kg_list_sources', 'kg_create_source', 'kg_search', 'kg_read',
+      'kg_status', 'kg_list_sources', 'kg_create_source', 'kg_search', 'kg_read', 'kg_read_image',
       'kg_list_documents', 'kg_get_document', 'kg_reprocess_document', 'kg_delete_document',
       'kg_upload_file', 'kg_ingest_text',
     ])
@@ -159,17 +175,17 @@ describe('local KG tools', () => {
       expect(tool.presentCall).toBeTypeOf('function')
     }
     const schedulingArgs: Record<string, Record<string, unknown>> = {
-      kg_search: { query: 'q' }, kg_read: { evidence_ref: 'ref' },
+      kg_search: { query: 'q' }, kg_read: { evidence_ref: 'ref' }, kg_read_image: { image_url: '/api/v1/sources/default/assets/a.assets/images/x.png' },
       kg_get_document: { document_id: 'doc' }, kg_reprocess_document: { document_id: 'doc' },
       kg_delete_document: { document_id: 'doc' }, kg_upload_file: { path: '/tmp/a.md' },
       kg_ingest_text: { text: 'text' }, kg_create_source: { name: 'source' },
     }
     expect(tools.filter(tool => tool.isConcurrencySafe?.(schedulingArgs[tool.name] ?? {} as never)).map(tool => tool.name)).toEqual([
-      'kg_status', 'kg_list_sources', 'kg_search', 'kg_read', 'kg_list_documents', 'kg_get_document',
+      'kg_status', 'kg_list_sources', 'kg_search', 'kg_read', 'kg_read_image', 'kg_list_documents', 'kg_get_document',
     ])
   })
 
-  it('executes the positive contract of all eleven tools and keeps status transport-free', async () => {
+  it('executes the positive contract of all twelve tools and keeps status transport-free', async () => {
     const api = gateway()
     api.getDocument.mockResolvedValue({
       id: 'doc-1', sourceId: 'fresh', filename: 'note.md', status: 'failed', progress: 50,
@@ -201,6 +217,7 @@ describe('local KG tools', () => {
       { tool: createSource as unknown as PositiveTool, args: { name: 'New' }, title: 'Create KG knowledge base', kind: 'edit', rawInput: 'New', renderIncludes: 'new' },
       { tool: createSearchTool(manager, config) as unknown as PositiveTool, args: { query: 'q' }, title: 'Search KG knowledge', kind: 'search', rawInput: 'q', renderIncludes: 'evidence_ref' },
       { tool: createReadTool(manager, config) as unknown as PositiveTool, args: { evidence_ref: localRef }, title: 'Read KG evidence', kind: 'read', rawInput: localRef, renderIncludes: '甲😀乙丙丁' },
+      { tool: createImageTool(manager, config, fakeAttachments() as never) as unknown as PositiveTool, args: { image_url: '/api/v1/sources/default/assets/a.assets/images/p1.png', caption: '展厅平面图' }, title: 'Read KG image', kind: 'read', rawInput: '展厅平面图', renderIncludes: '展厅平面图' },
       { tool: listDocuments as unknown as PositiveTool, args: {}, title: 'List KG documents', kind: 'read', renderIncludes: 'doc-1' },
       { tool: getDocument as unknown as PositiveTool, args: { document_id: 'doc-1' }, title: 'Read KG document status', kind: 'read', rawInput: 'doc-1', renderIncludes: 'parse failed' },
       { tool: reprocess as unknown as PositiveTool, args: { document_id: 'doc-1' }, title: 'Reprocess KG document', kind: 'execute', rawInput: 'doc-1', renderIncludes: 'job-1' },
@@ -209,16 +226,17 @@ describe('local KG tools', () => {
       { tool: createIngestTextTool(manager, config) as unknown as PositiveTool, args: { text: 'hello' }, title: 'Ingest text into KG', kind: 'edit', rawInput: 'hello', renderIncludes: 'doc-text' },
     ]
     expect(rows.map(row => row.tool.name)).toEqual([
-      'kg_status', 'kg_list_sources', 'kg_create_source', 'kg_search', 'kg_read', 'kg_list_documents',
+      'kg_status', 'kg_list_sources', 'kg_create_source', 'kg_search', 'kg_read', 'kg_read_image', 'kg_list_documents',
       'kg_get_document', 'kg_reprocess_document', 'kg_delete_document', 'kg_upload_file', 'kg_ingest_text',
     ])
     for (const row of rows) {
       const value = await row.tool.execute(row.args, exec)
       expect(validateJsonSchemaValue(row.tool.output.schema, value), row.tool.name).toEqual([])
       const rendered = row.tool.output.render(row.args, value as JsonValue)
-      expect(rendered, row.tool.name).toHaveLength(1)
+      expect(rendered, row.tool.name).toHaveLength(row.tool.name === 'kg_read_image' ? 2 : 1)
       expect(rendered[0], row.tool.name).toMatchObject({ type: 'text' })
       expect(rendered[0]!.text, row.tool.name).toContain(row.renderIncludes)
+      if (row.tool.name === 'kg_read_image') expect(rendered[1]).toMatchObject({ type: 'image' })
       expect(row.tool.presentCall?.(row.args), row.tool.name).toEqual({
         card: 'generic', title: row.title, kind: row.kind,
         ...(row.rawInput === undefined ? {} : { rawInput: row.rawInput }),
@@ -459,6 +477,48 @@ describe('local KG tools', () => {
     expect(rendered.text).not.toContain('![')
   })
 
+  it('downloads a KG image into a durable DSH attachment', async () => {
+    const { createImageTool } = await import('../src/tools/image.ts')
+    const api = gateway()
+    const data = new Uint8Array([137, 80, 78, 71])
+    const imageUrl = 'http://127.0.0.1:8000/api/v1/sources/default/assets/a.assets/images/p1.png?publication=pub-1'
+    const attachment = {
+      attachmentId: 'attachment-1', mediaType: 'image/png' as const,
+      bytes: data.length, width: 1, height: 1, name: 'p1.png',
+    }
+    api.readImage.mockResolvedValue({ imageUrl, sourceId: 'default', name: 'p1.png', mediaType: 'image/png', data })
+    const saveImage = vi.fn().mockResolvedValue(attachment)
+    const attachments = {
+      saveImage,
+      imageLimits: { maxImageBytes: 1024, maxMessageImageBytes: 2048 },
+    }
+    const tool = createImageTool(managerWith(api), config, attachments as never)
+    const args = { image_url: imageUrl, caption: '展厅平面图' }
+
+    const result = await tool.execute(args, exec)
+    expect(api.readImage).toHaveBeenCalledWith({ imageUrl, maxBytes: 1024 }, exec.signal)
+    expect(saveImage).toHaveBeenCalledWith({ data, mediaType: 'image/png', name: 'p1.png' })
+    expect(result).toEqual({ title: '展厅平面图', image: attachment })
+    expect(tool.output.render(args, result as unknown as JsonValue)).toEqual([
+      { type: 'text', text: expect.stringContaining('展厅平面图') },
+      { type: 'image', attachment },
+    ])
+  })
+
+  it('preserves image attachment failures instead of reporting a KG disconnect', async () => {
+    const api = gateway()
+    const attachments = fakeAttachments()
+    attachments.saveImage.mockRejectedValue(new AttachmentError('图片像素超过限制', 'IMAGE_TOO_MANY_PIXELS'))
+    const tool = createImageTool(managerWith(api), config, attachments as never)
+
+    const error = await tool.execute({
+      image_url: '/api/v1/sources/default/assets/a.assets/images/p1.png',
+    }, exec).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(AttachmentError)
+    expect(error).toMatchObject({ code: 'IMAGE_TOO_MANY_PIXELS', message: '图片像素超过限制' })
+    expect(error.message).not.toContain('KG 连接已中断')
+  })
+
   it('labels a read page with the chunk heading when KG returns one', async () => {
     const api = gateway()
     api.read.mockResolvedValue({ sourceId: 'default', sourceName: 'Default', chunkId: 'chunk-1', heading: '上传说明', content: '最大 100 MiB' })
@@ -487,7 +547,7 @@ describe('local KG tools', () => {
     await expect(createStatusTool(unreachable, config).execute({}, exec)).rejects.not.toThrow(descriptor.accessToken)
   })
 
-  it('connects before validating every tool and gives all eleven the same not-found recovery', async () => {
+  it('connects before validating every tool and gives all twelve the same not-found recovery', async () => {
     type Executable = { execute(args: unknown, context: ToolRunContext): Promise<unknown> }
     const missing = { ensureConnected: vi.fn().mockResolvedValue({ status: 'not-found', health: false, ready: false, sourceCount: 0 }) } as unknown as ConnectionManager
     const calls: Array<{ tool: Executable; args: unknown }> = [
@@ -496,6 +556,7 @@ describe('local KG tools', () => {
       { tool: createSourceTools(missing, config)[1] as unknown as Executable, args: { name: '' } },
       { tool: createSearchTool(missing, config) as unknown as Executable, args: { query: '' } },
       { tool: createReadTool(missing, config) as unknown as Executable, args: { evidence_ref: '' } },
+      { tool: createImageTool(missing, config, fakeAttachments() as never) as unknown as Executable, args: { image_url: '' } },
       { tool: createDocumentTools(missing, config)[0] as unknown as Executable, args: {} },
       { tool: createDocumentTools(missing, config)[1] as unknown as Executable, args: { document_id: 'd' } },
       { tool: createDocumentTools(missing, config)[2] as unknown as Executable, args: { document_id: 'd' } },
@@ -504,7 +565,7 @@ describe('local KG tools', () => {
       { tool: createIngestTextTool(missing, config) as unknown as Executable, args: { text: '' } },
     ]
     for (const call of calls) await expect(call.tool.execute(call.args, exec)).rejects.toThrow('没有发现正在运行的 KG')
-    expect(missing.ensureConnected).toHaveBeenCalledTimes(11)
+    expect(missing.ensureConnected).toHaveBeenCalledTimes(12)
   })
 
   it('maps cached post-connect transport failures, preserves safe API errors, and preserves cancellation', async () => {
@@ -537,6 +598,7 @@ describe('local KG tools', () => {
       { method: 'createSource', build: manager => createSourceTools(manager, config)[1] as unknown as Executable, args: { name: 'New' } },
       { method: 'search', build: manager => createSearchTool(manager, config) as unknown as Executable, args: { query: 'q' } },
       { method: 'read', build: manager => createReadTool(manager, config) as unknown as Executable, args: { evidence_ref: localRef } },
+      { method: 'readImage', build: manager => createImageTool(manager, config, fakeAttachments() as never) as unknown as Executable, args: { image_url: '/api/v1/sources/default/assets/a.assets/images/p1.png' } },
       { method: 'listDocuments', build: manager => createDocumentTools(manager, config)[0] as unknown as Executable, args: {} },
       { method: 'getDocument', build: manager => createDocumentTools(manager, config)[1] as unknown as Executable, args: { document_id: 'doc' } },
       { method: 'reprocessDocument', build: manager => createDocumentTools(manager, config)[2] as unknown as Executable, args: { document_id: 'doc' } },
@@ -573,6 +635,7 @@ describe('local KG tools', () => {
       { capability: 'sources.list', method: 'listSources', tool: createSourceTools(reduced, config)[0] as unknown as Executable, args: {} },
       { capability: 'sources.create', method: 'createSource', tool: createSourceTools(reduced, config)[1] as unknown as Executable, args: { name: 'New' } },
       { capability: 'knowledge.read', method: 'read', tool: createReadTool(reduced, config) as unknown as Executable, args: { evidence_ref: localRef } },
+      { capability: 'knowledge.read', method: 'readImage', tool: createImageTool(reduced, config, fakeAttachments() as never) as unknown as Executable, args: { image_url: '/api/v1/sources/default/assets/a.assets/images/p1.png' } },
       { capability: 'documents.list', method: 'listDocuments', tool: createDocumentTools(reduced, config)[0] as unknown as Executable, args: { source_id: 'default' } },
       { capability: 'documents.get', method: 'getDocument', tool: createDocumentTools(reduced, config)[1] as unknown as Executable, args: { source_id: 'default', document_id: 'doc' } },
       { capability: 'documents.reprocess', method: 'reprocessDocument', tool: createDocumentTools(reduced, config)[2] as unknown as Executable, args: { source_id: 'default', document_id: 'doc' } },

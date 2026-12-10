@@ -235,19 +235,19 @@ cp -r "$SKILL_SRC/skill" ~/.codex/skills/sag-knowledge
 
 If you can't install the CLI, open **Settings → Integrations → Knowledge MCP** in SAG, pick HTTP or local command, and paste the copied block into your Agent's MCP config file yourself. The HTTP snippet already includes the current JWT and exposes all sources by default; scope it with `source_id` when needed.
 
-### Use SAG in DeepSeek Harness
+### Use KG in DeepSeek Harness
 
-Connect your SAG knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `dsh-sag`. The current plugin, **dsh-sag 0.2.0**, supports **DeepSeek Harness 0.2.0-rc.2**.
+Connect your KG knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `dsh-kg`. The current plugin, **dsh-kg 0.0.2**, supports **DeepSeek Harness 0.2.2-rc.5**.
 
-Start SAG. After dsh-sag 0.2.0 is published to npm, install and run the plugin:
+Start KG, build or download the local `@aim-lab/dsh-kg` package archive (`aim-lab-dsh-kg-0.0.2.tgz`), and install the plugin:
 
 ```sh
-dsh plugin --profile web add @zleap-ai/dsh-sag@0.2.0
-dsh plugin --profile web exec dsh-sag doctor
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.2.tgz
+dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
-Ask dsh: “Search SAG for the upload limit and cite the original text.” See the [plugin usage guide](integrations/dsh-sag/docs/usage.md) for connection options and supported capabilities.
+Ask dsh: “Search KG for the upload limit and cite the original text.” See the [plugin usage guide](integrations/dsh-kg/docs/usage.md) for connection options and supported capabilities.
 
 ### Use SAG as a model (OpenAI-compatible)
 
@@ -334,7 +334,7 @@ apps/
     │   └── tools/          Built-in and remote MCP Agent tools
     └── sag_agent/          Framework-independent Agent runtime core
 deploy/                     Deployment initialization assets
-integrations/dsh-sag/       Independently published DeepSeek Harness plugin and embedded runtime
+integrations/dsh-kg/        Local DeepSeek Harness plugin and embedded runtime
 docs/assets/readme/         README screenshots and diagrams
 ```
 

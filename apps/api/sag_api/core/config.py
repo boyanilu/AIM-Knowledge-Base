@@ -269,6 +269,7 @@ class Settings(BaseSettings):
     embedding_dimensions: int | None = None
     embedding_schema_dimensions: int | None = None
     embedding_request_dimensions: int | None = None
+    embedding_max_tokens: int = Field(default=512, ge=1)
     # Per-engine embedding HTTP concurrency. llama.cpp --parallel 1 cannot
     # absorb the zleap default of 8; queued batches hit the client timeout
     # and the indexer rolls the whole document back.

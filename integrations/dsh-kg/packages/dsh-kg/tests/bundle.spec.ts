@@ -6,7 +6,7 @@ describe('Bundle patch', () => {
     const text = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
 
     expect(text).toContain('id: dsh-kg')
-    expect(text).toContain("name: '@zleap-ai/dsh-kg'")
+    expect(text).toContain("name: '@aim-lab/dsh-kg'")
     expect(text).toContain('mode: local')
     expect(text).not.toContain('process.env.DSH_KG_PYTHON')
     expect(text).not.toContain('process.env.DSH_KG_ENV_FILE')

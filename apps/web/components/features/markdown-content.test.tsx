@@ -74,6 +74,54 @@ $7 \\% = 0.34$`);
     expect(html).toContain("<mi>z</mi>");
   });
 
+  it("separates fused display math fences so following images and text render", () => {
+    const content = `${"前文。".repeat(1800)}\n\n` + String.raw`$$
+F _ {\mathrm{N}} = \sigma A\tag{b}
+$$$$
+\sigma = \frac {F _ {\mathrm{N}}}{A}\tag{2.1}
+$$
+
+![](/api/v1/sources/src-1/assets/doc.assets/images/page_3_image_10.jpg?publication=pub-1)
+
+![](/api/v1/sources/src-1/assets/doc.assets/images/page_3_image_11.jpg?publication=pub-1)
+
+公式后的正文。
+
+$$
+C = D\tag{2.2}
+$$`;
+    const html = renderToStaticMarkup(
+      <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
+        <ChunkedMarkdown content={content} />
+      </NextIntlClientProvider>,
+    );
+
+    expect(html.match(/class="katex-display"/g)).toHaveLength(3);
+    expect(html).not.toContain("katex-error");
+    expect(html).toContain('data-auth-asset-loading="/api/v1/sources/src-1/assets/doc.assets/images/page_3_image_10.jpg?publication=pub-1"');
+    expect(html).toContain('data-auth-asset-loading="/api/v1/sources/src-1/assets/doc.assets/images/page_3_image_11.jpg?publication=pub-1"');
+    expect(html).toContain("公式后的正文。");
+  });
+
+  it("separates fused display math fences with CRLF line endings", () => {
+    const content = "$$\r\nA = B\r\n$$$$\r\nC = D\r\n$$\r\n\r\n公式后的正文。";
+    const html = renderMarkdown(content);
+
+    expect(html.match(/class="katex-display"/g)).toHaveLength(2);
+    expect(html).not.toContain("katex-error");
+    expect(html).toContain("<mi>A</mi>");
+    expect(html).toContain("<mi>C</mi>");
+    expect(html).toContain("<p>公式后的正文。</p>");
+  });
+
+  it("does not rewrite fused dollar signs inside fenced code", () => {
+    const html = renderMarkdown("```markdown\n$$$$\n![](doc.assets/images/figure.jpg)\n```");
+
+    expect(html).toContain("$$$$");
+    expect(html).toContain("![](doc.assets/images/figure.jpg)");
+    expect(html).not.toContain("katex-display");
+  });
+
   it("renders unambiguous parenthesis and bracket math delimiters", () => {
     const html = renderMarkdown(String.raw`行内：\(A^2 + \frac{A}{B}\)。
 

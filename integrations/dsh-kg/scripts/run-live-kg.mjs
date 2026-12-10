@@ -65,7 +65,7 @@ const runDsh = (args, options) => /\.[cm]?js$/iu.test(dshBin)
   ? exec(process.execPath, [dshBin, ...args], options)
   : exec(dshBin, args, options)
 const dshVersion = await runDsh(['--version'], { env, timeout: 30000 })
-assert.equal(dshVersion.stdout.trim(), '0.2.0-rc.2', 'DSH_BIN must select the exact supported published host')
+assert.equal(dshVersion.stdout.trim(), '0.2.2-rc.5', 'DSH_BIN must select the exact supported published host')
 let dshBinaryPath = dshBin
 if (!isAbsolute(dshBinaryPath)) {
   for (const directory of env.PATH.split(delimiter)) {
@@ -76,14 +76,14 @@ if (!isAbsolute(dshBinaryPath)) {
 const installAnchor = createRequire(await realpath(dshBinaryPath)).resolve('@deepseek-ai/dsh/package.json')
 const hostManifest = JSON.parse(await readFile(installAnchor, 'utf8'))
 assert.equal(hostManifest.name, '@deepseek-ai/dsh')
-assert.equal(hostManifest.version, '0.2.0-rc.2')
+assert.equal(hostManifest.version, '0.2.2-rc.5')
 env.DSH_BIN = dshBinaryPath
 env.DSH_HOME = join(evidence, 'dsh-home')
 const profileDir = join(env.DSH_HOME, 'profiles/live-acceptance')
 const archiveDirectory = join(evidence, 'package')
 await mkdir(archiveDirectory)
 const pnpmCli = process.env.PNPM_CLI ?? process.env.npm_execpath
-const packArgs = ['--filter', '@zleap-ai/dsh-kg', 'pack', '--pack-destination', archiveDirectory]
+const packArgs = ['--filter', '@aim-lab/dsh-kg', 'pack', '--pack-destination', archiveDirectory]
 const packOptions = { cwd: integrationRoot, env, timeout: 120000 }
 const packed = pnpmCli && /pnpm\.[cm]?js$/iu.test(pnpmCli)
   ? await exec(process.execPath, [pnpmCli, ...packArgs], packOptions)
@@ -95,7 +95,7 @@ await writeFile(join(evidence, 'installation.log'), installed.stdout + installed
 await writeFile(join(profileDir, 'cordis.patch.yml'), '# Isolated real KG acceptance profile\n- id: dsh-kg\n  config:\n    mode: local\n    requestTimeoutMs: 30000\n    connectionCacheTtlMs: 1\n    maxReadChars: 12000\n    discoveryUrls: [http://127.0.0.1:1]\n- id: fs-sandbox\n  config:\n    cwd: ' + JSON.stringify(evidence) + '\n')
 // The normal dsh profile launcher creates this empty Include root before boot.
 await writeFile(join(profileDir, 'cordis.yml'), '[]\n')
-const installedPackage = join(profileDir, 'node_modules/@zleap-ai/dsh-kg')
+const installedPackage = join(profileDir, 'node_modules/@aim-lab/dsh-kg')
 const owned = []
 function start(command, args, options) {
   const fd = openSync(options.log, 'a')
@@ -150,7 +150,7 @@ async function check(readOnly = false) {
   } finally { clearTimeout(timer) }
 }
 const summary = { backend: 'real KG API', engine: 'published zleap-sag 0.15.0', modelBoundary: 'deterministic-local-fixture',
-  dshVersion: '0.2.0-rc.2', packageArchive: archive, profileDir, installedPackage,
+  dshVersion: '0.2.2-rc.5', packageArchive: archive, profileDir, installedPackage,
   externalModelsValidated: false, apiOrigin: origin, modelOrigin: `http://127.0.0.1:${modelPort}/v1`, evidenceDirectory: evidence, completed: false, ownedProcessesStopped: false }
 let api
 try {

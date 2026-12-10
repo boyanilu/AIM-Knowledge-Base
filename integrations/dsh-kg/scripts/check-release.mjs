@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 /** Keep plugin tags, package identity and source metadata independent from KG releases. */
 export function validateRelease(tag, manifest) {
-  if (manifest.name !== '@zleap-ai/dsh-kg') throw new Error('Unexpected npm package name')
+  if (manifest.name !== '@aim-lab/dsh-kg') throw new Error('Unexpected npm package name')
   if (!/^\d+\.\d+\.\d+$/u.test(manifest.version)) {
     throw new Error('The archive uses stable plugin versions only')
   }

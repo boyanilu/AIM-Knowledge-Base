@@ -17,7 +17,7 @@ function runPnpm(args, options) {
 runPnpm(['run', 'build'], { stdio: 'inherit' })
 execFileSync(process.execPath, ['--check', 'packages/dsh-kg/lib/dsh-kg-cli.js'], { stdio: 'inherit' })
 const destination = await mkdtemp(join(tmpdir(), 'dsh-kg-pack-'))
-runPnpm(['--filter', '@zleap-ai/dsh-kg', 'pack', '--pack-destination', destination], { stdio: 'inherit' })
+runPnpm(['--filter', '@aim-lab/dsh-kg', 'pack', '--pack-destination', destination], { stdio: 'inherit' })
 const archive = (await readdir(destination)).find(file => file.endsWith('.tgz'))
 if (!archive) throw new Error('package archive was not created')
 // GNU tar interprets a Windows drive letter in its archive argument as a remote host.
@@ -187,7 +187,7 @@ if (!doctorOutput.includes('KG 未就绪') && !doctorOutput.includes('KG 检查�
 }
 const setupRuntime = spawnSync(process.execPath, [
   dsh, 'plugin', '--profile', 'web', 'exec', 'node',
-  'node_modules/@zleap-ai/dsh-kg/scripts/setup-runtime.mjs', '--help',
+  'node_modules/@aim-lab/dsh-kg/scripts/setup-runtime.mjs', '--help',
 ], {
   cwd: installation,
   encoding: 'utf8',
@@ -212,7 +212,7 @@ const savedPatch = await readFile(join(profileDir, 'cordis.patch.yml'), 'utf8')
 if (savedPatch.includes('kg_local_pack_smoke') || !savedPatch.includes('127.0.0.1:65534')) {
   throw new Error('saved profile omitted endpoints or leaked the bearer token')
 }
-const installedManifestPath = join(profileDir, 'node_modules', '@zleap-ai', 'dsh-kg', 'package.json')
+const installedManifestPath = join(profileDir, 'node_modules', '@aim-lab', 'dsh-kg', 'package.json')
 const installedManifestText = await readFile(installedManifestPath, 'utf8')
 try {
   const incompatible = JSON.parse(installedManifestText)

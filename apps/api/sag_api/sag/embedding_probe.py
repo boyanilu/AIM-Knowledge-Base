@@ -32,6 +32,7 @@ async def probe_embedding_connection(configuration: Settings) -> EmbeddingConnec
             base_url=configuration.effective_embedding_base_url,
             schema_dimensions=configuration.effective_embedding_schema_dimensions,
             request_dimensions=configuration.effective_embedding_request_dimensions,
+            max_tokens=configuration.embedding_max_tokens,
             timeout=configuration.embedding_timeout,
         )
         adapter = apply_embedding_policy(OpenAIEmbeddingAdapter(config=config), config)

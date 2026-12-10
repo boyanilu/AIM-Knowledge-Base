@@ -85,6 +85,39 @@ describe('KgApiClient', () => {
     })
   })
 
+  it('downloads a bounded KG image with the connector credential', async () => {
+    const bytes = new Uint8Array([137, 80, 78, 71])
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(bytes, {
+      headers: { 'Content-Type': 'image/png', 'Content-Length': String(bytes.length) },
+    }))
+    const client = new KgApiClient(descriptor, fetch)
+    const signal = new AbortController().signal
+    const imageUrl = '/api/v1/sources/source-1/assets/a.assets/images/p1.png?publication=pub-1'
+
+    await expect(client.downloadImage(imageUrl, signal, 1024)).resolves.toEqual({
+      imageUrl: `http://127.0.0.1:8000${imageUrl}`,
+      sourceId: 'source-1',
+      name: 'p1.png',
+      mediaType: 'image/png',
+      data: bytes,
+    })
+    expect(fetch).toHaveBeenCalledWith(`http://127.0.0.1:8000${imageUrl}`, {
+      headers: { Authorization: 'Bearer kg_local_value' }, signal,
+    })
+  })
+
+  it.each([
+    'https://example.com/api/v1/sources/source-1/assets/a.assets/images/p1.png',
+    'http://127.0.0.1:8000/api/v1/sources/source-1/chunks/chunk-1',
+    'http://user:pass@127.0.0.1:8000/api/v1/sources/source-1/assets/a.assets/images/p1.png',
+  ])('rejects a non-KG image address before transport: %s', async imageUrl => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+    const client = new KgApiClient(descriptor, fetch)
+
+    await expect(client.downloadImage(imageUrl, new AbortController().signal, 1024)).rejects.toThrow(/image asset/i)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('reads capabilities with camel-case upload fields and does not expose settings endpoints', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async input => {
       expect(String(input)).toBe('http://127.0.0.1:8000/api/v1/system/dsh')

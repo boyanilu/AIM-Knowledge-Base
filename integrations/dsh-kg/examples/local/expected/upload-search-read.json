@@ -5,6 +5,7 @@
     "kg_create_source",
     "kg_search",
     "kg_read",
+    "kg_read_image",
     "kg_list_documents",
     "kg_get_document",
     "kg_reprocess_document",

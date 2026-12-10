@@ -2,13 +2,13 @@
 
 [English](usage.md) · [集成概览](../README.md)
 
-`@zleap-ai/dsh-kg` 让 DeepSeek Harness 检索和阅读 KG 知识库，上传文件、保存文本，并管理知识库与文档。此 KG 版本作为本地安装包分发。
+`@aim-lab/dsh-kg` 让 DeepSeek Harness 检索和阅读 KG 知识库，上传文件、保存文本，并管理知识库与文档。此 KG 版本作为本地安装包分发。
 
 默认 `local` 模式连接已经运行的 KG 应用，通过 KG REST 执行操作，并通过 MCP 检查检索能力。dsh 无需准备 Python 运行时。
 
 ## 兼容版本
 
-当前 dsh-kg **0.2.0** 支持 DeepSeek Harness **0.2.0-rc.2**。
+当前 dsh-kg **0.0.2** 支持 DeepSeek Harness **0.2.2-rc.5**。
 
 准备 Node.js 24 和 pnpm 11.7.0，确保 `dsh` 与 `pnpm` 在 PATH 中。KG 需要包含 **设置 → 集成 → 连接 dsh** 和本地连接器 API。
 
@@ -17,13 +17,13 @@
 先启动 KG。安装当前支持的 dsh 宿主时，执行以下命令。
 
 ```sh
-npm install --global @deepseek-ai/dsh@0.2.0-rc.2
+npm install --global @deepseek-ai/dsh@0.2.2-rc.5
 ```
 
 在安装包所在目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add ./zleap-ai-dsh-kg-0.2.0.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.2.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -51,7 +51,7 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 
 ## local 模式工具
 
-插件注册以下 11 个工具。知识库与文档操作调用接口前，都会检查当前 KG 声明的对应能力。
+插件注册以下 12 个工具。知识库与文档操作调用接口前，都会检查当前 KG 声明的对应能力。
 
 | 工具 | 用途 |
 | --- | --- |
@@ -60,6 +60,7 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 | `kg_create_source` | 创建可接收文件或文本的知识库。 |
 | `kg_search` | 检索知识库，返回证据引用、图片命中和结果截断提示。 |
 | `kg_read` | 使用检索返回的 `evidence_ref` 分页阅读证据命中的原文片段。 |
+| `kg_read_image` | 使用已保存的 Connector Token 下载定位到的 KG 图片，并以 DSH 图片附件展示。 |
 | `kg_list_documents` | 列出知识库中的文档和处理状态。 |
 | `kg_get_document` | 查看单个文档及其当前处理状态。 |
 | `kg_reprocess_document` | 提交文档重新处理任务并返回已接受的任务状态。 |
@@ -72,6 +73,8 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 上传文件、写入文本或管理文档时，若存在多个知识库且未配置默认项，请明确指定目标知识库。先使用 `kg_search`，再将返回的 `evidence_ref` 原样交给 `kg_read`，后续分页使用返回的下一页偏移量。
 
 当 KG 匹配到的证据多于 `kg_search` 返回的数量时，结果会标记 `hasMore`；此时应先细化查询或提高上限，再判断知识库中没有其他内容。启用图片向量的部署还会返回图片命中，包含说明、所在标题、来源名称和原图地址。
+
+需要显示图片时，将图片命中的原始 `imageUrl` 原样传给 `kg_read_image`；如果正文中有图注明确的 KG 资产图片链接，也可以使用该完整链接。插件只接受当前 KG 源下的图片资产地址，按 DSH 附件大小限制下载，并通过附件服务保存图片。浏览器视图使用会话级授权加载附件，不会暴露 Connector Token，也不要求公开图片 URL。
 
 ## 安装问答 skill
 
@@ -108,7 +111,7 @@ dsh 会使用已注册的工具执行这些任务。删除文档时会请求用�
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/zleap-ai-dsh-kg-0.2.0.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.2.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。

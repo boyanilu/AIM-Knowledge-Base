@@ -1,5 +1,5 @@
 - insert:
     - id: dsh-kg
-      name: '@zleap-ai/dsh-kg'
+      name: '@aim-lab/dsh-kg'
       config:
         mode: local

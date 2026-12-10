@@ -31,8 +31,8 @@ describe('package manifest', () => {
     expect(manifest.files).toContain('runtime')
     expect(manifest.files).toContain('README.md')
     expect(manifest.files).toContain('README.zh.md')
-    expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('~4.0.4')
-    const supportedHostRange = '0.2.0-rc.2'
+    expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('~4.1.0')
+    const supportedHostRange = '0.2.2-rc.5'
     expect(manifest.peerDependencies['@deepseek-ai/dsh-tools']).toBe(supportedHostRange)
     expect(manifest.peerDependencies['@deepseek-ai/dsh-subprocess']).toBe(supportedHostRange)
     for (const hostPeer of [
@@ -45,15 +45,28 @@ describe('package manifest', () => {
       '@deepseek-ai/dsh-app-boot',
     ]) {
       expect(manifest.dependencies[hostPeer]).toBeUndefined()
-      expect(manifest.peerDependencies[hostPeer]).toBe(hostPeer === '@deepseek-ai/cordis' ? '~4.0.4' : supportedHostRange)
+      expect(manifest.peerDependencies[hostPeer]).toBe(hostPeer === '@deepseek-ai/cordis' ? '~4.1.0' : supportedHostRange)
     }
     expect(Object.keys(manifest.dependencies).filter(name => name in manifest.peerDependencies)).toEqual([])
     for (const [name, version] of Object.entries(manifest.peerDependencies)) {
       expect(manifest.devDependencies[name], `${name} must mirror its host peer for development`).toBeDefined()
-      if (name.startsWith('@deepseek-ai/dsh-')) expect(manifest.devDependencies[name]).toBe('0.2.0-rc.2')
+      if (name.startsWith('@deepseek-ai/dsh-')) expect(manifest.devDependencies[name]).toBe('0.2.2-rc.5')
     }
     expect(manifest.files).toContain('THIRD_PARTY_NOTICES')
     expect(manifest.scripts.build).toContain('build-cli.mjs')
+  })
+
+  it('ships the KG image browser view and declares the attachment host peer', async () => {
+    const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as any
+
+    expect(manifest.exports['./client']).toBe('./client.js')
+    expect(manifest.files).toContain('client.js')
+    expect(manifest.dsh.client).toMatchObject({
+      platform: 'web', immediately: true,
+      inject: ['@deepseek-ai/dsh-client-ui-tool'],
+    })
+    expect(manifest.peerDependencies['@deepseek-ai/dsh-attachment']).toBe('0.2.2-rc.5')
+    expect(manifest.devDependencies['@deepseek-ai/dsh-attachment']).toBe('0.2.2-rc.5')
   })
 
   it('preserves bundled license comments and generates notices from installed manifests', async () => {
@@ -116,7 +129,7 @@ describe('package manifest', () => {
     expect(zh.indexOf('exec dsh-kg setup')).toBeGreaterThan(zh.indexOf('exec dsh-kg doctor'))
     expect(en.indexOf('exec dsh-kg setup')).toBeGreaterThan(en.indexOf('exec dsh-kg doctor'))
     expect(embedded).toContain('Python 3.11')
-    expect(embedded).toContain('dsh plugin --profile web exec node node_modules/@zleap-ai/dsh-kg/scripts/setup-runtime.mjs')
+    expect(embedded).toContain('dsh plugin --profile web exec node node_modules/@aim-lab/dsh-kg/scripts/setup-runtime.mjs')
     expect(embedded).not.toContain('exec node ./node_modules/')
     expect(embedded).toContain('$DSH_HOME/profiles/web/cordis.patch.yml')
     expect(embedded).toContain('dsh --profile web --dump-config')

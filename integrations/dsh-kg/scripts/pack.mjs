@@ -17,6 +17,6 @@ const manifest = JSON.parse(await readFile(join(packageDir, 'package.json'), 'ut
 runPnpm(['run', 'build'], { cwd: root, stdio: 'inherit' })
 await mkdir(destination, { recursive: true })
 runPnpm(['--dir', packageDir, 'pack', '--pack-destination', destination], { stdio: 'inherit' })
-const archive = join(destination, `zleap-ai-dsh-kg-${manifest.version}.tgz`)
+const archive = join(destination, `aim-lab-dsh-kg-${manifest.version}.tgz`)
 await stat(archive)
 console.log(`Install with: dsh plugin --profile web add ${archive}`)

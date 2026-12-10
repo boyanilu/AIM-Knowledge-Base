@@ -1,6 +1,6 @@
 # dsh-kg embedded 模式
 
-embedded 模式面向需要由 DeepSeek Harness 0.2.0-rc.2 直接启动 `zleap-sag==0.15.0` 引擎的高级部署。普通本机 KG 用户不需要此模式。插件与 Python 侧车均要求精确的引擎版本；其他版本会在初始化前失败。
+embedded 模式面向需要由 DeepSeek Harness 0.2.2-rc.5 直接启动 `zleap-sag==0.15.0` 引擎的高级部署。普通本机 KG 用户不需要此模式。插件与 Python 侧车均要求精确的引擎版本；其他版本会在初始化前失败。
 
 ## 准备运行时
 
@@ -16,7 +16,7 @@ node scripts/setup-runtime.mjs --python python3 --target "$HOME/.local/share/dsh
 `dsh plugin ... exec` 会在该 profile 的安装目录中运行命令，因此不依赖当前目录存在 `node_modules`：
 
 ```sh
-dsh plugin --profile web exec node node_modules/@zleap-ai/dsh-kg/scripts/setup-runtime.mjs --python python3 --target "$HOME/.local/share/dsh-kg"
+dsh plugin --profile web exec node node_modules/@aim-lab/dsh-kg/scripts/setup-runtime.mjs --python python3 --target "$HOME/.local/share/dsh-kg"
 ```
 
 命令会在目标目录的 `dsh-kg-runtime-0.15.0` 中创建固定版本的 Python 环境，并输出解释器路径。旧 `dsh-kg-runtime-0.1.0` 目录继续保留，升级不会重装旧侧车使用的解释器。
@@ -52,7 +52,7 @@ Harness home 优先使用 `$DSH_HOME`，未设置时是 `~/.dsh`。将下列 pat
 
 ```yaml
 - id: dsh-kg
-  name: '@zleap-ai/dsh-kg'
+  name: '@aim-lab/dsh-kg'
   config:
     mode: embedded
     pythonCommand: !!js process.env.DSH_KG_PYTHON
