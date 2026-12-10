@@ -272,25 +272,18 @@ export function SourceRow({
         <span>{relativeTime(source.updated_at, timezone, locale)}</span>
       </div>
       {!deletion.active && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              disabled={togglingHidden}
-              aria-label={isHidden ? cardT("unhideSource") : cardT("hideSource")}
-              title={isHidden ? cardT("unhideSource") : cardT("hideSource")}
-              onClick={() => void toggleHidden()}
-              className="pointer-events-auto relative z-20 size-8 shrink-0 text-muted-foreground hover:text-foreground"
-            >
-              {isHidden ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">
-            {isHidden ? cardT("unhideSourceHint") : cardT("hideSourceHint")}
-          </TooltipContent>
-        </Tooltip>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          disabled={togglingHidden}
+          aria-label={isHidden ? cardT("unhideSource") : cardT("hideSource")}
+          title={isHidden ? cardT("unhideSourceHint") : cardT("hideSourceHint")}
+          onClick={() => void toggleHidden()}
+          className="pointer-events-auto relative z-20 size-8 shrink-0 text-muted-foreground hover:text-foreground"
+        >
+          {isHidden ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
+        </Button>
       )}
       <SourceDeletionStatus deletion={deletion} />
       {!deletion.active && <ChevronRight className="pointer-events-none relative z-10 size-4 shrink-0 text-muted-foreground" />}
