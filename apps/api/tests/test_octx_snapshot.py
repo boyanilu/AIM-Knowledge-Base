@@ -579,37 +579,77 @@ async def test_export_snapshot_projects_only_frozen_ready_articles(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_export_snapshot_rejects_stored_event_without_entity(tmp_path):
-    """A legacy incomplete graph must identify the document the user can reprocess."""
+async def test_export_snapshot_skips_events_without_entity_relation(tmp_path):
+    """The engine drops one-character entity names, so an Event can end up with no
+    Entity. OCTX cannot represent that Event; it must be left out, not fail the export."""
+    from octx import create_octx
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     from zleap.sag.db.models import (
         Article,
         ArticleParseStatus,
         DataSource,
+        Entity,
+        EntityType,
+        EventEntity,
         SourceChunk,
         SourceEvent,
     )
 
     from sag_api.sag.octx_snapshot import export_snapshot
 
-    source_config_id = "broken-event-source"
+    source_config_id = "skip-event-source"
     article_id = str(uuid.uuid4())
     chunk_id = str(uuid.uuid4())
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'broken.db'}")
+    entity_type_id = str(uuid.uuid4())
+    entity_id = str(uuid.uuid4())
+    kept_id = str(uuid.uuid4())
+    orphan_id = str(uuid.uuid4())
+    child_of_orphan_id = str(uuid.uuid4())
+    orphan_child_id = str(uuid.uuid4())
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'skip.db'}")
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     await create_missing_relation_tables(engine, "normal")
+
+    def event(event_id: str, title: str, rank: int, *, parent_id: str | None = None) -> SourceEvent:
+        return SourceEvent(
+            id=event_id,
+            data_source_id=source_config_id,
+            source_type="ARTICLE",
+            source_id=article_id,
+            article_id=article_id,
+            title=title,
+            summary=title,
+            content=title,
+            rank=rank,
+            level=1 if parent_id else 0,
+            parent_id=parent_id,
+            chunk_id=chunk_id,
+        )
+
     async with sessions() as session:
-        session.add(DataSource(id=source_config_id, name="Broken"))
+        session.add(DataSource(id=source_config_id, name="Skip"))
         session.add(
             Article(
                 id=article_id,
                 data_source_id=source_config_id,
-                title="Broken",
+                title="Skip",
                 content="Body",
                 status="COMPLETED",
                 parse_status=ArticleParseStatus.COMPLETED,
             )
         )
+        session.add(
+            EntityType(
+                id=entity_type_id,
+                scope="source",
+                data_source_id=source_config_id,
+                type="topic",
+                name="Topic",
+                weight=Decimal("1.00"),
+                similarity_threshold=Decimal("0.800"),
+            )
+        )
+        await session.flush()
         session.add(
             SourceChunk(
                 id=chunk_id,
@@ -622,61 +662,69 @@ async def test_export_snapshot_rejects_stored_event_without_entity(tmp_path):
                 chunk_length=4,
             )
         )
-        for rank in range(2):
-            session.add(
-                SourceEvent(
-                    id=str(uuid.uuid4()),
-                    data_source_id=source_config_id,
-                    source_type="ARTICLE",
-                    source_id=article_id,
-                    article_id=article_id,
-                    title=f"Broken Event {rank}",
-                    summary="No Entity",
-                    content="Body",
-                    rank=rank,
-                    level=0,
-                    chunk_id=chunk_id,
-                )
+        session.add(
+            Entity(
+                id=entity_id,
+                data_source_id=source_config_id,
+                entity_type_id=entity_type_id,
+                type="topic",
+                name="OCTX",
+                normalized_name="octx",
             )
+        )
+        # kept: has an entity. orphan: has none. child_of_orphan: has an entity but its
+        # parent was skipped. orphan_child: has none and its parent is kept.
+        session.add(event(kept_id, "Kept", 0))
+        session.add(event(orphan_id, "Orphan", 1))
+        await session.flush()
+        session.add(event(child_of_orphan_id, "Child of orphan", 2, parent_id=orphan_id))
+        session.add(event(orphan_child_id, "Orphan child", 3, parent_id=kept_id))
+        await session.flush()
+        for related_event_id in (kept_id, child_of_orphan_id):
+            session.add(EventEntity(id=str(uuid.uuid4()), event_id=related_event_id, entity_id=entity_id))
         await session.commit()
 
     try:
-        with pytest.raises(Exception) as caught:
-            await export_snapshot(
-                SimpleNamespace(
-                    id="source-local",
-                    name="Broken",
-                    sag_source_config_id=source_config_id,
-                ),
-                [
-                    SimpleNamespace(
-                        id="document-local",
-                        sag_source_id=article_id,
-                        filename="broken.md",
-                        is_active=True,
-                    )
-                ],
-                tmp_path / "broken-workspace",
-                selected_article_ids=[article_id],
-                producer_state_path=tmp_path / "broken-producer-ids.json",
-                session_factory=sessions,
-            )
-        error = caught.value
-        assert getattr(error, "code", None) == "octx_source_reextract_required"
-        assert getattr(error, "retryable", None) is False
-        assert getattr(error, "details", None) == {
-            "documents": [
-                {
-                    "id": "document-local",
-                    "filename": "broken.md",
-                    "event_count": 2,
-                }
-            ],
-            "event_count": 2,
-            "recovery_action": "reprocess_documents",
-        }
+        stats = await export_snapshot(
+            SimpleNamespace(id="source-local", name="Skip", sag_source_config_id=source_config_id),
+            [SimpleNamespace(id="document-local", sag_source_id=article_id, filename="skip.md", is_active=True)],
+            tmp_path / "skip-workspace",
+            selected_article_ids=[article_id],
+            producer_state_path=tmp_path / "skip-producer-ids.json",
+            session_factory=sessions,
+        )
     finally:
         await engine.dispose()
+
+    assert stats.skipped_events == 2
+    assert stats.counts == {
+        "documents": 1,
+        "chunks": 1,
+        "events": 2,
+        "entities": 1,
+        "chunk_events": 2,
+        "event_entities": 2,
+    }
+    workspace = tmp_path / "skip-workspace"
+    events = [
+        json.loads(line) for line in (workspace / "data" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert sorted(item["title"] for item in events) == ["Child of orphan", "Kept"]
+    # The skipped parent must not leave a dangling reference behind.
+    assert all("parent_id" not in item and "level" not in item for item in events)
+    chunk_event_ids = {
+        json.loads(line)["event_id"]
+        for line in (workspace / "relations" / "chunk-events.jsonl").read_text(encoding="utf-8").splitlines()
+    }
+    assert chunk_event_ids == {item["id"] for item in events}
+    # OCTX rejects a package that holds an Event without an Entity, so building it
+    # is the check that the skipped events really are gone.
+    create_octx(
+        workspace,
+        output=tmp_path / "skip.octx",
+        name="Skip",
+        capabilities={"sag-structured": "0.1"},
+    )
 
 
 @pytest.mark.asyncio
