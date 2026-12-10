@@ -72,6 +72,18 @@ async def published_document_inputs(sources: list[SearchSource]) -> DocumentSour
     return {scid: tuple(sorted(ids)) for scid, ids in values.items()}
 
 
+def filter_images_by_publication(
+    hits: list[Any],
+    sources: list[SearchSource],
+    published: DocumentSourceScope,
+) -> list[Any]:
+    config_by_source = {source.id: source.sag_source_config_id for source in sources}
+    return [
+        hit for hit in hits
+        if hit.publication_id in published.get(config_by_source.get(hit.source_id, ""), ())
+    ]
+
+
 async def grep_published_chunks(engine_manager, source: SearchSource, pattern: str, *, limit: int) -> list[dict]:
     """Apply current publication pointers before LIMIT and recheck before returning evidence."""
     published = await published_document_inputs([source])
@@ -583,6 +595,8 @@ async def synthesize_search_answer(
 ) -> str:
     """Answer the actual question from selected evidence; never summarize the raw candidate pool."""
 
+    if not query.strip():
+        return ""
     fallback = fallback_search_answer(query, sections)
     if not sections or llm is None or not getattr(llm, "configured", False):
         return fallback
@@ -604,6 +618,9 @@ async def stream_synthesize_search_answer(
 ) -> AsyncIterator[SearchAnswerUpdate]:
     """Yield true provider deltas followed by one citation-validated answer."""
 
+    if not query.strip():
+        yield SearchAnswerUpdate(kind="completed", text="")
+        return
     fallback = fallback_search_answer(query, sections)
     if not sections or llm is None or not getattr(llm, "configured", False):
         yield SearchAnswerUpdate(kind="completed", text=fallback)

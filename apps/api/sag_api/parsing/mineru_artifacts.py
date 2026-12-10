@@ -19,9 +19,12 @@ import posixpath
 import re
 import shutil
 import tempfile
+import uuid
 import zipfile
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote, unquote
 
 from sag_api.core.errors import UpstreamError
 
@@ -35,8 +38,13 @@ _MARKDOWN_NAMES = {"full.md", "full.markdown", "markdown.md"}
 _IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg")
 _TITLE_BLOCK_TYPES = {"title", "doc_title", "paragraph_title"}
 # Markdown 图片 ``![alt](target)`` 与表格 HTML 中的 ``<img src="target">``。
-_MARKDOWN_IMAGE = re.compile(r"(!\[[^\]]*\]\()(<[^>\n]+>|[^)\s]+)((?:\s+\"[^\"]*\")?\))")
-_HTML_IMAGE = re.compile(r"(<img\b[^>]*?\bsrc=)([\"'])([^\"']+)(\2)", re.IGNORECASE)
+_IMAGE_START = re.compile(r"""!\[[^\]]*\]\(|<img\b[^>]*?\bsrc=(["'])([^"']+)\1""", re.IGNORECASE)
+_ANGLE_TARGET = re.compile(r"<([^>\n]+)>")
+_MARKDOWN_IMAGE_END = re.compile(r'(?:\s+"[^"]*")?\)')
+# Older caches embedded the unescaped directory basename, including unmatched parentheses.
+_CACHED_IMAGES_PREFIX = re.compile(r"(?:\./)?(?:(?!\]\()[^/\s<>])+\.parsed\.[\w.-]+\.assets/images/")
+# Bare destinations already handled by the original writer, including simple paired parentheses.
+_PLAIN_CACHE_PATH = re.compile(r"(?:[^()%]|\([^()%]*\))*")
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,31 +223,194 @@ def assets_dir_for(cache_path: str) -> str:
     return stem + ASSETS_SUFFIX
 
 
+def _image_targets(markdown: str) -> Iterator[tuple[int, int]]:
+    """Yield the URL spans, leaving alt text, optional titles and HTML quotes intact."""
+    position = 0
+    while match := _IMAGE_START.search(markdown, position):
+        position = match.end()
+        if match[2] is not None:  # HTML src
+            yield match.span(2)
+            continue
+
+        if angle := _ANGLE_TARGET.match(markdown, position):
+            start, end = angle.span(1)
+            suffix = _MARKDOWN_IMAGE_END.match(markdown, angle.end())
+        else:
+            start = position
+            prefix = _CACHED_IMAGES_PREFIX.match(markdown, start)
+            end = prefix.end() if prefix else start
+            depth = 0
+            while end < len(markdown):
+                char = markdown[end]
+                if char.isspace() or (char == ")" and depth == 0):
+                    break
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                end += 1
+            if depth or end == start:
+                continue
+            suffix = _MARKDOWN_IMAGE_END.match(markdown, end)
+        if suffix:
+            yield start, end
+            position = suffix.end()
+
+
+def _rewrite_images(markdown: str, resolve: Callable[[str, str], str | None]) -> str:
+    parts = []
+    previous = 0
+    for start, end in _image_targets(markdown):
+        replacement = resolve(markdown[start:end], markdown[start - 1])
+        if replacement is not None:
+            parts.extend((markdown[previous:start], replacement))
+            previous = end
+    parts.append(markdown[previous:])
+    return "".join(parts)
+
+
 def rewrite_image_links(markdown: str, assets_dirname: str, files: dict[str, bytes]) -> str:
     """把指向已保存图片的相对链接改为 ``<assets 目录名>/images/...``；其余链接原样保留。"""
     images = {name for name in files if name.startswith("images/")}
     if not images:
         return markdown
-    prefix = assets_dirname.replace(" ", "%20")
 
-    def resolve(target: str) -> str | None:
-        bare = target[1:-1] if target.startswith("<") and target.endswith(">") else target
-        normalized = posixpath.normpath(bare.removeprefix("./"))
-        if normalized in images:
-            return f"{prefix}/{normalized}"
+    def resolve(target: str, delimiter: str) -> str | None:
+        normalized = posixpath.normpath(target.removeprefix("./"))
+        if normalized not in images:
+            return None
+        path = f"{assets_dirname}/{normalized}"
+        if delimiter in {"'", '"'}:
+            return quote(path, safe="/")
+        # The engine opens local Markdown images as filesystem paths, without URL decoding.
+        if _PLAIN_CACHE_PATH.fullmatch(path) and not any(c.isspace() for c in normalized):
+            return path.replace(" ", "%20")
+        literal_path = path.replace("%", r"\%")
+        return literal_path if delimiter == "<" else f"<{literal_path}>"
+
+    return _rewrite_images(markdown, resolve)
+
+
+def _valid_single_segment(value: str) -> bool:
+    return bool(value) and value not in {".", ".."} and "/" not in value and "\\" not in value and "\x00" not in value
+
+
+def _normalize_image_rel_path(image_path: str) -> str | None:
+    if not image_path or "\\" in image_path or image_path.startswith("/") or "\x00" in image_path:
         return None
+    normalized = posixpath.normpath(image_path)
+    if normalized in {".", ".."} or normalized.startswith(("../", "/")):
+        return None
+    if not normalized.lower().endswith(_IMAGE_EXTENSIONS):
+        return None
+    return normalized
 
-    def markdown_image(match: re.Match[str]) -> str:
-        replaced = resolve(match.group(2))
-        return match.group(0) if replaced is None else f"{match.group(1)}{replaced}{match.group(3)}"
 
-    def html_image(match: re.Match[str]) -> str:
-        replaced = resolve(match.group(3))
-        if replaced is None:
-            return match.group(0)
-        return f"{match.group(1)}{match.group(2)}{replaced}{match.group(4)}"
+def resolve_source_asset_image(
+    upload_dir: str, source_id: str, assets_dir: str, image_path: str,
+    *, published_parent: os.PathLike[str] | None = None,
+) -> str | None:
+    """Read within the published input's image directory, confined to its source."""
+    if not _valid_single_segment(source_id):
+        return None
+    if not _valid_single_segment(assets_dir) or not assets_dir.endswith(ASSETS_SUFFIX):
+        return None
+    normalized = _normalize_image_rel_path(image_path)
+    if normalized is None:
+        return None
+    source_root = os.path.realpath(os.path.join(upload_dir, source_id))
+    parent = os.path.realpath(published_parent) if published_parent is not None else source_root
+    images_root = os.path.join(parent, assets_dir, "images")
+    candidate = os.path.realpath(os.path.join(images_root, *normalized.split("/")))
+    try:
+        if os.path.commonpath([source_root, parent]) != source_root or os.path.realpath(images_root) != images_root:
+            return None
+        if os.path.commonpath([images_root, candidate]) != images_root:
+            return None
+    except ValueError:
+        return None
+    return candidate if os.path.isfile(candidate) else None
 
-    return _HTML_IMAGE.sub(html_image, _MARKDOWN_IMAGE.sub(markdown_image, markdown))
+
+def _decode_asset_segment(segment: str) -> str:
+    decoded = unquote(segment)
+    return decoded if _valid_single_segment(decoded) else segment
+
+
+def legacy_asset_name(name: str) -> str:
+    """Spelling received from a cache whose writer escaped only spaces."""
+    return _decode_asset_segment(name.replace(" ", "%20"))
+
+
+def _asset_image_parts(target: str, delimiter: str) -> tuple[str, str] | None:
+    if re.match(r"^(?:https?:|data:|blob:|/api/v1/)", target, re.IGNORECASE):
+        return None
+    if delimiter not in {"'", '"'}:
+        target = target.replace(r"\%", "%25")  # A Markdown-escaped percent is a literal filename character.
+    assets, separator, rest = target.removeprefix("./").partition("/images/")
+    assets = _decode_asset_segment(assets)
+    if not separator or not _valid_single_segment(assets) or not assets.endswith(ASSETS_SUFFIX):
+        return None
+    image = _normalize_image_rel_path(unquote(rest))
+    return (assets, image) if image is not None else None
+
+
+def references_asset_directory(markdown: str, assets_dir: str) -> bool:
+    spellings = {assets_dir, legacy_asset_name(assets_dir)}
+    for start, end in _image_targets(markdown):
+        parts = _asset_image_parts(markdown[start:end], markdown[start - 1])
+        if parts is not None and parts[0] in spellings:
+            return True
+    return False
+
+
+def rewrite_api_image_links(markdown: str, source_id: str, publication_id: str | None = None) -> str:
+    """把解析缓存里的相对图片路径 ``<xxx>.assets/images/<file>`` 改写为可鉴权访问的 API 路径。"""
+    if not markdown or not _valid_single_segment(source_id):
+        return markdown
+    encoded_source = quote(source_id, safe="")
+    query = f"?publication={quote(publication_id, safe='')}" if publication_id else ""
+
+    def resolve(target: str, delimiter: str) -> str | None:
+        parts = _asset_image_parts(target, delimiter)
+        if parts is None:
+            return None
+        encoded_assets = quote(parts[0], safe="")
+        encoded_image = quote(parts[1], safe="/")
+        return f"/api/v1/sources/{encoded_source}/assets/{encoded_assets}/images/{encoded_image}{query}"
+
+    return _rewrite_images(markdown, resolve)
+
+
+def _quarantine(path: str) -> str | None:
+    """把已存在的目录改名让开并返回新名字；目录不存在时返回 None。
+
+    Windows 的 ``os.replace`` 不能覆盖已存在的目录（抛 ``WinError 5``），而目录改名只依赖
+    父目录的权限。先让旧目录让开、再改名新目录，就不会被旧目录里仍被占用或只读的文件挡住。
+    """
+    if not os.path.lexists(path):
+        return None
+    stale = f"{path}.old-{uuid.uuid4().hex[:12]}"
+    os.replace(path, stale)
+    return stale
+
+
+def _discard_tree(path: str) -> None:
+    """尽力删除目录树；旧目录里的只读文件会让 ``rmtree`` 失败，先去掉只读位再重试。"""
+    try:
+        shutil.rmtree(path)
+        return
+    except FileNotFoundError:
+        return
+    except OSError:
+        pass
+    for root, directories, filenames in os.walk(path):
+        for name in directories + filenames:
+            try:
+                os.chmod(os.path.join(root, name), 0o700)
+            except OSError:
+                pass
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def write_assets(cache_path: str, files: dict[str, bytes]) -> str | None:
@@ -247,7 +418,9 @@ def write_assets(cache_path: str, files: dict[str, bytes]) -> str | None:
     target = assets_dir_for(cache_path)
     parent = os.path.dirname(target) or "."
     if not files:
-        shutil.rmtree(target, ignore_errors=True)
+        stale = _quarantine(target)
+        if stale is not None:
+            _discard_tree(stale)
         return None
     os.makedirs(parent, exist_ok=True)
     staging = tempfile.mkdtemp(prefix=os.path.basename(cache_path) + ".staging-", dir=parent)
@@ -257,8 +430,16 @@ def write_assets(cache_path: str, files: dict[str, bytes]) -> str | None:
             os.makedirs(os.path.dirname(destination), exist_ok=True)
             with open(destination, "wb") as output:
                 output.write(payload)
-        shutil.rmtree(target, ignore_errors=True)
-        os.replace(staging, target)
+        stale = _quarantine(target)
+        try:
+            os.replace(staging, target)
+        except OSError:
+            if stale is not None:
+                _discard_tree(target)
+                os.replace(stale, target)
+            raise
+        if stale is not None:
+            _discard_tree(stale)
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise

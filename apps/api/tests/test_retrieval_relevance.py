@@ -1,8 +1,12 @@
 """Retrieval answers may only see evidence that survives query-aware reranking."""
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
 
-from sag_api.sag import RetrievedSection
+from sag_api.core.config import Settings
+from sag_api.sag import RetrievedSection, SearchOutcome
 from sag_api.services.retrieval_service import (
     fallback_search_answer,
     rerank_sections,
@@ -725,3 +729,97 @@ def test_lexical_noise_does_not_discard_strong_semantic_evidence():
         limit=8,
     )
     assert "strong" in [item.chunk_id for item in result.sections]
+
+
+@pytest.mark.parametrize("strategy", ["vector", "multi", "multi_es_fast", "multi_jev"])
+async def test_image_attachment_preserves_requested_text_strategy(strategy, monkeypatch):
+    from sag_api.api.v1 import search as search_routes
+    from sag_api.schemas.search import GlobalSearchRequest
+
+    source = SimpleNamespace(id="src", name="Manual", sag_source_config_id="cfg")
+    section = RetrievedSection(
+        chunk_id="chunk-1", heading="Coordinates", content="Pitch and yaw.",
+        score=0.9, rank=1, source_config_id="cfg", source_id="pub-1",
+    )
+    retrieval = AsyncMock(return_value=SearchOutcome(
+        query="attitude",
+        sections=[section],
+        stats={"requested_strategy": strategy, "effective_strategy": strategy},
+    ))
+    monkeypatch.setattr(search_routes, "retrieve_relevant_sections", retrieval)
+    monkeypatch.setattr(search_routes, "recall_event_scores", AsyncMock(return_value={}))
+    direct = AsyncMock()
+    engine = SimpleNamespace(
+        _settings=Settings(_env_file=None, search_top_k=8),
+        _search=SimpleNamespace(search_chunk_vectors_by_vector=direct),
+    )
+    body = GlobalSearchRequest(query="attitude", image_attachment_id="query.png", strategy=strategy)
+
+    outcome, _scores, is_jev = await search_routes._retrieve_search_evidence(
+        engine, [source], body, multimodal_vector=[1.0, 0.0],
+    )
+
+    assert outcome.sections == [section]
+    assert retrieval.await_args.kwargs["strategy"] == strategy
+    assert direct.await_count == 0
+    assert is_jev == (strategy == "multi_jev")
+
+
+async def test_image_attachment_uses_disclosed_multimodal_fallback_only_after_empty_text_result(monkeypatch):
+    from sag_api.api.v1 import search as search_routes
+    from sag_api.schemas.search import GlobalSearchRequest
+
+    source = SimpleNamespace(id="src", name="Manual", sag_source_config_id="cfg")
+    section = RetrievedSection(
+        chunk_id="chunk-image", heading="Figure", content="Visual coordinate system.",
+        score=0.8, rank=1, source_config_id="cfg", source_id="pub-1",
+    )
+    monkeypatch.setattr(
+        search_routes,
+        "retrieve_relevant_sections",
+        AsyncMock(return_value=SearchOutcome(query="attitude", sections=[], stats={})),
+    )
+    monkeypatch.setattr(search_routes, "recall_event_scores", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        search_routes,
+        "published_document_inputs",
+        AsyncMock(return_value={"cfg": ("pub-1",)}),
+    )
+    direct = AsyncMock(return_value=SearchOutcome(
+        query="attitude", sections=[section], stats={"chunk_recall": "multimodal-vector"},
+    ))
+    engine = SimpleNamespace(
+        _settings=Settings(_env_file=None, search_top_k=8),
+        _search=SimpleNamespace(search_chunk_vectors_by_vector=direct),
+    )
+    body = GlobalSearchRequest(query="attitude", image_attachment_id="query.png", strategy="multi")
+
+    outcome, _scores, is_jev = await search_routes._retrieve_search_evidence(
+        engine, [source], body, multimodal_vector=[1.0, 0.0],
+    )
+
+    assert outcome.sections == [section]
+    assert outcome.stats["requested_strategy"] == "multi"
+    assert outcome.stats["effective_strategy"] == "multimodal-vector"
+    assert outcome.stats["multimodal_fallback_used"] is True
+    assert outcome.stats["chunk_recall"] == "multimodal-vector-fallback"
+    assert is_jev is False
+    direct.assert_awaited_once()
+
+
+async def test_blank_image_only_query_skips_answer_generation():
+    class NoCallLLM:
+        configured = True
+        complete_calls = 0
+
+        async def complete(self, _messages):
+            self.complete_calls += 1
+            return "unexpected [1]"
+
+    llm = NoCallLLM()
+    selected = [section("one", "Figure", "Coordinate system evidence.", 0.9)]
+
+    answer = await synthesize_search_answer("   ", selected, llm=llm)
+
+    assert answer == ""
+    assert llm.complete_calls == 0

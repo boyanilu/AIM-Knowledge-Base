@@ -11,6 +11,7 @@ from sag_api.db.models import Job, OctxTransfer
 from sag_api.db.models.octx import transition_transfer
 from sag_api.enums import OctxTransferStatus
 from sag_api.octx.runner import OctxRunner
+from sag_api.services.knowledge_bundle_export import is_knowledge_bundle_transfer
 from sag_api.services.octx_diagnostics_service import append_octx_trace
 from sag_api.services.octx_gc_service import gc_expired_transfers, gc_installation
 from sag_api.services.octx_transfer_service import (
@@ -83,11 +84,105 @@ async def _record_transfer_error(
     await session.commit()
 
 
+async def _preflight_knowledge_bundle(session: AsyncSession, job: Job, transfer: OctxTransfer) -> None:
+    from sag_api.services.knowledge_bundle_export import default_knowledge_bundle_storage
+    from sag_api.services.knowledge_bundle_import import preflight_import
+
+    try:
+        await preflight_import(
+            session,
+            transfer,
+            storage=default_knowledge_bundle_storage(),
+            runner=OctxRunner(settings),
+        )
+    except Exception as error:
+        await _record_transfer_error(
+            session,
+            transfer.id,
+            error,
+            retry_status=OctxTransferStatus.VALIDATING,
+            job_id=job.id,
+        )
+        log.exception("knowledge bundle preflight failed transfer=%s job=%s", transfer.id, job.id)
+        raise
+    job.progress = 1.0
+
+
+async def _export_knowledge_bundle(session: AsyncSession, job: Job, transfer: OctxTransfer, *, engine_manager) -> None:
+    from sag_api.services.knowledge_bundle_export import (
+        default_knowledge_bundle_storage,
+        execute_export,
+    )
+
+    source_ids = [str(item["source_id"]) for item in (transfer.checkpoint or {}).get("sources") or []]
+    try:
+        async with acquire_transfer_operation_lease(
+            SessionLocal,
+            [f"source:{source_id}" for source_id in source_ids],
+            owner=f"{transfer.id}:{job.id}",
+            drain_source_ids=source_ids,
+        ):
+            await execute_export(
+                session,
+                transfer,
+                storage=default_knowledge_bundle_storage(),
+                runner=OctxRunner(settings),
+                engine_manager=engine_manager,
+                attempt=max(1, job.attempts),
+            )
+    except Exception as error:
+        await _record_transfer_error(
+            session,
+            transfer.id,
+            error,
+            retry_status=OctxTransferStatus.QUEUED,
+            job_id=job.id,
+        )
+        log.exception("knowledge bundle export failed transfer=%s job=%s", transfer.id, job.id)
+        raise
+    job.progress = 1.0
+
+
+async def _import_knowledge_bundle(session: AsyncSession, job: Job, transfer: OctxTransfer, *, engine_manager) -> None:
+    from sag_api.services.knowledge_bundle_export import default_knowledge_bundle_storage
+    from sag_api.services.knowledge_bundle_import import execute_import
+
+    target_ids = [str(item["target_source_id"]) for item in (transfer.checkpoint or {}).get("restore_targets") or []]
+    try:
+        async with acquire_transfer_operation_lease(
+            SessionLocal,
+            [f"knowledge-bundle:{transfer.id}", *(f"source:{source_id}" for source_id in target_ids)],
+            owner=f"{transfer.id}:{job.id}",
+            drain_source_ids=target_ids,
+        ):
+            await execute_import(
+                session,
+                transfer,
+                storage=default_knowledge_bundle_storage(),
+                engine_manager=engine_manager,
+                attempt=max(1, job.attempts),
+            )
+    except Exception as error:
+        await _record_transfer_error(
+            session,
+            transfer.id,
+            error,
+            retry_status=OctxTransferStatus.QUEUED,
+            job_id=job.id,
+        )
+        log.exception("knowledge bundle import failed transfer=%s job=%s", transfer.id, job.id)
+        raise
+    job.progress = 1.0
+
+
 async def preflight_octx(session: AsyncSession, job: Job, *, engine_manager=None, job_queue=None) -> None:
     transfer_id = str((job.payload or {}).get("transfer_id") or "")
     transfer = await session.get(OctxTransfer, transfer_id) if transfer_id else None
     if transfer is None:
         raise NotFoundError("OCTX transfer not found")
+    if is_knowledge_bundle_transfer(transfer):
+        await _preflight_knowledge_bundle(session, job, transfer)
+        return
     if job_queue is None:
         raise RuntimeError("OCTX preflight requires a job queue")
     try:
@@ -125,6 +220,9 @@ async def export_octx(session: AsyncSession, job: Job, *, engine_manager=None, j
         raise NotFoundError("OCTX transfer not found")
     if transfer.cancellation_requested or transfer.status is OctxTransferStatus.CANCELLED:
         job.progress = 1.0
+        return
+    if is_knowledge_bundle_transfer(transfer):
+        await _export_knowledge_bundle(session, job, transfer, engine_manager=engine_manager)
         return
     if not transfer.target_source_id:
         raise RuntimeError("OCTX export has no source")
@@ -177,6 +275,9 @@ async def import_octx(session: AsyncSession, job: Job, *, engine_manager=None, j
         raise NotFoundError("OCTX transfer not found")
     if transfer.cancellation_requested or transfer.status is OctxTransferStatus.CANCELLED:
         job.progress = 1.0
+        return
+    if is_knowledge_bundle_transfer(transfer):
+        await _import_knowledge_bundle(session, job, transfer, engine_manager=engine_manager)
         return
     resources = [f"asset:{transfer.asset_id}"]
     if transfer.target_source_id:

@@ -31,6 +31,7 @@ from sag_api.schemas.search import (
     EvalJudgeOut,
     EvalStrategyResultOut,
     GlobalSearchRequest,
+    ImageHitOut,
     SearchEventOut,
     SearchRequest,
     SearchResponse,
@@ -39,8 +40,10 @@ from sag_api.schemas.search import (
 )
 from sag_api.services.eval.llm_judge import judge_pairwise
 from sag_api.services.retrieval_service import (
+    DocumentSourceScope,
     EventScoreMap,
     event_scores_from_evidence,
+    filter_images_by_publication,
     published_document_inputs,
     recall_event_scores,
     retrieve_relevant_sections,
@@ -163,13 +166,141 @@ async def _event_graph_fields(
     }
 
 
+async def _recall_images(
+    engine_manager: EngineManager,
+    sources: list[Source],
+    *,
+    query: str,
+    image_attachment_id: str | None,
+    top_k: int,
+    publications: DocumentSourceScope,
+) -> tuple[list[ImageHitOut], list[float] | None]:
+    """独立图片召回通道（不与文本分数混排）；同时支持纯文搜图、图搜图与图文融合。"""
+    from sag_api.core.attachments import attachment_path
+    from sag_api.sag.image_vectors import (
+        embed_query_vector,
+        is_image_embedding_enabled,
+        search_images,
+    )
+
+    configuration = getattr(engine_manager, "_settings", settings)
+    image_file: str | None = None
+    if image_attachment_id:
+        if not is_image_embedding_enabled(configuration):
+            raise ValidationError("当前 Embedding 模型不支持以图搜图/图搜文，请配置 qwen3-vl-embedding")
+        image_file = attachment_path(image_attachment_id.strip())
+        if image_file is None:
+            raise ValidationError("图片附件不存在或已失效")
+    elif top_k <= 0 or not is_image_embedding_enabled(configuration):
+        return [], None
+
+    try:
+        query_vector = await embed_query_vector(configuration, text=query, image_path=image_file)
+    except Exception:  # noqa: BLE001 - 文本搜索的旁路图片通道失败不阻断主检索
+        if image_file is not None:
+            raise
+        log.warning("旁路图片检索向量生成失败，已跳过图片通道", exc_info=True)
+        return [], None
+
+    if query_vector is None or top_k <= 0:
+        return [], query_vector
+
+    source_name_by_id = {source.id: source.name for source in sources}
+    try:
+        hits = await search_images(
+            configuration.effective_data_dir,
+            query_vector,
+            source_ids=[source.id for source in sources],
+            top_k=top_k,
+            generation=getattr(configuration, "active_vector_generation", None),
+        )
+    except Exception:  # noqa: BLE001
+        if image_file is not None:
+            raise
+        log.warning("旁路图片检索查询失败，已跳过图片通道", exc_info=True)
+        return [], query_vector
+
+    hits = filter_images_by_publication(hits, sources, publications)
+    return (
+        [
+            ImageHitOut(
+                id=hit.id,
+                source_id=hit.source_id,
+                source_name=source_name_by_id.get(hit.source_id),
+                document_id=hit.document_id,
+                image_url=hit.image_url,
+                caption=hit.caption,
+                heading=hit.heading,
+                score=hit.score,
+            )
+            for hit in hits
+        ],
+        query_vector,
+    )
+
+
+async def _multimodal_search_outcome(
+    engine_manager: EngineManager,
+    sources: list[Source],
+    body: SearchRequest | GlobalSearchRequest,
+    query_vector: list[float],
+    published: dict[str, tuple[str, ...]],
+    strategy: str,
+) -> SearchOutcome:
+    configuration = getattr(engine_manager, "_settings", settings)
+    search_reader = getattr(engine_manager, "_search", None)
+    if search_reader is None or not callable(getattr(search_reader, "search_chunk_vectors_by_vector", None)):
+        return SearchOutcome(
+            query=body.query,
+            sections=[],
+            stats={
+                "candidates": 0,
+                "requested_strategy": strategy,
+                "effective_strategy": "multimodal-vector",
+                "multimodal_fallback_used": False,
+            },
+        )
+    outcome = await search_reader.search_chunk_vectors_by_vector(
+        [(source.sag_source_config_id, source) for source in sources],
+        query_vector,
+        query_label=body.query,
+        top_k=body.top_k or configuration.search_top_k,
+        requested_sources=len(sources),
+        source_ids_by_config=published,
+    )
+    return outcome.model_copy(update={"stats": {
+        **outcome.stats,
+        "requested_strategy": strategy,
+        "effective_strategy": "multimodal-vector",
+        "multimodal_fallback_used": False,
+    }})
+
+
 async def _retrieve_search_evidence(
     engine_manager: EngineManager,
     sources: list[Source],
     body: SearchRequest | GlobalSearchRequest,
+    *,
+    multimodal_vector: list[float] | None = None,
 ) -> tuple[SearchOutcome, EventScoreMap, bool]:
     configuration = getattr(engine_manager, "_settings", settings)
     strategy = body.strategy or configuration.search_strategy
+
+    if not body.query.strip() and body.image_attachment_id:
+        if multimodal_vector is not None:
+            published = await published_document_inputs(sources)
+            outcome = await _multimodal_search_outcome(
+                engine_manager, sources, body, multimodal_vector, published, strategy,
+            )
+        else:
+            outcome = SearchOutcome(query="", sections=[], stats={
+                "candidates": 0,
+                "requested_strategy": strategy,
+                "effective_strategy": "multimodal-vector",
+                "multimodal_fallback_used": False,
+            })
+        return outcome, {}, False
+
     retrieval = retrieve_relevant_sections(
         engine_manager,
         sources,
@@ -180,15 +311,32 @@ async def _retrieve_search_evidence(
     )
     if strategy == "multi_jev":
         outcome = await retrieval
-        return outcome, event_scores_from_evidence(outcome.sections), True
-    outcome, scores = await asyncio.gather(
-        retrieval,
-        recall_event_scores(
-            engine_manager, body.query,
-            {source.sag_source_config_id: source for source in sources}, limit=body.top_k,
-        ),
-    )
-    return outcome, scores, False
+        event_scores = event_scores_from_evidence(outcome.sections)
+        is_jev = True
+    else:
+        outcome, event_scores = await asyncio.gather(
+            retrieval,
+            recall_event_scores(
+                engine_manager,
+                body.query,
+                {source.sag_source_config_id: source for source in sources},
+                limit=body.top_k,
+            ),
+        )
+        is_jev = False
+
+    if body.image_attachment_id and multimodal_vector is not None and not outcome.sections:
+        published = await published_document_inputs(sources)
+        fallback = await _multimodal_search_outcome(
+            engine_manager, sources, body, multimodal_vector, published, strategy,
+        )
+        if fallback.sections:
+            return fallback.model_copy(update={"stats": {
+                **fallback.stats,
+                "multimodal_fallback_used": True,
+                "chunk_recall": "multimodal-vector-fallback",
+            }}), event_scores, False
+    return outcome, event_scores, is_jev
 
 
 @dataclass(slots=True)
@@ -219,7 +367,33 @@ async def _prepare_global_search(
 
     refs = {source.sag_source_config_id: source for source in sources}
     published = await published_document_inputs(sources)
-    outcome, event_scores, is_jev = await _retrieve_search_evidence(engine_manager, sources, body)
+    if body.image_attachment_id:
+        image_hits, mm_vector = await _recall_images(
+            engine_manager,
+            sources,
+            query=body.query,
+            image_attachment_id=body.image_attachment_id,
+            top_k=body.image_top_k,
+            publications=published,
+        )
+        outcome, event_scores, is_jev = await _retrieve_search_evidence(
+            engine_manager,
+            sources,
+            body,
+            multimodal_vector=mm_vector,
+        )
+    else:
+        (outcome, event_scores, is_jev), (image_hits, _) = await asyncio.gather(
+            _retrieve_search_evidence(engine_manager, sources, body),
+            _recall_images(
+                engine_manager,
+                sources,
+                query=body.query,
+                image_attachment_id=None,
+                top_k=body.image_top_k,
+                publications=published,
+            ),
+        )
     graph_fields = await _event_graph_fields(
         engine_manager,
         outcome.sections,
@@ -229,6 +403,7 @@ async def _prepare_global_search(
     )
     if published != await published_document_inputs(sources):
         outcome = outcome.model_copy(update={"sections": []})
+        image_hits = []
         graph_fields = {"events": [], "entities": [], "relations": []}
     stats = {
         **outcome.stats,
@@ -237,18 +412,30 @@ async def _prepare_global_search(
         "event_recall": "ranked_evidence" if is_jev else "vector+chunk" if event_scores else "chunk",
     }
 
+    from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
+
+    rewritten_sections = []
     section_outputs = []
     for section in outcome.sections:
         source = refs.get(section.source_config_id or "")
+        rewritten = (
+            section.model_copy(
+                update={"content": rewrite_api_image_links(section.content, source.id, section.source_id)}
+            )
+            if source and section.content
+            else section
+        )
+        rewritten_sections.append(rewritten)
         section_outputs.append(
             SectionOut(
                 **{
-                    **section.model_dump(),
+                    **rewritten.model_dump(),
                     "source_id": source.id if source else None,
                 },
                 source_name=source.name if source else None,
             )
         )
+    outcome = outcome.model_copy(update={"sections": rewritten_sections})
 
     return _PreparedGlobalSearch(
         sources=sources,
@@ -256,6 +443,7 @@ async def _prepare_global_search(
         response=SearchResponse(
             query=outcome.query,
             sections=section_outputs,
+            images=image_hits,
             **graph_fields,
             source_hits=_source_hits(graph_fields["events"]),
             stats=stats,
@@ -318,7 +506,33 @@ async def search(
     source = await get_source(session, source_id)
     refs = {source.sag_source_config_id: source}
     published = await published_document_inputs([source])
-    outcome, event_scores, is_jev = await _retrieve_search_evidence(engine_manager, [source], body)
+    if body.image_attachment_id:
+        image_hits, mm_vector = await _recall_images(
+            engine_manager,
+            [source],
+            query=body.query,
+            image_attachment_id=body.image_attachment_id,
+            top_k=body.image_top_k,
+            publications=published,
+        )
+        outcome, event_scores, is_jev = await _retrieve_search_evidence(
+            engine_manager,
+            [source],
+            body,
+            multimodal_vector=mm_vector,
+        )
+    else:
+        (outcome, event_scores, is_jev), (image_hits, _) = await asyncio.gather(
+            _retrieve_search_evidence(engine_manager, [source], body),
+            _recall_images(
+                engine_manager,
+                [source],
+                query=body.query,
+                image_attachment_id=None,
+                top_k=body.image_top_k,
+                publications=published,
+            ),
+        )
     for section in outcome.sections:
         section.source_config_id = section.source_config_id or source.sag_source_config_id
     graph_fields = await _event_graph_fields(
@@ -330,18 +544,29 @@ async def search(
     )
     if published != await published_document_inputs([source]):
         outcome = outcome.model_copy(update={"sections": []})
+        image_hits = []
         graph_fields = {"events": [], "entities": [], "relations": []}
+    from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
+
+    rewritten_sections = [
+        s.model_copy(update={"content": rewrite_api_image_links(s.content, source.id, s.source_id)})
+        if s.content
+        else s
+        for s in outcome.sections
+    ]
     # 对外 source_id = sag 信源 id（可路由 / 取原文），不泄漏引擎内部 id
     return SearchResponse(
         query=outcome.query,
         sections=[
-            SectionOut(**{**s.model_dump(), "source_id": source.id}, source_name=source.name) for s in outcome.sections
+            SectionOut(**{**s.model_dump(), "source_id": source.id}, source_name=source.name)
+            for s in rewritten_sections
         ],
+        images=image_hits,
         **graph_fields,
         source_hits=_source_hits(graph_fields["events"]),
         summary=await synthesize_search_answer(
             outcome.query,
-            outcome.sections,
+            rewritten_sections,
             llm=llm,
         ),
         stats={

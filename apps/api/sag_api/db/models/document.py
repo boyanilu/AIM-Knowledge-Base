@@ -56,6 +56,9 @@ class Document(IDMixin, TimestampMixin, Base):
     parser_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     fallback_from: Mapped[str | None] = mapped_column(String(16), nullable=True)
     fallback_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    extraction_model: Mapped[dict | None] = mapped_column(
+        "extraction_model_json", JSON(none_as_null=True), nullable=True
+    )
     # Identity of the embedding configuration that produced this document's
     # current vectors.  The endpoint is represented only by a one-way
     # fingerprint; credentials and the raw URL are never persisted.

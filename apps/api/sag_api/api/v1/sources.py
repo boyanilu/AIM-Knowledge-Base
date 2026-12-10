@@ -12,13 +12,13 @@ from sag_api.core.deps import (
     get_engine_manager,
     get_job_queue,
 )
-from sag_api.db.models import Job, Source, User
+from sag_api.db.models import Document, Job, Source, User
 from sag_api.enums import JobType
 from sag_api.jobs import JobQueue
 from sag_api.mcp.server import MCP_TOOL_DETAILS, MCP_TOOL_NAMES
 from sag_api.sag import EngineManager
 from sag_api.schemas.job import JobOut
-from sag_api.schemas.source import ConnectorOut, SourceCreate, SourceOut, SourceUpdate
+from sag_api.schemas.source import ConnectorOut, SourceCreate, SourceEmbeddingOut, SourceOut, SourceUpdate
 from sag_api.services.source_service import (
     create_source,
     delete_source,
@@ -32,13 +32,38 @@ router = APIRouter(prefix="/sources", tags=["sources"])
 
 
 async def _source_outputs(session: AsyncSession, sources: list[Source]) -> list[SourceOut]:
-    """Management keeps hidden sources with their persisted manual-recovery action."""
+    if not sources:
+        return []
+    source_ids = [source.id for source in sources]
     jobs = await session.scalars(select(Job).where(
-        Job.type == JobType.DELETE_SOURCE, Job.source_id.in_([source.id for source in sources]),
+        Job.type == JobType.DELETE_SOURCE, Job.source_id.in_(source_ids),
     ).order_by(Job.created_at, Job.id))
     by_source = {job.source_id: job for job in jobs}
+    models = await session.execute(
+        select(
+            Document.source_id,
+            Document.extraction_model["model"].as_string(),
+            Document.vector_identity["model"].as_string(),
+            Document.vector_identity["dimensions"].as_integer(),
+        ).where(Document.source_id.in_(source_ids), Document.has_publication).distinct()
+    )
+    extraction_models = {source_id: set() for source_id in source_ids}
+    embedding_models: dict[str, set[tuple[str, int | None]]] = {source_id: set() for source_id in source_ids}
+    for source_id, extraction, embedding, dimensions in models:
+        if extraction:
+            extraction_models[source_id].add(extraction)
+        if embedding:
+            dims = dimensions if type(dimensions) is int and dimensions > 0 else None
+            embedding_models[source_id].add((embedding, dims))
     return [SourceOut.model_validate(source).model_copy(update={
         "deletion_job": JobOut.model_validate(by_source[source.id]) if source.id in by_source else None,
+        "extraction_models": sorted(extraction_models[source.id]),
+        "embedding_models": [
+            SourceEmbeddingOut(model=model, dimensions=dimensions)
+            for model, dimensions in sorted(
+                embedding_models[source.id], key=lambda item: (item[0], item[1] is not None, item[1] or 0),
+            )
+        ],
     }) for source in sources]
 
 
@@ -84,7 +109,8 @@ async def update_(
     session: AsyncSession = Depends(get_session),
     job_queue: JobQueue = Depends(get_job_queue),
 ) -> SourceOut:
-    return SourceOut.model_validate(await update_source(session, source_id, body, job_queue=job_queue))
+    source = await update_source(session, source_id, body, job_queue=job_queue)
+    return (await _source_outputs(session, [source]))[0]
 
 
 @router.delete("/{source_id}", response_model=JobOut, status_code=202)
@@ -144,7 +170,49 @@ async def get_chunk(
                 break
     if chunk is None or await session.scalar(select(Source.is_deleting).where(Source.id == source.id)) is not False:
         raise NotFoundError("原文分块不存在")
-    return {**chunk.model_dump(), "source_id": source.id, "source_name": source.name}
+    from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
+
+    payload = chunk.model_dump()
+    if isinstance(payload.get("content"), str):
+        payload["content"] = rewrite_api_image_links(payload["content"], source.id, chunk.publication_id)
+    return {**payload, "source_id": source.id, "source_name": source.name}
+
+
+@router.get("/{source_id}/assets/{assets_dir}/images/{image_path:path}")
+async def get_source_asset_image(
+    source_id: str,
+    assets_dir: str,
+    image_path: str,
+    publication: str | None = None,
+    _user: User = Depends(get_current_user_or_connector),
+    session: AsyncSession = Depends(get_session),
+    engine_manager: EngineManager = Depends(get_engine_manager),
+):
+    """读取文档解析缓存目录（*.assets/images/*）中的图片资源。"""
+    import mimetypes
+
+    from fastapi.responses import FileResponse
+
+    from sag_api.core.config import settings
+    from sag_api.core.errors import NotFoundError
+    from sag_api.services.document_service import published_asset_image
+
+    source = await get_source(session, source_id)
+    path = await published_asset_image(
+        session, source, publication, assets_dir, image_path,
+        upload_dir=settings.upload_dir, engine_manager=engine_manager,
+    )
+    if path is None:
+        raise NotFoundError("图片资源不存在")
+    media_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-cache",
+        },
+    )
 
 
 @router.get("/{source_id}/mcp")

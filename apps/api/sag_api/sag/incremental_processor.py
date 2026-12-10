@@ -23,6 +23,7 @@ from zleap.sag.pipeline import (
 from zleap.sag.pipeline.events import StageEvent, StageEventType, StageName
 
 from sag_api.core.logging import get_logger
+from sag_api.parsing.text import normalize_newlines
 
 PauseCheck = Callable[[], Awaitable[bool]]
 StageCallback = Callable[[str], Awaitable[None]]
@@ -147,7 +148,7 @@ class IncrementalDocumentProcessor:
                 }
             ),
             source=DocumentSource(
-                content=content_bytes.decode("utf-8-sig"),
+                content=normalize_newlines(content_bytes.decode("utf-8-sig")),
                 original_file=FileSource(path=str(original), format_hint=original.suffix.lower().lstrip(".")),
                 original_sha256=sha256(original_bytes).hexdigest(),
                 format_hint="markdown",

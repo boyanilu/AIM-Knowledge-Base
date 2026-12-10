@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from zleap.sag.operations import OperationResult, ProcessSourceRequest
 from zleap.sag.pipeline import ChunkSetRef, EventSetRef
@@ -75,6 +75,76 @@ async def get_public_document(
     }:
         raise NotFoundError("文档不存在")
     return document
+
+
+async def published_asset_image(
+    session: AsyncSession,
+    source: Source,
+    publication: str | None,
+    assets_dir: str,
+    image_path: str,
+    *,
+    upload_dir: str,
+    engine_manager: EngineManager,
+) -> str | None:
+    """Resolve only the sidecar belonging to a visible document's committed input."""
+    from sag_api.parsing.mineru_artifacts import (
+        assets_dir_for,
+        legacy_asset_name,
+        references_asset_directory,
+        resolve_source_asset_image,
+    )
+
+    # Old URLs only identify first uploads, whose stored filename starts with the document ID.
+    if publication is None:
+        owner = Document.id == assets_dir.partition("_")[0]
+    else:
+        owner = Document.sag_source_id == publication
+    query = (
+        select(
+            Document.id,
+            Document.storage_path,
+            Document.sag_source_id,
+            Job.payload["parsed_artifact"]["path"].as_string(),
+        )
+        .select_from(Document)
+        .join(Source, Source.id == Document.source_id)
+        .outerjoin(Job, and_(
+            Job.document_id == Document.id,
+            Job.payload["process_request"]["context"]["operation_id"].as_string() == Document.published_operation_id,
+        ))
+        .where(Document.source_id == source.id, Source.is_deleting.is_(False), Document.has_publication, owner)
+        .limit(2)
+    )
+    rows = (await session.execute(query)).all()
+    if len(rows) != 1:
+        return None
+    document_id, storage_path, published_input, parsed_path = rows[0]
+    raw = Path(storage_path)
+    # Old cache URLs may have already decoded a literal %xx in the upload's basename.
+    prefix = f"{raw.name}.parsed."
+    old_prefix = legacy_asset_name(prefix)
+    if not assets_dir.startswith(prefix) and assets_dir.startswith(old_prefix):
+        assets_dir = prefix + assets_dir[len(old_prefix):]
+    if publication is None or not parsed_path:
+        source_dir = Path(upload_dir) / source.id
+        if raw.parent.resolve() != source_dir.resolve() or not raw.name.startswith(f"{document_id}_"):
+            return None
+    if parsed_path:
+        sidecar = Path(assets_dir_for(parsed_path))
+        if sidecar.parent.resolve() != raw.parent.resolve() or sidecar.name != assets_dir:
+            return None
+    else:
+        # Older publications can predate parsed_artifact. Match the actual published
+        # Markdown as well as the original upload, since multiple parser caches may coexist.
+        if not assets_dir.startswith(prefix):
+            return None
+        markdown = await engine_manager.get_document_markdown(
+            source.sag_source_config_id, published_input, source=source,
+        )
+        if not markdown or not references_asset_directory(markdown, assets_dir):
+            return None
+    return resolve_source_asset_image(upload_dir, source.id, assets_dir, image_path, published_parent=raw.parent)
 
 
 async def read_document_lines(
@@ -716,6 +786,7 @@ async def publish_document_result(
             processing_stage="ready",
             sag_source_id=result.source_id,
             published_operation_id=result.operation_id,
+            extraction_model=(job.payload or {}).get("extraction_model"),
             chunk_count=chunks.chunk_count,
             event_count=events.event_count,
             processed_chunks=chunks.chunk_count,

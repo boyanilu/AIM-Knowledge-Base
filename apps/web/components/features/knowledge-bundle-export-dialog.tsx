@@ -1,0 +1,446 @@
+"use client";
+
+import * as React from "react";
+import { AlertCircle, CheckCircle2, Circle, Download, Package } from "lucide-react";
+import { useTranslations } from "next-intl";
+
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Spinner } from "@/components/ui/spinner";
+import { api } from "@/lib/api";
+import {
+  isKnowledgeBundleTransferPending,
+  knowledgeBundleArtifactFilename,
+  normalizedKnowledgeBundleStatus,
+} from "@/lib/knowledge-bundle";
+import type { KnowledgeBundleTransfer, Source } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { useKnowledgeBundleTransferPolling } from "./knowledge-bundle-transfer";
+
+function errorMessage(error: unknown, fallback: string) {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+function triggerBrowserDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+type TaskState = "pending" | "in_progress" | "done" | "failed";
+
+interface ExportTask {
+  id: string;
+  label: string;
+  state: TaskState;
+  detail?: string;
+}
+
+export function KnowledgeBundleExportDialog({
+  open,
+  onOpenChange,
+  sources,
+  allSources,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  sources: Source[];
+  allSources: boolean;
+}) {
+  const t = useTranslations("KnowledgeBundle");
+  const [includeOriginals, setIncludeOriginals] = React.useState(true);
+  const [includeVectors, setIncludeVectors] = React.useState(true);
+  const [transfer, setTransfer] = React.useState<KnowledgeBundleTransfer | null>(null);
+  const [submitting, setSubmitting] = React.useState(false);
+  const [downloading, setDownloading] = React.useState(false);
+  const [downloaded, setDownloaded] = React.useState(false);
+  const [error, setError] = React.useState<unknown | null>(null);
+  const autoDownloadAttempt = React.useRef<string | null>(null);
+
+  React.useEffect(() => {
+    if (!open) return;
+    setIncludeOriginals(true);
+    setIncludeVectors(true);
+    setTransfer(null);
+    setSubmitting(false);
+    setDownloading(false);
+    setDownloaded(false);
+    setError(null);
+    autoDownloadAttempt.current = null;
+  }, [open]);
+
+  const reportPollingError = React.useCallback((reason: unknown | null) => {
+    setError(reason);
+  }, []);
+  useKnowledgeBundleTransferPolling({
+    open,
+    transfer,
+    onTransfer: setTransfer,
+    onError: reportPollingError,
+  });
+
+  const status = transfer ? normalizedKnowledgeBundleStatus(transfer.status) : null;
+  const pending = status ? isKnowledgeBundleTransferPending(status) : false;
+  const ready = status === "READY";
+
+  const skippedSources = transfer?.skipped_sources ?? [];
+  const warningCounts = React.useMemo(() => {
+    let missingOriginals = 0;
+    let vectorsUnavailable = 0;
+    for (const warning of transfer?.warnings ?? []) {
+      if (warning?.code === "original_missing") missingOriginals += 1;
+      else if (warning?.code === "vectors_unavailable") vectorsUnavailable += 1;
+    }
+    return { missingOriginals, vectorsUnavailable };
+  }, [transfer?.warnings]);
+
+  const tasks = React.useMemo<ExportTask[]>(() => {
+    if (!transfer) return [];
+    const normalizedStatus = normalizedKnowledgeBundleStatus(transfer.status);
+    const isFailed = normalizedStatus === "FAILED" || normalizedStatus === "CANCELLED" || normalizedStatus === "EXPIRED";
+    const isReady = normalizedStatus === "READY";
+    const detail = transfer.progress_detail ?? {};
+    const phase = String(detail.phase ?? "");
+
+    let initTask: TaskState = "pending";
+    if (isReady || normalizedStatus === "EXPORTING" || normalizedStatus === "PACKAGING") {
+      initTask = "done";
+    } else if (normalizedStatus === "QUEUED") {
+      initTask = isFailed ? "failed" : "in_progress";
+    } else if (isFailed) {
+      initTask = "failed";
+    }
+
+    let snapshotTask: TaskState = "pending";
+    let snapshotDetail: string | undefined;
+    if (isReady || normalizedStatus === "PACKAGING" || phase === "originals_complete" || phase === "packaging" || phase === "hashing" || phase === "complete") {
+      snapshotTask = "done";
+      snapshotDetail = t("taskSnapshotDone");
+    } else if (phase === "snapshot" || (normalizedStatus === "EXPORTING" && initTask === "done")) {
+      snapshotTask = isFailed ? "failed" : "in_progress";
+      const completed = detail.completed_sources ?? detail.completed;
+      const total = detail.total_sources ?? detail.total ?? sources.length;
+      if (typeof completed === "number" && typeof total === "number" && total > 0) {
+        snapshotDetail = t("taskSnapshotProgress", { completed, total });
+      } else {
+        snapshotDetail = t("taskInProgress");
+      }
+    }
+
+    let originalsTask: TaskState = "pending";
+    let originalsDetail: string | undefined;
+    if (includeOriginals) {
+      if (isReady || normalizedStatus === "PACKAGING" || phase === "packaging" || phase === "hashing" || phase === "complete") {
+        originalsTask = "done";
+        originalsDetail = t("taskOriginalsDone");
+      } else if (phase === "originals_complete" || (snapshotTask === "done" && normalizedStatus === "EXPORTING")) {
+        originalsTask = isFailed ? "failed" : "in_progress";
+        originalsDetail = t("taskInProgress");
+      }
+    }
+
+    let packagingTask: TaskState = "pending";
+    let packagingDetail: string | undefined;
+    if (isReady || phase === "hashing" || phase === "complete") {
+      packagingTask = "done";
+      packagingDetail = t("taskPackagingDone");
+    } else if (normalizedStatus === "PACKAGING" || phase === "packaging") {
+      packagingTask = isFailed ? "failed" : "in_progress";
+      packagingDetail = t("taskInProgress");
+    }
+
+    let readyTask: TaskState = "pending";
+    let readyDetail: string | undefined;
+    if (isReady) {
+      readyTask = "done";
+      readyDetail = t("taskReadyDone");
+    } else if (phase === "hashing") {
+      readyTask = isFailed ? "failed" : "in_progress";
+      readyDetail = t("taskHashing");
+    }
+
+    const list: ExportTask[] = [
+      {
+        id: "init",
+        label: t("taskInitLabel"),
+        state: initTask,
+        detail: initTask === "done" ? t("taskInitDone", { count: sources.length }) : undefined,
+      },
+      {
+        id: "snapshot",
+        label: t("taskSnapshotLabel"),
+        state: snapshotTask,
+        detail: snapshotDetail,
+      },
+    ];
+
+    if (includeOriginals) {
+      list.push({
+        id: "originals",
+        label: t("taskOriginalsLabel"),
+        state: originalsTask,
+        detail: originalsDetail,
+      });
+    }
+
+    list.push(
+      {
+        id: "packaging",
+        label: t("taskPackagingLabel"),
+        state: packagingTask,
+        detail: packagingDetail,
+      },
+      {
+        id: "ready",
+        label: t("taskReadyLabel"),
+        state: readyTask,
+        detail: readyDetail,
+      },
+    );
+
+    return list;
+  }, [includeOriginals, sources.length, t, transfer]);
+
+  const startExport = async () => {
+    if (submitting || pending || sources.length === 0) return;
+    setSubmitting(true);
+    setError(null);
+    setDownloaded(false);
+    autoDownloadAttempt.current = null;
+    try {
+      const next = await api.exportKnowledgeBundle({
+        ...(allSources ? { all_sources: true } : { source_ids: sources.map((source) => source.id) }),
+        include_originals: includeOriginals,
+        include_vectors: includeVectors,
+      });
+      setTransfer(next);
+    } catch (reason) {
+      setError(reason);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const downloadArtifact = React.useCallback(async () => {
+    if (!transfer || normalizedKnowledgeBundleStatus(transfer.status) !== "READY") return;
+    setDownloading(true);
+    setError(null);
+    try {
+      const blob = await api.downloadKnowledgeBundleArtifact(transfer.id);
+      triggerBrowserDownload(blob, knowledgeBundleArtifactFilename(transfer));
+      setDownloaded(true);
+    } catch (reason) {
+      setError(reason);
+    } finally {
+      setDownloading(false);
+    }
+  }, [transfer]);
+
+  React.useEffect(() => {
+    if (!open || !transfer || !ready || autoDownloadAttempt.current === transfer.id) return;
+    autoDownloadAttempt.current = transfer.id;
+    void downloadArtifact();
+  }, [downloadArtifact, open, ready, transfer]);
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="flex max-h-[calc(100svh-2rem)] max-w-xl flex-col gap-0 overflow-hidden p-0">
+        <DialogHeader className="shrink-0 border-b px-6 pb-5 pr-12 pt-6">
+          <div className="mb-2 grid size-10 place-items-center rounded-lg border bg-muted/50">
+            <Package className="size-5" aria-hidden="true" />
+          </div>
+          <DialogTitle>{t("exportTitle")}</DialogTitle>
+          <DialogDescription className="leading-6">
+            {allSources
+              ? t("exportDescriptionAll", { count: sources.length })
+              : t("exportDescriptionSelected", { count: sources.length })}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+          <section aria-labelledby="knowledge-bundle-export-sources">
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <h3 id="knowledge-bundle-export-sources" className="text-sm font-medium">
+                {t("exportSources")}
+              </h3>
+              <span className="text-xs text-muted-foreground">
+                {t("sourceCount", { count: sources.length })}
+              </span>
+            </div>
+            <ul className="max-h-36 space-y-1 overflow-y-auto rounded-lg border bg-muted/15 p-2">
+              {sources.map((source) => (
+                <li key={source.id} className="flex min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-sm">
+                  <span className="min-w-0 flex-1 truncate">{source.name}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {t("documentCount", { count: source.document_count })}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <fieldset className="space-y-3" disabled={Boolean(transfer) || submitting}>
+            <legend className="mb-2 text-sm font-medium">{t("packageOptions")}</legend>
+            <div className="flex items-start gap-3 rounded-lg border p-3.5">
+              <Checkbox
+                id="knowledge-bundle-include-originals"
+                checked={includeOriginals}
+                onCheckedChange={(value) => setIncludeOriginals(value === true)}
+                className="mt-0.5"
+              />
+              <label htmlFor="knowledge-bundle-include-originals" className="cursor-pointer text-sm">
+                <span className="block font-medium">{t("includeOriginals")}</span>
+                <span className="mt-1 block text-xs leading-5 text-muted-foreground">
+                  {t("includeOriginalsHint")}
+                </span>
+              </label>
+            </div>
+            <div className="flex items-start gap-3 rounded-lg border p-3.5">
+              <Checkbox
+                id="knowledge-bundle-include-vectors"
+                checked={includeVectors}
+                onCheckedChange={(value) => setIncludeVectors(value === true)}
+                className="mt-0.5"
+              />
+              <label htmlFor="knowledge-bundle-include-vectors" className="cursor-pointer text-sm">
+                <span className="block font-medium">{t("includeVectors")}</span>
+                <span className="mt-1 block text-xs leading-5 text-muted-foreground">
+                  {t("includeVectorsHint")}
+                </span>
+              </label>
+            </div>
+          </fieldset>
+
+          {transfer && (
+            <section
+              className="space-y-3 rounded-lg border bg-muted/20 p-4"
+              aria-labelledby="knowledge-bundle-export-tasks"
+            >
+              <div className="flex items-center justify-between gap-2 border-b pb-2 text-sm">
+                <span id="knowledge-bundle-export-tasks" className="font-medium text-foreground">
+                  {t("tasksTitle")}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {ready ? t("taskReadyDone") : status ? t(`status.${status}`) : null}
+                </span>
+              </div>
+              <ul className="space-y-2">
+                {tasks.map((task) => (
+                  <li key={task.id} className="flex items-center justify-between gap-3 text-sm">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {task.state === "done" && (
+                        <CheckCircle2 className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                      )}
+                      {task.state === "in_progress" && (
+                        <Spinner className="size-4 shrink-0 text-primary" />
+                      )}
+                      {task.state === "pending" && (
+                        <Circle className="size-4 shrink-0 text-muted-foreground/35" aria-hidden="true" />
+                      )}
+                      {task.state === "failed" && (
+                        <AlertCircle className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+                      )}
+                      <span
+                        className={cn(
+                          "truncate",
+                          task.state === "done" && "text-foreground font-medium",
+                          task.state === "in_progress" && "text-primary font-medium",
+                          task.state === "pending" && "text-muted-foreground",
+                          task.state === "failed" && "text-destructive font-medium",
+                        )}
+                      >
+                        {task.label}
+                      </span>
+                    </div>
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                      {task.detail ?? (task.state === "pending" ? t("taskWaiting") : null)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              {ready && downloaded && (
+                <p className="border-t pt-2 text-xs text-emerald-700 dark:text-emerald-400" aria-live="polite">
+                  {t("downloadStarted")}
+                </p>
+              )}
+            </section>
+          )}
+
+          {transfer && (skippedSources.length > 0 || warningCounts.missingOriginals > 0 || warningCounts.vectorsUnavailable > 0) && (
+            <section
+              className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-4 text-sm"
+              aria-labelledby="knowledge-bundle-export-notes"
+            >
+              <div className="flex items-center gap-2 font-medium text-amber-700 dark:text-amber-400">
+                <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+                <span id="knowledge-bundle-export-notes">{t("exportNotesTitle")}</span>
+              </div>
+              {skippedSources.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-muted-foreground">
+                    {t("skippedSourcesHint", { count: skippedSources.length })}
+                  </p>
+                  <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
+                    {skippedSources.map((item) => (
+                      <li key={item.source_id ?? item.name}>{item.name ?? item.source_id}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {warningCounts.missingOriginals > 0 && (
+                <p className="text-muted-foreground">
+                  {t("missingOriginalsHint", { count: warningCounts.missingOriginals })}
+                </p>
+              )}
+              {warningCounts.vectorsUnavailable > 0 && (
+                <p className="text-muted-foreground">
+                  {t("vectorsUnavailableHint", { count: warningCounts.vectorsUnavailable })}
+                </p>
+              )}
+            </section>
+          )}
+
+          {error !== null && (
+            <p role="alert" className="rounded-md bg-destructive/8 px-3 py-2 text-sm text-destructive">
+              {errorMessage(error, pending ? t("pollingFailed") : t("exportFailed"))}
+            </p>
+          )}
+        </div>
+
+        <DialogFooter className="shrink-0 border-t bg-muted/15 px-6 py-4">
+          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            {t("close")}
+          </Button>
+          {ready ? (
+            <Button type="button" onClick={() => void downloadArtifact()} disabled={downloading}>
+              {downloading ? <Spinner /> : <Download />}
+              {downloading ? t("downloading") : t("downloadAgain")}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              onClick={() => void startExport()}
+              disabled={submitting || pending || sources.length === 0}
+            >
+              {(submitting || pending) && <Spinner />}
+              {submitting || pending ? t("exporting") : t("startExport")}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

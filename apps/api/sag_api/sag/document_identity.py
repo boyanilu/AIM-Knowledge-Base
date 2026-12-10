@@ -26,6 +26,10 @@ from sag_api.parsing.service import document_parser_identity
 from sag_api.sag.incremental_processor import document_extraction_options
 
 
+def configured_extraction_model(settings: Settings) -> dict[str, str]:
+    return {"provider": settings.llm_provider, "model": settings.llm_model}
+
+
 def _digest(value: object) -> str:
     encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(encoded.encode()).hexdigest()

@@ -16,6 +16,7 @@ import type { Doc } from "@/lib/types";
 import { formatBytes, formatTokenCount, relativeTime } from "@/lib/format";
 import { hasRecordedTokenUsage } from "@/lib/document-metadata";
 import { documentParserStatus } from "@/lib/document-parser-status";
+import { ModelNames } from "@/components/features/model-names";
 import { useDetailPanel } from "@/components/features/detail-panel";
 import { useApp } from "@/components/features/app-shell";
 import { DocumentProcessingBadge, DocumentProcessingProgress } from "@/components/features/document-processing-progress";
@@ -223,6 +224,7 @@ export function DocumentList({
                       </>
                     )}
                   </div>
+                  <ModelNames extraction={document.extraction_model?.model} embedding={document.embedding_model} className="mt-0.5" />
                   {parser && (
                     <div
                       className="mt-0.5 truncate text-[11px] text-muted-foreground"
@@ -305,6 +307,7 @@ export function DocumentList({
                   </>
                 )}
               </div>
+              <ModelNames extraction={document.extraction_model?.model} embedding={document.embedding_model} className="mt-0.5" />
               {parser && (
                 <div
                   className="mt-0.5 truncate text-xs text-muted-foreground"

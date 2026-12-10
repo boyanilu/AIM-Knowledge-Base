@@ -267,6 +267,19 @@ async def _active_lease_owner(
         )
 
 
+async def wait_for_vector_readers(session_factory: async_sessionmaker, generation: str) -> None:
+    """A standalone stdio server can still be completing a search on the retired index."""
+    while True:
+        async with session_factory() as session:
+            reader = await session.scalar(select(OctxOperationLease.resource_key).where(
+                OctxOperationLease.resource_key.startswith(f"index-reader:{generation}:"),
+                OctxOperationLease.expires_at > _now(),
+            ).limit(1))
+        if reader is None:
+            return
+        await asyncio.sleep(0.25)
+
+
 def _processing_resource(source_id: str, job_id: str) -> str:
     return f"source:{source_id}:processor:{job_id}"
 

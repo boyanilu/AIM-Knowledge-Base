@@ -406,7 +406,10 @@ async def test_knowledge_only_package_reuses_public_document_processing(tmp_path
                 source_config_id,
                 max_concurrency=1,
             )
-            request = await request_factory(processor, *processing_parameters())
+            config, settings = processing_parameters()
+            settings.llm_model = "first-extractor" if not self.requests else "changed-extractor"
+            settings.embedding_model = "first-embedding" if not self.requests else "changed-embedding"
+            request = await request_factory(processor, config, settings)
             self.paths.append(request.source.original_file.path)
             self.requests.append(request.model_dump(mode="json"))
             receipt = document_receipt(request, chunk_count=1, event_count=2, token_usage=3)
@@ -451,7 +454,10 @@ async def test_knowledge_only_package_reuses_public_document_processing(tmp_path
     if retryable_receipt:
         assert engine.requests[0] == engine.requests[1]
     assert (tmp_path / "controlled" / "00000000.md").is_file()
-    assert saved[-1]["documents"]["knowledge/doc.md"]["status"] == "ready"
+    published = saved[-1]["documents"]["knowledge/doc.md"]
+    assert published["status"] == "ready"
+    assert published["extraction_model"]["model"] == "first-extractor"
+    assert published["vector_identity"]["model"] == "first-embedding"
 
 
 def test_sag_compatibility_validator_rejects_overflowing_title_before_write(tmp_path):

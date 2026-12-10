@@ -29,7 +29,7 @@ from sag_api.parsing.mineru_artifacts import (
     rewrite_image_links,
     write_assets,
 )
-from sag_api.parsing.text import TextDecodingError, is_plain_text_path, read_text_file
+from sag_api.parsing.text import TextDecodingError, is_plain_text_path, normalize_newlines, read_text_file
 
 ParseStateCallback = Callable[[dict[str, Any]], Awaitable[None]]
 ParserProvider = Literal["markitdown", "mineru", "anydoc"]
@@ -93,7 +93,10 @@ async def prepare_document(
         return PreparedDocument(path=path, provider="original")
     provider: ParserProvider = identity["provider"]
     signature = identity["signature"]
-    cache_path = f"{path}.parsed.{signature}.md"
+    # Rebuild plain-text caches from their originals: older Windows writers could
+    # insert extra blank lines, which are indistinguishable from intentional ones.
+    cache_name = f"{signature}-text-v2" if is_plain_text_path(path) else signature
+    cache_path = f"{path}.parsed.{cache_name}.md"
     if _is_cached(cache_path):
         await _emit_cached_state(
             state, provider, signature, cache_path, settings, on_state
@@ -841,8 +844,8 @@ def _write_markdown(path: str, markdown: str) -> None:
         prefix=os.path.basename(path) + ".staging-", suffix=".md", dir=os.path.dirname(path) or "."
     )
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as target:
-            target.write(markdown)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as target:
+            target.write(normalize_newlines(markdown))
         os.replace(temp_path, path)
     except Exception:
         try:

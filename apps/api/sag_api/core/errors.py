@@ -101,6 +101,15 @@ class ValidationError(ApiError):
     code = ErrorCode.VALIDATION_ERROR
 
 
+class PayloadTooLargeError(ApiError):
+    """请求体超过服务端接收上限。"""
+
+    status_code = 413
+    code = ErrorCode.REQUEST_TOO_LARGE
+    layer = ErrorLayer.API
+    stage = ErrorStage.UPLOAD
+
+
 class AuthError(ApiError):
     """未认证或凭证无效。"""
 

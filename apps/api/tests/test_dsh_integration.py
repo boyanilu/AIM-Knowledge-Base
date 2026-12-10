@@ -181,7 +181,7 @@ def test_connection_file_path_uses_override_and_platform_config_directories(
     override = tmp_path / "custom.json"
     assert connection_file_path(SimpleNamespace(dsh_connection_file=str(override))) == override
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     monkeypatch.setattr(sys, "platform", "darwin")
     assert connection_file_path(SimpleNamespace(dsh_connection_file=None)) == (
         tmp_path / "home" / "Library" / "Application Support" / "SAG" / "dsh-connection.json"
@@ -884,7 +884,23 @@ async def test_connector_token_cannot_call_sag_control_plane_apis():
             ],
             "upload": {
                 "maxMb": settings.max_upload_mb,
-                "extensions": sorted(extension.lstrip(".") for extension in settings.allowed_upload_exts),
+                "extensions": [
+                    "csv",
+                    "docx",
+                    "epub",
+                    "htm",
+                    "html",
+                    "json",
+                    "markdown",
+                    "md",
+                    "pdf",
+                    "pptx",
+                    "text",
+                    "tsv",
+                    "txt",
+                    "xls",
+                    "xlsx",
+                ],
             },
             "defaultSourceId": source_id,
         }
@@ -913,6 +929,9 @@ async def test_connector_token_cannot_call_sag_control_plane_apis():
 
     assert jwt_model.status_code == 200
     assert jwt_capabilities.status_code == 200
+    assert jwt_capabilities.json() == connector_capabilities.json()
+    assert "maxUploadMb" not in jwt_capabilities.json()["upload"]
+    assert "allowedExtensions" not in jwt_capabilities.json()["upload"]
     assert jwt_agents.status_code == 200
     assert jwt_export.status_code == 200
     assert jwt_settings.status_code == 200
@@ -1065,7 +1084,7 @@ async def test_authenticated_dsh_capabilities_settings_and_export():
     assert capabilities.json()["defaultSourceId"] == source_id
     assert "accessToken" not in capabilities.json()
     assert exported.status_code == 200
-    assert exported.headers["content-disposition"] == 'attachment; filename="sag-dsh.json"'
+    assert exported.headers["content-disposition"] == 'attachment; filename="agent-connection.json"'
     assert exported.headers["content-type"].startswith("application/json")
     assert exported.json()["accessToken"] == discovered.json()["accessToken"]
     assert exported.json()["defaultSourceId"] == source_id
@@ -1087,70 +1106,3 @@ async def test_authenticated_dsh_regeneration_preserves_default_source():
     assert "accessToken" not in regenerated.json()
     assert before.json()["accessToken"] != after.json()["accessToken"]
     assert regenerated.json()["defaultSourceId"] == after.json()["defaultSourceId"]
-
-
-@pytest.mark.asyncio
-async def test_dsh_capability_json_matches_v1_plugin_contract():
-    from sag_api.main import app
-
-    transport = httpx.ASGITransport(app=app)
-    async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=transport, base_url="http://sag") as client:
-            auth_headers = await _register(client)
-            source = await client.post(
-                "/api/v1/sources",
-                headers=auth_headers,
-                json={"name": f"dsh-contract-{uuid4().hex}"},
-            )
-            assert source.status_code == 201
-            source_id = source.json()["id"]
-            changed = await client.put(
-                "/api/v1/system/dsh/settings",
-                headers=auth_headers,
-                json={"default_source_id": source_id},
-            )
-            assert changed.status_code == 200
-
-            response = await client.get("/api/v1/system/dsh", headers=auth_headers)
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body == {
-        "schemaVersion": 1,
-        "capabilities": [
-            "sources.list",
-            "sources.create",
-            "knowledge.search",
-            "knowledge.read",
-            "documents.list",
-            "documents.get",
-            "documents.upload",
-            "documents.ingest",
-            "documents.reprocess",
-            "documents.delete",
-        ],
-        "upload": {
-            "maxMb": settings.max_upload_mb,
-            "extensions": [
-                "csv",
-                "docx",
-                "epub",
-                "htm",
-                "html",
-                "json",
-                "markdown",
-                "md",
-                "pdf",
-                "pptx",
-                "text",
-                "tsv",
-                "txt",
-                "xls",
-                "xlsx",
-            ],
-        },
-        "defaultSourceId": source_id,
-    }
-    assert "maxUploadMb" not in body["upload"]
-    assert "allowedExtensions" not in body["upload"]
-    assert all(not extension.startswith(".") for extension in body["upload"]["extensions"])

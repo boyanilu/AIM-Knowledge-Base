@@ -7,7 +7,6 @@
 
 - ``write_docx``：含中文标题、正文与悬空图片关系的 DOCX（沿用既有 helper 语义）
 - ``write_pptx``：含中文标题的 PPTX（需要 python-pptx，缺失时跳过）
-- ``write_xlsx``：含中文表头与数字的 XLSX（需要 openpyxl，缺失时跳过）
 - ``write_text_pdf``：带可提取文本层的最小 PDF
 - ``write_scanned_pdf``：只有一张图片、无文本层的 PDF（纯扫描件）
 - ``write_mixed_pdf``：第 1 页有文本、第 2 页只有图片的混合 PDF
@@ -64,21 +63,6 @@ def write_pptx(path: Path, title: str) -> bool:
     slide = presentation.slides.add_slide(presentation.slide_layouts[5])
     slide.shapes.title.text = title
     presentation.save(path)
-    return True
-
-
-def write_xlsx(path: Path, rows: list[tuple[object, ...]], sheet_title: str = "Sheet1") -> bool:
-    """生成 XLSX；openpyxl 不可用时返回 False。"""
-    try:
-        from openpyxl import Workbook
-    except ImportError:
-        return False
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = sheet_title
-    for row in rows:
-        sheet.append(list(row))
-    workbook.save(path)
     return True
 
 

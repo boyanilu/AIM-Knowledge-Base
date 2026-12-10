@@ -16,6 +16,7 @@ from sqlalchemy.orm import aliased
 
 from sag_api.octx.errors import OctxSourceReextractRequiredError
 from sag_api.sag.octx_ids import ProducerIdMap
+from sag_api.sag.octx_importer import extraction_model_metadata
 from sag_api.sag.octx_vector_manifest import VectorExportManifest
 from sag_api.sag.octx_vector_protocol import input_sha256, render_role_input
 
@@ -150,6 +151,7 @@ async def export_snapshot(
             "id": str(getattr(document, "id", "") or document.sag_source_id),
             "filename": str(document.filename),
             "content_type": str(getattr(document, "content_type", "") or "application/octet-stream"),
+            "extraction_model": extraction_model_metadata(getattr(document, "extraction_model", None)),
         }
         for document in documents
         if getattr(document, "is_active", True) and getattr(document, "sag_source_id", None)
@@ -210,8 +212,10 @@ async def export_snapshot(
                             "sag:\n"
                             f"  filename: {json.dumps(filename, ensure_ascii=False)}\n"
                             f"  content_type: {json.dumps(content_type, ensure_ascii=False)}\n"
-                            "---\n"
                         )
+                        if (model := sag_metadata.get("extraction_model")) is not None:
+                            output.write(f"  extraction_model: {json.dumps(model, ensure_ascii=False)}\n")
+                        output.write("---\n")
                         if not body.lstrip().startswith("#"):
                             output.write(f"# {title}\n\n")
                         output.write(body)

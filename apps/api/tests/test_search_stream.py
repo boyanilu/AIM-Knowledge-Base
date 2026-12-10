@@ -301,3 +301,19 @@ async def test_llm_plain_text_stream_closes_upstream_on_cancellation(monkeypatch
     with pytest.raises(asyncio.CancelledError):
         await task
     assert provider_stream.closed is True
+
+
+@pytest.mark.asyncio
+async def test_blank_image_only_query_skips_streamed_answer_generation():
+    llm = StreamingLLM(["unexpected [1]"])
+    selected = [RetrievedSection(
+        chunk_id="chunk-1", heading="Figure", content="Coordinate system evidence.", score=0.9,
+    )]
+
+    updates = [
+        update
+        async for update in stream_synthesize_search_answer("   ", selected, llm=llm)
+    ]
+
+    assert [(update.kind, update.text) for update in updates] == [("completed", "")]
+    assert llm.stream_calls == 0

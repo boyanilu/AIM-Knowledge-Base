@@ -164,6 +164,21 @@ Agent 接入的受管状态另存于 `managed-connections.yaml`（权限 `0600`�
 - 只删除自己创建、指纹未变化的 MCP 条目；检测到同名用户配置或外部改动会拒绝覆盖。
 - `--dry-run` 只展示计划；`--yes` 跳过确认但不跳过冲突检查。
 
+### 检索图片结果
+
+MCP 返回的 `/api/v1/sources/...` 图片路径相对当前 SAG origin，不是公网 URL，也不是本地文件路径。使用 `new URL(imageUrl, apiUrl).toString()` 解析；其中 `apiUrl` 可以是 `http://127.0.0.1:8000/api/v1`，图片路径的前导 `/` 会正确复用 `http://127.0.0.1:8000` origin。
+
+HTTP 取图与 MCP transport 是不同通道。资源端点要求认证时，在 HTTP 请求头中使用 `Authorization: Bearer <SAG_TOKEN>`：
+
+```bash
+curl \
+  -H "Authorization: Bearer ${SAG_TOKEN}" \
+  "http://127.0.0.1:8000/api/v1/sources/default/assets/book.assets/images/figure.png?publication=pub-1" \
+  --output figure.png
+```
+
+不得把 token 拼进 URL、Markdown 或工具输出。
+
 ## JSON 输出与退出码
 
 `--json` 下成功与失败使用固定 Schema：

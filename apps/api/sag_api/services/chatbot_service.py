@@ -132,6 +132,7 @@ class Snapshot:
                     base_url=connection.base_url,
                     schema_dimensions=self.stock.effective_embedding_schema_dimensions,
                     request_dimensions=self.stock.effective_embedding_request_dimensions,
+                    max_tokens=self.stock.embedding_max_tokens,
                     timeout=self.stock.embedding_timeout,
                 )
                 if connection.api_key:
@@ -387,6 +388,10 @@ class ScopedAdapter:
     async def invoke(self, name, *args, **kwargs):
         active = operation.get()
         if not query_scope.get() or active is None or not active.connections[self.kind].enabled:
+            return await getattr(self.original, name)(*args, **kwargs)
+        if self.kind == "embedding" and active.stock.active_vector_generation != manager.stock.active_vector_generation:
+            # A long-lived chat can search again after an index switch. Use the
+            # embedding adapter attached to the index opened for this search.
             return await getattr(self.original, name)(*args, **kwargs)
         try:
             result = await getattr(active.adapter(self.kind), name)(*args, **kwargs)

@@ -64,6 +64,7 @@ class DocumentStatus(StrEnum):
 
 class JobType(StrEnum):
     PROCESS_DOCUMENT = "process_document"
+    RESET_EMBEDDINGS = "reset_embeddings"
     REPROCESS_DOCUMENT = "reprocess_document"
     DELETE_DOCUMENT = "delete_document"
     DELETE_SOURCE = "delete_source"

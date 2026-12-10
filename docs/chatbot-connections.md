@@ -62,10 +62,15 @@ the native multimodal embedding API in batches of at most 20 entries. A custom
 host must implement the same native API; an OpenAI-only gateway cannot serve
 this route.
 
-Changing embedding models changes the vector space even when the dimensions
-stay at 1024. After switching to or from `qwen3-vl-embedding`, reprocess and
-rebuild all knowledge-base vectors before retrieval; do not mix old and new
-model vectors.
+To change the embedding model or dimensions of an existing knowledge base, edit
+the values in Settings → Models → Embedding and choose **Reset all knowledge-base
+vectors**. After testing the draft connection, the app shows the recorded models
+and dimensions for confirmation. Progress appears on the same card. Searches
+use the previous index until the new one is ready. The rebuild uses existing
+chunks, events, entities, and relationships and preserves their citations.
+Allow disk space for both indexes during the reset. With pgvector or OceanBase,
+the configured vector database account needs permission to create and retire
+the separate database used for each index generation.
 
 The separate LLM inherits original tuning unless deployment variables override it:
 `SAG_CHATBOT_LLM_TEMPERATURE`, `MAX_TOKENS`, `CONTEXT_WINDOW`, `TIMEOUT_MS`,

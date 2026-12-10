@@ -84,6 +84,7 @@ def _document(**fields):
 
 
 def _settings(**overrides: Any) -> Settings:
+    overrides.setdefault("mineru_provider", "302")
     return Settings(
         _env_file=None,
         data_dir="/tmp/sag-test-engine",

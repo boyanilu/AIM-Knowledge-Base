@@ -449,6 +449,7 @@ async def test_host_upgrade_preserves_old_rows_for_one_time_publication_qualific
                 )
             ).one()
             assert tuple(row) == ("old-input", 0, None)
+            assert await connection.scalar(text("SELECT extraction_model_json FROM documents")) is None
     finally:
         await legacy.dispose()
 
@@ -935,6 +936,7 @@ async def published_document(tmp_path, monkeypatch):
             token_usage=120,
             parser_provider="original",
             parser_status="done",
+            extraction_model={"provider": "openai", "model": "published-extractor"},
             vector_identity={"model": "published-embedding"},
             progress=100,
         )
@@ -950,6 +952,30 @@ async def published_document(tmp_path, monkeypatch):
         session.add(old_job)
         await session.commit()
         return source.id, document.id, old_job.id, request.context.operation_id, raw
+
+
+async def test_source_model_summary_uses_published_documents(published_document):
+    from sag_api.api.v1 import sources
+    from sag_api.schemas.document import DocumentOut
+    from sag_api.schemas.source import SourceEmbeddingOut
+
+    source_id, document_id, *_ = published_document
+    async with SessionLocal() as session:
+        doc = DocumentOut.model_validate(await session.get(Document, document_id))
+        assert (doc.extraction_model.model, doc.embedding_model.model) == ("published-extractor", "published-embedding")
+        for input_id, model, dims in (("other-input", "other-extractor", 2048), (None, "unpublished", 1024)):
+            session.add(Document(
+                source_id=source_id, filename="other.md", storage_path="other.md", sag_source_id=input_id,
+                extraction_model={"model": model},
+                vector_identity={"model": "published-embedding", "dimensions": dims},
+            ))
+        await session.flush()
+        summary = await sources.get_(source_id, session=session)
+        assert summary.extraction_models == ["other-extractor", "published-extractor"]
+        assert summary.embedding_models == [
+            SourceEmbeddingOut(model="published-embedding", dimensions=None),
+            SourceEmbeddingOut(model="published-embedding", dimensions=2048),
+        ]
 
 
 @pytest.mark.asyncio
@@ -994,18 +1020,20 @@ async def test_reprocess_keeps_publication_and_freezes_a_separate_candidate(
 @pytest.mark.parametrize("outcome", ["paused", "failed", "published"])
 @pytest.mark.usefixtures("controller_identity")
 async def test_candidate_uses_frozen_raw_and_switches_artifacts_only_on_publication(
-    published_document, outcome, document_engine_manager
+    published_document, outcome, document_engine_manager, monkeypatch
 ):
     """Parsing the published raw or switching its provenance early mixes versions."""
     from pathlib import Path
     from types import SimpleNamespace
 
+    from sag_api.core.config import settings
     from sag_api.jobs import tasks
     from sag_api.jobs.control import JobPaused
     from sag_api.sag.incremental_processor import IncrementalDocumentProcessor
     from sag_api.services.document_service import reprocess_document
 
     source_id, document_id, old_job_id, published_operation, raw = published_document
+    expected_model = {"provider": settings.llm_provider, "model": settings.llm_model}
     queue = CandidateQueue()
     async with SessionLocal() as session:
         source = await session.get(Source, source_id)
@@ -1031,6 +1059,7 @@ async def test_candidate_uses_frozen_raw_and_switches_artifacts_only_on_publicat
                     max_concurrency=1,
                 )
                 bound = await request_factory(processor, *processing_parameters())
+                monkeypatch.setattr(settings, "llm_model", "changed-after-binding")
                 assert bound.context.operation_id != published_operation
                 assert bound.source.descriptor.source_id != "published-input"
                 assert bound.source.content == "# Published original\nThe original complete publication.\n"
@@ -1066,6 +1095,7 @@ async def test_candidate_uses_frozen_raw_and_switches_artifacts_only_on_publicat
             assert (document.parser_provider, document.parser_status) == ("original", "done")
             assert document.sag_source_id == job.payload["process_request"]["source"]["descriptor"]["source_id"]
             assert document.published_operation_id == job.payload["process_request"]["context"]["operation_id"]
+            assert document.extraction_model == expected_model
             assert (document.chunk_count, document.event_count, document.token_usage) == (2, 1, 60)
             assert (source.chunk_count, source.event_count) == (2, 1)
             assert job.status == JobStatus.SUCCEEDED
@@ -1073,6 +1103,7 @@ async def test_candidate_uses_frozen_raw_and_switches_artifacts_only_on_publicat
             assert document.status == (DocumentStatus.PAUSED if outcome == "paused" else DocumentStatus.FAILED)
             assert document.sag_source_id == "published-input"
             assert document.published_operation_id == published_operation
+            assert document.extraction_model == {"provider": "openai", "model": "published-extractor"}
             assert document.storage_path == str(raw)
             assert (document.parser_provider, document.parser_status) == ("mineru", "done")
             assert (document.chunk_count, document.event_count, document.token_usage) == (4, 2, 120)

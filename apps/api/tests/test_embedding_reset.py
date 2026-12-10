@@ -1,0 +1,208 @@
+"""A probed draft is confirmed once; a partially written index never becomes active."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from sag_api.core.config import Settings
+from sag_api.core.db import get_session
+from sag_api.core.deps import get_current_user, get_job_queue
+from sag_api.db.base import Base
+from sag_api.db.models import Document, Job, Setting, Source
+from sag_api.enums import DocumentStatus, JobType
+from sag_api.jobs.inproc import InProcessAsyncQueue
+from sag_api.jobs.tasks import TASK_HANDLERS
+from sag_api.services import embedding_reset as reset
+
+
+@pytest.mark.parametrize("fail_build", [False, True], ids=["publish", "failed-batch"])
+async def test_reset_probes_before_confirmation_and_only_publishes_complete_vectors(tmp_path, monkeypatch, fail_build):
+    from sag_api.main import create_app
+
+    db = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'reset.db'}")
+    async with db.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(db, expire_on_commit=False)
+    monkeypatch.setattr(reset, "SessionLocal", sessions)
+    stock = Settings(_env_file=None, embedding_model="original", embedding_dimensions=2)
+    monkeypatch.setattr(reset, "settings", stock)
+    monkeypatch.setattr(reset.settings_service, "_settings", stock)
+    connection_probe = AsyncMock(return_value={"ok": False, "message": "Connection unavailable"})
+    monkeypatch.setattr(reset, "probe_embedding_connection", connection_probe)
+    extraction = {"model": "extraction-v1", "provider": "test"}
+    old_identity = {"model": "original", "provider": "test", "dimensions": 2}
+    async with sessions() as session:
+        source = Source(id="source", name="Publications", sag_source_config_id="source-config")
+        session.add(source)
+        await session.flush()
+        session.add_all([
+            Document(id=name, source_id=source.id, sag_source_id=name, status=DocumentStatus.READY,
+                     filename=name, storage_path="missing", vector_identity=identity, extraction_model=extraction)
+            for name, identity in [("known", old_identity), ("historical", None)]
+        ])
+        await session.commit()
+
+    async def session_dependency():
+        async with sessions() as session:
+            yield session
+
+    queue = SimpleNamespace(enqueue_durably=AsyncMock())
+    app = create_app()
+    app.dependency_overrides.update({
+        get_session: session_dependency, get_current_user: lambda: SimpleNamespace(id="user"),
+        get_job_queue: lambda: queue,
+    })
+    path = "/api/v1/system/model-config/embedding/reset"
+    target = {"embedding_model": "next", "embedding_dimensions": 4, "embedding_api_key": "pending-secret"}
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as client:
+            failed = await client.post(path + "/preview", json={"target": target})
+            assert failed.status_code == 400
+            assert (await client.get(path)).json() is None
+            connection_probe.return_value = {"ok": True, "dimensions": 4}
+            preview = (await client.post(path + "/preview", json={"target": target})).json()
+            assert "pending-secret" not in str(preview)
+            assert {row["model"] for row in preview["distribution"]} == {"original", None}
+            assert preview["document_count"] == 2 and preview["target"]["dimensions"] == 4
+            token = preview["confirmation_token"]
+            changed = await client.post(path, json={"target": {**target, "embedding_dimensions": 3},
+                                                    "confirmation_token": token})
+            assert changed.status_code == 409
+            body = {"target": target, "confirmation_token": token}
+            accepted = await client.post(path, json=body)
+            assert accepted.status_code == 202
+            job_id = accepted.json()["id"]
+            assert (await client.post(path, json=body)).json()["id"] == job_id
+            queue.enqueue_durably.assert_awaited_once_with(job_id)
+
+            async def rebuild(source, inputs, config, generation, checkpoint, on_checkpoint):
+                assert sorted(inputs) == ["historical", "known"] and generation == job_id
+                assert config.embedding_model == "next" and stock.embedding_model == "original"
+                await on_checkpoint({"completed_vectors": 2})
+                progress = (await client.get(path)).json()
+                assert (progress["current_source"], progress["completed_vectors"], progress["total_vectors"]) == (
+                    source.name, 2, 4,
+                )
+                if fail_build:
+                    raise ValueError("upstream echoed pending-secret")
+                return {"chunks": 2}
+
+            async def apply_settings(_target, *, reset_engines, publish):
+                assert reset_engines
+                await publish()
+
+            async def verify(source, inputs, _target, _generation):
+                assert source.id == "source" and set(inputs) == {"known", "historical"}
+                async with sessions() as mutations:
+                    removed = await mutations.get(Document, "known")
+                    removed.status = DocumentStatus.DELETING
+                    mutations.add(Source(name="Empty", sag_source_config_id="created-during-build"))
+                    await mutations.commit()
+
+            manager = SimpleNamespace(settings=stock, count_source_vectors=AsyncMock(return_value=4),
+                                      rebuild_source_vectors=rebuild, verify_source_vectors=verify,
+                                      apply_settings=apply_settings,
+                                      discard_vector_generation=AsyncMock())
+            worker = InProcessAsyncQueue(sessions, manager)
+            retry = Mock()
+            monkeypatch.setattr(worker, "_schedule_retry", retry)
+            sync_handler = AsyncMock()
+            monkeypatch.setitem(TASK_HANDLERS, JobType.SYNC_SOURCE, sync_handler)
+            async with sessions() as session:
+                job = await session.get(Job, job_id)
+                assert "pending-secret" not in str(job.payload)
+                writer = Job(type=JobType.SYNC_SOURCE, source_id="source")
+                session.add(writer)
+                await session.commit()
+            await worker._run_job(writer.id)
+            sync_handler.assert_not_awaited()
+            retry.assert_called_once()
+            await worker._run_job(job_id)
+            await worker._run_job(writer.id)
+            sync_handler.assert_awaited_once()
+            result = (await client.get(path)).json()
+            assert "pending-secret" not in str(result)
+            assert result["status"] == ("failed" if fail_build else "succeeded")
+            assert stock.active_vector_generation == (None if fail_build else job_id)
+            manager.discard_vector_generation.assert_awaited_once()
+            assert manager.discard_vector_generation.await_args.args[0] == (job_id if fail_build else None)
+            async with sessions() as session:
+                assert await session.scalar(select(Setting.id).where(Setting.scope == "embedding_reset")) is None
+                documents = list((await session.scalars(select(Document).order_by(Document.id))).all())
+                assert all(doc.extraction_model == extraction and doc.sag_source_id == doc.id for doc in documents)
+                if fail_build:
+                    assert [doc.vector_identity for doc in documents] == [None, old_identity]
+                    assert result["failed_stage"] == "building"
+                else:
+                    assert documents[0].vector_identity["model"] == "next"
+                    assert documents[1].status == DocumentStatus.DELETING
+                    assert documents[1].vector_identity == old_identity
+                    assert result["completed_vectors"] == result["total_vectors"] == 4
+    finally:
+        await db.dispose()
+
+
+async def test_image_rebuild_records_sanitized_failure_and_processes_later_documents(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    from sag_api.sag import image_vectors
+    from sag_api.services.embedding_reset import _rebuild_source_images
+
+    db = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'image-failures.db'}")
+    async with db.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(db, expire_on_commit=False)
+    target = Settings(
+        _env_file=None,
+        data_dir=str(tmp_path / "engine"),
+        upload_dir=str(tmp_path / "uploads"),
+        embedding_model="qwen3-vl-embedding",
+        embedding_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        embedding_api_key="sk-test",
+        embedding_dimensions=4,
+    )
+    calls = []
+
+    async def fail_first_document(**kwargs):
+        calls.append(kwargs["document_id"])
+        if kwargs["document_id"] == "doc-1":
+            raise ValueError("provider request contained a private endpoint and credential")
+        return 1
+
+    monkeypatch.setattr(image_vectors, "index_document_images_if_enabled", fail_first_document)
+    manager = SimpleNamespace(
+        settings=target,
+        get_document_markdown=AsyncMock(return_value="![](book.assets/images/figure.png)"),
+    )
+
+    try:
+        async with sessions() as session:
+            source = Source(id="source", name="Publications", sag_source_config_id="source-config")
+            session.add(source)
+            await session.flush()
+            session.add_all([
+                Document(
+                    id=document_id, source_id=source.id, sag_source_id=f"pub-{document_id}",
+                    status=DocumentStatus.READY, filename=f"{document_id}.pdf", storage_path=f"{document_id}.pdf",
+                )
+                for document_id in ("doc-1", "doc-2")
+            ])
+            await session.commit()
+            result = await _rebuild_source_images(session, manager, source, target, uuid4().hex)
+
+        assert calls == ["doc-1", "doc-2"]
+        assert result.indexed == 1
+        assert result.failures == [{
+            "source_id": "source",
+            "document_id": "doc-1",
+            "filename": "doc-1.pdf",
+            "error_type": "ValueError",
+        }]
+        assert "private endpoint" not in str(result.failures)
+        assert "credential" not in str(result.failures)
+    finally:
+        await db.dispose()

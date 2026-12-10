@@ -527,6 +527,156 @@ def _compatible_identity(dimensions: int) -> dict:
     )
 
 
+@pytest.mark.parametrize("provider", ["lancedb", "es", "pgvector", "oceanbase"])
+def test_reset_changes_only_the_vector_destination(tmp_path, provider):
+    from zleap.sag.core.resources import build_storage
+
+    from sag_api.core.config import Settings
+    from sag_api.sag.config_builder import build_engine_config
+    from sag_api.sag.vector_generation import GenerationElasticsearchConfig, generation_name
+
+    old = Settings(_env_file=None, data_dir=str(tmp_path), sag_vector_provider=provider)
+    generation = uuid.uuid4().hex
+    configured = build_engine_config(old.model_copy(update={"active_vector_generation": generation}))
+    assert configured.relational == build_engine_config(old).relational
+    assert configured.data_dir == str(tmp_path)
+    name = generation_name(generation)
+    if provider == "lancedb":
+        assert Path(configured.vector.path) == tmp_path / "vector-generations" / name
+    elif provider == "es":
+        assert isinstance(configured.vector, GenerationElasticsearchConfig)
+        assert configured.vector.namespace == name
+        assert build_storage(configured).vector._config.namespace == name
+    else:
+        assert configured.vector.connection.database == name
+        assert configured.vector.connection.database != old.sag_pg_database
+
+
+async def test_vector_reset_isolated_generation_rebuilds_published_records(tmp_path: Path, monkeypatch) -> None:
+    from sqlalchemy import select
+    from zleap.sag import DataEngine
+    from zleap.sag.core.adapters import registry
+    from zleap.sag.core.adapters.models import VectorQuery
+    from zleap.sag.db.models import SourceChunk
+
+    from sag_api.core.config import Settings
+    from sag_api.sag.config_builder import build_engine_config
+    from sag_api.sag.engine_manager import EngineManager
+    from sag_api.sag.octx_importer import build_structured_plan, import_structured_plan
+    from sag_api.sag.octx_vector_protocol import vector_profile_from_identity
+    from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
+
+    package = _compatible_reuse_package(
+        tmp_path, name="generation-test",
+        profiles=[vector_profile_from_identity("chunk.heading", _compatible_identity(3), 3)],
+        arrow_rows={"chunk.heading": [("019c2222-2222-7222-8222-222222222222", [0.1, 0.2, 0.3])]},
+    )
+    namespace = str(uuid.uuid4())
+    plan = tmp_path / "structured.sqlite3"
+    build_structured_plan(package, plan, namespace)
+    source = SimpleNamespace(sag_source_config_id="published-source", config={})
+    first = Settings(
+        data_dir=str(tmp_path / "knowledge"), embedding_dimensions=9, llm_api_key="fixture",
+        embedding_api_key="fixture", _env_file=None,
+    )
+    generation = uuid.uuid4().hex
+    next_settings = first.model_copy(update={"active_vector_generation": generation, "embedding_dimensions": 12})
+    manager = EngineManager(first)
+    calls = []
+
+    class OfflineEmbedding:
+        def __init__(self, dimensions):
+            self.dimensions = dimensions
+
+        async def batch_generate(self, texts):
+            calls.extend(texts)
+            return [[float(index + 1) for index in range(self.dimensions)] for _ in texts]
+
+        async def close(self):
+            pass
+
+    monkeypatch.setitem(
+        registry._PROVIDERS["embedding"], "openai", lambda config: OfflineEmbedding(config.schema_dimensions),
+    )
+    old = DataEngine(build_engine_config(first), health_check=False)
+    await old.start()
+    target = DataEngine(build_engine_config(next_settings), health_check=False)
+    try:
+        sessions = old.resources.relational.session_factory()
+        await import_structured_plan(
+            plan, namespace, source_config_id=source.sag_source_config_id,
+            source_name="Published", session_factory=sessions,
+        )
+        async with sessions() as session:
+            document_id = await session.scalar(select(SourceChunk.source_id))
+        await rebuild_vectors(
+            source.sag_source_config_id, {}, session_factory=sessions, embedding_client=OfflineEmbedding(9),
+            vector_store=old.resources.vector,
+        )
+        assert await manager.count_source_vectors(source, [document_id]) == 6
+        assert await manager.count_source_vectors(source, ["unpublished-document"]) == 0
+        checkpoints = []
+
+        async def interrupt_after_events(checkpoint):
+            checkpoints.append(dict(checkpoint))
+            if checkpoint["current_kind"] == "events" and checkpoint["batch_state"] == "completed":
+                raise InterruptedError
+
+        with pytest.raises(InterruptedError):
+            await manager.rebuild_source_vectors(
+                source, [document_id], next_settings, generation, {}, interrupt_after_events,
+            )
+        calls.clear()
+        stats = await manager.rebuild_source_vectors(
+            source, [document_id], next_settings, generation, checkpoints[-1], None,
+        )
+        assert stats == {"chunks": 1, "events": 1, "entities": 1, "event_entities": 1}
+        assert len(calls) == 2
+        await manager.verify_source_vectors(source, [document_id], next_settings, generation)
+        await target.start()
+        async def read_hit(engine, dim, collection, field):
+            hits = await engine.resources.vector.query(collection, VectorQuery(
+                vector=[float(i + 1) for i in range(dim)], vector_field=field, include_vectors=True, limit=1,
+            ))
+            assert len(hits) == 1
+            assert len(hits[0].vectors[field]) == dim
+            return hits[0]
+
+        for collection, field in (
+            ("source_chunks", "content_vector"), ("event_vectors_wide", "title_vector"),
+            ("entity_vectors", "vector"), ("event_entity_vectors", "vector"),
+        ):
+            original = await read_hit(old, 9, collection, field)
+            replacement = await read_hit(target, 12, collection, field)
+            assert original.id == replacement.id
+            if collection == "event_vectors_wide":
+                assert replacement.payload["entity_ids"]
+        async with sessions() as session:
+            assert await session.scalar(select(SourceChunk.source_id)) == document_id
+        missing = await read_hit(target, 12, "entity_vectors", "vector")
+        await target.resources.vector.delete("entity_vectors", [missing.id])
+        with pytest.raises(RuntimeError, match="Missing or misrouted entities"):
+            await manager.verify_source_vectors(source, [document_id], next_settings, generation)
+        with pytest.raises(ValueError, match="Cannot remove the default vector generation"):
+            await manager.discard_vector_generation(None, [source])
+        await old.aclose()
+        await manager.apply_settings(next_settings, reset_engines=True)
+        assert (Path(first.data_dir) / "lancedb").is_dir()
+        await manager.discard_vector_generation(None, [source])
+        assert not (Path(first.data_dir) / "lancedb").exists()
+        assert (Path(first.data_dir) / "sag.db").is_file()
+        from sag_api.sag.vector_generation import generation_name
+        from sag_api.upgrades.detector import detect_storage
+        from sag_api.upgrades.types import StorageLayout, StorageVersion
+
+        assert (Path(first.data_dir) / "vector-generations" / generation_name(generation)).is_dir()
+        probe = detect_storage(StorageLayout.from_settings(next_settings), next_settings)
+        assert probe.version is StorageVersion.CURRENT
+    finally:
+        await target.aclose()
+        await old.aclose()
+
+
 @pytest.mark.parametrize(
     ("configured_dimensions", "generated_vector"),
     [(None, [0.4, 0.5, 0.6]), (2, [0.4, 0.5])],

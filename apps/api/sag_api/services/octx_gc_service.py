@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +22,8 @@ _VECTOR_INDEXES = (
     "event_entity_vectors",
     "entity_vectors",
 )
+
+logger = logging.getLogger(__name__)
 _TERMINAL_TRANSFER_STATUSES = {
     OctxTransferStatus.READY,
     OctxTransferStatus.FAILED,
@@ -201,7 +204,9 @@ async def gc_expired_transfers(
     *,
     storage: OctxStorage,
 ) -> dict[str, int]:
-    """Remove staging only for terminal transfers whose explicit TTL elapsed."""
+    """Remove staging and knowledge bundle artifacts for expired transfers."""
+    from sag_api.services.knowledge_bundle_export import ARTIFACT_PREFIX
+
     now = datetime.now(UTC)
     transfers = (
         (
@@ -217,6 +222,7 @@ async def gc_expired_transfers(
         .all()
     )
     removed = 0
+    artifacts = 0
     for transfer in transfers:
         directory = storage.staging_dir(transfer.id)
         if directory.exists():
@@ -224,5 +230,28 @@ async def gc_expired_transfers(
             removed += 1
         transfer.staging_key = None
         transfer.input_signature = None
+        artifact_key = transfer.artifact_key
+        if not artifact_key or not artifact_key.startswith(ARTIFACT_PREFIX):
+            continue
+        try:
+            artifact = storage.resolve_key(artifact_key)
+        except ValueError:
+            logger.warning(
+                "knowledge bundle transfer=%s has an invalid artifact key", transfer.id, exc_info=True
+            )
+            continue
+        try:
+            artifact.unlink(missing_ok=True)
+        except OSError:
+            logger.warning(
+                "failed to remove knowledge bundle artifact transfer=%s", transfer.id, exc_info=True
+            )
+            continue
+        try:
+            artifact.parent.rmdir()
+        except OSError:
+            pass
+        transfer.artifact_key = None
+        artifacts += 1
     await session.commit()
-    return {"transfers": removed}
+    return {"transfers": removed, "artifacts": artifacts}

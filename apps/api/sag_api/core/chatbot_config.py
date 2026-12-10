@@ -134,18 +134,13 @@ class TestDraft(Update):
         return value
 
 
-class OriginalEmbeddingDraft(Draft):
-    """Original embedding settings and optional generation credential reuse."""
-
+class EmbeddingModelDraft(Draft):
     embedding_model: str | None = Field(default=None, min_length=1, max_length=200)
     embedding_base_url: str | None = Field(default=None, max_length=500)
     embedding_api_key: str | None = Field(default=None, repr=False, max_length=500)
     embedding_dimensions: int | None = Field(default=None, ge=1, le=8192)
-    llm_provider: ModelProviderId | None = None
-    llm_base_url: str | None = Field(default=None, max_length=500)
-    llm_api_key: str | None = Field(default=None, repr=False, max_length=8192)
 
-    @field_validator("embedding_model", "llm_provider")
+    @field_validator("embedding_model", "llm_provider", check_fields=False)
     @classmethod
     def reject_null_identity(cls, value):
         if value is None:
@@ -159,18 +154,26 @@ class OriginalEmbeddingDraft(Draft):
             raise ValueError("Embedding model cannot be blank")
         return value
 
-    @field_validator("embedding_base_url", "llm_base_url")
+    @field_validator("embedding_base_url", "llm_base_url", check_fields=False)
     @classmethod
     def validate_endpoint(cls, value):
         validate_url(value or "")
         return value
 
-    @field_validator("embedding_model", "embedding_api_key", "llm_api_key")
+    @field_validator("embedding_model", "embedding_api_key", "llm_api_key", check_fields=False)
     @classmethod
     def reject_multiline(cls, value):
         if value and ("\n" in value or "\r" in value):
             raise ValueError("Model and API keys must be single-line values")
         return value
+
+
+class OriginalEmbeddingDraft(EmbeddingModelDraft):
+    """Original embedding settings and optional generation credential reuse."""
+
+    llm_provider: ModelProviderId | None = None
+    llm_base_url: str | None = Field(default=None, max_length=500)
+    llm_api_key: str | None = Field(default=None, repr=False, max_length=8192)
 
 
 class QuerySettings(Settings):

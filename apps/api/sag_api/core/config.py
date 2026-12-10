@@ -258,6 +258,8 @@ class Settings(BaseSettings):
 
     # ── Embedding（OpenAI-compatible；仅 OpenAI provider 可复用生成配置）───────
     embedding_model: str = "Qwen/Qwen3-Embedding-4B"
+    # None selects the original, unversioned vector collections.
+    active_vector_generation: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     embedding_base_url: str | None = "https://api.302ai.cn/v1"
     embedding_api_key: str | None = None
     # zleap-sag 0.13.0 起维度拆成两项独立语义（旧版共用一个 `dimensions` 字段）：
@@ -267,6 +269,7 @@ class Settings(BaseSettings):
     embedding_dimensions: int | None = None
     embedding_schema_dimensions: int | None = None
     embedding_request_dimensions: int | None = None
+    embedding_max_tokens: int = Field(default=512, ge=1)
     # Per-engine embedding HTTP concurrency. llama.cpp --parallel 1 cannot
     # absorb the zleap default of 8; queued batches hit the client timeout
     # and the indexer rolls the whole document back.

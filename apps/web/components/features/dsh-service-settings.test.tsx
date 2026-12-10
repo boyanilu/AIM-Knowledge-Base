@@ -15,8 +15,6 @@ import {
   DshServiceSettings,
   dshConnectionFilename,
   dshConnectionGuidance,
-  dshInstallCommand,
-  dshSetupCommand,
 } from "./dsh-service-settings";
 
 function integration(
@@ -96,7 +94,7 @@ function pointerEvent(type: string) {
 
 async function chooseSource(container: HTMLElement, sourceName: string) {
   const trigger = container.querySelector<HTMLButtonElement>(
-    '[aria-label="DeepSeek Harness 的默认知识库"]',
+    '[aria-label="Agent 插件的默认知识库"]',
   );
   if (!trigger) throw new Error("default knowledge selector not found");
   await act(async () => {
@@ -143,7 +141,7 @@ describe("dsh service settings", () => {
     });
     const mounted = await mount();
     try {
-      const trigger = mounted.container.querySelector<HTMLButtonElement>('[aria-label="DeepSeek Harness 的默认知识库"]')!;
+      const trigger = mounted.container.querySelector<HTMLButtonElement>('[aria-label="Agent 插件的默认知识库"]')!;
       await act(async () => { trigger.dispatchEvent(pointerEvent("pointerdown")); });
       const options = [...document.body.querySelectorAll('[role="option"]')].map((item) => item.textContent);
       expect(options).toContain("项目资料");
@@ -152,16 +150,17 @@ describe("dsh service settings", () => {
     } finally { await unmount(mounted.root, mounted.container); }
   });
 
-  it("keeps the dsh quick-start, recovery, export, and translation keys stable", () => {
-    expect(dshInstallCommand()).toBe(
-      "dsh plugin --profile web add @zleap-ai/dsh-sag",
-    );
-    expect(dshSetupCommand()).toBe(
-      "dsh plugin --profile web exec dsh-sag setup ./sag-dsh.json",
-    );
-    expect(dshConnectionFilename()).toBe("sag-dsh.json");
+  it("uses the Agent connection filename and guidance keys", () => {
+    expect(dshConnectionFilename()).toBe("agent-connection.json");
     expect(dshConnectionGuidance("ready")).toBe("connectionReady");
     expect(dshConnectionGuidance("download")).toBe("connectionDownload");
+    for (const catalog of [messages, englishMessages]) {
+      const text = JSON.stringify(catalog.DshService);
+      expect(text).not.toContain("DeepSeek Harness");
+      expect(text).not.toContain("SAG");
+      expect(text).not.toContain("dsh plugin");
+      expect(text).not.toContain("sag-dsh.json");
+    }
   });
 
   it("loads the server descriptor and available knowledge bases", async () => {
@@ -174,13 +173,19 @@ describe("dsh service settings", () => {
       extensions: ["md", "pdf"],
     });
     expect(mounted.container.querySelector(
-      '[aria-label="DeepSeek Harness 的默认知识库"]',
+      '[aria-label="Agent 插件的默认知识库"]',
     )).not.toBeNull();
-    expect(mounted.container.textContent).toContain("自动发现本机知识库连接");
-    expect(mounted.container.textContent).toContain(
-      "dsh plugin --profile web exec dsh-sag setup ./sag-dsh.json",
-    );
-    expect(button(mounted.container, "复制")).not.toBeNull();
+    expect(mounted.container.textContent).toContain("Agent 插件");
+    expect(mounted.container.textContent).toContain("自动发现本机连接");
+    expect(mounted.container.textContent).toContain("仅在本机通过受信任的 Agent 插件导入此文件");
+    expect(mounted.container.textContent).toContain("请勿上传到聊天或分享给他人");
+    expect(mounted.container.textContent).not.toContain("交给 Agent 完成配置");
+    expect(mounted.container.textContent).not.toContain("DeepSeek Harness");
+    expect(mounted.container.textContent).not.toContain("SAG");
+    expect(mounted.container.textContent).not.toContain("dsh plugin");
+    expect(mounted.container.textContent).not.toContain("sag-dsh.json");
+    expect(mounted.container.textContent).not.toContain("安装插件");
+    expect(mounted.container.textContent).not.toContain("恢复命令");
     expect(mounted.container.textContent).toContain("未设置（搜索全部；写入时选择）");
     expect(messages.DshService.noDefaultSource).toBe("未设置（搜索全部；写入时选择）");
     expect(englishMessages.DshService.noDefaultSource).toBe(
@@ -217,7 +222,7 @@ describe("dsh service settings", () => {
     expect(api.downloadDshConnection).toHaveBeenCalledOnce();
     expect(createObjectURL).toHaveBeenCalledOnce();
     expect(appendChild).toHaveBeenCalledWith(expect.objectContaining({
-      download: "sag-dsh.json",
+      download: "agent-connection.json",
       href: "blob:connection",
     }));
     expect(anchorClick).toHaveBeenCalledOnce();

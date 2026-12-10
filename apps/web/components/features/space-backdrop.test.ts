@@ -2,18 +2,13 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-const source = readFileSync(
-  new URL("./space-backdrop.tsx", import.meta.url),
-  "utf8",
-);
-const particleSource = readFileSync(
-  new URL("./space-particles.tsx", import.meta.url),
-  "utf8",
-);
-const galaxySource = readFileSync(
-  new URL("./particle-galaxy.tsx", import.meta.url),
-  "utf8",
-);
+function readSource(relativePath: string) {
+  return readFileSync(new URL(relativePath, import.meta.url), "utf8").replace(/\r\n/g, "\n");
+}
+
+const source = readSource("./space-backdrop.tsx");
+const particleSource = readSource("./space-particles.tsx");
+const galaxySource = readSource("./particle-galaxy.tsx");
 
 function sourceBetween(start: string, end: string) {
   const startIndex = source.indexOf(start);
@@ -85,10 +80,7 @@ describe("space backdrop interaction isolation", () => {
     expect(galaxySource).toContain("createHaloParticles(random, 520)");
     expect(galaxySource).toContain("createArmParticles(random, 4480)");
     expect(galaxySource).toContain("createCoreParticles(random, 640)");
-    const css = readFileSync(
-      new URL("../../app/globals.css", import.meta.url),
-      "utf8",
-    );
+    const css = readSource("../../app/globals.css");
     expect(css).toContain(
       '.sag-space-sparkles[data-space-variant="universe"]::before {\n    content: none;',
     );

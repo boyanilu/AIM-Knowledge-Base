@@ -131,6 +131,8 @@ class InProcessAsyncQueue(JobQueue):
         self._enqueue_sequence = itertools.count()
         self._workers: list[asyncio.Task] = []
         self._retry_tasks: set[asyncio.Task] = set()
+        self._index_writable = asyncio.Event()
+        self._index_writable.set()
         self._universe_user_locks: dict[str, asyncio.Lock] = {}
         self._maintenance = SourceMaintenanceState()
         self._started = False
@@ -900,6 +902,7 @@ class InProcessAsyncQueue(JobQueue):
 
     async def _run(self, job_id: str) -> None:
         from sag_api.db.models import Job
+        from sag_api.services.settings_service import EMBEDDING_WRITER_JOBS
 
         async with self._session_factory() as session:
             job = await session.get(Job, job_id)
@@ -907,10 +910,14 @@ class InProcessAsyncQueue(JobQueue):
             # 才能启动，避免同一任务被两个 worker 同时执行。
             if job is None or job.status != JobStatus.QUEUED:
                 return
+            kind = job.type
             universe_user_id = (
                 str((job.payload or {}).get("user_id") or "") if job.type == JobType.INDEX_UNIVERSE else ""
             )
 
+        if kind in EMBEDDING_WRITER_JOBS:
+            # Park this worker until cutover instead of repeatedly claiming queued writes.
+            await self._index_writable.wait()
         if universe_user_id:
             lock = self._universe_user_locks.setdefault(universe_user_id, asyncio.Lock())
             async with lock:
@@ -920,6 +927,7 @@ class InProcessAsyncQueue(JobQueue):
 
     async def _run_job(self, job_id: str) -> None:
         from sag_api.db.models import Job
+        from sag_api.services.settings_service import EMBEDDING_WRITER_JOBS, embedding_reset_pending
 
         async with self._session_factory() as session:
             job = await session.get(Job, job_id)
@@ -1001,7 +1009,17 @@ class InProcessAsyncQueue(JobQueue):
             retry_delay_to_schedule: float | None = None
 
             try:
-                await handler(session, job, engine_manager=self._engine_manager, job_queue=self)
+                # Register RUNNING before checking the reservation. A reset can
+                # now drain every admitted writer, even if their claims raced.
+                if claimed_type in EMBEDDING_WRITER_JOBS and await embedding_reset_pending(session):
+                    raise JobYielded(SOURCE_BUSY)
+                if claimed_type == JobType.RESET_EMBEDDINGS:
+                    self._index_writable.clear()
+                try:
+                    await handler(session, job, engine_manager=self._engine_manager, job_queue=self)
+                finally:
+                    if claimed_type == JobType.RESET_EMBEDDINGS:
+                        self._index_writable.set()
                 succeeded = await session.execute(
                     update(Job)
                     .where(

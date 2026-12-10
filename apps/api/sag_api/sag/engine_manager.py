@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -184,6 +184,65 @@ class EngineManager:
         self._universe = UniverseReader(self._access)
         self._content = ContentReader(self._access)
         self._search = SearchReader(self._access)
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings
+
+    async def count_source_vectors(self, source: Source, sag_source_ids: Sequence[str]) -> int:
+        from sag_api.sag.vector_reset import count_published_vectors
+
+        return await count_published_vectors(self._config_for(source), source.sag_source_config_id, sag_source_ids)
+
+    def _reset_configs(
+        self, source: Source | None, target_settings: Settings, generation: str,
+    ) -> tuple[EngineConfig, EngineConfig]:
+        from sag_api.sag.vector_generation import generation_name
+
+        active = getattr(self._settings, "active_vector_generation", None)
+        if active and generation_name(active) == generation_name(generation):
+            raise ValueError("Cannot rebuild the active vector generation in place")
+        overrides = (source.config or {}).get("engine") if source else None
+        base_settings = self._settings.model_copy(update={"active_vector_generation": None})
+        candidate = target_settings.model_copy(
+            update={"active_vector_generation": generation, "data_dir": self._settings.data_dir},
+        )
+        return (
+            build_engine_config(base_settings, overrides=overrides),
+            build_engine_config(candidate, overrides=overrides),
+        )
+
+    async def rebuild_source_vectors(
+        self, source: Source | None, sag_source_ids: Sequence[str], target_settings: Settings,
+        generation: str, checkpoint: dict, on_checkpoint: Callable[[dict], Awaitable[None]] | None,
+    ) -> dict[str, int]:
+        from sag_api.sag.vector_reset import rebuild_published_vectors
+
+        base, target = self._reset_configs(source, target_settings, generation)
+        return await rebuild_published_vectors(
+            base, target, source.sag_source_config_id if source else None, sag_source_ids, checkpoint, on_checkpoint,
+        )
+
+    async def verify_source_vectors(
+        self, source: Source | None, sag_source_ids: Sequence[str], target_settings: Settings, generation: str,
+    ) -> None:
+        from sag_api.sag.vector_reset import verify_published_vectors
+
+        _, target = self._reset_configs(source, target_settings, generation)
+        await verify_published_vectors(target, source.sag_source_config_id if source else None, sag_source_ids)
+
+    async def discard_vector_generation(self, generation: str | None, sources: Sequence[Source]) -> None:
+        from sag_api.sag.vector_generation import discard_destination, generation_name
+
+        active = getattr(self._settings, "active_vector_generation", None)
+        if generation is None:
+            if not active:
+                raise ValueError("Cannot remove the default vector generation while it is active")
+        elif not generation or (active and generation_name(active) == generation_name(generation)):
+            raise ValueError("Cannot remove the active vector generation")
+        base = build_engine_config(self._settings.model_copy(update={"active_vector_generation": None}))
+        data_dirs = {base.data_dir, *(self._config_for(source).data_dir for source in sources)}
+        await discard_destination(base, generation, data_dirs)
 
     async def _relational_session_factory(self, source_config_id: str, source: Source | None = None) -> Any:
         """0.8.2 起 zleap 无全局会话工厂;经引擎注入的 RelationalStore 访问关系库。"""
@@ -442,8 +501,10 @@ class EngineManager:
             config = build_engine_config(settings, overrides=overrides)
             return await document_processing_identity(config, settings, source_config_id, path)
 
-    async def _ensure_engine_schema(self, engine: DataEngine) -> None:
-        if self._schema_ready:
+    async def _ensure_engine_schema(self, engine: DataEngine, *, data_dir: str | None = None) -> None:
+        # A source-specific directory can first be opened after the global index switch.
+        shared = data_dir is None or data_dir == str(self._settings.data_dir)
+        if shared and self._schema_ready:
             return
 
         from sqlalchemy.exc import SQLAlchemyError
@@ -460,7 +521,8 @@ class EngineManager:
                 layer=ErrorLayer.STORE,
                 stage=ErrorStage.PERSIST,
             ) from error
-        self._schema_ready = True
+        if shared:
+            self._schema_ready = True
 
     async def _ensure_source_config(
         self,
@@ -546,7 +608,7 @@ class EngineManager:
                         # 0.8.2:pgvector/oceanbase 等向量后端在 start() 前必须先
                         # init_schema() 显式创建关系表与向量模式对象,否则 start()
                         # 抛 StorageInitializationRequiredError。
-                        await self._ensure_engine_schema(engine)
+                        await self._ensure_engine_schema(engine, data_dir=config.data_dir)
                         await engine.start()
                         await self._configure_sqlite_document_store(engine)
                     try:
@@ -1181,14 +1243,19 @@ class EngineManager:
             async with self._lifecycle_gate.write():
                 await self._close_all_slots()
 
-    async def apply_settings(self, settings: Any, *, reset_engines: bool) -> None:
+    async def apply_settings(
+        self, settings: Any, *, reset_engines: bool, publish: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         """Publish runtime settings and reset slots in the same admission barrier."""
         async with self._search_configuration_gate.write():
             async with self._create_lock:
                 async with self._lifecycle_gate.write():
+                    if publish is not None:
+                        await publish()
                     for field_name in settings.__class__.model_fields:
                         setattr(self._settings, field_name, getattr(settings, field_name))
                     if reset_engines:
+                        self._schema_ready = False
                         await self._close_all_slots()
 
     async def _close_all_slots(self) -> None:

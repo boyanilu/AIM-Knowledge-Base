@@ -1,0 +1,80 @@
+name: dsh-kg CI
+
+on:
+  pull_request:
+    paths:
+      - integrations/dsh-kg/**
+      - apps/api/**
+      - .github/workflows/dsh-kg-*.yml
+  push:
+    branches: [main, dev]
+    paths:
+      - integrations/dsh-kg/**
+      - apps/api/**
+      - .github/workflows/dsh-kg-*.yml
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsh-kg-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: dsh 0.2.2-rc.5 and zleap-sag 0.15.0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: integrations/dsh-kg
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          version: 11.7.0
+          run_install: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Install locked dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          python -m pip install uv==0.10.8
+          uv sync --project python/runtime --frozen
+      - run: pnpm run lint
+      - run: pnpm run typecheck
+      - run: pnpm run test
+      - run: pnpm run test:python
+      - name: Verify independent release boundary
+        run: |
+          node --test scripts/tests/release.test.mjs
+          node scripts/check-release.mjs
+      - name: Install exact host
+        run: |
+          npm install --prefix "$RUNNER_TEMP/dsh-host" --no-audit --no-fund @deepseek-ai/dsh@0.2.2-rc.5
+          echo "DSH_BIN=$RUNNER_TEMP/dsh-host/node_modules/.bin/dsh" >> "$GITHUB_ENV"
+      - name: Verify clean package installation and Web startup
+        run: pnpm run check:pack
+      - name: Verify real KG upload, processing, retrieval and restart
+        run: |
+          uv sync --project ../../apps/api --frozen --extra dev
+          pnpm run build
+          node scripts/run-live-kg.mjs --evidence "$RUNNER_TEMP/dsh-kg-acceptance"
+      - name: Keep acceptance results and process logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsh-kg-acceptance-${{ github.run_attempt }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/dsh-kg-acceptance/*.log
+            ${{ runner.temp }}/dsh-kg-acceptance/live-summary.json
+            ${{ runner.temp }}/dsh-kg-acceptance/registered-tools.json
+            ${{ runner.temp }}/dsh-kg-acceptance/after-api-restart.json

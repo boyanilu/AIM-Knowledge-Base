@@ -2,13 +2,12 @@
 
 import * as React from "react";
 import { useTranslations } from "next-intl";
-import { useRouter } from "next/navigation";
-import { ArrowRight, Github, Sparkles } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { ArrowRight, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 
 import { api, ApiError } from "@/lib/api";
-import { setToken } from "@/lib/auth";
-import { PRODUCT_NAME } from "@/lib/branding";
+import { safeReturnPath, setToken } from "@/lib/auth";
 import { LanguageToggle } from "@/components/features/language-toggle";
 import { ThemeToggle } from "@/components/features/theme-toggle";
 import { Button } from "@/components/ui/button";
@@ -19,7 +18,9 @@ import type { AuthStatus } from "@/lib/types";
 
 export default function LaunchPage() {
   const t = useTranslations("Login");
+  const productName = useTranslations("Metadata")("productName");
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [name, setName] = React.useState("");
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
@@ -56,7 +57,7 @@ export default function LaunchPage() {
           : await api.login({ name: nextName });
       setToken(response.access_token);
       toast.success(t("welcome", { name: response.user.name }));
-      router.replace("/chat");
+      router.replace(safeReturnPath(searchParams.get("next")));
     } catch (error) {
       const message = error instanceof ApiError ? error.message : t("failed");
       toast.error(message);
@@ -67,25 +68,15 @@ export default function LaunchPage() {
   return (
     <main className="relative flex min-h-[100svh] w-full flex-col px-5 py-5 sm:px-9 sm:py-7">
       <header className="relative z-30 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5" aria-label={PRODUCT_NAME}>
+        <div className="flex items-center gap-2.5" aria-label={productName}>
           <span className="grid size-8 place-items-center rounded-md border bg-background/70 shadow-soft backdrop-blur-md">
             <Sparkles className="size-4" />
           </span>
-          <span className="font-display text-sm font-semibold">{PRODUCT_NAME}</span>
+          <span className="font-display text-sm font-semibold">{productName}</span>
         </div>
         <div className="flex items-center gap-1">
           <LanguageToggle className="bg-background/68 shadow-soft backdrop-blur-md" />
           <ThemeToggle />
-          <a
-            href="https://github.com/Zleap-AI/SAG"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex h-9 items-center gap-2 rounded-md border bg-background/68 px-3 text-xs font-medium text-muted-foreground shadow-soft outline-none backdrop-blur-md transition-colors hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <Github className="size-4" />
-            <span className="hidden sm:inline">Zleap-AI/SAG</span>
-            <span className="sm:hidden">GitHub</span>
-          </a>
         </div>
       </header>
 

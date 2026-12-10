@@ -1,15 +1,20 @@
+// @vitest-environment jsdom
+
 import * as React from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NextIntlClientProvider } from "next-intl";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { API_BASE } from "@/lib/api";
+import { clearToken, setToken } from "@/lib/auth";
 import messages from "@/messages/zh-CN.json";
 import { ChunkedMarkdown, MarkdownContent } from "./markdown-content";
 
-function renderMarkdown(content: string) {
+function renderMarkdown(content: string, streaming = false) {
   return renderToStaticMarkup(
     <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
-      <MarkdownContent content={content} />
+      <MarkdownContent content={content} streaming={streaming} />
     </NextIntlClientProvider>,
   );
 }
@@ -67,6 +72,54 @@ $7 \\% = 0.34$`);
     expect(html).toContain('class="katex-display"');
     expect(html).toContain("<mfrac>");
     expect(html).toContain("<mi>z</mi>");
+  });
+
+  it("separates fused display math fences so following images and text render", () => {
+    const content = `${"前文。".repeat(1800)}\n\n` + String.raw`$$
+F _ {\mathrm{N}} = \sigma A\tag{b}
+$$$$
+\sigma = \frac {F _ {\mathrm{N}}}{A}\tag{2.1}
+$$
+
+![](/api/v1/sources/src-1/assets/doc.assets/images/page_3_image_10.jpg?publication=pub-1)
+
+![](/api/v1/sources/src-1/assets/doc.assets/images/page_3_image_11.jpg?publication=pub-1)
+
+公式后的正文。
+
+$$
+C = D\tag{2.2}
+$$`;
+    const html = renderToStaticMarkup(
+      <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
+        <ChunkedMarkdown content={content} />
+      </NextIntlClientProvider>,
+    );
+
+    expect(html.match(/class="katex-display"/g)).toHaveLength(3);
+    expect(html).not.toContain("katex-error");
+    expect(html).toContain('data-auth-asset-loading="/api/v1/sources/src-1/assets/doc.assets/images/page_3_image_10.jpg?publication=pub-1"');
+    expect(html).toContain('data-auth-asset-loading="/api/v1/sources/src-1/assets/doc.assets/images/page_3_image_11.jpg?publication=pub-1"');
+    expect(html).toContain("公式后的正文。");
+  });
+
+  it("separates fused display math fences with CRLF line endings", () => {
+    const content = "$$\r\nA = B\r\n$$$$\r\nC = D\r\n$$\r\n\r\n公式后的正文。";
+    const html = renderMarkdown(content);
+
+    expect(html.match(/class="katex-display"/g)).toHaveLength(2);
+    expect(html).not.toContain("katex-error");
+    expect(html).toContain("<mi>A</mi>");
+    expect(html).toContain("<mi>C</mi>");
+    expect(html).toContain("<p>公式后的正文。</p>");
+  });
+
+  it("does not rewrite fused dollar signs inside fenced code", () => {
+    const html = renderMarkdown("```markdown\n$$$$\n![](doc.assets/images/figure.jpg)\n```");
+
+    expect(html).toContain("$$$$");
+    expect(html).toContain("![](doc.assets/images/figure.jpg)");
+    expect(html).not.toContain("katex-display");
   });
 
   it("renders unambiguous parenthesis and bracket math delimiters", () => {
@@ -140,4 +193,177 @@ $7 \\% = 0.34$`);
     expect(html).not.toContain('class="katex"');
   });
 
+  it.each([
+    {
+      name: "relative path",
+      content: "![图1](/api/v1/sources/src-1/assets/doc.assets/images/pa",
+      hidden: "/api/v1/sources/src-1/assets/doc.assets/images/pa",
+    },
+    {
+      name: "HTTPS URL split into an automatic link",
+      content: "![图](https://example.com/pa",
+      hidden: "https://example.com/pa",
+    },
+    {
+      name: "formatted alt text",
+      content: "![**示意**](data:image/png;base64,QUJD",
+      hidden: "data:image/png;base64,QUJD",
+    },
+    {
+      name: "parentheses in the filename",
+      content: "![图](https://example.com/chart(1).pn",
+      hidden: "https://example.com/chart(1).pn",
+    },
+    { name: "open alt text", content: "![图", hidden: "![图" },
+    { name: "closed alt text", content: "![图]", hidden: "![图]" },
+    { name: "open destination", content: "![图](", hidden: "![图](" },
+  ])("shows a spinner instead of an incomplete streamed image: $name", ({ content, hidden }) => {
+    const html = renderMarkdown(`前文\n\n${content}`, true);
+
+    expect(html).toContain("前文");
+    expect(html).toContain('data-image-loading="true"');
+    expect(html).toContain('role="status"');
+    expect(html).toContain('aria-label="图片加载中"');
+    expect(html).toContain("animate-spin");
+    expect(html).not.toContain(hidden);
+  });
+
+  it.each([
+    {
+      name: "escaped image marker",
+      content: String.raw`\![图](/draft`,
+      streaming: true,
+      visible: ["![图](/draft"],
+    },
+    {
+      name: "ordinary text after a newline",
+      content: "![图](/draft\n正文",
+      streaming: true,
+      visible: ["![图](/draft", "正文"],
+    },
+    {
+      name: "user-written image matching the former internal URL",
+      content: "![图](#streaming-image-loading)",
+      streaming: false,
+      visible: ["图片：图"],
+    },
+  ])("preserves non-image content: $name", ({ content, streaming, visible }) => {
+    const html = renderMarkdown(content, streaming);
+
+    expect(html).not.toContain('data-image-loading="true"');
+    for (const text of visible) expect(html).toContain(text);
+  });
+
+  it("treats authenticated source asset images as loadable while keeping bare relative paths unavailable", () => {
+    const html = renderMarkdown(
+      "![图1](/api/v1/sources/src-1/assets/doc.assets/images/page_1.jpg)\n\n![图2](doc.assets/images/page_2.jpg)",
+    );
+
+    expect(html).toContain('data-auth-asset-loading="/api/v1/sources/src-1/assets/doc.assets/images/page_1.jpg"');
+    expect(html).toContain("图片：图2");
+  });
+
+  it("resolves bare relative asset image links when citation source_ids are provided", () => {
+    const html = renderToStaticMarkup(
+      <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
+        <MarkdownContent
+          content="![图1-1](doc（一）.assets/images/page_2_image_8.jpg)"
+          citations={[{ n: 1, chunk_id: "c1", source_id: "src-1", source_name: "导弹总体设计", heading: "1.2.1 坐标系", snippet: "", score: 1 }]}
+        />
+      </NextIntlClientProvider>,
+    );
+
+    expect(html).toContain(
+      'data-auth-asset-loading="/api/v1/sources/src-1/assets/doc%EF%BC%88%E4%B8%80%EF%BC%89.assets/images/page_2_image_8.jpg"',
+    );
+  });
+
+  it("shares image downloads until the last reader leaves and discards a late response", async () => {
+    const image = "/api/v1/sources/s1/assets/doc.assets/images/page.png";
+    const createObjectURL = vi.fn(() => "blob:shared");
+    const revokeObjectURL = vi.fn();
+    let finishDownload!: (response: Response) => void;
+    const fetchImage = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("first image"))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishDownload = resolve; }));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("fetch", fetchImage);
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = revokeObjectURL;
+    });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const renderImages = (...sources: string[]) => React.act(() => root.render(
+      <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
+        <MarkdownContent content={sources.map((src) => `![](${src})`).join("\n\n")} />
+      </NextIntlClientProvider>,
+    ));
+
+    try {
+      const first = `${image}?publication=first`;
+      await renderImages(first, first);
+      expect(fetchImage).toHaveBeenCalledTimes(1);
+      expect(container.querySelectorAll('img[src="blob:shared"]')).toHaveLength(2);
+      await renderImages(first);
+      expect(container.querySelectorAll('img[src="blob:shared"]')).toHaveLength(1);
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+
+      await renderImages(`${image}?publication=second`);
+      expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:shared");
+      expect(fetchImage).toHaveBeenCalledTimes(2);
+      await renderImages();
+      expect(fetchImage.mock.calls[1][1]?.signal?.aborted).toBe(true);
+      await React.act(() => finishDownload(new Response("late image")));
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+    } finally {
+      await React.act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("opens an authenticated image link from a Markdown table on demand", async () => {
+    const path = "/api/v1/sources/s1/assets/notes.assets/images/figure.png?publication=p1";
+    const fetchImage = vi.fn<typeof fetch>().mockResolvedValue(new Response("test image"));
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("fetch", fetchImage);
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = () => "blob:figure";
+      static revokeObjectURL = revokeObjectURL;
+    });
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    setToken("test-session");
+    try {
+      const markdown = [
+        "| Image | Reference |", "| --- | --- |",
+        `| [Open original](${path}) | [Docs](https://example.test/docs) |`,
+      ].join("\n");
+      await React.act(() => root.render(
+        <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
+          <MarkdownContent content={markdown} />
+        </NextIntlClientProvider>,
+      ));
+      expect(container.querySelector("td:last-child a")?.getAttribute("href")).toBe("https://example.test/docs");
+      expect(fetchImage).not.toHaveBeenCalled();
+      const trigger = container.querySelector<HTMLButtonElement>("table button");
+      expect(trigger?.textContent).toBe("Open original");
+      await React.act(() => trigger!.click());
+      expect(fetchImage).toHaveBeenCalledExactlyOnceWith(`${API_BASE}${path}`, expect.objectContaining({
+        headers: { Authorization: "Bearer test-session" },
+      }));
+      expect(document.querySelector('[role="dialog"] img')?.getAttribute("src")).toBe("blob:figure");
+      await React.act(() => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:figure");
+    } finally {
+      await React.act(() => root.unmount());
+      container.remove();
+      clearToken();
+      vi.unstubAllGlobals();
+    }
+  });
 });

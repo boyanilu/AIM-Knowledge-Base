@@ -124,7 +124,7 @@ describe("universe v7 view preferences", () => {
       eventWindowSize: 100,
       cardsEnabled: true,
       eventCardPreviewCount: 20,
-      temporalPageSize: 25,
+      temporalPageSize: 24,
       temporalPrefetchPages: 3,
       entityTypes: ["Person"],
       documentIds: ["doc-1", "doc-2"],
@@ -156,9 +156,9 @@ describe("universe v7 view preferences", () => {
     expect(preferences({
       cacheCapacity: 200,
       eventWindowSize: 100,
-      temporalPageSize: 50,
+      temporalPageSize: 24,
       temporalPrefetchPages: 3,
-    }).cacheCapacity).toBe(400);
+    }).cacheCapacity).toBe(300);
   });
 
   it("reads only v7 and deliberately ignores all old preference keys", () => {
@@ -192,10 +192,10 @@ describe("universe v7 view preferences", () => {
 });
 
 describe("universe rendering budgets", () => {
-  it("keeps the factual budget independent from presentation settings", () => {
-    expect(effectiveUniverseBudget({ nodes: 800, edges: 1_500 })).toEqual({
-      nodes: 700,
-      edges: 1_000,
+  it("honors larger backend renderer budgets", () => {
+    expect(effectiveUniverseBudget({ nodes: 1_200, edges: 1_800 })).toEqual({
+      nodes: 1_200,
+      edges: 1_800,
     });
   });
 

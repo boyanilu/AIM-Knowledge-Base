@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import englishMessages from "@/messages/en-US.json";
+import chineseMessages from "@/messages/zh-CN.json";
 import {
   defaultLocale,
   isAppLocale,
@@ -30,5 +32,11 @@ describe("locale configuration", () => {
   it("uses a valid locale as the document language", () => {
     expect(localeDocumentTag("zh-CN")).toBe("zh-CN");
     expect(localeDocumentTag("en-US")).toBe("en-US");
+  });
+
+  it("keeps legacy product names out of localized interface text", () => {
+    const forbidden = /\bSAG|\bAIM|DeepSeek\s*Harness|Zleap/i;
+    expect(JSON.stringify(chineseMessages)).not.toMatch(forbidden);
+    expect(JSON.stringify(englishMessages)).not.toMatch(forbidden);
   });
 });

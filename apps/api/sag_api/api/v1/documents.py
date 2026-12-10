@@ -311,7 +311,10 @@ async def get_parsed(
     )
     if not markdown:
         raise NotFoundError("解析内容不存在，请重新处理文档")
-    return Response(content=markdown, media_type="text/markdown")
+    from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
+
+    content = rewrite_api_image_links(markdown, source.id, document.sag_source_id)
+    return Response(content=content, media_type="text/markdown")
 
 
 @router.post("/{document_id}/reprocess", response_model=JobOut)

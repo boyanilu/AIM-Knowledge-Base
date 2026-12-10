@@ -78,6 +78,7 @@ class ChunkInfo(BaseModel):
     """一个分块的原文（引用溯源用）。"""
 
     chunk_id: str
+    publication_id: str | None = Field(default=None, exclude=True)
     heading: str = ""
     content: str = ""
     rank: int = 0

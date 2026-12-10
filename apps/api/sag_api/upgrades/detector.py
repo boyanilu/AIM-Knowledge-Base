@@ -56,7 +56,12 @@ def detect_storage(layout: StorageLayout, settings: Settings) -> StorageProbe:
         return StorageProbe(StorageVersion.UNKNOWN, "engine database is missing")
     try:
         columns, schema_version = _relational_probe(db_path)
-        vectors = _vector_tables(layout.engine / "lancedb")
+        lance_path = layout.engine / "lancedb"
+        if settings.active_vector_generation:
+            from sag_api.sag.vector_generation import generation_name
+
+            lance_path = layout.engine / "vector-generations" / generation_name(settings.active_vector_generation)
+        vectors = _vector_tables(lance_path)
     except Exception as error:
         return StorageProbe(StorageVersion.UNKNOWN, f"storage cannot be inspected: {error}")
 

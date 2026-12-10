@@ -3,28 +3,55 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from sag_api.enums import SearchStrategy
 from sag_api.schemas.insight import EntityOut, GraphRelationOut
 
 
 class SearchRequest(BaseModel):
-    query: str = Field(min_length=1, max_length=4000)
+    query: str = Field(default="", max_length=4000)
+    image_attachment_id: str | None = Field(default=None, max_length=200)
     strategy: SearchStrategy | None = None
     top_k: int | None = Field(default=None, ge=1, le=50)
+    image_top_k: int = Field(default=3, ge=0, le=10)
     include_ranked_candidates: bool = False
+
+    @model_validator(mode="after")
+    def _require_query_or_image(self) -> SearchRequest:
+        if not self.query.strip() and not (self.image_attachment_id and self.image_attachment_id.strip()):
+            raise ValueError("query 或 image_attachment_id 至少提供一项")
+        return self
 
 
 class GlobalSearchRequest(BaseModel):
     """工作空间级搜索：默认有界候选分区，可传 source_ids 收窄（如 @某信源）。"""
 
-    query: str = Field(min_length=1, max_length=4000)
+    query: str = Field(default="", max_length=4000)
+    image_attachment_id: str | None = Field(default=None, max_length=200)
     source_ids: list[str] | None = Field(default=None, max_length=256)
     top_k: int | None = Field(default=None, ge=1, le=50)
+    image_top_k: int = Field(default=3, ge=0, le=10)
     strategy: SearchStrategy | None = None
     save_exploration: bool = False
     include_ranked_candidates: bool = False
+
+    @model_validator(mode="after")
+    def _require_query_or_image(self) -> GlobalSearchRequest:
+        if not self.query.strip() and not (self.image_attachment_id and self.image_attachment_id.strip()):
+            raise ValueError("query 或 image_attachment_id 至少提供一项")
+        return self
+
+
+class ImageHitOut(BaseModel):
+    id: str
+    source_id: str
+    source_name: str | None = None
+    document_id: str
+    image_url: str
+    caption: str = ""
+    heading: str = ""
+    score: float = 0.0
 
 
 class SectionOut(BaseModel):
@@ -64,6 +91,7 @@ class SearchSourceHitOut(BaseModel):
 class SearchResponse(BaseModel):
     query: str
     sections: list[SectionOut]
+    images: list[ImageHitOut] = Field(default_factory=list)
     events: list[SearchEventOut] = Field(default_factory=list)
     entities: list[EntityOut] = Field(default_factory=list)
     relations: list[GraphRelationOut] = Field(default_factory=list)

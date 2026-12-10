@@ -771,6 +771,7 @@ class ContentReader:
             return None
         return ChunkInfo(
             chunk_id=row.id,
+            publication_id=row.source_id,
             heading=(row.heading or "").strip(),
             content=(row.content or row.raw_content or "").strip(),
             rank=int(row.rank or 0),

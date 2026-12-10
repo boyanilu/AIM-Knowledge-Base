@@ -70,6 +70,8 @@ export interface Source {
   source_type: SourceType;
   connector_kind: string;
   status: SourceStatus;
+  extraction_models?: string[];
+  embedding_models?: { model: string; dimensions?: number | null }[];
   deletion_job?: BackgroundJob | null;
   document_count: number;
   chunk_count: number;
@@ -106,6 +108,8 @@ export interface Doc {
   status: DocumentStatus;
   /** A complete published version remains readable during candidate processing. */
   has_publication: boolean;
+  extraction_model?: { provider?: string | null; model: string } | null;
+  embedding_model?: { provider?: string | null; model: string; dimensions?: number | null } | null;
   deletion_job?: BackgroundJob | null;
   chunk_count: number;
   event_count: number;
@@ -246,6 +250,51 @@ export interface ChatbotConfig {
 export interface ChatbotConfigPatch {
   llm?: Partial<Pick<ChatbotConnection, "enabled" | "provider" | "base_url" | "model" | "responses_provider" | "responses_endpoint" | "responses_api_version" | "responses_send_temperature">> & { api_key?: string };
   embedding?: Partial<Pick<ChatbotConnection, "enabled" | "base_url">> & { api_key?: string };
+}
+
+export type EmbeddingResetDraft = Pick<ModelConfigPatch,
+  "embedding_model" | "embedding_base_url" | "embedding_api_key" | "embedding_dimensions">;
+
+interface EmbeddingResetIdentity {
+  model: string;
+  provider: string | null;
+  dimensions: number;
+}
+
+export interface EmbeddingResetPreview {
+  confirmation_token: string;
+  target: EmbeddingResetIdentity;
+  source_count: number;
+  document_count: number;
+  distribution: {
+    model: string | null;
+    provider: string | null;
+    dimensions: number | null;
+    document_count: number;
+  }[];
+}
+
+export interface EmbeddingResetJob {
+  id: string;
+  status: "queued" | "running" | "paused" | "failed" | "succeeded";
+  stage: string;
+  failed_stage?: string | null;
+  progress: number;
+  source_count: number;
+  document_count: number;
+  completed_sources: number;
+  completed_vectors: number;
+  total_vectors: number;
+  current_source: string | null;
+  target: EmbeddingResetIdentity;
+  error: string | null;
+  image_indexed: number;
+  image_failures: Array<{
+    source_id: string;
+    document_id: string;
+    filename: string;
+    error_type: string;
+  }>;
 }
 
 export interface ModelConfig {
@@ -532,6 +581,17 @@ export interface SearchEvent extends SourceGraphEvent {
   score: number;
 }
 
+export interface ImageHit {
+  id: string;
+  source_id: string;
+  source_name?: string | null;
+  document_id: string;
+  image_url: string;
+  caption: string;
+  heading: string;
+  score: number;
+}
+
 export interface SearchResponse {
   query: string;
   sections: Section[];
@@ -539,6 +599,7 @@ export interface SearchResponse {
   entities: Entity[];
   relations: SourceGraphRelation[];
   source_hits: SearchSourceHit[];
+  images?: ImageHit[];
   summary: string;
   exploration_id: string | null;
   stats: Record<string, unknown>;
@@ -812,8 +873,10 @@ export interface Capabilities {
   llm_responses_api_version?: string;
   llm_responses_send_temperature?: boolean;
   llm_model: string;
+  extraction_model?: string;
   context_window?: number;
   embedding_model: string;
+  image_embedding_enabled?: boolean;
   vector_provider: string;
   language: string;
   search_strategy: SearchStrategy;
@@ -834,6 +897,106 @@ export interface Capabilities {
   max_upload_mb: number;
   allowed_upload_exts?: string[];
   timezone: string;
+}
+
+export type KnowledgeBundleTransferDirection = "import" | "export";
+
+export type KnowledgeBundleTransferStatus =
+  | "UPLOADED"
+  | "VALIDATING"
+  | "QUEUED"
+  | "RUNNING"
+  | "DECISION_REQUIRED"
+  | "IMPORTING"
+  | "INDEXING"
+  | "SWITCHING"
+  | "EXPORTING"
+  | "PACKAGING"
+  | "READY"
+  | "FAILED"
+  | "CANCELLED"
+  | "EXPIRED";
+
+export interface KnowledgeBundleModelInfo {
+  model: string;
+  dimensions?: number | null;
+}
+
+export type KnowledgeBundleModel = string | KnowledgeBundleModelInfo;
+
+export interface KnowledgeBundleSource {
+  id?: string;
+  source_id?: string;
+  slug?: string;
+  name?: string;
+  document_count?: number;
+  documents?: Record<string, unknown>[];
+  counts?: Record<string, number>;
+  originals_included?: boolean;
+  extraction_model?: KnowledgeBundleModel | null;
+  extraction_models?: KnowledgeBundleModel[];
+  embedding_model?: KnowledgeBundleModel | null;
+  vectors_included?: boolean;
+  vector_status?: "compatible" | "partial" | "missing" | "incompatible" | "disabled";
+  vector_identity_status?: "compatible" | "partial" | "missing" | "incompatible";
+  vector_reuse_roles?: string[];
+  vector_rebuild_roles?: string[];
+}
+
+export interface KnowledgeBundleConflict {
+  bundle_source_id?: string;
+  source_name?: string;
+  target_source_id?: string;
+  target_source_name?: string;
+}
+
+export interface KnowledgeBundleSkippedSource {
+  source_id?: string;
+  name?: string;
+  reason?: string;
+}
+
+export interface KnowledgeBundleWarning {
+  source_id?: string;
+  document_id?: string;
+  code?: string;
+}
+
+export interface KnowledgeBundleTransfer {
+  id: string;
+  direction: KnowledgeBundleTransferDirection;
+  status: KnowledgeBundleTransferStatus;
+  progress: number;
+  source_ids?: string[];
+  sources: KnowledgeBundleSource[];
+  skipped_sources?: KnowledgeBundleSkippedSource[];
+  imported_sources: KnowledgeBundleSource[];
+  include_originals: boolean;
+  include_vectors: boolean;
+  reset_vectors?: boolean;
+  conflicts: KnowledgeBundleConflict[];
+  allowed_actions: string[];
+  decision_token: string | null;
+  artifact_name: string | null;
+  record_counts?: Record<string, number>;
+  progress_detail?: Record<string, unknown>;
+  validation_report?: Record<string, unknown> | null;
+  warnings?: KnowledgeBundleWarning[];
+  error?: { code?: string; message?: string } | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface KnowledgeBundleExportRequest {
+  source_ids?: string[];
+  all_sources?: boolean;
+  include_originals?: boolean;
+  include_vectors?: boolean;
+}
+
+export interface KnowledgeBundleImportDecision {
+  action: "create_new" | "overwrite";
+  reset_vectors?: boolean;
 }
 
 export type OctxTransferDirection = "import" | "export";

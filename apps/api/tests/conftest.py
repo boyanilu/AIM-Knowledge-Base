@@ -40,6 +40,9 @@ os.environ.setdefault("SAG_AUTH_MODE", "password")
 # would otherwise provision sources persisted by earlier cases in the background
 # while the current case is writing, introducing cross-test lock contention.
 os.environ["SAG_ENGINE_WARMUP_COUNT"] = "0"
+# Parsers such as Magika call load_dotenv() during import. Keep the developer's
+# .env out of the process environment shared by later tests.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 # 强制离线：即使存在带真实 key 的 .env，也保证测试确定性（不发起 LLM 调用）
 os.environ["SAG_LLM_API_KEY"] = ""
 os.environ["SAG_LLM_BASE_URL"] = ""

@@ -30,6 +30,11 @@ class SourceUpdate(BaseModel):
     status: SourceStatus | None = None
 
 
+class SourceEmbeddingOut(BaseModel):
+    model: str
+    dimensions: int | None = None
+
+
 class SourceOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -42,6 +47,8 @@ class SourceOut(BaseModel):
     document_count: int
     chunk_count: int
     event_count: int
+    extraction_models: list[str] = Field(default_factory=list)
+    embedding_models: list[SourceEmbeddingOut] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
     deletion_job: JobOut | None = None

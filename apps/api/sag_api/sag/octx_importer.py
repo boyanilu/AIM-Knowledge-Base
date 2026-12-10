@@ -42,7 +42,9 @@ async def import_knowledge_package(
 
     from sag_api.core.error_taxonomy import ErrorStage
     from sag_api.db.base import new_id
+    from sag_api.sag.document_identity import configured_extraction_model
     from sag_api.sag.errors import operation_failure
+    from sag_api.sag.octx_vector_protocol import configured_embedding_identity
 
     root = Path(controlled_dir)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -71,7 +73,7 @@ async def import_knowledge_package(
                 target.write_bytes(document.raw)
                 target.chmod(0o600)
 
-            async def bind_request(processor, _config, _settings, _state=state, _target=target) -> ProcessSourceRequest:
+            async def bind_request(processor, _config, settings, _state=state, _target=target) -> ProcessSourceRequest:
                 saved = _state.get("process_request")
                 if saved is not None:
                     return ProcessSourceRequest.model_validate(saved)
@@ -89,7 +91,12 @@ async def import_knowledge_package(
                     ),
                     input_id=new_id(),
                 )
-                _state.update(status="processing", process_request=request.model_dump(mode="json"))
+                _state.update(
+                    status="processing",
+                    process_request=request.model_dump(mode="json"),
+                    extraction_model=configured_extraction_model(settings),
+                    vector_identity=configured_embedding_identity(settings),
+                )
                 await persist()
                 return request
 
@@ -262,7 +269,20 @@ def _document_id(metadata: object, path: str) -> str:
     return document_id
 
 
-def document_display_metadata(document: dict[str, Any]) -> tuple[str, str]:
+def extraction_model_metadata(value: object) -> dict[str, str] | None:
+    """Read only the portable, public model fields from SAG document metadata."""
+    if not isinstance(value, dict):
+        return None
+    provider = value.get("provider")
+    model = value.get("model")
+    if not isinstance(provider, str) or not 0 < len(provider.strip()) <= 64:
+        return None
+    if not isinstance(model, str) or not 0 < len(model.strip()) <= 200:
+        return None
+    return {"provider": provider.strip(), "model": model.strip()}
+
+
+def document_display_metadata(document: dict[str, Any]) -> tuple[str, str, dict[str, str] | None]:
     """Return bounded, path-safe SAG display metadata for one OCTX document."""
     metadata = document.get("metadata")
     metadata = metadata if isinstance(metadata, dict) else {}
@@ -290,7 +310,7 @@ def document_display_metadata(document: dict[str, Any]) -> tuple[str, str]:
         if isinstance(raw_content_type, str) and raw_content_type.strip()
         else "text/markdown"
     )
-    return filename, content_type
+    return filename, content_type, extraction_model_metadata(sag.get("extraction_model"))
 
 
 def build_structured_plan(

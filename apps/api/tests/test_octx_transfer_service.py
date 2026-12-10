@@ -285,7 +285,7 @@ def test_document_display_metadata_uses_readable_and_path_safe_fallbacks():
             "path": "knowledge/documents/document-deadbeef.md",
             "metadata": {"title": "中文技术报告"},
         }
-    ) == ("中文技术报告.md", "text/markdown")
+    ) == ("中文技术报告.md", "text/markdown", None)
     assert document_display_metadata(
         {
             "path": "knowledge/documents/safe.md",
@@ -296,7 +296,7 @@ def test_document_display_metadata_uses_readable_and_path_safe_fallbacks():
                 }
             },
         }
-    ) == ("DeepSeekV3 技术报告.pdf", "application/pdf")
+    ) == ("DeepSeekV3 技术报告.pdf", "application/pdf", None)
 
 
 @pytest.mark.asyncio
@@ -2681,6 +2681,7 @@ async def test_octx_export_import_reexport_records_the_active_vector_identity(
     runner = OctxRunner(Settings(_env_file=None, octx_worker_timeout_seconds=30))
     queue = Queue()
     producer_file = tmp_path / "producer.md"
+    extractor = {"provider": "openai", "model": "producer-model"}
     producer_file.write_text("# Vector reuse\n\nRound trip body", encoding="utf-8")
 
     class ProducerEngine:
@@ -2716,6 +2717,7 @@ async def test_octx_export_import_reexport_records_the_active_vector_identity(
                     source_id=producer_source.id,
                     filename="producer.md",
                     storage_path=str(producer_file),
+                    extraction_model=extractor,
                     status=DocumentStatus.READY,
                     sag_source_id=article_id,
                     is_active=True,
@@ -2761,6 +2763,7 @@ async def test_octx_export_import_reexport_records_the_active_vector_identity(
             await session.flush()
             await session.delete(exported_release)
             await session.flush()
+            exported_path.chmod(0o600)
             exported_path.unlink()
             old_release = OctxRelease(
                 asset_id=exported_asset_id,
@@ -2914,6 +2917,7 @@ async def test_octx_export_import_reexport_records_the_active_vector_identity(
             reexport_validation = validate_octx(reexport_path)
             assert reexport_validation.valid and reexport_validation.fully_validated
             with open_octx(reexport_path) as package:
+                assert next(package.iter_documents()).metadata["sag"]["extraction_model"] == extractor
                 reexport_profiles = json.loads(
                     package.read_payload("vectors/profiles.json")
                 )["profiles"]

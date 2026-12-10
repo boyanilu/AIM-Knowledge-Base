@@ -48,6 +48,10 @@ class DecodedText:
     replacement_count: int = 0
 
 
+def normalize_newlines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def is_plain_text_path(path: str) -> bool:
     return os.path.splitext(path)[1].lower() in _PLAIN_TEXT_SUFFIXES
 

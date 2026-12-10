@@ -5,7 +5,11 @@
 3. 绑定与描述端点 —— agent 挂载外部 MCP 的校验、信源的 MCP 连接描述。
 """
 
+import os
+import subprocess
+import sys
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -45,8 +49,51 @@ def _initialize_request(client_name: str, request_id: int = 1) -> dict:
     }
 
 
+def test_source_mcp_lists_and_calls_tools_over_engine(tmp_path, capfd):
+    # A stuck MCP session or lifespan shutdown can outlive asyncio cancellation.
+    # Run the private scenario under pytest so it still gets the normal fixtures.
+    timeout_seconds = 60
+    max_attempts = 4
+    test_file = Path(__file__).resolve()
+    child_env = {**os.environ, "PYTEST_ADDOPTS": "", "PYTHONIOENCODING": "utf-8"}
+    python = sys.executable
+    if sys.platform == "win32" and sys.prefix != sys.base_prefix:
+        # Like multiprocessing on Windows, start the interpreter directly so a timeout
+        # kills pytest itself, even when the venv executable is a redirector.
+        python = sys._base_executable
+        child_env["__PYVENV_LAUNCHER__"] = sys.executable
+    command = [
+        python, "-u", "-m", "pytest", "-q", "-s",
+        "-o", "python_functions=_exercise_source_mcp",
+        "-o", "faulthandler_timeout=30",
+        f"{test_file}::_exercise_source_mcp",
+    ]
+    for attempt in range(1, max_attempts + 1):
+        root = tmp_path / f"attempt-{attempt}"
+        root.mkdir()
+        env = {
+            **child_env,
+            "SAG_DATABASE_URL": f"sqlite+aiosqlite:///{root.as_posix()}/sag.db?timeout=30",
+            "SAG_DATA_DIR": str(root / "sag"),
+            "SAG_UPLOAD_DIR": str(root / "uploads"),
+        }
+        try:
+            subprocess.run(command, cwd=test_file.parents[1], env=env, timeout=timeout_seconds, check=True)
+        except subprocess.TimeoutExpired:
+            output = capfd.readouterr()
+            with capfd.disabled():
+                print(
+                    f"MCP engine test timed out after {timeout_seconds}s (attempt {attempt}/{max_attempts})",
+                    output.out + output.err, sep="\n", file=sys.stderr, flush=True,
+                )
+            if attempt == max_attempts:
+                pytest.fail(f"MCP engine test timed out on all {max_attempts} attempts", pytrace=False)
+        else:
+            return
+
+
 @pytest.mark.asyncio
-async def test_source_mcp_lists_and_calls_tools_over_engine():
+async def _exercise_source_mcp():
     """知识库 MCP server：真实引擎 + 全库作用域，探索与检索工具均可调用。"""
     from sqlalchemy import select
 
@@ -422,6 +469,8 @@ async def test_mcp_binding_validation_and_source_descriptor():
             assert "source_id" not in global_body["http"]["url"]
             assert global_body["http"]["url"].endswith("/mcp/")
             assert global_body["stdio"]["env"] == {}
+            assert "SAG_MCP_SOURCE_ID" not in global_body["stdio"]["note"]
+            assert global_body["stdio"]["args"] == ["-m", "sag_api.mcp.server"]
             assert set(global_body["tools"]) == set(MCP_TOOL_NAMES)
             assert global_body["tool_details"] == list(MCP_TOOL_DETAILS)
 

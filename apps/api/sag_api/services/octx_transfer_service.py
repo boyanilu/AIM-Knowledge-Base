@@ -66,6 +66,7 @@ from sag_api.sag.octx_plan_store import OctxPlanError, OctxPlanStore
 from sag_api.sag.octx_smoke_test import smoke_test_installation
 from sag_api.sag.octx_vector_protocol import (
     configured_embedding_identity,
+    reconcile_vector_identity_records,
     replace_vector_identity_record,
 )
 from sag_api.services.octx_checkpoint import merge_checkpoint
@@ -573,7 +574,7 @@ async def execute_structured_import(
             path.write_text(body, encoding="utf-8")
             path.chmod(0o600)
             chunk_count, event_count = plan.document_counts(document_id)
-            filename, content_type = document_display_metadata(document)
+            filename, content_type, extraction_model = document_display_metadata(document)
             document_models.append(
                 Document(
                     source_id=source_id,
@@ -589,6 +590,7 @@ async def execute_structured_import(
                     octx_installation_id=installation.id,
                     octx_document_id=document_id,
                     is_active=True,
+                    extraction_model=extraction_model,
                     vector_identity=(
                         dict(local_embedding_identity) if isinstance(local_embedding_identity, dict) else None
                     ),
@@ -688,7 +690,6 @@ async def execute_knowledge_import(
     if release is None or not transfer.asset_id:
         raise ValidationError("OCTX import release is missing")
     id_namespace, source_config_id = _ensure_shadow_identity(transfer)
-    local_embedding_identity = configured_embedding_identity(settings)
     started_at = _import_started_at(transfer)
     if sag_session_factory is None:
         sag_session_factory = await engine_manager.get_sag_session_factory(source_config_id)
@@ -801,7 +802,8 @@ async def execute_knowledge_import(
             octx_installation_id=installation.id,
             octx_document_id=state.get("octx_document_id"),
             is_active=True,
-            vector_identity=(dict(local_embedding_identity) if isinstance(local_embedding_identity, dict) else None),
+            extraction_model=state.get("extraction_model"),
+            vector_identity=state.get("vector_identity"),
         )
         for state in states.values()
         if state.get("status") == "ready"
@@ -839,7 +841,7 @@ async def execute_knowledge_import(
     source.document_count = imported.counts["documents"]
     source.chunk_count = imported.counts["chunks"]
     source.event_count = imported.counts["events"]
-    replace_vector_identity_record(source, local_embedding_identity)
+    reconcile_vector_identity_records(source, [document.vector_identity for document in document_models])
     session.add(installation)
     await session.flush()
     session.add_all(document_models)

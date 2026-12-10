@@ -589,3 +589,63 @@ async def test_approve_endpoint_resumes_owned_tool_call():
     assert result.status == RunStatus.COMPLETED
     assert result.output == "approved"
     assert any(event.type == EventType.TOOL_COMPLETED for event in events)
+
+
+@pytest.mark.asyncio
+async def test_ask_stream_repairs_model_mutated_image_url_before_persistence(monkeypatch):
+    import json
+
+    from sag_api.main import app
+    from sag_api.tools.builtin import SearchContextTool
+
+    good = (
+        "/api/v1/sources/src/assets/book.parsed.mineru-v1-standard-auto.assets/"
+        "images/page_3_image_5.jpg?publication=pub-1"
+    )
+    bad = good.replace("mineru-v1", "mineru-v2")
+
+    class MutatingImageLLM(AgenticLLM):
+        async def stream_turn(self, request, cancellation):
+            self.calls += 1
+            if self.calls == 1:
+                yield ModelChunk(
+                    tool_calls=(ToolCall(id="c1", name="search_context", arguments={"query": "图1-3"}),),
+                    finish_reason="tool_calls",
+                )
+                return
+            yield ModelChunk(text_delta=f"![图1-3]({bad})", finish_reason="stop")
+
+    async def fake_image_search(self, args, ctx):
+        return HostToolResult(content=f"![图1-3]({good})", data={"section_count": 0})
+
+    monkeypatch.setattr(SearchContextTool, "invoke", fake_image_search)
+    transport = httpx.ASGITransport(app=app)
+    async with app.router.lifespan_context(app):
+        app.state.llm = MutatingImageLLM()
+        async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=60) as client:
+            headers, agent, thread = await _setup(client)
+            response = await client.post(
+                f"/api/v1/agents/{agent['id']}/threads/{thread['id']}/ask",
+                headers=headers,
+                json={"query": "展示图1-3"},
+            )
+            assert response.status_code == 200
+            completed = None
+            event_name = ""
+            for line in response.text.splitlines():
+                if line.startswith("event:"):
+                    event_name = line.split(":", 1)[1].strip()
+                elif line.startswith("data:") and event_name == "run.completed":
+                    completed = json.loads(line.split(":", 1)[1].strip())["payload"]
+            assert completed is not None
+            assert completed["output"] == f"![图1-3]({good})"
+            assert "mineru-v2" not in completed["output"]
+            messages = (
+                await client.get(
+                    f"/api/v1/agents/{agent['id']}/threads/{thread['id']}/messages",
+                    headers=headers,
+                )
+            ).json()["items"]
+            assistant = [message for message in messages if message["role"] == "assistant"][-1]
+            assert assistant["content"] == f"![图1-3]({good})"
+            assert "mineru-v2" not in assistant["content"]

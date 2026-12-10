@@ -6,7 +6,6 @@ import { useTranslations } from "next-intl";
 import { useParams, useRouter } from "next/navigation";
 import {
   ArrowLeft,
-  Download,
   FileText,
   FlaskConical,
   List,
@@ -21,6 +20,7 @@ import {
 import { useApp } from "@/components/features/app-shell";
 import { DocumentList } from "@/components/features/document-list";
 import { EmptyState } from "@/components/features/empty-state";
+import { SourceModelNames } from "@/components/features/model-names";
 import {
   dismissFolderImportDialog,
   FolderImportDialog,
@@ -32,8 +32,6 @@ import { SourceGraph } from "@/components/features/source-graph";
 import { SyncPanel } from "@/components/features/sync-panel";
 import { UploadZone } from "@/components/features/upload-zone";
 import { useSourceContent } from "@/components/features/use-source-content";
-import { useOctxExports } from "@/components/features/octx-export-provider";
-import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -43,7 +41,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Spinner } from "@/components/ui/spinner";
 import {
   Tooltip,
   TooltipContent,
@@ -57,7 +54,6 @@ type ContentView = "list" | "graph" | "graph3d";
 
 export default function SourceDetailPage() {
   const t = useTranslations("Knowledge");
-  const tCard = useTranslations("SourceCard");
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const { capabilities } = useApp();
@@ -96,15 +92,6 @@ export default function SourceDetailPage() {
   const [retrievalOpen, setRetrievalOpen] = React.useState(false);
   const isFileSource = !source || source.connector_kind === "file_upload";
 
-  const { startExport, isSourceExporting } = useOctxExports();
-  const exportRunning = source ? isSourceExporting(source.id) : false;
-
-  const handleExport = React.useCallback(() => {
-    if (!source || exportRunning) return;
-    toast.message(tCard("exporting"));
-    void startExport(source.id, source.name);
-  }, [exportRunning, source, startExport, tCard]);
-
   return (
     <div
       className={cn(
@@ -113,7 +100,7 @@ export default function SourceDetailPage() {
       )}
     >
       <div className="flex shrink-0 flex-wrap items-start justify-between gap-4 border-b px-4 py-5 md:px-6">
-        <div className="min-w-0">
+        <div className="min-w-0 max-w-full">
           <Link
             href="/knowledge"
             className="mb-2 inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
@@ -134,6 +121,7 @@ export default function SourceDetailPage() {
                 })}
                 {source.description ? ` · ${source.description}` : ""}
               </p>
+              <SourceModelNames source={source} currentExtractor={capabilities?.extraction_model} wrap className="mt-1" />
               <SourceIdCopy
                 sourceId={source.id}
                 className="mt-3 w-fit max-w-full sm:min-w-80"
@@ -179,25 +167,6 @@ export default function SourceDetailPage() {
               </Button>
             </TooltipTrigger>
             <TooltipContent side="bottom">{t("retrievalTest")}</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="outline"
-                size="icon"
-                onClick={handleExport}
-                disabled={!source || exportRunning}
-                aria-label={tCard("export")}
-                title={tCard("export")}
-              >
-                {exportRunning ? (
-                  <Spinner className="size-4" />
-                ) : (
-                  <Download className="size-4" />
-                )}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">{tCard("export")}</TooltipContent>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>

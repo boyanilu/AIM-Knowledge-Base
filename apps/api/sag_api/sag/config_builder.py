@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from zleap.sag import EngineConfig
@@ -14,6 +15,7 @@ from zleap.sag.config import (
     ElasticsearchVectorConfig,
     EmbeddingConfig,
     JevConfig,
+    LanceDBVectorConfig,
     LLMConfig,
     OceanBaseConnectionConfig,
     OceanBaseVectorConfig,
@@ -35,11 +37,24 @@ _PLACEHOLDER = "not-configured"
 _VECTOR_PROVIDERS = frozenset({"lancedb", "es", "pgvector", "oceanbase"})
 
 
-def _build_vector(settings: Settings) -> Any:
+def _build_vector(settings: Settings, data_dir: str) -> Any:
+    from sag_api.sag.vector_generation import (
+        GenerationElasticsearchConfig,
+        generation_name,
+        install_es_generation_store,
+    )
+
+    generation = getattr(settings, "active_vector_generation", None)
+    namespace = generation_name(generation) if generation else None
     provider = settings.sag_vector_provider
     if provider == "lancedb":
+        if namespace:
+            return LanceDBVectorConfig(path=str(Path(data_dir) / "vector-generations" / namespace))
         return None  # EngineConfig 派生 data_dir/lancedb
     if provider == "es":
+        if namespace:
+            install_es_generation_store()
+            return GenerationElasticsearchConfig(hosts=["http://localhost:9200"], namespace=namespace)
         # 0.8.2 要求 hosts;SAG 未提供 ES 地址配置时退回本地默认。
         # TODO(REQ-7/配置):新增 SAG_ES_HOSTS 设置项,生产显式配置。
         return ElasticsearchVectorConfig(hosts=["http://localhost:9200"])
@@ -50,7 +65,7 @@ def _build_vector(settings: Settings) -> Any:
                 port=settings.sag_pg_port,
                 user=settings.sag_pg_user,
                 password=settings.sag_pg_password,
-                database=settings.sag_pg_database,
+                database=namespace or settings.sag_pg_database,
             )
         )
     if provider == "oceanbase":
@@ -60,7 +75,7 @@ def _build_vector(settings: Settings) -> Any:
                 port=2881,
                 user=settings.sag_pg_user,
                 password=settings.sag_pg_password,
-                database=settings.sag_pg_database,
+                database=namespace or settings.sag_pg_database,
             )
         )
     raise ValueError(f"不支持的向量后端: {provider}")
@@ -90,6 +105,7 @@ def _structured_output_mode(settings: Settings) -> StructuredOutputMode:
 
 def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None = None) -> EngineConfig:
     overrides = overrides or {}
+    data_dir = str(overrides.get("data_dir") or settings.data_dir)
 
     llm = LLMConfig(
         api_key=settings.llm_api_key or _PLACEHOLDER,
@@ -111,6 +127,7 @@ def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None 
         # 旧 SAG_EMBEDDING_DIMENSIONS 同时喂给两者，见 Settings 的 effective_* 属性。
         schema_dimensions=settings.effective_embedding_schema_dimensions,
         request_dimensions=settings.effective_embedding_request_dimensions,
+        max_tokens=settings.embedding_max_tokens,
         timeout=settings.embedding_timeout,
     )
 
@@ -124,8 +141,8 @@ def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None 
             else None
         ),
         relational=_build_relational(settings),
-        vector=_build_vector(settings),
-        data_dir=str(overrides.get("data_dir") or settings.data_dir),
+        vector=_build_vector(settings, data_dir),
+        data_dir=data_dir,
         language=overrides.get("language", settings.sag_language),
         runtime_limits=RuntimeLimits(
             embedding_concurrency=settings.embedding_concurrency,

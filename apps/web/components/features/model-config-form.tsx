@@ -5,6 +5,7 @@ import { Check, Plug, RotateCw, Save, Sparkles, X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { OpenAIAPIFormatField, ResponsesBaseURLField, ResponsesConnectionFields } from "./responses-connection-fields";
 import { ChatbotConfigSections } from "./chatbot-config-sections";
+import { EmbeddingResetControl } from "./embedding-reset-control";
 import { toast } from "sonner";
 
 import { useApp } from "@/components/features/app-shell";
@@ -49,6 +50,16 @@ const belongsTo = (target: BaseTarget, key: string) => target === "generation" ?
   : target === "embedding" ? key.startsWith("embedding_") : key === "document_parser" || key.startsWith("mineru_");
 const generationLocked = (config: ModelConfig) => isLlmConfigLocked(config) ||
   config.locked_fields.some(field => field.startsWith("llm_responses_"));
+const DEFAULT_EMBEDDING_DIMENSIONS = 1024;
+
+function embeddingIndexDimensions(value: string) {
+  return value.trim() === "" ? DEFAULT_EMBEDDING_DIMENSIONS : Number(value);
+}
+
+function validEmbeddingDimensions(value: string) {
+  const dimensions = embeddingIndexDimensions(value);
+  return Number.isInteger(dimensions) && dimensions >= 1 && dimensions <= 8192;
+}
 
 function BaseModelConfigForm() {
   const t = useTranslations("ModelConfig");
@@ -62,6 +73,7 @@ function BaseModelConfigForm() {
   const [testing, setTesting] = React.useState(false);
   const [testResult, setTestResult] = React.useState<{ ok: boolean; message: string; completion?: { ok: boolean }; structured?: { ok: boolean; mode: string } } | null>(null);
   const [testingEmbedding, setTestingEmbedding] = React.useState(false);
+  const [resettingEmbedding, setResettingEmbedding] = React.useState(false);
   const [embeddingTestResult, setEmbeddingTestResult] = React.useState<{ ok: boolean; message: string } | null>(null);
 
   const [llmProvider, setLlmProvider] = React.useState<ModelProviderId>("openai");
@@ -207,7 +219,7 @@ function BaseModelConfigForm() {
       !(key.startsWith("llm_") && generationLocked(cfg)) && value !== configured[key]));
   }
 
-  function applySaved(config: ModelConfig, target: BaseTarget) {
+  const applySaved = React.useCallback((config: ModelConfig, target: BaseTarget) => {
     // The server returns all cards. Merge only this response's owner so concurrent
     // saves cannot restore stale fields or erase another card's draft.
     setCfg(current => current ? { ...current, ...Object.fromEntries(
@@ -232,15 +244,24 @@ function BaseModelConfigForm() {
       setMineruBaseUrl(config.mineru_base_url ?? ""); setMineruVersion(config.mineru_version);
       setMineruOfficialModel(config.mineru_official_model); setMineruKey("");
     }
-  }
+  }, []);
+
+  const embeddingResetPublished = React.useCallback(async () => {
+    try {
+      applySaved(await api.getModelConfig(), "embedding");
+      window.dispatchEvent(new Event("sag:stock-model-saved"));
+      await refreshCapabilities();
+    } catch {
+      setSaveResults(current => ({ ...current, embedding: { ok: false, message: t("refreshFailed") } }));
+    }
+  }, [applySaved, refreshCapabilities, t]);
 
   function validate(target: BaseTarget) {
     let field = "";
     let message = "";
     if (target === "generation" && !llmModel.trim()) { field = "llm-model"; message = t("modelRequired"); }
     if (target === "embedding" && !embModel.trim()) { field = "emb-model"; message = t("modelRequired"); }
-    else if (target === "embedding" && embDims.trim() &&
-      (!Number.isInteger(Number(embDims)) || Number(embDims) < 1 || Number(embDims) > 8192)) {
+    else if (target === "embedding" && !validEmbeddingDimensions(embDims)) {
       field = "emb-dims"; message = t("dimensionsInvalid");
     }
     if (field) document.getElementById(field)?.focus();
@@ -249,7 +270,7 @@ function BaseModelConfigForm() {
 
   async function save(target: BaseTarget) {
     if (!cfg || pending.current[target] || (target === "generation" && testing) ||
-      (target === "embedding" && testingEmbedding)) return;
+      (target === "embedding" && (testingEmbedding || resettingEmbedding))) return;
     const patch = changedPatch(target);
     if (!Object.keys(patch).length) return;
     const validationError = validate(target);
@@ -306,7 +327,7 @@ function BaseModelConfigForm() {
   }
 
   async function testEmbedding() {
-    if (pending.current.embedding || testingEmbedding) return;
+    if (pending.current.embedding || testingEmbedding || resettingEmbedding) return;
     const message = validate("embedding");
     if (message) { setEmbeddingTestResult({ ok: false, message }); return; }
     setTestingEmbedding(true);
@@ -443,6 +464,9 @@ function BaseModelConfigForm() {
     (cfg.llm_api_key_set && is302Api(cfg.llm_base_url)) ||
     (cfg.embedding_api_key_set && is302Api(cfg.embedding_base_url));
   const embeddingUrl = embBaseUrl.trim();
+  const resetIdentityChanged = Boolean(embModel.trim()) && validEmbeddingDimensions(embDims) &&
+    (embModel.trim() !== cfg.embedding_model ||
+      embeddingIndexDimensions(embDims) !== (cfg.embedding_dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS));
   const generationUrl = cfg.llm_base_url?.trim() ?? "";
   const savedProviderSpec = providers.find(provider => provider.id === cfg.llm_provider)!;
   let embeddingAddressPlaceholder: string;
@@ -490,7 +514,7 @@ function BaseModelConfigForm() {
   const saveControls = (target: BaseTarget) =>
     <Button type="button" aria-label={t("saveCard", { name: t(`${target}Title`) })}
       disabled={saving[target] || (target === "generation" && (llmLocked || testing)) ||
-        (target === "embedding" && testingEmbedding) || !Object.keys(changedPatch(target)).length}
+        (target === "embedding" && (testingEmbedding || resettingEmbedding)) || !Object.keys(changedPatch(target)).length}
       onClick={() => void save(target)}>
       {saving[target] ? <Spinner /> : <Save />}{saving[target] ? t("saving") : t("saveCard", { name: t(`${target}Title`) })}
     </Button>;
@@ -731,15 +755,26 @@ function BaseModelConfigForm() {
               {saveFeedback("embedding")}
             </div>
             <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" onClick={testEmbedding} variant="outline" disabled={testingEmbedding || saving.embedding}>
+            <Button type="button" onClick={testEmbedding} variant="outline" disabled={testingEmbedding || saving.embedding || resettingEmbedding}>
               {testingEmbedding ? <Spinner /> : <Plug />}
               {testingEmbedding ? t("testing") : t("testEmbedding")}
             </Button>
             {saveControls("embedding")}
           </div>
+          <EmbeddingResetControl
+            disabled={testingEmbedding || saving.embedding || !resetIdentityChanged}
+            enableHint={resetIdentityChanged ? undefined : t("resetEnableHint", { dimensions: DEFAULT_EMBEDDING_DIMENSIONS })}
+            readDraft={() => {
+              const message = validate("embedding");
+              if (message) { setEmbeddingTestResult({ ok: false, message }); return null; }
+              return changedPatch("embedding");
+            }}
+            onBusy={setResettingEmbedding}
+            onPublished={embeddingResetPublished}
+          />
         </div>}
       >
-        <fieldset disabled={saving.embedding || testingEmbedding} inert={saving.embedding || testingEmbedding} className="min-w-0">
+        <fieldset disabled={saving.embedding || testingEmbedding || resettingEmbedding} inert={saving.embedding || testingEmbedding || resettingEmbedding} className="min-w-0">
         <SettingsRow
           title={t("modelAndConnection")}
           description={t(

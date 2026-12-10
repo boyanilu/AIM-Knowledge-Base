@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, TypedDict
 
@@ -21,9 +21,16 @@ from pydantic import Field
 
 from sag_api.services.insight_service import find_entity_context
 from sag_api.services.outline_service import build_outline, render_outline_text
-from sag_api.services.retrieval_service import get_published_chunk, grep_published_chunks, retrieve_relevant_sections
+from sag_api.services.retrieval_service import (
+    filter_images_by_publication,
+    get_published_chunk,
+    grep_published_chunks,
+    published_document_inputs,
+    retrieve_relevant_sections,
+)
 
 if TYPE_CHECKING:
+    from sag_api.core.config import Settings
     from sag_api.db.models import Document, Source
     from sag_api.sag import EngineManager
 
@@ -95,6 +102,7 @@ ChunkId = Annotated[
     str,
     Field(description="来自 search、outline 或 grep 结果的分块 ID。"),
 ]
+VectorRead = Callable[[], contextlib.AbstractAsyncContextManager[None]]
 
 
 @dataclass(frozen=True)
@@ -103,6 +111,7 @@ class MCPScope:
 
     engine_manager: EngineManager
     sources: tuple[Source, ...]
+    vector_read: VectorRead = contextlib.nullcontext
 
 
 _scope: contextvars.ContextVar[MCPScope | None] = contextvars.ContextVar("sag_mcp_scope", default=None)
@@ -116,13 +125,16 @@ def _require_scope() -> MCPScope:
 
 
 @contextlib.contextmanager
-def use_scope(engine_manager: EngineManager, sources: Source | Iterable[Source]):
+def use_scope(
+    engine_manager: EngineManager, sources: Source | Iterable[Source], *,
+    vector_read: VectorRead = contextlib.nullcontext,
+):
     """在上下文内绑定一个信源或一组信源。"""
     if hasattr(sources, "sag_source_config_id"):
         selected = (sources,)
     else:
         selected = tuple(sources)
-    token = _scope.set(MCPScope(engine_manager=engine_manager, sources=selected))
+    token = _scope.set(MCPScope(engine_manager=engine_manager, sources=selected, vector_read=vector_read))
     try:
         yield
     finally:
@@ -220,13 +232,54 @@ def build_source_mcp(
         normalized = (query or "").strip()
         if not normalized:
             return "（空查询）"
-        outcome = await retrieve_relevant_sections(
-            scope.engine_manager,
-            selected,
-            normalized,
-            top_k=max(1, min(top_k, 50)),
-        )
+        async with scope.vector_read():
+            published = await published_document_inputs(selected)
+            outcome = await retrieve_relevant_sections(
+                scope.engine_manager,
+                selected,
+                normalized,
+                top_k=max(1, min(top_k, 50)),
+            )
+            image_hits = []
+            try:
+                from sag_api.core.config import settings as runtime_defaults
+                from sag_api.sag.image_vectors import (
+                    DEFAULT_IMAGE_TOP_K,
+                    embed_query_vector,
+                    is_image_embedding_enabled,
+                    search_images,
+                )
+
+                runtime_settings = getattr(scope.engine_manager, "_settings", runtime_defaults)
+                if is_image_embedding_enabled(runtime_settings):
+                    img_vector = await embed_query_vector(runtime_settings, text=normalized)
+                    if img_vector is not None:
+                        image_hits = await search_images(
+                            runtime_settings.effective_data_dir,
+                            img_vector,
+                            source_ids=[source.id for source in selected],
+                            top_k=DEFAULT_IMAGE_TOP_K,
+                            generation=getattr(runtime_settings, "active_vector_generation", None),
+                        )
+            except Exception:  # noqa: BLE001 - MCP 旁路图片检索失败不阻断文本检索
+                image_hits = []
+            if image_hits:
+                current = await published_document_inputs(selected)
+                image_hits = (
+                    filter_images_by_publication(image_hits, selected, published)
+                    if current == published
+                    else []
+                )
         text = _sections_to_text(outcome.sections, selected)
+        if image_hits:
+            source_names = {source.id: source.name for source in selected}
+            image_lines = ["【相关知识库图片（多模态检索）】"]
+            for hit in image_hits:
+                label = hit.caption or hit.heading or "知识库图片"
+                src_name = source_names.get(hit.source_id, "")
+                meta = f"（来源：{src_name}）" if src_name else ""
+                image_lines.append(f"- ![{label}]({hit.image_url}){meta}")
+            text = f"{text}\n\n" + "\n".join(image_lines)
         if outcome.stats.get("requested_strategy") == "multi_jev" and outcome.stats.get("fallback_used"):
             text = "（JEV 精排未完成，本次返回粗排结果）\n" + text
         return text
@@ -468,6 +521,41 @@ def get_source_mcp() -> FastMCP:
     return _singleton
 
 
+def _stdio_vector_reader(engine_manager: EngineManager, deployment: Settings) -> VectorRead:
+    from sag_api.core.config import settings
+    from sag_api.core.db import SessionLocal
+    from sag_api.db.base import new_id
+    from sag_api.sag.engine_manager import _EngineLifecycleGate
+    from sag_api.services.settings_service import apply_overrides, load_overrides
+    from sag_api.services.source_operation_service import acquire_operation_lease
+
+    gate = _EngineLifecycleGate()
+
+    @contextlib.asynccontextmanager
+    async def read():
+        while True:
+            async with gate.read():
+                generation = engine_manager.settings.active_vector_generation
+                key = f"index-reader:{generation or 'default'}:{new_id()}"
+                async with acquire_operation_lease(SessionLocal, [key], owner="mcp-stdio"):
+                    # Register first so a concurrent publication cannot retire the index we are about to query.
+                    async with SessionLocal() as session:
+                        overrides = await load_overrides(session)
+                    if overrides.get("active_vector_generation", deployment.active_vector_generation) == generation:
+                        yield
+                        return
+            async with gate.write():
+                if engine_manager.settings.active_vector_generation == generation:
+                    refreshed = deployment.model_copy(update={"data_dir": engine_manager.settings.data_dir}, deep=True)
+                    apply_overrides(refreshed, overrides)
+                    await engine_manager.apply_settings(refreshed, reset_engines=True)
+                    # Scoped chatbot query adapters take their stock model from the process settings singleton.
+                    apply_overrides(settings, overrides)
+            # Re-register the new generation and recheck after waiting for in-flight readers.
+
+    return read
+
+
 async def serve_stdio(source_id: str | None = None) -> None:
     """运行 stdio server；未提供 source_id 时开放全部信源。"""
     from sqlalchemy import select
@@ -479,9 +567,14 @@ async def serve_stdio(source_id: str | None = None) -> None:
     from sag_api.sag import EngineManager
     from sag_api.services.chatbot_service import SettingsView
     from sag_api.services.settings_service import apply_startup_overrides
+    from sag_api.upgrades.active_engine import ActiveEngineStore
+    from sag_api.upgrades.types import StorageLayout
 
+    deployment = settings.model_copy(deep=True)
+    layout = StorageLayout.from_settings(deployment)
+    active = ActiveEngineStore(layout.upgrades / "active-engine.json").resolve(layout.engine)
     await apply_startup_overrides(SessionLocal)
-    engine_manager = EngineManager(settings)
+    engine_manager = EngineManager(settings.model_copy(update={"data_dir": str(active)}))
     async with SessionLocal() as session:
         statement = select(Source).order_by(Source.created_at, Source.id)
         if source_id:
@@ -493,7 +586,7 @@ async def serve_stdio(source_id: str | None = None) -> None:
     mcp = get_source_mcp()
     policy = install_litellm_policy(SettingsView(settings))
     try:
-        with use_scope(engine_manager, sources):
+        with use_scope(engine_manager, sources, vector_read=_stdio_vector_reader(engine_manager, deployment)):
             await mcp.run_stdio_async()
     finally:
         try:

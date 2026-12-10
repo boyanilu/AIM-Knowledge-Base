@@ -111,7 +111,7 @@ export const ConversationMessageItem = React.memo(function ConversationMessageIt
       <div className="flex flex-col items-end gap-1.5">
         {renderUserAttachments?.(message)}
         {(message.content || hasSourceScope) && (
-          <div className="max-w-[85%] whitespace-pre-wrap rounded-lg rounded-tr-sm bg-primary px-4 py-2.5 text-sm text-primary-foreground">
+          <div className="max-w-[85%] whitespace-pre-wrap rounded-lg rounded-tr-sm bg-primary px-4 py-2.5 text-sm text-primary-foreground selection:bg-blue-200 selection:text-slate-950 dark:selection:bg-blue-700 dark:selection:text-white">
             {hasSourceScope && (
               <>
                 <span
@@ -151,7 +151,7 @@ export const ConversationMessageItem = React.memo(function ConversationMessageIt
   return (
     <div className="group/msg flex gap-3">
       {assistantAvatar}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 selection:bg-blue-700 selection:text-white dark:selection:bg-blue-300 dark:selection:text-slate-950">
         {steps.length > 0 && (
           <AgentActivityTimeline
             steps={steps}

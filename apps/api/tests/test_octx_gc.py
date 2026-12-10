@@ -237,6 +237,6 @@ async def test_transfer_gc_removes_only_expired_terminal_staging(gc_sessions, tm
         )
         await session.commit()
         result = await gc_expired_transfers(session, storage=storage)
-        assert result == {"transfers": 1}
+        assert result == {"transfers": 1, "artifacts": 0}
         assert not expired_dir.exists()
         assert active_dir.exists()

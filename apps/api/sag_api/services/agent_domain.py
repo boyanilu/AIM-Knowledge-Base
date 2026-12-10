@@ -478,6 +478,7 @@ class AskPlan:
     source_ids: list[str] | None = None  # @范围：限定循环内检索工具可见的信源
     source_scope: list[dict[str, str]] | None = None
     user_message_id: str | None = None
+    attachments: list[dict[str, Any]] = field(default_factory=list)
 
 
 def build_ask_context(
@@ -503,6 +504,7 @@ def build_ask_context(
         messages=messages,
         prompt_preview=build_prompt_preview(messages),
         source_ids=source_ids or None,
+        attachments=list(attachments or []),
     )
 
 

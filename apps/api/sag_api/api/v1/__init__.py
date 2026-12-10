@@ -8,9 +8,11 @@ from sag_api.api.v1 import (
     chatbot,
     dify,
     documents,
+    embedding_reset,
     insights,
     jobs,
     knowledge,
+    knowledge_bundle,
     octx,
     openai,
     search,
@@ -26,6 +28,7 @@ for _module in (
     dify,
     sources,
     documents,
+    embedding_reset,
     insights,
     knowledge,
     jobs,
@@ -38,6 +41,7 @@ for _module in (
     system,
     universe,
     octx,
+    knowledge_bundle,
 ):
     api_router.include_router(_module.router)
 api_router.include_router(chatbot.router, prefix="/system")

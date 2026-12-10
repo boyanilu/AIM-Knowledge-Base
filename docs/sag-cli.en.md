@@ -164,6 +164,21 @@ Agent-integration managed state is kept in `managed-connections.yaml` (mode `060
 - The CLI only removes MCP entries it created whose fingerprint is unchanged. Same-name user entries and external edits block overwrite and delete.
 - `--dry-run` shows the plan only; `--yes` skips confirmation but never skips conflict checks.
 
+### Image search results
+
+An `/api/v1/sources/...` image path returned by MCP is relative to the current SAG origin. It is neither a public URL nor a local file path. Resolve it with `new URL(imageUrl, apiUrl).toString()`; `apiUrl` can be `http://127.0.0.1:8000/api/v1`, and the image path's leading `/` correctly reuses the `http://127.0.0.1:8000` origin.
+
+Fetching an image over HTTP uses a different channel from MCP transport. When the resource endpoint requires authentication, use the `Authorization: Bearer <SAG_TOKEN>` HTTP header:
+
+```bash
+curl \
+  -H "Authorization: Bearer ${SAG_TOKEN}" \
+  "http://127.0.0.1:8000/api/v1/sources/default/assets/book.assets/images/figure.png?publication=pub-1" \
+  --output figure.png
+```
+
+Never put tokens in URLs, Markdown, or tool output.
+
 ## JSON output and exit codes
 
 Under `--json`, both success and failure use a fixed schema:

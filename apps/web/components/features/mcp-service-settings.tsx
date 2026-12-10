@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Database, Globe2, LockKeyhole, RotateCw, Terminal } from "lucide-react";
+import { Database, Download, Globe2, LockKeyhole, RotateCw, Terminal } from "lucide-react";
 import { useTranslations } from "next-intl";
 
 import { CodeBlock } from "@/components/features/code-block";
@@ -45,6 +45,17 @@ function stdioConfig(descriptor: KnowledgeMcpDescriptor) {
   };
 }
 
+function downloadStdioConfig(contents: string) {
+  const url = URL.createObjectURL(new Blob([contents], { type: "application/json" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = "knowledge-mcp-stdio.json";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
 export function McpServiceSettings() {
   const t = useTranslations("McpService");
   const [descriptor, setDescriptor] = React.useState<KnowledgeMcpDescriptor | null>(null);
@@ -68,7 +79,7 @@ export function McpServiceSettings() {
     if (!descriptor) return null;
     const previewHeaders = {
       ...descriptor.http.headers,
-      Authorization: "Bearer <SAG_TOKEN>",
+      Authorization: "Bearer <ACCESS_TOKEN>",
     };
     const transport = descriptor.http.transport.replace("-", "_");
     return {
@@ -129,9 +140,8 @@ export function McpServiceSettings() {
     );
   }
 
-  const preview = mode === "http" ? snippets.httpPreview : snippets.stdio;
   const copyValue = mode === "http" ? snippets.httpCopy : snippets.stdio;
-  const note = mode === "http" ? descriptor.http.note : descriptor.stdio.note;
+  const note = mode === "http" ? descriptor.http.note : t("stdioNote");
 
   return (
     <SettingsSection title={t("title")} description={t("fullDescription")}>
@@ -170,9 +180,23 @@ export function McpServiceSettings() {
                 {t("localCommand")}
               </ToggleGroupItem>
             </ToggleGroup>
-            <CopyButton text={copyValue} label={t("mcpConfig")} />
+            <div className="flex items-center gap-2">
+              <CopyButton text={copyValue} label={t("mcpConfig")} />
+              {mode === "stdio" && (
+                <Button variant="outline" size="sm" onClick={() => downloadStdioConfig(snippets.stdio)}>
+                  <Download />
+                  {t("downloadStdio")}
+                </Button>
+              )}
+            </div>
           </div>
-          <CodeBlock>{preview}</CodeBlock>
+          {mode === "http" ? (
+            <CodeBlock>{snippets.httpPreview}</CodeBlock>
+          ) : (
+            <p className="rounded-md border bg-muted/20 p-3 text-sm text-muted-foreground">
+              {t("stdioPreview")}
+            </p>
+          )}
           <div className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
             {mode === "http" ? (
               <LockKeyhole className="mt-0.5 size-3.5 shrink-0" />

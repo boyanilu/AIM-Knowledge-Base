@@ -10,6 +10,7 @@ import { ModelConfigForm } from "./model-config-form";
 
 const mocks = vi.hoisted(() => ({ translate: (key: string) => key === "testGeneration" ? "Test generation model" : key === "testEmbedding" ? "Test embedding model" : key === "testing" ? "Testing…" : key,
   getModelConfig: vi.fn(), getModelProviders: vi.fn(), saveModelConfig: vi.fn(), testModelConfig: vi.fn(), testEmbeddingModelConfig: vi.fn(),
+  getEmbeddingReset: vi.fn(), previewEmbeddingReset: vi.fn(), startEmbeddingReset: vi.fn(),
   getChatbotConfig: vi.fn(), saveChatbotConfig: vi.fn(), testChatbotConfig: vi.fn(),
   refreshCapabilities: vi.fn(), success: vi.fn(), order: [] as string[] }));
 const chatbotTranslate = (key: string, values?: Record<string, string>) => {
@@ -19,7 +20,7 @@ const chatbotTranslate = (key: string, values?: Record<string, string>) => {
 };
 let modelMessages: Record<string, unknown> = english.ModelConfig;
 const modelTranslate = (key: string, values?: Record<string, string | number>) => {
-  const message = key.startsWith("embeddingAddress") || key.startsWith("embeddingKey") ||
+  const message = key.startsWith("reset") || key.startsWith("embeddingAddress") || key.startsWith("embeddingKey") ||
     key.startsWith("responses") || ["saveCard", "cardSaved", "cardSaveFailed", "modelRequired", "dimensionsInvalid", "refreshFailed"].includes(key) || key === "separateEmbeddingAddress" || key === "embeddingInheritedAddressIndependentKey"
     ? modelMessages[key] : mocks.translate(key);
   let text = typeof message === "string" ? message : key;
@@ -62,6 +63,7 @@ beforeEach(() => {
   mocks.refreshCapabilities.mockResolvedValue(undefined);
   mocks.testModelConfig.mockResolvedValue({ ok: true, message: "Draft connected" });
   mocks.testEmbeddingModelConfig.mockResolvedValue({ ok: true, message: "Embedding connected" });
+  mocks.getEmbeddingReset.mockResolvedValue(null);
   fetcher = vi.fn(async (_url: string, request: { method: string; body?: string }) => {
     if (request.method === "PUT") {
       mocks.order.push("chatbot");
@@ -426,6 +428,127 @@ describe("generation connection tests", () => {
     expect(container.querySelector<HTMLInputElement>("#mineru-key")!.value).toBe("synthetic-mineru-key");
     expect(mocks.saveModelConfig).not.toHaveBeenCalled();
     expect(writes()).toHaveLength(0);
+  });
+});
+
+describe("resetting all knowledge base vectors", () => {
+  const target = { model: "target-model", dimensions: 8, provider: "openai" };
+  const draft = { embedding_model: target.model, embedding_dimensions: target.dimensions };
+  const queued = { id: "job-reset", status: "queued", stage: "queued", progress: 0, target,
+    source_count: 1, completed_sources: 0, document_count: 3, total_vectors: 50,
+    completed_vectors: 0, current_source: null, error: null, image_indexed: 0, image_failures: [] };
+  const preview = { confirmation_token: "reset-token", target, source_count: 1, document_count: 3,
+    distribution: [{ model: "historical-model", dimensions: 3, document_count: 2 },
+      { model: null, dimensions: null, document_count: 1 }] };
+  const resetButton = () => [...container.querySelectorAll("button")]
+    .find(button => button.textContent === english.ModelConfig.resetAll)!;
+
+  it("enables the reset only for a different model or effective index dimension", async () => {
+    mocks.getModelConfig.mockResolvedValue({ ...original, embedding_dimensions: null });
+    await mount();
+    expect(resetButton().disabled).toBe(true);
+    await edit("#emb-dims", "1024");
+    await edit("#emb-url", "https://new.invalid/v1");
+    await edit("#emb-key", "changed-key");
+    expect(resetButton().disabled).toBe(true);
+    await edit("#emb-dims", "2048");
+    expect(resetButton().disabled).toBe(false);
+    await edit("#emb-dims", "");
+    await edit("#emb-model", "changed-model");
+    expect(resetButton().disabled).toBe(false);
+  });
+
+  it("tests the embedding draft before confirmation and keeps cancel focused without queueing", async () => {
+    mocks.previewEmbeddingReset.mockResolvedValue(preview);
+    await mount();
+    await edit("#llm-model", "unrelated");
+    await edit("#emb-model", target.model);
+    await edit("#emb-dims", "8");
+    await act(async () => resetButton().click());
+    expect(mocks.previewEmbeddingReset).toHaveBeenCalledExactlyOnceWith(draft);
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("historical-model · dimensions: 3 · documents: 2");
+    expect(dialog.textContent).toContain("Unrecorded model · dimensions: unknown · documents: 1");
+    expect(dialog.textContent).toContain("target-model (8 dimensions)");
+    const cancel = [...dialog.querySelectorAll("button")].find(button => button.textContent === "cancel")!;
+    expect(document.activeElement).toBe(cancel);
+    await act(async () => cancel.click());
+    expect(mocks.startEmbeddingReset).not.toHaveBeenCalled();
+    expect(mocks.saveModelConfig).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed probe out of the confirmation dialog and submits the checked draft on retry", async () => {
+    mocks.previewEmbeddingReset.mockRejectedValueOnce(new Error("Dimension mismatch")).mockResolvedValue(preview);
+    mocks.startEmbeddingReset.mockImplementation(async () => {
+      mocks.getEmbeddingReset.mockResolvedValue(queued);
+      return queued;
+    });
+    await mount();
+    await edit("#emb-model", target.model);
+    await edit("#emb-dims", "8");
+    await act(async () => resetButton().click());
+    expect(container.textContent).toContain("Dimension mismatch");
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    await act(async () => resetButton().click());
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')]
+      .find(button => button.textContent === english.ModelConfig.resetConfirm)!;
+    await act(async () => confirm.click());
+    expect(mocks.startEmbeddingReset).toHaveBeenCalledExactlyOnceWith(draft, preview.confirmation_token);
+    expect(resetButton().disabled).toBe(true);
+    expect(container.textContent).toContain(english.ModelConfig.resetQueued);
+    expect(container.textContent).not.toContain("0 / 50");
+    expect(mocks.saveModelConfig).not.toHaveBeenCalled();
+  });
+
+  it("restores active progress on entry and refreshes the published model on completion", async () => {
+    mocks.getEmbeddingReset.mockResolvedValue({ ...queued, status: "running", stage: "building",
+      progress: 0.4, completed_vectors: 20, current_source: "Library" });
+    await mount();
+    expect(container.textContent).toContain("20 / 50 vectors completed (40%)");
+    expect(container.textContent).toContain("Current source: Library");
+    expect(resetButton().disabled).toBe(true);
+    mocks.getModelConfig.mockResolvedValue({ ...original, ...draft });
+    mocks.getEmbeddingReset.mockResolvedValue({ ...queued, status: "succeeded", stage: "completed",
+      progress: 1, completed_vectors: 50 });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(container.textContent).toContain(english.ModelConfig.resetComplete);
+    expect(container.querySelector<HTMLInputElement>("#emb-model")!.value).toBe(target.model);
+    expect(mocks.refreshCapabilities).toHaveBeenCalledTimes(1);
+    expect(resetButton().disabled).toBe(true);
+    await edit("#emb-model", "next-target");
+    expect(resetButton().disabled).toBe(false);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await mount();
+    expect(container.textContent).not.toContain(english.ModelConfig.resetComplete);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(container.textContent).not.toContain(english.ModelConfig.resetComplete);
+  });
+
+  it("shows image rebuild warnings without hiding completed text reset", async () => {
+    mocks.getEmbeddingReset.mockResolvedValue({ ...queued, status: "running", stage: "building",
+      progress: 0.4, completed_vectors: 20, current_source: "Library" });
+    await mount();
+    mocks.getModelConfig.mockResolvedValue({ ...original, ...draft });
+    mocks.getEmbeddingReset.mockResolvedValue({
+      ...queued,
+      status: "succeeded",
+      stage: "completed",
+      progress: 1,
+      completed_vectors: 50,
+      image_indexed: 3,
+      image_failures: [{
+        source_id: "source",
+        document_id: "doc-1",
+        filename: "doc-1.pdf",
+        error_type: "ValueError",
+      }],
+    });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(container.textContent).toContain(english.ModelConfig.resetCompleteWithImageFailures);
+    expect(container.textContent).toContain("1 document(s) could not build image vectors");
+    expect(container.textContent).toContain("Check the embedding service");
+    expect(container.textContent).not.toContain("private endpoint");
   });
 });
 

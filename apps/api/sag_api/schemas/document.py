@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, computed_field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationInfo, computed_field, field_validator
 
 from sag_api.enums import DocumentStatus
 from sag_api.schemas.job import JobOut
@@ -28,6 +28,15 @@ class DocumentReprocessRequest(BaseModel):
     confirmation_token: str | None = Field(default=None, min_length=32, max_length=128)
 
 
+class DocumentModelOut(BaseModel):
+    model: str
+    provider: str | None = None
+
+
+class DocumentEmbeddingOut(DocumentModelOut):
+    dimensions: int | None = None
+
+
 class DocumentOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -47,6 +56,10 @@ class DocumentOut(BaseModel):
     processed_chunks: int | None = None
     total_chunks: int | None = None
     token_usage: int
+    extraction_model: DocumentModelOut | None = None
+    embedding_model: DocumentEmbeddingOut | None = Field(
+        default=None, validation_alias=AliasChoices("embedding_model", "vector_identity"),
+    )
     error: str | None
     error_layer: str | None = None
     error_stage: str | None = None
@@ -65,6 +78,13 @@ class DocumentOut(BaseModel):
     def original_file_available(self) -> bool:
         """OCTX packages can carry parsed concepts without original attachment bytes."""
         return self.octx_installation_id is None
+
+    @field_validator("extraction_model", "embedding_model", mode="before")
+    @classmethod
+    def omit_unnamed_model(cls, value: object) -> object:
+        if isinstance(value, dict) and not value.get("model"):
+            return None
+        return value
 
     @field_validator("error", mode="before")
     @classmethod

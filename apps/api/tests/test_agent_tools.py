@@ -13,7 +13,7 @@ import pytest
 
 from sag_agent import ModelChunk, ToolCall
 from sag_api.sag import GraphEventInfo, RetrievedSection, SearchOutcome, SourceGraphInfo
-from sag_api.services.agent_service import _adapt_tool, _enabled_tool_names
+from sag_api.services.agent_service import _adapt_tool, _enabled_tool_names, _repair_answer_image_urls
 from sag_api.tools import registry
 from sag_api.tools.base import Tool, ToolContext, ToolMeta, ToolResult
 from sag_api.tools.builtin import (
@@ -84,6 +84,44 @@ class ExternalEvidenceTool(Tool):
 
 
 registry.register(ExternalEvidenceTool())
+
+
+def test_repair_answer_image_urls_restores_mutated_version_and_preserves_external_images():
+    good = (
+        "/api/v1/sources/src/assets/book.parsed.mineru-v1-standard-auto.assets/"
+        "images/page_3_image_5.jpg?publication=pub-1"
+    )
+    bad = good.replace("mineru-v1", "mineru-v2")
+    references = [{"alt": "图1-3 弹体坐标系", "url": good}]
+
+    assert _repair_answer_image_urls(f"![图1-3 弹体坐标系]({bad})", references) == (
+        f"![图1-3 弹体坐标系]({good})"
+    )
+    assert _repair_answer_image_urls(f"![图1-3 弹体坐标系]({good})", references) == (
+        f"![图1-3 弹体坐标系]({good})"
+    )
+    external = "![external](https://example.com/image.png)"
+    assert _repair_answer_image_urls(external, references) == external
+    assert _repair_answer_image_urls(f"![图1-3 弹体坐标系]({bad})", []) == (
+        f"![图1-3 弹体坐标系]({bad})"
+    )
+
+
+def test_repair_answer_image_urls_uses_unique_file_identity_and_drops_ambiguous_markup():
+    first = "/api/v1/sources/src/assets/first.assets/images/page_3_image_5.jpg?publication=pub-1"
+    second = "/api/v1/sources/src/assets/second.assets/images/page_3_image_5.jpg?publication=pub-2"
+    bad = first.replace("first.assets", "missing.assets")
+
+    assert _repair_answer_image_urls("![changed caption](" + bad + ")", [{"alt": "Figure", "url": first}]) == (
+        f"![changed caption]({first})"
+    )
+
+    ambiguous = _repair_answer_image_urls(
+        f"![same]({bad})",
+        [{"alt": "same", "url": first}, {"alt": "same", "url": second}],
+    )
+    assert ambiguous == "same"
+    assert "missing.assets" not in ambiguous
 
 
 @pytest.mark.parametrize("strategy", ["vector", "multi", "multi_es_fast"])

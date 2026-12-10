@@ -14,6 +14,7 @@ const TARGET_CHARS = 5000;
 
 const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/;
 const DISPLAY_MATH_FENCE_RE = /^\s{0,3}(\${2,})\s*$/;
+const FUSED_DOUBLE_DOLLAR_FENCE_RE = /^ {0,3}\${4}[ \t]*\r?$/;
 const BRACKET_DISPLAY_MATH_FENCE_RE = /^\s{0,3}\\([\[\]])\s*$/;
 const HEADING_RE = /^\s{0,3}#{1,6}\s/;
 const TABLE_ROW_RE = /^\s{0,3}\|/;
@@ -70,6 +71,9 @@ function toParagraphs(text: string): string[] {
 
     if (displayMathFence) {
       current.push(withNl);
+      if (displayMathFence === "$$" && FUSED_DOUBLE_DOLLAR_FENCE_RE.test(line)) {
+        continue;
+      }
       const closingMathFence = displayMathFenceMarker(line);
       if (closingMathFence && closingMathFence.length >= displayMathFence.length) {
         displayMathFence = null;

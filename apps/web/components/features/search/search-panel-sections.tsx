@@ -10,21 +10,26 @@ import {
   Clock,
   FileText,
   History,
+  Image as ImageIcon,
   Search as SearchIcon,
   Sparkles,
   Trash2,
 } from "lucide-react";
 
+import { API_BASE } from "@/lib/api";
+import { getToken } from "@/lib/auth";
 import { sortSearchEvents, type SearchResultSort } from "@/lib/search-result-sort";
 import type {
   ActivityItem,
   Citation,
+  ImageHit,
   SearchEvent,
   SearchResponse,
   Section,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/features/empty-state";
 import { MarkdownContent } from "@/components/features/markdown-content";
 import { useDetailPanel } from "@/components/features/detail-panel";
@@ -396,6 +401,9 @@ export function ResultList({
     [result.events, sort],
   );
   if (result.events.length === 0 && result.sections.length === 0) {
+    if (result.images && result.images.length > 0) {
+      return null;
+    }
     return (
       <EmptyState
         icon={SearchIcon}
@@ -756,5 +764,143 @@ export function SearchSummaryCard({
         </span>
       )}
     </div>
+  );
+}
+
+function resolveAssetImageUrl(imageUrl: string): string {
+  if (/^(https?:|data:|blob:)/.test(imageUrl)) return imageUrl;
+  const apiRoot = API_BASE.replace(/\/api\/v1\/?$/, "");
+  return `${apiRoot}${imageUrl}`;
+}
+
+function SearchImageCard({ hit }: { hit: ImageHit }) {
+  const t = useTranslations("Search");
+  const { open } = useDetailPanel();
+  const [blobUrl, setBlobUrl] = React.useState<string | null>(null);
+  const [failed, setFailed] = React.useState(false);
+  const label = hit.caption || hit.heading || t("relatedImageFallback");
+
+  React.useEffect(() => {
+    let alive = true;
+    let objectUrl: string | null = null;
+    const controller = new AbortController();
+    setBlobUrl(null);
+    setFailed(false);
+
+    const token = getToken();
+    fetch(resolveAssetImageUrl(hit.image_url), {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.blob() : Promise.reject(new Error(String(res.status)))))
+      .then((blob) => {
+        if (!alive) return;
+        objectUrl = URL.createObjectURL(blob);
+        setBlobUrl(objectUrl);
+      })
+      .catch(() => {
+        if (alive && !controller.signal.aborted) setFailed(true);
+      });
+
+    return () => {
+      alive = false;
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [hit.image_url]);
+
+  return (
+    <div className="group flex flex-col overflow-hidden rounded-lg border bg-card shadow-soft transition-shadow hover:shadow-lift">
+      <div className="relative aspect-[4/3] w-full overflow-hidden bg-muted/45">
+        {blobUrl ? (
+          <Dialog>
+            <DialogTrigger asChild>
+              <button
+                type="button"
+                aria-label={t("imageZoom")}
+                className="block size-full cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={blobUrl}
+                  alt={label}
+                  className="size-full object-contain p-1.5 transition-transform duration-200 group-hover:scale-[1.02]"
+                />
+              </button>
+            </DialogTrigger>
+            <DialogContent className="max-w-4xl border bg-background/95 p-3">
+              <DialogTitle className="truncate pr-8 text-sm font-medium">{label}</DialogTitle>
+              <div className="flex max-h-[75vh] items-center justify-center overflow-auto rounded-md bg-muted/30 p-2">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={blobUrl}
+                  alt={label}
+                  className="max-h-[70vh] max-w-full object-contain"
+                />
+              </div>
+            </DialogContent>
+          </Dialog>
+        ) : failed ? (
+          <div className="grid size-full place-items-center text-muted-foreground/60">
+            <ImageIcon className="size-6" />
+          </div>
+        ) : (
+          <Skeleton className="size-full rounded-none" />
+        )}
+        <span className="pointer-events-none absolute right-1.5 top-1.5 rounded bg-background/85 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground shadow-sm backdrop-blur-xs">
+          {hit.score.toFixed(3)}
+        </span>
+      </div>
+      <div className="flex flex-1 flex-col justify-between gap-1.5 p-2.5">
+        <p className="line-clamp-2 text-xs font-medium leading-snug text-foreground" title={label}>
+          {label}
+        </p>
+        <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+          <span className="min-w-0 truncate">{hit.source_name || hit.heading || ""}</span>
+          {hit.source_id && hit.document_id && (
+            <button
+              type="button"
+              onClick={() =>
+                open({
+                  kind: "document",
+                  sourceId: hit.source_id,
+                  documentId: hit.document_id,
+                  title: label,
+                })
+              }
+              className="inline-flex shrink-0 items-center gap-0.5 text-primary/85 outline-none transition-colors hover:text-primary focus-visible:underline"
+            >
+              {t("openDocument")}
+              <ArrowUpRight className="size-3" />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SearchImageStrip({
+  images,
+  compact,
+}: {
+  images: ImageHit[];
+  compact: boolean;
+}) {
+  const t = useTranslations("Search");
+  if (!images.length) return null;
+  return (
+    <section className="flex flex-col gap-2" aria-label={t("relatedImages")}>
+      <div className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+        <ImageIcon className="size-3.5" />
+        <span>{t("relatedImages")}</span>
+        <span className="font-mono text-[11px] opacity-75">({images.length})</span>
+      </div>
+      <div className={cn("grid gap-2.5", compact ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-3")}>
+        {images.map((hit) => (
+          <SearchImageCard key={`${hit.id}:${hit.image_url}`} hit={hit} />
+        ))}
+      </div>
+    </section>
   );
 }

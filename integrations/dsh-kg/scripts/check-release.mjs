@@ -1,0 +1,21 @@
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+/** Keep plugin tags, package identity and source metadata independent from KG releases. */
+export function validateRelease(tag, manifest) {
+  if (manifest.name !== '@aim-lab/dsh-kg') throw new Error('Unexpected npm package name')
+  if (!/^\d+\.\d+\.\d+$/u.test(manifest.version)) {
+    throw new Error('The archive uses stable plugin versions only')
+  }
+  const expected = `dsh-kg-v${manifest.version}`
+  if (tag !== expected) throw new Error(`Plugin release tag must be ${expected}`)
+  if (manifest.private !== true) throw new Error('The local KG package must remain private')
+  return manifest.version
+}
+
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const manifest = JSON.parse(await readFile(new URL('../packages/dsh-kg/package.json', import.meta.url), 'utf8'))
+  const tag = process.argv[2] ?? `dsh-kg-v${manifest.version}`
+  console.log(`Validated ${tag} (${validateRelease(tag, manifest)})`)
+}

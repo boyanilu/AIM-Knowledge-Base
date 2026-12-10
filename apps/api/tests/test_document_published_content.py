@@ -844,6 +844,117 @@ async def test_parsed_endpoint_keeps_prior_publication_readable(publication_body
 
 
 @pytest.mark.asyncio
+async def test_asset_links_follow_visible_publications(publication_body, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import httpx
+
+    from sag_api.core.config import settings
+    from sag_api.core.deps import get_current_user, get_current_user_or_connector, get_engine_manager
+    from sag_api.db.models import Job
+    from sag_api.enums import JobStatus, JobType
+    from sag_api.main import app
+    from sag_api.parsing.mineru_artifacts import rewrite_image_links
+    from tests.document_requests import document_request
+
+    manager, source, document = publication_body
+    monkeypatch.setattr(settings, "upload_dir", str(tmp_path))
+    monkeypatch.setitem(app.dependency_overrides, get_engine_manager, lambda: manager)
+    for dependency in (get_current_user, get_current_user_or_connector):
+        monkeypatch.setitem(app.dependency_overrides, dependency, lambda: None)
+    root = tmp_path / source.id
+    engine_session = await manager.get_sag_session_factory(source.sag_source_config_id)
+    base = f"/api/v1/sources/{source.id}"
+
+    async def publish_image(doc, image, *, legacy=False):
+        job_id = uuid4().hex
+        filename = "报告 (1).pdf"
+        if legacy:
+            raw = root / f"{doc.id}_{filename}"
+        else:
+            raw = root / ".document-candidates" / doc.id / job_id / filename
+        cache = Path(f"{raw}.parsed.mineru-v1.md")
+        asset = cache.with_suffix(".assets") / "images" / "page.jpg"
+        asset.parent.mkdir(parents=True)
+        asset.write_bytes(image)
+        raw.write_bytes(b"%PDF-1.4")
+        markdown = rewrite_image_links("![](images/page.jpg)", asset.parent.parent.name, {"images/page.jpg": image})
+        cache.write_text(markdown, encoding="utf-8")
+        request = document_request(source.sag_source_config_id, source_id=uuid4().hex, content=markdown)
+        doc.filename, doc.storage_path = filename, str(raw)
+        doc.sag_source_id = request.source.descriptor.source_id
+        doc.published_operation_id = None if legacy else request.context.operation_id
+        doc.status = DocumentStatus.READY
+        async with SessionLocal() as session:
+            await session.merge(doc)
+            if not legacy:
+                session.add(Job(
+                    id=job_id, type=JobType.PROCESS_DOCUMENT, status=JobStatus.SUCCEEDED,
+                    source_id=source.id, document_id=doc.id,
+                    payload={
+                        "process_request": request.model_dump(mode="json"),
+                        "parsed_artifact": {"path": str(cache)},
+                    },
+                ))
+            await session.commit()
+        async with engine_session() as session:
+            session.add(Article(
+                id=doc.sag_source_id, data_source_id=source.sag_source_config_id, document_id=doc.id,
+                title=filename, content=markdown, status="COMPLETED", parse_status=ArticleParseStatus.COMPLETED,
+            ))
+            await session.commit()
+        return asset
+
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test",
+    ) as client:
+        async def preview_link(doc):
+            parsed = await client.get(f"{base}/documents/{doc.id}/parsed")
+            assert parsed.status_code == 200, parsed.text
+            link = parsed.text.removeprefix("![](").removesuffix(")")
+            assert link.startswith(f"{base}/assets/")
+            return link
+
+        await publish_image(document, b"first upload", legacy=True)
+        initial_url = await preview_link(document)
+        legacy_url = initial_url.partition("?")[0]
+        assert initial_url != legacy_url
+        for url in (initial_url, legacy_url):
+            assert (await client.get(url)).content == b"first upload"
+
+        peer = Document(id=uuid4().hex, source_id=source.id)
+        await publish_image(peer, b"peer")
+        peer_url = await preview_link(peer)
+        await publish_image(document, b"new publication")
+        current_url = await preview_link(document)
+        assert current_url.partition("?")[0] == peer_url.partition("?")[0]
+        assert (await client.get(current_url)).content == b"new publication"
+        assert (await client.get(peer_url)).content == b"peer"
+        for url in (initial_url, legacy_url):
+            assert (await client.get(url)).status_code == 404
+
+        current_image = await publish_image(document, b"next run")
+        next_url = await preview_link(document)
+        assert next_url.partition("?")[0] == current_url.partition("?")[0]
+        assert (await client.get(current_url)).status_code == 404
+        assert (await client.get(next_url)).content == b"next run"
+
+        old_document = Document(id=uuid4().hex, source_id=source.id)
+        old_image = await publish_image(old_document, b"legacy", legacy=True)
+        old_url = (await preview_link(old_document)).partition("?")[0]
+        assert (await client.get(old_url)).content == b"legacy"
+        for state in (DocumentStatus.DELETING, DocumentStatus.DELETE_FAILED):
+            async with SessionLocal() as session:
+                for owner in (document, old_document):
+                    (await session.get(Document, owner.id)).status = state
+                await session.commit()
+            assert current_image.is_file() and old_image.is_file()
+            for url in (next_url, old_url):
+                assert (await client.get(url)).status_code == 404
+            assert (await client.get(peer_url)).content == b"peer"
+
+
+@pytest.mark.asyncio
 async def test_parsed_endpoint_rejects_unqualified_legacy_pointer(publication_body):
     manager, source, document = publication_body
     async with SessionLocal() as session:

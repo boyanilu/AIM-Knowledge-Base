@@ -27,6 +27,7 @@ import { ChunkedMarkdown, ChunkedRawText } from "@/components/features/markdown-
 import { useApp } from "@/components/features/app-shell";
 import { DocumentProcessingBadge, DocumentProcessingProgress } from "@/components/features/document-processing-progress";
 import { useDocumentDetail } from "@/components/features/use-document-detail";
+import { ModelNames } from "@/components/features/model-names";
 import { Button } from "@/components/ui/button";
 import type { ImperativePanelHandle } from "react-resizable-panels";
 
@@ -700,6 +701,7 @@ export function DocumentDetailContent({
             <span>·</span>
             <span>{relativeTime(doc.created_at, timezone, locale)}</span>
           </div>
+          <ModelNames extraction={doc.extraction_model?.model} embedding={doc.embedding_model} wrap />
           <DocumentProcessingProgress document={doc} detail compact={compact} />
           {error && <p className="text-xs text-destructive" role="status">{error}</p>}
           {doc.error && (

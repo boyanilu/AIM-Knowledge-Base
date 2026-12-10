@@ -46,6 +46,8 @@ class ToolContext:
     agent: Agent | None = None
     # 全局证据编号偏移：循环在每次派发前设置，保证 [n] 跨轮递增不重号
     citation_offset: int = 0
+    # 本轮用户消息附带的图片附件（含 id / media_type / path），供多模态以图搜图/图搜文使用
+    attachments: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass

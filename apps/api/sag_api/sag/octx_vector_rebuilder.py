@@ -150,6 +150,8 @@ async def rebuild_vectors(
     plan_path: str | Path | None = None,
     prevalidated_vector_valid: bool | None = None,
     local_embedding_identity: dict[str, Any] | None = None,
+    published_queries: dict[str, Any] | None = None,
+    event_payload: Callable | None = None,
 ) -> dict[str, int]:
     """Rebuild all SAG vector kinds from one isolated relational partition."""
     if batch_size < 1:
@@ -157,6 +159,17 @@ async def rebuild_vectors(
     if reuse_batch_size < 1:
         raise ValueError("OCTX reused vector batch size must be positive")
     from zleap.sag.db.models import Entity, EventEntity, SourceChunk, SourceEvent
+
+    def native_recipe(record: Any) -> bool:
+        return published_queries is not None and not (record.extra_data or {}).get("octx")
+
+    def event_content_input(record: Any) -> str:
+        content = record.content or ""
+        if native_recipe(record):
+            from zleap.sag.modules.extract.config import ExtractBaseConfig
+
+            content = content[:ExtractBaseConfig.model_fields["embedding_max_length"].default]
+        return f"{record.title}\n\n{content}"
 
     # 0.8.2 无全局客户端/会话工厂:必须由调用方(engine_manager)注入引擎级资源。
     if embedding_client is None or vector_store is None or session_factory is None:
@@ -225,7 +238,9 @@ async def rebuild_vectors(
         while True:
             async with sessions() as session:
                 statement = select(model)
-                if join_event:
+                if published_queries is not None:
+                    statement = published_queries[kind]
+                elif join_event:
                     statement = statement.join(SourceEvent, SourceEvent.id == EventEntity.event_id).where(
                         SourceEvent.data_source_id == source_config_id
                     )
@@ -256,7 +271,12 @@ async def rebuild_vectors(
         content_vectors = await _vectors_for_role(
             "chunk.content",
             records,
-            [f"{record.heading or ''}\n\n{record.content or ''}" for record in records],
+            [
+                str(record.content or record.heading or "")
+                if native_recipe(record)
+                else f"{record.heading or ''}\n\n{record.content or ''}"
+                for record in records
+            ],
             embedding,
             plan_path=plan_path,
             reuse_reader=reuse_reader,
@@ -282,7 +302,7 @@ async def rebuild_vectors(
                 "heading_vector": heading_vector,
                 "content_vector": content_vector,
                 "references": record.references or [],
-                "chunk_type": "TEXT",
+                "chunk_type": (record.extra_data or {}).get("chunk_type", "TEXT"),
                 "content_length": record.chunk_length,
             }
             for record, heading_vector, content_vector in zip(records, heading_vectors, content_vectors, strict=True)
@@ -305,13 +325,13 @@ async def rebuild_vectors(
         content_vectors = await _vectors_for_role(
             "event.content",
             records,
-            [f"{record.title}\n\n{record.content or ''}" for record in records],
+            [event_content_input(record) for record in records],
             embedding,
             plan_path=plan_path,
             reuse_reader=reuse_reader,
         )
         documents = [
-            {
+            event_payload(record, title_vector, content_vector) if event_payload else {
                 "id": record.id,
                 "event_id": record.id,
                 "source_config_id": source_config_id,
@@ -398,7 +418,11 @@ async def rebuild_vectors(
         relation_texts = [
             str(record.description)
             if record.description
-            else "\n\n".join(relation_context[str(record.id)][:2])
+            else (
+                f"{record.event_id}-{record.entity_id}"
+                if native_recipe(record)
+                else "\n\n".join(relation_context[str(record.id)][:2])
+            )
             for record in records
         ]
         vectors = await _vectors_for_role(
@@ -421,7 +445,12 @@ async def rebuild_vectors(
                 "description": record.description or "",
                 "vector": vector,
                 "created_time": (record.created_time.isoformat() if record.created_time else None),
-                "is_delete": False,
+                **({
+                    "parent_id": record.event.parent_id,
+                    "article_id": record.event.article_id,
+                    "conversation_id": record.event.conversation_id,
+                    "level": record.event.level,
+                } if published_queries is not None else {"is_delete": False}),
             }
             for record, vector in zip(records, vectors, strict=True)
         ]

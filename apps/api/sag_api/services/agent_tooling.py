@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from math import ceil
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from sag_agent import (
     AgentEvent as RuntimeEvent,
@@ -97,6 +97,67 @@ _CITATION_REFERENCE = re.compile(r"\[(\d+)](?!\()")
 _ANSWER_URL = re.compile(r"https?://[^\s<>\"'`，。；：！？、（）【】《》]+", re.IGNORECASE)
 _MAX_EXTERNAL_CITATIONS = 12
 _URL_TRAILING_PUNCTUATION = ".,;:!?)]}，。；：！？、"
+_ANSWER_MARKDOWN_IMAGE = re.compile(r"!\[([^\]]*)\]\((<[^>\n]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_SOURCE_ASSET_PATH = re.compile(r"/api/v1/sources/([^/]+)/assets/[^/]+/images/(.+)\Z")
+
+
+def _source_asset_parts(url: str) -> tuple[str, str] | None:
+    match = _SOURCE_ASSET_PATH.fullmatch(urlsplit(url).path)
+    if match is None:
+        return None
+    source_id, image_path = match.groups()
+    return unquote(source_id), unquote(image_path).rsplit("/", 1)[-1]
+
+
+def _image_label(value: str) -> str:
+    return "".join(value.split()).casefold()
+
+
+def _image_references_from_markdown(markdown: str) -> list[dict[str, str]]:
+    references: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for match in _ANSWER_MARKDOWN_IMAGE.finditer(markdown):
+        alt = match.group(1).strip()
+        target = match.group(2)
+        url = target[1:-1] if target.startswith("<") and target.endswith(">") else target
+        if _source_asset_parts(url) is None or (alt, url) in seen:
+            continue
+        seen.add((alt, url))
+        references.append({"alt": alt, "url": url})
+    return references
+
+
+def _repair_answer_image_urls(answer: str, references: list[dict[str, str]]) -> str:
+    if not references:
+        return answer
+    valid_urls = {reference["url"] for reference in references}
+    by_label: dict[str, set[str]] = {}
+    by_file: dict[tuple[str, str], set[str]] = {}
+    for reference in references:
+        url = reference["url"]
+        parts = _source_asset_parts(url)
+        if parts is None:
+            continue
+        by_label.setdefault(_image_label(reference["alt"]), set()).add(url)
+        by_file.setdefault(parts, set()).add(url)
+
+    def replace(match: re.Match[str]) -> str:
+        alt = match.group(1)
+        raw_target = match.group(2)
+        target = raw_target[1:-1] if raw_target.startswith("<") and raw_target.endswith(">") else raw_target
+        if target in valid_urls:
+            return match.group(0)
+        parts = _source_asset_parts(target)
+        if parts is None:
+            return match.group(0)
+        candidates = by_label.get(_image_label(alt), set())
+        if len(candidates) != 1:
+            candidates = by_file.get(parts, set())
+        if len(candidates) == 1:
+            return f"![{alt}]({next(iter(candidates))})"
+        return alt
+
+    return _ANSWER_MARKDOWN_IMAGE.sub(replace, answer)
 
 
 def _tool_supports_research(tool: AgentTool) -> bool:
@@ -429,6 +490,9 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
         elif result.content:
             details["output_preview"] = result.content[:800]
         artifacts: dict[str, Any] = {"citations": result.citations}
+        image_references = _image_references_from_markdown(result.content)
+        if image_references:
+            artifacts["image_references"] = image_references
         retrieval_stats = result.data.get("retrieval_stats")
         if host_tool.meta.name == "search_context" and isinstance(retrieval_stats, dict):
             details["retrieval_stats"] = retrieval_stats

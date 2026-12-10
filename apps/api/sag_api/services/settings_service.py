@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Awaitable, Callable
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -21,8 +22,8 @@ from sag_api.core.embedding_presets import QUICK_SETUP_EMBEDDINGS, EmbeddingSetu
 from sag_api.core.errors import ConfigurationError, ConflictError
 from sag_api.core.logging import get_logger
 from sag_api.core.model_providers import get_model_provider
-from sag_api.db.models import Document, Setting
-from sag_api.enums import SEARCH_STRATEGIES, normalize_search_strategy
+from sag_api.db.models import Document, Job, Setting
+from sag_api.enums import SEARCH_STRATEGIES, JobStatus, JobType, normalize_search_strategy
 from sag_api.schemas.system import ModelConfigUpdate
 
 _SCOPE = "global"
@@ -75,7 +76,9 @@ _FIELDS = frozenset(
 )
 # New explicit dimension saves pin both meanings in the existing JSON row. Old
 # rows with only the alias retain their original split-environment precedence.
-_PERSISTED_FIELDS = _FIELDS | {"embedding_schema_dimensions", "embedding_request_dimensions"}
+_PERSISTED_FIELDS = _FIELDS | {
+    "embedding_schema_dimensions", "embedding_request_dimensions", "active_vector_generation",
+}
 _SECRET_FIELDS = frozenset({"llm_api_key", "embedding_api_key", "mineru_api_key", "jev_api_key"})
 _NULLABLE_FIELDS = frozenset({
     "llm_base_url", "embedding_base_url", "embedding_dimensions", "mineru_base_url", "jev_endpoint",
@@ -174,8 +177,64 @@ async def _reject_incompatible_embedding_change(
     if indexed_document_id is not None:
         raise ConflictError(
             "当前知识库已有入库文档，更换 Embedding 模型或维度会导致现有向量失效；"
-            "请先清理并重新入库文档，或等待向量重建功能。"
+            "请在向量模型设置中使用「重置所有知识库向量」。"
         )
+
+
+# These jobs can change the published corpus, vector collections, or their exports.
+EMBEDDING_WRITER_JOBS = frozenset({
+    JobType.PROCESS_DOCUMENT, JobType.SYNC_SOURCE, JobType.DELETE_DOCUMENT, JobType.DELETE_SOURCE,
+    JobType.OCTX_IMPORT, JobType.OCTX_EXPORT, JobType.OCTX_GC_INSTALLATION,
+})
+
+
+async def embedding_reset_pending(session: AsyncSession) -> bool:
+    # This unique reservation is created with the queued job and released in the
+    # publication (or failure) transaction, including across service restarts.
+    from sag_api.services.embedding_reset import pending_target
+
+    return await pending_target(session) is not None
+
+
+async def wait_for_embedding_writers(session_factory: async_sessionmaker) -> None:
+    """New writers check for the reset after registering RUNNING, so none can slip past this drain."""
+    while True:
+        async with session_factory() as session:
+            active = await session.scalar(select(Job.id).where(
+                Job.type.in_(EMBEDDING_WRITER_JOBS), Job.status == JobStatus.RUNNING,
+            ).limit(1))
+        if active is None:
+            return
+        await asyncio.sleep(0.25)
+
+
+async def publish_embedding_reset(
+    session: AsyncSession, engine_manager, patch: dict, generation: str,
+    *, prepare: Callable[[], Awaitable[None]],
+) -> None:
+    """Commit index routing, document provenance and the job receipt under the query admission lock."""
+    async with _MODEL_CONFIG_SAVE_LOCK:
+        # Pin the model and actual schema dimensions shown in the confirmation.
+        # Credentials keep their original source unless the user supplied a new key.
+        target = _settings.model_copy(update=patch)
+        updates = {
+            **patch, "embedding_model": target.embedding_model,
+            "embedding_schema_dimensions": target.effective_embedding_schema_dimensions,
+            "active_vector_generation": generation,
+        }
+        refreshed = _settings.model_copy(update={**updates, "data_dir": engine_manager.settings.data_dir})
+
+        async def publish() -> None:
+            await prepare()
+            row = await _load_row(session)
+            if row is None:
+                session.add(Setting(scope=_SCOPE, key=_KEY, value=updates))
+            else:
+                row.value = {**(row.value or {}), **updates}
+            await session.commit()
+            apply_overrides(_settings, updates)
+
+        await engine_manager.apply_settings(refreshed, reset_engines=True, publish=publish)
 
 
 def _normalize_overrides(overrides: dict) -> dict:
@@ -450,6 +509,10 @@ async def _save_model_config_locked(session: AsyncSession, patch: dict) -> dict:
     if any(value is None and key not in _NULLABLE_FIELDS | _SECRET_FIELDS for key, value in patch.items()):
         raise ConfigurationError("模型配置字段不能为 null，请填写有效值")
     before = _settings
+    # The stock embedding connection can inherit the generation provider's endpoint and key.
+    if (patch.keys() & {"embedding_model", "embedding_dimensions", "embedding_api_key", "embedding_base_url",
+                        "llm_provider", "llm_base_url", "llm_api_key"}) and await embedding_reset_pending(session):
+        raise ConflictError("正在重置所有知识库向量，请等待完成后再修改模型连接。")
     await _reject_incompatible_embedding_change(session, patch)
     row = await _load_row(session)
     raw = dict(row.value) if row and isinstance(row.value, dict) else {}

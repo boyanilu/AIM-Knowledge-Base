@@ -23,6 +23,7 @@ import {
 } from "@/lib/universe-preview-plan";
 import { projectUniverseAccumulationTopology } from "@/lib/universe-scene-projection";
 import {
+  effectiveUniverseBudget,
   UNIVERSE_VIEW_LIMITS,
   type UniverseViewPreferences,
 } from "@/lib/universe-view-preferences";
@@ -59,7 +60,6 @@ import {
   type UniverseSourceExitGate,
   type UniverseTemporalFlightState,
 } from "@/lib/universe-temporal-flight";
-import { UNIVERSE_SCENE_BUDGET } from "@/lib/universe-working-set";
 import type {
   UniverseSceneData,
   UniverseSceneExplorationView,
@@ -2085,29 +2085,18 @@ export class UniverseForceSceneEngine {
         .map((node) => [node.sourceId, node]),
     );
     const mobileScene = this.host.clientWidth < 768;
-    const hardSceneBudget = mobileScene
-      ? UNIVERSE_SCENE_BUDGET.mobile
-      : UNIVERSE_SCENE_BUDGET.desktop;
     const configuredNodeBudget = mobileScene
       ? this.policy.node_budget_mobile
       : this.policy.node_budget_desktop;
     const configuredEdgeBudget = mobileScene
       ? this.policy.edge_budget_mobile
       : this.policy.edge_budget_desktop;
-    const transitionNodeBudget = Math.min(
-      hardSceneBudget.nodes,
-      Math.max(
-        0,
-        Number.isFinite(configuredNodeBudget) ? Math.floor(configuredNodeBudget) : 0,
-      ),
-    );
-    const transitionEdgeBudget = Math.min(
-      hardSceneBudget.edges,
-      Math.max(
-        0,
-        Number.isFinite(configuredEdgeBudget) ? Math.floor(configuredEdgeBudget) : 0,
-      ),
-    );
+    const transitionBudget = effectiveUniverseBudget({
+      nodes: configuredNodeBudget,
+      edges: configuredEdgeBudget,
+    });
+    const transitionNodeBudget = transitionBudget.nodes;
+    const transitionEdgeBudget = transitionBudget.edges;
     let remainingGhostNodeCapacity = Math.max(
       0,
       transitionNodeBudget

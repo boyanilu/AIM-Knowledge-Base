@@ -59,6 +59,8 @@ async def generate_stream(
         await active_runtime.start()
 
     citations = list(plan.citations)
+    image_references: list[dict[str, str]] = []
+    image_reference_keys: set[tuple[str, str]] = set()
     external_references: list[dict[str, Any]] = []
     external_reference_urls: set[str] = set()
     trace: list[dict] = []
@@ -75,6 +77,7 @@ async def generate_stream(
         sources=sources,
         persona=agent.persona or {},
         agent=agent,
+        attachments=list(plan.attachments),
     )
 
     try:
@@ -125,6 +128,20 @@ async def generate_stream(
                     + "、".join(source.name for source in sources)
                     + "。问题涉及资料时必须先调用 search_context，并只依据返回证据作答。"
                 )
+            has_image_attachment = any(
+                str(item.get("media_type") or "").startswith("image/")
+                for item in (plan.attachments or [])
+            )
+            if has_image_attachment and "search_context" in names:
+                from sag_api.sag.image_vectors import is_image_embedding_enabled
+
+                runtime_settings = getattr(engine_manager, "_settings", settings)
+                if is_image_embedding_enabled(runtime_settings):
+                    scene_notes.append(
+                        "用户本轮上传了图片附件，且知识库已开启多模态图片检索。"
+                        "若用户想在知识库中查找相似图片或与该图片相关的资料，请调用 search_context；"
+                        "工具会自动结合用户图片进行以图搜图与图文检索，并在结果中附上可展示的 Markdown 图片链接。"
+                    )
             run_messages = _append_current_scene(list(plan.messages), scene_notes)
             # Freeze the actual initial input before the runtime appends model
             # output and tool-result messages. This is the only content the UI
@@ -201,6 +218,20 @@ async def generate_stream(
                                 continue
                             external_reference_urls.add(url)
                             external_references.append(dict(reference))
+                    observed_images = artifacts.get("image_references")
+                    if isinstance(observed_images, list):
+                        for reference in observed_images:
+                            if not isinstance(reference, Mapping):
+                                continue
+                            alt, url = reference.get("alt"), reference.get("url")
+                            if (
+                                not isinstance(alt, str)
+                                or not isinstance(url, str)
+                                or (alt, url) in image_reference_keys
+                            ):
+                                continue
+                            image_reference_keys.add((alt, url))
+                            image_references.append({"alt": alt, "url": url})
                     activation = artifacts.get("universe_activation")
                     if isinstance(activation, Mapping):
                         activation_event = event.to_dict()
@@ -253,8 +284,12 @@ async def generate_stream(
                     else:
                         trace.append({"kind": "answer", "step": event.turn, "ms": duration})
                 elif event.type == EventType.RUN_COMPLETED:
-                    canonical_answer, internal_citations = _finalize_answer_citations(
+                    repaired_answer = _repair_answer_image_urls(
                         str(payload.get("output") or ""),
+                        image_references,
+                    )
+                    canonical_answer, internal_citations = _finalize_answer_citations(
+                        repaired_answer,
                         citations,
                     )
                     external_start = (
@@ -295,8 +330,9 @@ async def generate_stream(
                 elif event.type in (EventType.RUN_FAILED, EventType.RUN_CANCELLED):
                     # 失败/取消也写入 assistant 消息，保留会话错误历史（含已流出的 partial answer）。
                     partial_text = "".join(partial_answer)
+                    repaired_partial = _repair_answer_image_urls(partial_text, image_references)
                     canonical_answer, internal_citations = _finalize_answer_citations(
-                        partial_text,
+                        repaired_partial,
                         citations,
                     )
                     error_payload = payload.get("error") if isinstance(payload, Mapping) else None
@@ -339,6 +375,7 @@ from sag_api.services.agent_tooling import (  # noqa: E402
     _enabled_tool_names,
     _finalize_answer_citations,
     _initial_tool_choice,
+    _repair_answer_image_urls,
     _stream_event,
 )
 

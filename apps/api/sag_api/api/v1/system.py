@@ -151,6 +151,7 @@ def _dsh_connection_descriptor(
 
 
 def _capabilities(*, current: bool = False) -> dict:
+    from sag_api.sag.image_vectors import is_image_embedding_enabled
     from sag_api.services.chatbot_service import manager, operation
 
     snapshot = None if current else operation.get()
@@ -160,8 +161,10 @@ def _capabilities(*, current: bool = False) -> dict:
         "llm_configured": active.llm_configured,
         "llm_provider": active.llm_provider,
         "llm_model": active.llm_model,
+        "extraction_model": settings.llm_model,
         "context_window": active.llm_context_window,
         "embedding_model": settings.embedding_model,
+        "image_embedding_enabled": is_image_embedding_enabled(settings),
         "document_parser": settings.document_parser,
         "effective_document_parser": settings.effective_document_parser,
         "mineru_configured": settings.mineru_configured,
@@ -242,7 +245,7 @@ async def export_dsh_connection(
     return Response(
         content=descriptor.model_dump_json(),
         media_type="application/json",
-        headers={"Content-Disposition": 'attachment; filename="sag-dsh.json"'},
+        headers={"Content-Disposition": 'attachment; filename="agent-connection.json"'},
     )
 
 
@@ -321,7 +324,7 @@ async def knowledge_mcp_descriptor(
     _user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """返回将整个 SAG 知识库挂入外部 MCP 宿主的连接信息。"""
+    """返回将整个知识库挂入外部 MCP 宿主的连接信息。"""
     source_count = await session.scalar(select(func.count(Source.id))) or 0
     base = str(request.base_url).rstrip("/")
     return {
@@ -343,7 +346,7 @@ async def knowledge_mcp_descriptor(
             "command": "python",
             "args": ["-m", "sag_api.mcp.server"],
             "env": {},
-            "note": "默认开放全部信源；设置 SAG_MCP_SOURCE_ID 可限定单个信源。",
+            "note": "默认开放全部信源；可通过连接配置限定单个信源。",
         },
     }
 

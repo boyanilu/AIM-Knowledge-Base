@@ -1,4 +1,4 @@
-export const SAG_KNOWLEDGE_MCP_SERVER_KEY = "sag-knowledge";
+export const SAG_KNOWLEDGE_MCP_SERVER_KEY = "knowledge";
 
 const INVALID_MCP_SERVER_KEY_CHARACTER = /[^a-zA-Z0-9_-]+/g;
 const EDGE_SEPARATOR = /^-+|-+$/g;
@@ -13,5 +13,5 @@ function sanitizeMcpServerKey(value: string): string {
 }
 
 export function mcpServerKey(label: string, fallback = SAG_KNOWLEDGE_MCP_SERVER_KEY): string {
-  return sanitizeMcpServerKey(label) || sanitizeMcpServerKey(fallback) || "sag";
+  return sanitizeMcpServerKey(label) || sanitizeMcpServerKey(fallback) || "knowledge";
 }

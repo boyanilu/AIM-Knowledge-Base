@@ -1,5 +1,5 @@
 import { resolveApiBase } from "./api-base";
-import { clearToken, getToken } from "./auth";
+import { getToken, redirectExpiredSession } from "./auth";
 import { getDiagnosticsStore } from "./diagnostics";
 import { generateUuidV4 } from "./uuid";
 import { readClientLocale } from "../i18n/client";
@@ -20,12 +20,18 @@ import type {
   ChatbotConfigPatch,
   DshIntegrationDescriptor,
   Doc,
+  EmbeddingResetDraft,
+  EmbeddingResetJob,
+  EmbeddingResetPreview,
   MessagePage,
   ModelConfig,
   ModelConfigPatch,
   ModelProviderSpec,
   ModelSetupStatus,
   KnowledgeMcpDescriptor,
+  KnowledgeBundleExportRequest,
+  KnowledgeBundleImportDecision,
+  KnowledgeBundleTransfer,
   Persona,
   SearchResponse,
   Section,
@@ -103,6 +109,8 @@ export interface GlobalSearchBody {
   top_k?: number;
   strategy?: SearchStrategy;
   save_exploration?: boolean;
+  image_attachment_id?: string;
+  image_top_k?: number;
 }
 
 export interface EvalCompareBody {
@@ -272,8 +280,7 @@ async function streamGlobalSearch(
   }
 
   if (response.status === 401 && typeof window !== "undefined") {
-    clearToken();
-    window.location.href = "/login";
+    redirectExpiredSession();
   }
   if (!response.ok || !response.body) {
     clearStreamTimeout();
@@ -505,8 +512,7 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     !path.includes("/auth/") &&
     redirectOnUnauthorized
   ) {
-    clearToken();
-    window.location.href = "/login";
+    redirectExpiredSession();
   }
 
   if (!res.ok) {
@@ -654,6 +660,71 @@ async function startOctxDocumentExport(
   }
 }
 
+type KnowledgeBundleTransferWire = Omit<KnowledgeBundleTransfer, "id" | "status"> & {
+  transfer_id: string;
+  status: string;
+};
+
+function normalizeKnowledgeBundleTransfer(
+  value: KnowledgeBundleTransferWire,
+): KnowledgeBundleTransfer {
+  const { transfer_id, status, ...fields } = value;
+  if (!transfer_id) {
+    throw new ApiError(
+      0,
+      "invalid_knowledge_bundle_transfer",
+      "The server returned a knowledge bundle transfer without an id",
+    );
+  }
+  return {
+    ...fields,
+    id: transfer_id,
+    status: status.toUpperCase() as KnowledgeBundleTransfer["status"],
+  };
+}
+
+function requestKnowledgeBundleTransfer(
+  path: string,
+  options: RequestOptions = {},
+): Promise<KnowledgeBundleTransfer> {
+  return request<KnowledgeBundleTransferWire>(path, options).then(normalizeKnowledgeBundleTransfer);
+}
+
+function getKnowledgeBundleTransfer(transferId: string) {
+  return requestKnowledgeBundleTransfer(
+    `/api/v1/knowledge-bundle/transfers/${encodeURIComponent(transferId)}`,
+  );
+}
+
+async function decideKnowledgeBundleImport(
+  transferId: string,
+  body: KnowledgeBundleImportDecision,
+) {
+  const current = await getKnowledgeBundleTransfer(transferId);
+  if (!current.decision_token) {
+    throw new ApiError(
+      409,
+      "knowledge_bundle_decision_required",
+      serverErrorMessage(
+        "knowledge_bundle_decision_required",
+        "Knowledge bundle decision token is missing",
+        409,
+      ),
+    );
+  }
+  return requestKnowledgeBundleTransfer(
+    `/api/v1/knowledge-bundle/imports/${encodeURIComponent(transferId)}/decision`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        action: body.action === "create_new" ? "new" : "update",
+        decision_token: current.decision_token,
+        ...(body.reset_vectors ? { reset_vectors: true } : {}),
+      }),
+    },
+  );
+}
+
 export const api = {
   // auth / system
   authStatus: () => request<AuthStatus>("/api/v1/auth/status"),
@@ -771,6 +842,16 @@ export const api = {
       "/api/v1/system/model-config/embedding/test",
       { method: "POST", body: JSON.stringify(b ?? {}) },
     ),
+  previewEmbeddingReset: (target: EmbeddingResetDraft) =>
+    request<EmbeddingResetPreview>("/api/v1/system/model-config/embedding/reset/preview", {
+      method: "POST", body: JSON.stringify({ target }), timeoutMs: null,
+    }),
+  startEmbeddingReset: (target: EmbeddingResetDraft, confirmationToken: string) =>
+    request<EmbeddingResetJob>("/api/v1/system/model-config/embedding/reset", {
+      method: "POST", body: JSON.stringify({ target, confirmation_token: confirmationToken }),
+    }),
+  getEmbeddingReset: (signal?: AbortSignal) =>
+    request<EmbeddingResetJob | null>("/api/v1/system/model-config/embedding/reset", { signal }),
   testJevModelConfig: (b: ModelConfigPatch, signal?: AbortSignal) =>
     request<{ ok: boolean; message: string }>(
       "/api/v1/system/model-config/jev/test",
@@ -1169,10 +1250,10 @@ export const api = {
   sourceMcp: (sourceId: string) =>
     request<SourceMcpDescriptor>(`/api/v1/sources/${sourceId}/mcp`),
 
-  // 整个 SAG 知识库的 MCP 挂载信息
+  // 整个知识库的 MCP 挂载信息
   knowledgeMcp: () => request<KnowledgeMcpDescriptor>("/api/v1/system/mcp"),
 
-  // DeepSeek Harness 本机连接
+  // Agent 插件本机连接
   dshIntegration: () => request<DshIntegrationDescriptor>("/api/v1/system/dsh"),
   updateDshIntegration: (defaultSourceId: string | null) =>
     request<DshIntegrationDescriptor>("/api/v1/system/dsh/settings", {
@@ -1205,6 +1286,57 @@ export const api = {
     }
     return res.blob();
   },
+
+  // 知识包批量导入/导出
+  exportKnowledgeBundle: (body: KnowledgeBundleExportRequest) =>
+    requestKnowledgeBundleTransfer("/api/v1/knowledge-bundle/exports", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getKnowledgeBundleTransfer,
+  downloadKnowledgeBundleArtifact: async (transferId: string): Promise<Blob> => {
+    const token = getToken();
+    const res = await fetch(
+      `${API_BASE}/api/v1/knowledge-bundle/exports/${encodeURIComponent(transferId)}/artifact`,
+      {
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          "Accept-Language": readClientLocale(),
+        },
+      },
+    );
+    if (res.status === 401 && typeof window !== "undefined") {
+      redirectExpiredSession();
+    }
+    if (!res.ok) {
+      let code = "download_failed";
+      let message = res.statusText || clientErrorMessage("requestFailed");
+      try {
+        const body = await res.json();
+        code = body?.error?.code ?? code;
+        message = body?.error?.message ?? body?.detail ?? message;
+      } catch {
+        /* Keep the stable fallback for non-JSON proxy errors. */
+      }
+      throw new ApiError(
+        res.status,
+        code,
+        serverErrorMessage(code, message, res.status),
+        res.headers.get("X-Request-Id") ?? undefined,
+      );
+    }
+    return res.blob();
+  },
+  uploadKnowledgeBundle: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return requestKnowledgeBundleTransfer("/api/v1/knowledge-bundle/imports", {
+      method: "POST",
+      body: fd,
+      timeoutMs: 120_000,
+    });
+  },
+  decideKnowledgeBundleImport,
 
   // OCTX 数据包导入/导出
   startOctxExport,

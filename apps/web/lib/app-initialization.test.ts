@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import * as initialization from "./app-initialization";
 import {
   APP_INITIALIZATION_DEFAULTS,
   APP_INITIALIZATION_STORAGE_KEYS,
@@ -154,5 +155,13 @@ describe("app initialization", () => {
 
     dismissQuickModelSetup(storage);
     expect(shouldShowQuickModelSetup(true, storage)).toBe(false);
+  });
+
+  it("requires normal mode for settings routes only", () => {
+    expect(typeof initialization.requiresNormalMode).toBe("function");
+    expect(initialization.requiresNormalMode("/settings")).toBe(true);
+    expect(initialization.requiresNormalMode("/settings/integrations")).toBe(true);
+    expect(initialization.requiresNormalMode("/chat")).toBe(false);
+    expect(initialization.requiresNormalMode("/settings-other")).toBe(false);
   });
 });

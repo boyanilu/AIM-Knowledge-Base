@@ -6,6 +6,8 @@ import { useLocale, useTranslations } from "next-intl";
 import {
   ArrowLeft,
   ChevronRight,
+  Download,
+  Files,
   Layers,
   LayoutGrid,
   List,
@@ -25,12 +27,16 @@ import { EmptyState } from "@/components/features/empty-state";
 import { useKnowledgeWorkspace } from "@/components/features/knowledge-provider";
 import { useOctxImports } from "@/components/features/octx-import-provider";
 import { KnowledgeSourceWorkspace } from "@/components/features/knowledge-source-workspace";
+import { KnowledgeBundleExportDialog } from "@/components/features/knowledge-bundle-export-dialog";
+import { KnowledgeBundleImportDialog } from "@/components/features/knowledge-bundle-import-dialog";
+import { SourceModelNames } from "@/components/features/model-names";
 import { PageHeader } from "@/components/features/page-header";
 import { SourceCard } from "@/components/features/source-card";
 import { SourceDeletionStatus, useSourceDeletion } from "./source-deletion";
 import { SourceIdCopy } from "@/components/features/source-id-copy";
 import { SourceCreateForm } from "@/components/features/source-create-form";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -47,16 +53,116 @@ export async function loadKnowledgeWorkspace(
   return variant === "normal" ? loader.refresh() : loader.ensureLoaded();
 }
 
-export function SourceRow({ source, first, onChanged }: { source: Source; first: boolean; onChanged?: () => void }) {
+export function setKnowledgeSourceSelected(
+  selectedIds: ReadonlySet<string>,
+  sourceId: string,
+  selected: boolean,
+) {
+  const next = new Set(selectedIds);
+  if (selected) next.add(sourceId);
+  else next.delete(sourceId);
+  return next;
+}
+
+export function setAllKnowledgeSourcesSelected(sources: readonly Source[], selected: boolean) {
+  return new Set(selected ? sources.map((source) => source.id) : []);
+}
+
+export function KnowledgeBundleExportButtons({
+  selectedCount,
+  disabled,
+  onBatchExport,
+  onExportAll,
+}: {
+  selectedCount: number;
+  disabled: boolean;
+  onBatchExport: () => void;
+  onExportAll: () => void;
+}) {
+  const t = useTranslations("Knowledge");
+  return (
+    <>
+      <Button
+        type="button"
+        size="sm"
+        variant={selectedCount > 0 ? "default" : "outline"}
+        disabled={disabled || selectedCount === 0}
+        onClick={onBatchExport}
+        aria-label={t("batchExportAria", { count: selectedCount })}
+      >
+        <Download />
+        <span>{t("batchExport", { count: selectedCount })}</span>
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={disabled}
+        onClick={onExportAll}
+        aria-label={t("exportAllSources")}
+        title={t("exportAllSources")}
+      >
+        <Files />
+        <span className="hidden lg:inline">{t("exportAllSources")}</span>
+      </Button>
+    </>
+  );
+}
+
+export function KnowledgeSourceSelectionBar({
+  sourceCount,
+  selectedCount,
+  onSelectAll,
+}: {
+  sourceCount: number;
+  selectedCount: number;
+  onSelectAll: (selected: boolean) => void;
+}) {
+  const t = useTranslations("Knowledge");
+  const allSelected = sourceCount > 0 && selectedCount === sourceCount;
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border bg-muted/20 px-4 py-2.5">
+      <div className="flex min-h-6 items-center gap-2">
+        <Checkbox
+          id="knowledge-source-select-all"
+          checked={allSelected}
+          onCheckedChange={(value) => onSelectAll(value === true)}
+          aria-label={allSelected ? t("clearAllSources") : t("selectAllSources")}
+        />
+        <label htmlFor="knowledge-source-select-all" className="cursor-pointer text-sm font-medium">
+          {allSelected ? t("clearAllSources") : t("selectAllSources")}
+        </label>
+      </div>
+      <span className="text-xs tabular-nums text-muted-foreground" aria-live="polite">
+        {t("selectedSources", { count: selectedCount })}
+      </span>
+    </div>
+  );
+}
+
+export function SourceRow({
+  source,
+  first,
+  onChanged,
+  selected,
+  onSelectedChange,
+}: {
+  source: Source;
+  first: boolean;
+  onChanged?: () => void;
+  selected?: boolean;
+  onSelectedChange?: (selected: boolean) => void;
+}) {
   const t = useTranslations("Knowledge");
   const locale = useLocale();
-  const { timezone } = useApp();
+  const { capabilities, timezone } = useApp();
   const deletion = useSourceDeletion(source, onChanged);
   return (
     <div
       className={cn(
         "group/source relative flex items-center gap-3 px-4 py-3 text-sm transition-colors hover:bg-muted/50 focus-within:bg-muted/60",
         !first && "border-t",
+        selected && "bg-primary/[0.035]",
       )}
     >
       {!deletion.active && <Link
@@ -66,6 +172,16 @@ export function SourceRow({ source, first, onChanged }: { source: Source; first:
       >
         <span className="sr-only">{source.name}</span>
       </Link>}
+      {onSelectedChange && <div className="relative z-20 grid size-6 shrink-0 place-items-center">
+        <Checkbox
+          checked={selected}
+          disabled={deletion.active}
+          aria-label={t("selectSource", { name: source.name })}
+          onCheckedChange={(value) => onSelectedChange(value === true)}
+          onClick={(event) => event.stopPropagation()}
+          className="bg-background"
+        />
+      </div>}
       <div className="pointer-events-none relative z-10 grid size-9 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
         <Layers className="size-4" />
       </div>
@@ -74,6 +190,7 @@ export function SourceRow({ source, first, onChanged }: { source: Source; first:
         {source.description && (
           <div className="truncate text-xs text-muted-foreground">{source.description}</div>
         )}
+        <SourceModelNames source={source} currentExtractor={capabilities?.extraction_model} className="mt-0.5" />
       </div>
       <SourceIdCopy
         sourceId={source.id}
@@ -102,11 +219,14 @@ function CompactSourceRow({
 }) {
   const t = useTranslations("Knowledge");
   const locale = useLocale();
-  const { timezone } = useApp();
+  const { capabilities, timezone } = useApp();
   const deletion = useSourceDeletion(source, onChanged);
   if (deletion.active) {
     return <div className="flex flex-wrap items-center gap-3 rounded-lg px-2.5 py-2.5">
-      <span className="min-w-0 flex-1 truncate text-sm font-medium">{source.name}</span>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-medium">{source.name}</div>
+        <SourceModelNames source={source} currentExtractor={capabilities?.extraction_model} className="mt-0.5" />
+      </div>
       <SourceDeletionStatus deletion={deletion} />
     </div>;
   }
@@ -128,6 +248,7 @@ function CompactSourceRow({
           <span>·</span>
           <span>{relativeTime(source.updated_at, timezone, locale)}</span>
         </div>
+        <SourceModelNames source={source} currentExtractor={capabilities?.extraction_model} className="mt-0.5" />
       </div>
       <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/70 transition-transform group-hover/source:translate-x-0.5" />
     </button>
@@ -145,35 +266,39 @@ export function KnowledgeWorkspace({
   const { sources, error, ensureLoaded, refresh, addSource } = useKnowledgeWorkspace();
   const [view, setView] = React.useState<View>("grid");
   const [creating, setCreating] = React.useState(false);
+  const [selectedSourceIds, setSelectedSourceIds] = React.useState<Set<string>>(new Set());
+  const [exportScope, setExportScope] = React.useState<"selected" | "all" | null>(null);
+  const [importOpen, setImportOpen] = React.useState(false);
   const [selectedSource, setSelectedSource] = React.useState<{
     id: string;
     initialScreen: "documents" | "add";
   } | null>(null);
 
-  const importFileRef = React.useRef<HTMLInputElement | null>(null);
   const octxImport = useOctxImports();
   const importRunning = octxImport.tasks.some((task) =>
     !["ready", "failed", "cancelled", "expired", "decision_required"].includes(task.transfer.status),
   );
 
   const openImportPicker = React.useCallback(() => {
-    if (importRunning) return;
-    importFileRef.current?.click();
+    if (!importRunning) setImportOpen(true);
   }, [importRunning]);
-
-  const onImportFileChange = React.useCallback(
-    (event: React.ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
-      event.target.value = "";
-      if (!file) return;
-      void octxImport.startImport(file);
-    },
-    [octxImport],
-  );
 
   React.useEffect(() => {
     if (active) void loadKnowledgeWorkspace(variant, { ensureLoaded, refresh });
   }, [active, ensureLoaded, refresh, variant]);
+
+  React.useEffect(() => {
+    if (!sources) return;
+    const availableIds = new Set(sources.map((source) => source.id));
+    setSelectedSourceIds((current) => {
+      const next = new Set([...current].filter((id) => availableIds.has(id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [sources]);
+
+  const selectSource = React.useCallback((sourceId: string, selected: boolean) => {
+    setSelectedSourceIds((current) => setKnowledgeSourceSelected(current, sourceId, selected));
+  }, []);
 
   React.useEffect(() => {
     if (variant !== "normal") return;
@@ -185,6 +310,9 @@ export function KnowledgeWorkspace({
     setView(next);
     window.localStorage.setItem("sag:knowledge-view", next);
   };
+
+  const selectedSources = (sources ?? []).filter((source) => selectedSourceIds.has(source.id));
+  const exportSources = exportScope === "all" ? sources ?? [] : selectedSources;
 
   if (variant === "compact") {
     if (selectedSource) {
@@ -333,18 +461,17 @@ export function KnowledgeWorkspace({
 
   return (
     <div className={cn(styles.workspace, "flex flex-col gap-6 p-4 md:p-6")}>
-      <input
-        ref={importFileRef}
-        type="file"
-        accept=".octx,application/vnd.octx+zip,application/zip"
-        className="hidden"
-        onChange={onImportFileChange}
-      />
       <PageHeader
         title={t("title")}
         description={t("description")}
         actions={
           <>
+            <KnowledgeBundleExportButtons
+              selectedCount={selectedSourceIds.size}
+              disabled={!sources || sources.length === 0}
+              onBatchExport={() => setExportScope("selected")}
+              onExportAll={() => setExportScope("all")}
+            />
             <ToggleGroup
               type="single"
               variant="outline"
@@ -393,6 +520,15 @@ export function KnowledgeWorkspace({
       />
 
       <div>
+        {sources && sources.length > 0 && (
+          <div className="mb-4">
+            <KnowledgeSourceSelectionBar
+              sourceCount={sources.length}
+              selectedCount={selectedSourceIds.size}
+              onSelectAll={(selected) => setSelectedSourceIds(setAllKnowledgeSourcesSelected(sources, selected))}
+            />
+          </div>
+        )}
         {error && (
           <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/20 bg-destructive/8 px-4 py-3 text-sm text-destructive">
             <span>{error}</span>
@@ -417,17 +553,44 @@ export function KnowledgeWorkspace({
         ) : view === "grid" ? (
           <div className={cn(styles.sourceGrid, "animate-fade-in")}>
             {sources.map((source) => (
-              <SourceCard key={source.id} source={source} onChanged={refresh} />
+              <SourceCard
+                key={source.id}
+                source={source}
+                onChanged={refresh}
+                selected={selectedSourceIds.has(source.id)}
+                onSelectedChange={(selected) => selectSource(source.id, selected)}
+              />
             ))}
           </div>
         ) : (
           <div className="animate-fade-in overflow-hidden rounded-lg border">
             {sources.map((source, index) => (
-              <SourceRow key={source.id} source={source} first={index === 0} onChanged={refresh} />
+              <SourceRow
+                key={source.id}
+                source={source}
+                first={index === 0}
+                onChanged={refresh}
+                selected={selectedSourceIds.has(source.id)}
+                onSelectedChange={(selected) => selectSource(source.id, selected)}
+              />
             ))}
           </div>
         )}
       </div>
+      <KnowledgeBundleExportDialog
+        open={exportScope !== null}
+        onOpenChange={(open) => {
+          if (!open) setExportScope(null);
+        }}
+        sources={exportSources}
+        allSources={exportScope === "all"}
+      />
+      <KnowledgeBundleImportDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        onImported={() => void refresh()}
+        onLegacyImport={octxImport.startImport}
+      />
     </div>
   );
 }
