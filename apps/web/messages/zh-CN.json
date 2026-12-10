@@ -609,6 +609,7 @@
     "batchHiddenToast": "已隐藏所选信源",
     "batchUnhiddenToast": "已取消隐藏所选信源",
     "batchHiddenFailed": "批量更新隐藏状态失败",
+    "batchHiddenPartial": "共更新 {total, number} 个信源，其中 {failed, number} 个失败；列表已刷新",
     "batchExport": "批量导出（{count, number} 项）",
     "batchExportAria": "批量导出，已选 {count, number} 项",
     "exportAllSources": "导出全部信源",

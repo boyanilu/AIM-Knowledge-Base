@@ -57,12 +57,17 @@ async def list_sources(session: AsyncSession) -> list[Source]:
 async def search_source_candidates(
     session: AsyncSession,
     source_ids: list[str] | None = None,
+    *,
+    include_hidden: bool = True,
 ) -> list[Source]:
     """Select a bounded retrieval scope without materializing the source table.
 
-    Explicit `source_ids` preserve the user's @ order. An implicit global search
-    uses data density and recency as the cheap partition router until a dedicated
-    source-level semantic index is available.
+    Explicit `source_ids` preserve the user's @ order and include hidden sources
+    by default: naming a source for this turn is the way to reach a hidden one.
+    Callers resolving a configured (not per-message) scope pass
+    `include_hidden=False`, so a hidden source stays out until it is named.
+    An implicit global search uses data density and recency as the cheap
+    partition router until a dedicated source-level semantic index is available.
     """
     limit = settings.search_source_candidate_limit
     if source_ids:
@@ -72,7 +77,10 @@ async def search_source_candidates(
                 f"单次最多检索 {limit} 个信息源，请通过 @ 缩小范围",
                 code=ErrorCode.TOO_MANY_SEARCH_SOURCES,
             )
-        rows = await session.execute(select(Source).where(Source.id.in_(ordered_ids), Source.is_deleting.is_(False)))
+        conditions = [Source.id.in_(ordered_ids), Source.is_deleting.is_(False)]
+        if not include_hidden:
+            conditions.append(Source.hidden.is_(False))
+        rows = await session.execute(select(Source).where(*conditions))
         by_id = {source.id: source for source in rows.scalars().all()}
         return [by_id[source_id] for source_id in ordered_ids if source_id in by_id]
 
@@ -87,6 +95,25 @@ async def search_source_candidates(
         )
         .limit(limit)
     )
+    return list(rows.scalars().all())
+
+
+async def list_mcp_scope_sources(
+    session: AsyncSession,
+    source_id: str | None = None,
+) -> list[Source]:
+    """Select the sources an MCP session can reach.
+
+    Omitting `source_id` opens the default all-sources scope, which must not
+    expose hidden sources. An explicit `source_id` is the MCP equivalent of an
+    @ mention, so it still resolves a hidden source on purpose.
+    """
+    statement = select(Source).order_by(Source.created_at, Source.id)
+    if source_id:
+        statement = statement.where(Source.id == source_id)
+    else:
+        statement = statement.where(Source.hidden.is_(False))
+    rows = await session.execute(statement)
     return list(rows.scalars().all())
 
 

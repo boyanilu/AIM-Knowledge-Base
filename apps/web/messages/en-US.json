@@ -609,6 +609,7 @@
     "batchHiddenToast": "Selected sources hidden",
     "batchUnhiddenToast": "Selected sources restored",
     "batchHiddenFailed": "Failed to update selected sources",
+    "batchHiddenPartial": "Updated {total, number} sources, but {failed, number} failed; the list has been refreshed",
     "batchExport": "Batch export ({count, number})",
     "batchExportAria": "Batch export, {count, plural, one {# selected} other {# selected}}",
     "exportAllSources": "Export all sources",

@@ -12,6 +12,8 @@ import {
   setAllKnowledgeSourcesSelected,
   setKnowledgeSourceSelected,
   SourceRow,
+  sourcesNeedingHiddenChange,
+  updateSourcesHidden,
 } from "./knowledge-workspace";
 
 const source: Source = {
@@ -93,6 +95,39 @@ describe("knowledge source row", () => {
     expect([...setKnowledgeSourceSelected(toggled, source.id, false)]).toEqual(["source-2"]);
     expect([...setAllKnowledgeSourcesSelected([source], true)]).toEqual([source.id]);
     expect(setAllKnowledgeSourcesSelected([source], false).size).toBe(0);
+  });
+
+  it("only updates selected sources whose hidden state would change", () => {
+    const visible = { ...source, id: "visible", hidden: false };
+    const hidden = { ...source, id: "hidden", hidden: true };
+    const unset = { ...source, id: "unset", hidden: undefined };
+
+    expect(sourcesNeedingHiddenChange([visible, hidden, unset], true).map((item) => item.id))
+      .toEqual(["visible", "unset"]);
+    expect(sourcesNeedingHiddenChange([visible, hidden, unset], false).map((item) => item.id))
+      .toEqual(["hidden"]);
+  });
+
+  it("applies every batch update and reports a partial failure instead of aborting", async () => {
+    const calls: string[] = [];
+    const outcome = await updateSourcesHidden(
+      [
+        { ...source, id: "first", hidden: false },
+        { ...source, id: "second", hidden: false },
+        { ...source, id: "already-hidden", hidden: true },
+      ],
+      true,
+      async (id) => {
+        calls.push(id);
+        if (id === "second") throw new Error("rejected by API");
+        return {};
+      },
+    );
+
+    expect(calls).toEqual(["first", "second"]);
+    expect(outcome.attempted).toBe(2);
+    expect(outcome.failed).toBe(1);
+    expect(outcome.firstError).toBeInstanceOf(Error);
   });
 
   it("shows selected counts and switches between select-all and clear-all", () => {

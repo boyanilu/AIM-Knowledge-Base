@@ -73,6 +73,27 @@ export function setAllKnowledgeSourcesSelected(sources: readonly Source[], selec
   return new Set(selected ? sources.map((source) => source.id) : []);
 }
 
+export function sourcesNeedingHiddenChange(sources: readonly Source[], hidden: boolean) {
+  return sources.filter((source) => Boolean(source.hidden) !== hidden);
+}
+
+export async function updateSourcesHidden(
+  sources: readonly Source[],
+  hidden: boolean,
+  update: (sourceId: string, hidden: boolean) => Promise<unknown>,
+) {
+  const targets = sourcesNeedingHiddenChange(sources, hidden);
+  const results = await Promise.allSettled(targets.map((source) => update(source.id, hidden)));
+  const failures = results.filter(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
+  return {
+    attempted: targets.length,
+    failed: failures.length,
+    firstError: failures[0]?.reason,
+  };
+}
+
 export function KnowledgeBundleExportButtons({
   selectedCount,
   disabled,
@@ -361,16 +382,33 @@ export function KnowledgeWorkspace({
   const selectedHasHidden = selectedSourceItems.some((source) => Boolean(source.hidden));
 
   async function handleBatchHidden(hidden: boolean) {
-    if (batchHiddenBusy || selectedSourceItems.length === 0) return;
+    if (batchHiddenBusy) return;
+    const targets = sourcesNeedingHiddenChange(selectedSourceItems, hidden);
+    if (targets.length === 0) return;
     setBatchHiddenBusy(true);
     try {
-      await Promise.all(selectedSourceItems.map((source) => api.updateSource(source.id, { hidden })));
-      toast.success(hidden ? t("batchHiddenToast") : t("batchUnhiddenToast"));
-      await refresh();
-    } catch (error) {
-      toast.error(error instanceof ApiError ? error.message : t("batchHiddenFailed"));
+      const outcome = await updateSourcesHidden(targets, hidden, (sourceId, nextHidden) =>
+        api.updateSource(sourceId, { hidden: nextHidden }),
+      );
+      if (outcome.failed === 0) {
+        toast.success(hidden ? t("batchHiddenToast") : t("batchUnhiddenToast"));
+      } else if (outcome.failed === outcome.attempted) {
+        toast.error(
+          outcome.firstError instanceof ApiError
+            ? outcome.firstError.message
+            : t("batchHiddenFailed"),
+        );
+      } else {
+        toast.error(t("batchHiddenPartial", { failed: outcome.failed, total: outcome.attempted }));
+      }
     } finally {
-      setBatchHiddenBusy(false);
+      // A partial failure still applied some PATCHes; refresh so the badges and
+      // selection bar reflect what the server actually holds.
+      try {
+        await refresh();
+      } finally {
+        setBatchHiddenBusy(false);
+      }
     }
   }
   const [importOpen, setImportOpen] = React.useState(false);
