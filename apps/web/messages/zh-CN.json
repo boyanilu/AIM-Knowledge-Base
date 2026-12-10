@@ -186,7 +186,13 @@
     "waiting_retry": "等待后台重试",
     "chunks": "已处理 {completed, number} / {total, number} 个分块",
     "chunkProgress": "本轮分块抽取进度",
-    "finalizingDescription": "正在检查处理结果并保存，完成后即可检索"
+    "finalizingDescription": "正在检查处理结果并保存，完成后即可检索",
+    "subtasksTitle": "文档处理子任务",
+    "subtasks": {
+      "parse": "文档解析",
+      "embed": "嵌入向量",
+      "extract": "文本抽取"
+    }
   },
   "DocumentStatus": {
     "deletePaused": "等待手动继续删除",

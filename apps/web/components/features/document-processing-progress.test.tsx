@@ -146,6 +146,37 @@ describe("document processing in existing list layouts", () => {
     expect(list({ ...base, processing_stage: "finalizing" }, "compact", "en-US").textContent)
       .toContain("Organizing and saving results");
   });
+
+  it("shows completed, active, and pending subtasks with appropriate progress bars", () => {
+    const parsingView = list({ ...base, status: "loading", processing_stage: "parsing", processed_chunks: null });
+    expect(parsingView.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("active");
+    expect(parsingView.querySelector('[data-subtask="embed"]')?.getAttribute("data-subtask-status")).toBe("pending");
+    expect(parsingView.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("pending");
+    expect(parsingView.querySelector('[data-progress-indeterminate="true"]')).not.toBeNull();
+    expect(parsingView.querySelector('[role="progressbar"]')).toBeNull();
+
+    const indexingView = list({ ...base, status: "loading", processing_stage: "indexing", processed_chunks: null });
+    expect(indexingView.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("done");
+    expect(indexingView.querySelector('[data-subtask="embed"]')?.getAttribute("data-subtask-status")).toBe("active");
+    expect(indexingView.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("pending");
+    expect(indexingView.querySelector('[data-progress-indeterminate="true"]')).not.toBeNull();
+
+    const extractingView = list(base);
+    expect(extractingView.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("done");
+    expect(extractingView.querySelector('[data-subtask="embed"]')?.getAttribute("data-subtask-status")).toBe("done");
+    expect(extractingView.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("active");
+    expect(extractingView.querySelector('[data-progress-indeterminate="true"]')).toBeNull();
+    expect(extractingView.querySelector('[role="progressbar"]')).not.toBeNull();
+
+    const pausedView = list({ ...base, status: "paused", processing_stage: "extracting" });
+    expect(pausedView.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("done");
+    expect(pausedView.querySelector('[data-subtask="embed"]')?.getAttribute("data-subtask-status")).toBe("done");
+    expect(pausedView.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("paused");
+    expect(pausedView.querySelector('[data-progress-indeterminate="true"]')).toBeNull();
+
+    const readyView = list({ ...base, status: "ready", processing_stage: "ready" });
+    expect(readyView.querySelector('[data-subtask]')).toBeNull();
+  });
 });
 
 describe("live document details", () => {
