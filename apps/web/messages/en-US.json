@@ -186,7 +186,21 @@
     "waiting_retry": "Waiting for background retry",
     "chunks": "Processed {completed, number} / {total, number} chunks",
     "chunkProgress": "Chunk extraction progress for this attempt",
-    "finalizingDescription": "Checking and saving the results. The document will be searchable when this finishes."
+    "finalizingDescription": "Checking and saving the results. The document will be searchable when this finishes.",
+    "subtasksTitle": "Document processing subtasks",
+    "subtasksProgress": "Document processing progress",
+    "subtasks": {
+      "parse": "Parsing & chunking",
+      "embed": "Vector embedding",
+      "extract": "Text extraction"
+    },
+    "subtaskStatus": {
+      "pending": "pending",
+      "active": "in progress",
+      "done": "done",
+      "paused": "paused",
+      "failed": "failed"
+    }
   },
   "DocumentStatus": {
     "deletePaused": "Waiting to continue deletion manually",
