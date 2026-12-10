@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import JSON, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Integer, String, Text
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
@@ -30,6 +30,7 @@ class Source(IDMixin, TimestampMixin, Base):
     status: Mapped[SourceStatus] = mapped_column(
         SAEnum(SourceStatus, native_enum=False, length=16), default=SourceStatus.ACTIVE
     )
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False)
     document_count: Mapped[int] = mapped_column(Integer, default=0)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
     event_count: Mapped[int] = mapped_column(Integer, default=0)

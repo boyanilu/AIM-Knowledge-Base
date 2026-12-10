@@ -78,7 +78,7 @@ async def search_source_candidates(
 
     rows = await session.execute(
         select(Source)
-        .where(Source.is_deleting.is_(False))
+        .where(Source.is_deleting.is_(False), Source.hidden.is_(False))
         .order_by(
             Source.chunk_count.desc(),
             Source.event_count.desc(),
@@ -146,6 +146,8 @@ async def update_source(
         source.description = data.description
     if data.status is not None:
         source.status = data.status
+    if data.hidden is not None:
+        source.hidden = data.hidden
     await session.commit()
     await session.refresh(source)
     from sag_api.services.universe_service import schedule_universe_refresh
