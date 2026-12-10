@@ -128,4 +128,16 @@ describe("source deletion management", () => {
     expect(container.textContent).toContain("正在删除");
     expect(requests.filter((item) => item.startsWith("DELETE"))).toEqual(["DELETE /api/v1/sources/source-1"]);
   });
+
+  it("renders deletion stage and progress bar while running", async () => {
+    job = { ...deletion, status: "running", progress: 0.65, stage: "image_vectors" };
+    current = { ...source, status: "deleting", deletion_job: job };
+    await render("card");
+    expect(container.textContent).toContain("正在删除");
+    expect(container.textContent).toContain("清理图片向量");
+    expect(container.textContent).toContain("65%");
+    const bar = container.querySelector('[role="progressbar"]');
+    expect(bar?.getAttribute("aria-valuenow")).toBe("65");
+    expect(bar?.getAttribute("aria-valuemax")).toBe("100");
+  });
 });

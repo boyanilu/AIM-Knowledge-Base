@@ -26,6 +26,7 @@ export interface DocumentMutationState {
 export interface DocumentActivity {
   phase: DocumentActivityPhase;
   progress: number;
+  deleteStage?: string | null;
   busy: boolean;
   canPause: boolean;
   canDelete: boolean;
@@ -192,12 +193,21 @@ export function deriveDocumentActivity(
     mutation && shouldKeepDocumentMutation(document, mutation),
   );
   if (document.status === "deleting" || document.status === "delete_failed") {
-    const job = mutation?.action === "delete" ? mutation.job ?? document.deletion_job : document.deletion_job;
+    const job = mutation?.action === "delete"
+      ? (
+        document.deletion_job && mutation.job && document.deletion_job.id === mutation.job.id
+          ? (document.deletion_job.progress >= mutation.job.progress ? document.deletion_job : mutation.job)
+          : document.deletion_job ?? mutation.job
+      )
+      : document.deletion_job;
     const paused = job?.status === "paused";
     const failed = job ? job.status === "failed" : document.status === "delete_failed";
+    const deleteProgress = job ? clampProgress(job.progress * 100) : progress;
     return {
       phase: paused ? "delete-paused" : failed ? "delete_failed" : "deleting",
-      progress, busy: !paused && !failed, canPause: false, canDelete: paused || failed,
+      progress: deleteProgress,
+      deleteStage: job?.stage ?? null,
+      busy: !paused && !failed, canPause: false, canDelete: paused || failed,
       poll, error: failed ? job?.error ?? document.error : null,
     };
   }
@@ -212,7 +222,17 @@ export function deriveDocumentActivity(
 
   if (mutation && mutationActive) {
     if (mutation.action === "delete") {
-      return { phase: "deleting", progress, busy: true, canPause, canDelete, poll, error: null };
+      const deleteProgress = mutation.job ? clampProgress(mutation.job.progress * 100) : 0;
+      return {
+        phase: "deleting",
+        progress: deleteProgress,
+        deleteStage: mutation.job?.stage ?? null,
+        busy: true,
+        canPause,
+        canDelete,
+        poll,
+        error: null,
+      };
     }
     if (mutation.action === "pause" && document.status !== "paused") {
       return { phase: "pausing", progress, busy: true, canPause, canDelete, poll, error: null };

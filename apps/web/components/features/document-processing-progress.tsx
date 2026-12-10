@@ -16,12 +16,45 @@ export function DocumentProcessingBadge({ document, activity }: Props) {
   return <DocumentActivityBadge phase={state.phase} label={state.stage ? t(state.stage) : undefined} />;
 }
 
+type DeleteStage = "preparing" | "engine_data" | "image_vectors" | "files" | "completed";
+const DELETE_STAGES = new Set<string>(["preparing", "engine_data", "image_vectors", "files", "completed"]);
+
+function isDeleteStage(value: string | null | undefined): value is DeleteStage {
+  return typeof value === "string" && DELETE_STAGES.has(value);
+}
+
 export function DocumentProcessingProgress({ document, activity, detail = false, compact = false }: Props & {
   detail?: boolean;
   compact?: boolean;
 }) {
   const t = useTranslations("DocumentProcessing");
-  const { stage, counts, showBar } = documentProcessingState(document, activity);
+  const { stage, counts, showBar, phase } = documentProcessingState(document, activity);
+  if (phase === "deleting") {
+    const percent = Math.min(100, Math.max(0, Math.round(activity?.progress ?? 0)));
+    const deleteStage = isDeleteStage(activity?.deleteStage)
+      ? t(`deleteStages.${activity.deleteStage}`)
+      : t("deleteStages.default");
+    const label = `${deleteStage} · ${percent}%`;
+    return (
+      <div className={cn("mt-1.5 space-y-1 text-muted-foreground", compact ? "text-[11px]" : "text-xs")}>
+        <span className="block tabular-nums">{label}</span>
+        <div
+          role="progressbar"
+          aria-label={t("deleteProgress")}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+          aria-valuetext={label}
+          className={cn("h-1.5 w-full overflow-hidden rounded-full bg-muted", !compact && "max-w-56")}
+        >
+          <div
+            className="h-full rounded-full bg-destructive/70 transition-[width] duration-300"
+            style={{ width: `${Math.max(percent, 4)}%` }}
+          />
+        </div>
+      </div>
+    );
+  }
   if (detail && stage === "finalizing") {
     return <p className="text-xs text-muted-foreground" role="status">{t("finalizingDescription")}</p>;
   }
