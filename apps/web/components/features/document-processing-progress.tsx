@@ -44,18 +44,22 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
     <div className={cn("mt-1.5 space-y-1.5 text-muted-foreground", compact ? "text-[11px]" : "text-xs")}>
       {subtasks && (
         <ol
+          role="list"
           aria-label={t("subtasksTitle")}
           className="flex flex-wrap items-center gap-x-1.5 gap-y-1"
         >
           {subtasks.map((task, index) => (
             <li
               key={task.id}
+              role="listitem"
               data-subtask={task.id}
               data-subtask-status={task.status}
               className="inline-flex items-center gap-1"
             >
               {index > 0 && <ChevronRight className="size-3 shrink-0 text-muted-foreground/40" aria-hidden="true" />}
-              <SubtaskIcon status={task.status} />
+              <span aria-hidden="true" className="inline-flex">
+                <SubtaskIcon status={task.status} />
+              </span>
               <span
                 className={cn(
                   task.status === "active" && "font-medium text-foreground",
@@ -66,6 +70,7 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
               >
                 {t(`subtasks.${task.id}`)}
               </span>
+              <span className="sr-only">{t(`subtaskStatus.${task.status}`)}</span>
             </li>
           ))}
         </ol>
@@ -92,11 +97,12 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
       )}
       {showIndeterminateBar && (
         <div
+          role="progressbar"
           data-progress-indeterminate="true"
-          aria-hidden="true"
+          aria-label={t("subtasksProgress")}
           className={cn("h-1.5 overflow-hidden rounded-full bg-muted", barWidthClass)}
         >
-          <div className="h-full w-2/5 animate-pulse rounded-full bg-primary/45" />
+          <div className="h-full w-2/5 rounded-full bg-primary/45 motion-safe:animate-pulse" />
         </div>
       )}
     </div>

@@ -373,13 +373,15 @@ async def _process_document_unlocked(
         values: dict = {"processing_stage": stage}
         if stage in {"parsing", "chunking", "indexing"}:
             values["status"] = DocumentStatus.LOADING
-            floor = {"parsing": 10, "chunking": 15, "indexing": 18}[stage]
+            # Parsing and chunking share one subtask and one floor; only the
+            # transition into indexing is a distinct, visible step.
+            floor = 18 if stage == "indexing" else 10
             values["progress"] = case((Document.progress < floor, floor), else_=Document.progress)
         else:
             values["status"] = DocumentStatus.EXTRACTING
             if stage == "waiting_extraction":
                 values.update(
-                    progress=20,
+                    progress=case((Document.progress < 20, 20), else_=Document.progress),
                     processed_chunks=0,
                     total_chunks=document.total_chunks,
                 )

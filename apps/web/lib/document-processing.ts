@@ -18,9 +18,23 @@ export interface DocumentSubtask {
 const SUBTASK_ORDER: readonly DocumentSubtaskId[] = ["parse", "embed", "extract"];
 
 function stageSubtaskIndex(stage: DocumentProcessingStage): number {
-  if (stage === "indexing") return 1;
-  if (stage === "waiting_extraction" || stage === "extracting" || stage === "finalizing") return 2;
-  return 0;
+  switch (stage) {
+    case "queued":
+    case "parsing":
+    case "chunking":
+    case "waiting_retry":
+      return 0;
+    case "indexing":
+      return 1;
+    case "waiting_extraction":
+    case "extracting":
+    case "finalizing":
+      return 2;
+    default: {
+      const unreachable: never = stage;
+      return unreachable;
+    }
+  }
 }
 
 function buildSubtasks(
@@ -40,6 +54,9 @@ function buildSubtasks(
     }));
   }
   if ((phase === "paused" || phase === "failed") && rawStage !== null) {
+    // A failure before the parser binds says nothing about parsing: the document
+    // never entered that subtask, so the status badge carries the failure instead.
+    if (rawStage === "queued" || rawStage === "waiting_retry") return null;
     const stopIndex = stageSubtaskIndex(rawStage);
     return SUBTASK_ORDER.map((id, index) => ({
       id,

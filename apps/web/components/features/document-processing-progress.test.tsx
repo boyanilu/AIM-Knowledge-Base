@@ -76,14 +76,14 @@ describe("document processing in existing list layouts", () => {
     const view = list({ ...base, status, processing_stage: stage, processed_chunks: 20 });
     expect(view.textContent).toContain(label);
     expect(view.textContent).not.toContain("已处理");
-    expect(view.querySelector('[role="progressbar"]')).toBeNull();
+    expect(view.querySelector('[aria-valuenow]')).toBeNull();
   });
 
   it("treats all chunks as awaiting persistence, never as a finished document", () => {
     const view = list({ ...base, processed_chunks: 20 });
     expect(view.textContent).toContain("整理并保存结果");
     expect(view.textContent).not.toContain("就绪");
-    expect(view.querySelector('[role="progressbar"]')).toBeNull();
+    expect(view.querySelector('[aria-valuenow]')).toBeNull();
   });
 
   it.each(["paused", "failed", "ready"] as const)("keeps %s authoritative over a stale processing stage", (status) => {
@@ -138,7 +138,7 @@ describe("document processing in existing list layouts", () => {
     expect(view.textContent).toContain("抽取中");
     expect(view.textContent).not.toContain("%");
     expect(view.textContent).not.toContain("已处理");
-    expect(view.querySelector('[role="progressbar"]')).toBeNull();
+    expect(view.querySelector('[aria-valuenow]')).toBeNull();
   });
 
   it("renders equivalent English stage and count information", () => {
@@ -153,7 +153,7 @@ describe("document processing in existing list layouts", () => {
     expect(parsingView.querySelector('[data-subtask="embed"]')?.getAttribute("data-subtask-status")).toBe("pending");
     expect(parsingView.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("pending");
     expect(parsingView.querySelector('[data-progress-indeterminate="true"]')).not.toBeNull();
-    expect(parsingView.querySelector('[role="progressbar"]')).toBeNull();
+    expect(parsingView.querySelector('[aria-valuenow]')).toBeNull();
 
     const indexingView = list({ ...base, status: "loading", processing_stage: "indexing", processed_chunks: null });
     expect(indexingView.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("done");
@@ -176,6 +176,32 @@ describe("document processing in existing list layouts", () => {
 
     const readyView = list({ ...base, status: "ready", processing_stage: "ready" });
     expect(readyView.querySelector('[data-subtask]')).toBeNull();
+  });
+
+  it("keeps chunking inside the parsing subtask", () => {
+    const view = list({ ...base, status: "loading", processing_stage: "chunking", processed_chunks: null });
+    expect(view.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("active");
+    expect(view.querySelector('[data-subtask="embed"]')?.getAttribute("data-subtask-status")).toBe("pending");
+    expect(view.textContent).toContain("文档解析与分块");
+  });
+
+  it.each(["failed", "paused"] as const)("does not blame parsing when %s before it started", (status) => {
+    const view = list({ ...base, status, processing_stage: "queued", processed_chunks: null });
+    expect(view.querySelector('[data-subtask]')).toBeNull();
+    expect(view.textContent).not.toContain("文档解析与分块");
+  });
+
+  it("announces each subtask status to assistive technology", () => {
+    const view = list({ ...base, status: "loading", processing_stage: "indexing", processed_chunks: null });
+    expect(Array.from(view.querySelectorAll('[data-subtask]')).map((item) => item.textContent)).toEqual([
+      "文档解析与分块已完成",
+      "嵌入向量进行中",
+      "文本抽取未开始",
+    ]);
+    expect(view.querySelector("ol")?.getAttribute("role")).toBe("list");
+    const bar = view.querySelector('[data-progress-indeterminate="true"]');
+    expect(bar?.getAttribute("role")).toBe("progressbar");
+    expect(bar?.getAttribute("aria-label")).toBe("文档处理进度");
   });
 });
 
@@ -241,7 +267,7 @@ describe("live document details", () => {
     expect(container.textContent).toContain("已处理 15 / 20 个分块");
     await act(async () => vi.advanceTimersByTimeAsync(4_000));
     expect(container.textContent).toContain("正在检查处理结果并保存，完成后即可检索");
-    expect(container.querySelector('[role="progressbar"]')).toBeNull();
+    expect(container.querySelector('[aria-valuenow]')).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(4_000));
     expect(container.textContent).toContain("就绪");
     expect(container.textContent).not.toContain("正在检查处理结果并保存");
