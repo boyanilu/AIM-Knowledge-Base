@@ -186,7 +186,21 @@
     "waiting_retry": "等待后台重试",
     "chunks": "已处理 {completed, number} / {total, number} 个分块",
     "chunkProgress": "本轮分块抽取进度",
-    "finalizingDescription": "正在检查处理结果并保存，完成后即可检索"
+    "finalizingDescription": "正在检查处理结果并保存，完成后即可检索",
+    "subtasksTitle": "文档处理子任务",
+    "subtasksProgress": "文档处理进度",
+    "subtasks": {
+      "parse": "文档解析与分块",
+      "embed": "嵌入向量",
+      "extract": "文本抽取"
+    },
+    "subtaskStatus": {
+      "pending": "未开始",
+      "active": "进行中",
+      "done": "已完成",
+      "paused": "已暂停",
+      "failed": "失败"
+    }
   },
   "DocumentStatus": {
     "deletePaused": "等待手动继续删除",
@@ -309,6 +323,14 @@
     "continueDelete": "继续删除",
     "deleted": "信源已删除",
     "deleteFailed": "删除失败",
+    "hiddenBadge": "已隐藏",
+    "hideSource": "隐藏信源",
+    "unhideSource": "取消隐藏",
+    "hideSourceHint": "隐藏后不参与默认搜索和默认问答（仍可 @ 指定）",
+    "unhideSourceHint": "恢复参与默认搜索和默认问答",
+    "hiddenToast": "已隐藏信源（默认搜索与问答将跳过）",
+    "unhiddenToast": "已取消隐藏，恢复参与默认搜索与问答",
+    "toggleHiddenFailed": "更新信源隐藏状态失败",
     "noDescription": "暂无描述",
     "documents": "{count, number} 文档",
     "chunks": "{count, number} 块",
@@ -596,6 +618,12 @@
     "selectAllSources": "全选",
     "clearAllSources": "取消全选",
     "selectedSources": "已选 {count, number} 项",
+    "batchHide": "隐藏所选",
+    "batchUnhide": "取消隐藏",
+    "batchHiddenToast": "已隐藏所选信源",
+    "batchUnhiddenToast": "已取消隐藏所选信源",
+    "batchHiddenFailed": "批量更新隐藏状态失败",
+    "batchHiddenPartial": "共更新 {total, number} 个信源，其中 {failed, number} 个失败；列表已刷新",
     "batchExport": "批量导出（{count, number} 项）",
     "batchExportAria": "批量导出，已选 {count, number} 项",
     "exportAllSources": "导出全部信源",
