@@ -373,8 +373,8 @@ async def _process_document_unlocked(
         values: dict = {"processing_stage": stage}
         if stage in {"parsing", "chunking", "indexing"}:
             values["status"] = DocumentStatus.LOADING
-            # Parsing and chunking share one subtask and one floor; only the
-            # transition into indexing is a distinct, visible step.
+            # Each preparation stage raises a floor so progress never regresses;
+            # only the transition into indexing is a distinct, visible step.
             floor = 18 if stage == "indexing" else 10
             values["progress"] = case((Document.progress < floor, floor), else_=Document.progress)
         else:
@@ -406,7 +406,14 @@ async def _process_document_unlocked(
             },
             condition=(
                 (Document.status == DocumentStatus.EXTRACTING)
-                & or_(Document.processed_chunks.is_(None), Document.processed_chunks < completed)
+                & or_(
+                    Document.processed_chunks.is_(None),
+                    Document.processed_chunks < completed,
+                    # A resumed run restarts at 0 and may not know the total yet;
+                    # the extraction start (0/N) must still fill it in.
+                    (Document.processed_chunks == completed)
+                    & or_(Document.total_chunks.is_(None), Document.total_chunks != total),
+                )
             ),
         )
 

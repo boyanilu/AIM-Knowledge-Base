@@ -17,6 +17,7 @@ type Props = { document: Doc; activity?: DocumentActivity };
 export function DocumentProcessingBadge({ document, activity }: Props) {
   const t = useTranslations("DocumentProcessing");
   const state = documentProcessingState(document, activity);
+  if (state.subtasks?.some((task) => task.status === "active")) return null;
   return <DocumentActivityBadge phase={state.phase} label={state.stage ? t(state.stage) : undefined} />;
 }
 
@@ -33,7 +34,7 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
   compact?: boolean;
 }) {
   const t = useTranslations("DocumentProcessing");
-  const { stage, counts, showBar, showIndeterminateBar, subtasks } = documentProcessingState(document, activity);
+  const { stage, counts, showBar, subtasks } = documentProcessingState(document, activity);
   const showFinalizingDetail = detail && stage === "finalizing";
   if (!subtasks && !counts && !showFinalizingDetail) return null;
 
@@ -93,16 +94,6 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
             className="h-full rounded-full bg-primary/70 transition-[width] duration-300"
             style={{ width: `${100 * counts.completed / counts.total}%` }}
           />
-        </div>
-      )}
-      {showIndeterminateBar && (
-        <div
-          role="progressbar"
-          data-progress-indeterminate="true"
-          aria-label={t("subtasksProgress")}
-          className={cn("h-1.5 overflow-hidden rounded-full bg-muted", barWidthClass)}
-        >
-          <div className="h-full w-2/5 rounded-full bg-primary/45 motion-safe:animate-pulse" />
         </div>
       )}
     </div>

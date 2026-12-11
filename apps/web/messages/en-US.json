@@ -188,11 +188,11 @@
     "chunkProgress": "Chunk extraction progress for this attempt",
     "finalizingDescription": "Checking and saving the results. The document will be searchable when this finishes.",
     "subtasksTitle": "Document processing subtasks",
-    "subtasksProgress": "Document processing progress",
     "subtasks": {
-      "parse": "Parsing & chunking",
-      "embed": "Vector embedding",
-      "extract": "Text extraction"
+      "parse": "Document Parsing",
+      "chunkEmbed": "Chunk Embedding",
+      "extract": "Document Extraction",
+      "entityEmbed": "Entity Embedding"
     },
     "subtaskStatus": {
       "pending": "pending",
