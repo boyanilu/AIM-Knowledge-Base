@@ -9,13 +9,7 @@ import type { BackgroundJob, Source } from "@/lib/types";
 import { isSourceDeleting } from "@/lib/source-activity";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-
-type DeleteStage = "preparing" | "engine_data" | "image_vectors" | "files" | "completed";
-const DELETE_STAGES = new Set<string>(["preparing", "engine_data", "image_vectors", "files", "completed"]);
-
-function isDeleteStage(value: string | null | undefined): value is DeleteStage {
-  return typeof value === "string" && DELETE_STAGES.has(value);
-}
+import { DeleteStageList, isDeleteStage, type DeleteStage } from "./delete-stage-list";
 
 function clampPercent(progress: number | undefined): number {
   return Math.min(100, Math.max(0, Math.round((progress ?? 0) * 100)));
@@ -111,19 +105,10 @@ export function useSourceDeletion(source: Source, onChanged?: () => void) {
 export function SourceDeletionStatus({ deletion }: { deletion: ReturnType<typeof useSourceDeletion> }) {
   const t = useTranslations("SourceCard");
   if (!deletion.active) return null;
-  const stageLabel = deletion.stage ? t(`deleteStages.${deletion.stage}`) : null;
-  const progressText = stageLabel
-    ? `${deletion.label} ${stageLabel} (${deletion.progress}%)`
-    : `${deletion.label} (${deletion.progress}%)`;
   return (
     <div role="status" className="pointer-events-auto relative z-20 flex w-full max-w-xs flex-col gap-1.5 text-xs text-muted-foreground">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span title={deletion.job?.error ?? undefined}>
-          {deletion.running && stageLabel ? `${deletion.label} ${stageLabel}` : deletion.label}
-        </span>
-        {deletion.running && (
-          <span className="font-mono text-[11px] tabular-nums">{deletion.progress}%</span>
-        )}
+        <span title={deletion.job?.error ?? undefined}>{deletion.label}</span>
         {deletion.canContinue && (
           <Button variant="outline" size="sm" disabled={deletion.busy} onClick={() => void deletion.submit()}>
             {deletion.busy && <Spinner />}{t("continueDelete")}
@@ -131,20 +116,7 @@ export function SourceDeletionStatus({ deletion }: { deletion: ReturnType<typeof
         )}
       </div>
       {deletion.running && (
-        <div
-          role="progressbar"
-          aria-label={t("deleteProgress")}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={deletion.progress}
-          aria-valuetext={progressText}
-          className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-        >
-          <div
-            className="h-full rounded-full bg-destructive/70 transition-[width] duration-300"
-            style={{ width: `${Math.max(deletion.progress, 4)}%` }}
-          />
-        </div>
+        <DeleteStageList stage={deletion.stage} namespace="SourceCard" compact />
       )}
     </div>
   );

@@ -231,7 +231,7 @@ describe("live document details", () => {
     expect(container.textContent).toContain("已处理 3 / 20 个分块");
   });
 
-  it("shows live deletion progress from the document's deletion job", async () => {
+  it("shows the five deletion stages from the document's deletion job", async () => {
     vi.spyOn(api, "getDocument").mockResolvedValue({
       ...base, status: "deleting", processing_stage: null, processed_chunks: 0,
       deletion_job: {
@@ -242,10 +242,10 @@ describe("live document details", () => {
       },
     });
     await render();
-    expect(container.textContent).toContain("正在清理本地文件 · 75%");
-    const bar = container.querySelector('[role="progressbar"]');
-    expect(bar?.getAttribute("aria-valuenow")).toBe("75");
-    expect(bar?.getAttribute("aria-valuetext")).toBe("正在清理本地文件 · 75%");
+    expect(container.querySelectorAll('ol[aria-label="文档删除进度"] li')).toHaveLength(5);
+    expect(container.textContent).toContain("正在清理本地文件");
+    expect(container.querySelector('[aria-current="step"]')?.textContent).toContain("正在清理本地文件");
+    expect(container.querySelector('[role="progressbar"]')).toBeNull();
   });
 
   it("refreshes a paused document on focus and resumes live updates", async () => {

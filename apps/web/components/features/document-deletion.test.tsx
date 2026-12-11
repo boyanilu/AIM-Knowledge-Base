@@ -91,7 +91,7 @@ it.each(["normal", "compact"] as const)("discovers paused cleanup and continues 
   expect(container.textContent).not.toContain("report.pdf");
 });
 
-it("shows deletion stage and progress bar while a document deletion job is running", async () => {
+it("shows the five deletion stages while a document deletion job is running", async () => {
   current = {
     ...documentRecord,
     status: "deleting",
@@ -100,8 +100,8 @@ it("shows deletion stage and progress bar while a document deletion job is runni
   await act(async () => root.render(<NextIntlClientProvider locale="zh-CN" timeZone="UTC" messages={messages}>
     <OctxExportProvider><Controls variant="normal" /></OctxExportProvider>
   </NextIntlClientProvider>));
-  expect(container.textContent).toContain("正在清理本地文件 · 75%");
-  const bar = container.querySelector('[role="progressbar"]');
-  expect(bar?.getAttribute("aria-valuenow")).toBe("75");
-  expect(bar?.getAttribute("aria-valuemax")).toBe("100");
+  expect(container.querySelectorAll('ol[aria-label="文档删除进度"] li')).toHaveLength(5);
+  expect(container.textContent).toContain("正在清理本地文件");
+  expect(container.querySelector('[aria-current="step"]')?.textContent).toContain("正在清理本地文件");
+  expect(container.querySelector('[role="progressbar"]')).toBeNull();
 });
