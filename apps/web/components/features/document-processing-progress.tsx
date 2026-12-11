@@ -30,9 +30,14 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
   const t = useTranslations("DocumentProcessing");
   const { stage, counts, showBar, phase } = documentProcessingState(document, activity);
   if (phase === "deleting") {
-    const percent = Math.min(100, Math.max(0, Math.round(activity?.progress ?? 0)));
-    const deleteStage = isDeleteStage(activity?.deleteStage)
-      ? t(`deleteStages.${activity.deleteStage}`)
+    // The detail panel does not derive a mutation activity object; fall back to
+    // the deletion job carried on the document so its bar shows live progress.
+    const deleteJob = document.deletion_job;
+    const rawProgress = activity?.progress ?? (deleteJob ? deleteJob.progress * 100 : 0);
+    const percent = Math.min(100, Math.max(0, Math.round(rawProgress)));
+    const deleteStageValue = activity?.deleteStage ?? deleteJob?.stage;
+    const deleteStage = isDeleteStage(deleteStageValue)
+      ? t(`deleteStages.${deleteStageValue}`)
       : t("deleteStages.default");
     const label = `${deleteStage} · ${percent}%`;
     return (

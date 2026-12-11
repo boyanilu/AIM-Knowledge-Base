@@ -943,16 +943,18 @@ async def _delete_document_task_unlocked(
     )
     upload_dir = runtime_settings.upload_dir if runtime_settings is not None else settings.upload_dir
 
+    active_generation = (
+        getattr(runtime_settings, "active_vector_generation", None) if runtime_settings is not None else None
+    )
     await set_delete_progress(0.65, "image_vectors")
-    if runtime_settings is not None:
-        await asyncio.to_thread(
-            delete_by_document,
-            effective_data_dir,
-            document.id,
-            generation=getattr(runtime_settings, "active_vector_generation", None),
-            all_generations=True,
-            strict=True,
-        )
+    await asyncio.to_thread(
+        delete_by_document,
+        effective_data_dir,
+        document.id,
+        generation=active_generation,
+        all_generations=True,
+        strict=True,
+    )
 
     await set_delete_progress(0.75, "files")
     for path in targets["artifact_paths"]:
@@ -1126,16 +1128,18 @@ async def _delete_source_task_unlocked(
         runtime_settings.effective_data_dir if runtime_settings is not None else settings.effective_data_dir
     )
 
+    active_generation = (
+        getattr(runtime_settings, "active_vector_generation", None) if runtime_settings is not None else None
+    )
     await set_delete_progress(0.65, "image_vectors")
-    if runtime_settings is not None:
-        await asyncio.to_thread(
-            delete_by_source,
-            effective_data_dir,
-            source_id,
-            generation=getattr(runtime_settings, "active_vector_generation", None),
-            all_generations=True,
-            strict=True,
-        )
+    await asyncio.to_thread(
+        delete_by_source,
+        effective_data_dir,
+        source_id,
+        generation=active_generation,
+        all_generations=True,
+        strict=True,
+    )
 
     await set_delete_progress(0.75, "files")
     for path in sorted(paths):

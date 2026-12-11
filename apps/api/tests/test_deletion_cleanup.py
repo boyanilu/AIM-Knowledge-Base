@@ -16,6 +16,7 @@ from sag_api.sag.image_vectors import (
 )
 from sag_api.schemas.job import JobOut
 from sag_api.services.deletion_cleanup import (
+    DeletionCleanupError,
     octx_document_workspace_dir,
     octx_source_workspace_dir,
     octx_transfer_staging_dir,
@@ -106,7 +107,7 @@ def test_remove_document_upload_prefix_files_is_scoped_and_cleans_empty_candidat
     (assets / "img.png").write_bytes(b"png")
     neighbor = src_dir / "doc2_keep.pdf"
     neighbor.write_bytes(b"keep")
-    candidates = src_dir / ".candidates"
+    candidates = src_dir / ".document-candidates"
     candidates.mkdir()
 
     remove_document_upload_prefix_files(str(upload_dir), "src-1", "doc1")
@@ -129,8 +130,10 @@ def test_remove_path_strict_handles_missing_and_raises_on_persistent_lock(tmp_pa
         raise PermissionError("file in use")
 
     monkeypatch.setattr("os.unlink", fail_unlink)
-    with pytest.raises(PermissionError):
+    with pytest.raises(DeletionCleanupError) as excinfo:
         remove_path_strict(locked, retries=2, delay=0.001)
+    assert excinfo.value.retryable is True
+    assert isinstance(excinfo.value.__cause__, PermissionError)
 
 
 def test_octx_workspace_path_helpers_reject_traversal(tmp_path: Path):
@@ -166,3 +169,6 @@ def test_job_out_extracts_delete_stage_from_payload():
 
     legacy = SimpleNamespace(**{**orm_like.__dict__, "payload": {}})
     assert JobOut.model_validate(legacy).stage is None
+
+    unrelated = SimpleNamespace(**{**orm_like.__dict__, "payload": {"stage": "queued"}})
+    assert JobOut.model_validate(unrelated).stage is None

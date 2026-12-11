@@ -30,13 +30,13 @@ class JobOut(BaseModel):
             if "stage" not in value:
                 payload = value.get("payload")
                 if isinstance(payload, dict):
-                    stage = payload.get("delete_stage") or payload.get("stage")
+                    stage = payload.get("delete_stage")
                     if isinstance(stage, str) and stage:
                         return {**value, "stage": stage}
             return value
         payload = getattr(value, "payload", None)
         if isinstance(payload, dict):
-            stage = payload.get("delete_stage") or payload.get("stage")
+            stage = payload.get("delete_stage")
             if isinstance(stage, str) and stage:
                 return {
                     "id": value.id,

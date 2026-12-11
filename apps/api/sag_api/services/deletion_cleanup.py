@@ -14,6 +14,12 @@ from sag_api.parsing.service import parsed_sidecar_paths
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:+-]*$")
 
 
+class DeletionCleanupError(OSError):
+    """Filesystem cleanup still failed after retries; the delete job should retry later."""
+
+    retryable = True
+
+
 def _is_reparse_or_symlink(path: Path) -> bool:
     if path.is_symlink():
         return True
@@ -36,7 +42,8 @@ def remove_path_strict(path: str | Path, *, retries: int = 3, delay: float = 0.0
     """Remove a file or directory strictly without following symlinks/junctions.
 
     Returns True when an existing entry was removed, False when already absent.
-    Raises OSError if removal still fails after retries (so delete jobs stay resumable).
+    Raises DeletionCleanupError (a retryable OSError) if removal still fails after
+    retries, so delete jobs stay resumable.
     """
     target = Path(path)
     if not os.path.lexists(target):
@@ -71,7 +78,7 @@ def remove_path_strict(path: str | Path, *, retries: int = 3, delay: float = 0.0
             if attempt + 1 < max(1, retries):
                 time.sleep(delay * (attempt + 1))
     assert last_error is not None
-    raise last_error
+    raise DeletionCleanupError(f"failed to remove {target}: {last_error}") from last_error
 
 
 def remove_parsed_sidecars_strict(path: str) -> None:
@@ -100,7 +107,7 @@ def remove_document_upload_prefix_files(upload_dir: str, source_id: str, documen
             continue
         remove_path_strict(entry)
 
-    candidates_dir = resolved_source / ".candidates"
+    candidates_dir = resolved_source / ".document-candidates"
     if candidates_dir.is_dir() and not _is_reparse_or_symlink(candidates_dir):
         try:
             candidates_dir.rmdir()
