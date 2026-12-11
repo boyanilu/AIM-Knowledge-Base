@@ -90,11 +90,6 @@ export function documentProcessingState(document: Doc, activity?: DocumentActivi
     && (document.processing_stage === "extracting" || document.processing_stage === "finalizing");
   const counts = validCounts && (stage === "extracting" || retainCounts) ? { completed, total } : null;
   const showBar = stage === "extracting" && counts !== null;
-  const showIndeterminateBar = active
-    && stage !== null
-    && !showBar
-    && stage !== "queued"
-    && stage !== "waiting_retry";
   const subtasks = buildSubtasks(active, phase, stage, rawStage);
-  return { phase, stage, counts, showBar, showIndeterminateBar, subtasks };
+  return { phase, stage, counts, showBar, subtasks };
 }

@@ -147,44 +147,43 @@ describe("document processing in existing list layouts", () => {
       .toContain("Organizing and saving results");
   });
 
-  it("shows completed, active, and pending subtasks with appropriate progress bars", () => {
+  it("shows completed, active, and pending subtasks, with a progress bar only for extraction", () => {
     const parsingView = list({ ...base, status: "loading", processing_stage: "parsing", processed_chunks: null });
     expect(parsingView.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("active");
     expect(parsingView.querySelector('[data-subtask="chunkEmbed"]')?.getAttribute("data-subtask-status")).toBe("pending");
     expect(parsingView.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("pending");
     expect(parsingView.querySelector('[data-subtask="entityEmbed"]')?.getAttribute("data-subtask-status")).toBe("pending");
-    expect(parsingView.querySelector('[data-progress-indeterminate="true"]')?.getAttribute("aria-label")).toBe("解析文档");
-    expect(parsingView.querySelector('[aria-valuenow]')).toBeNull();
+    expect(parsingView.querySelector('[role="progressbar"]')).toBeNull();
 
     const indexingView = list({ ...base, status: "loading", processing_stage: "indexing", processed_chunks: null });
     expect(indexingView.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("done");
     expect(indexingView.querySelector('[data-subtask="chunkEmbed"]')?.getAttribute("data-subtask-status")).toBe("active");
     expect(indexingView.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("pending");
     expect(indexingView.querySelector('[data-subtask="entityEmbed"]')?.getAttribute("data-subtask-status")).toBe("pending");
-    expect(indexingView.querySelector('[data-progress-indeterminate="true"]')?.getAttribute("aria-label")).toBe("生成分块向量");
+    expect(indexingView.querySelector('[role="progressbar"]')).toBeNull();
 
     const extractingView = list(base);
     expect(extractingView.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("done");
     expect(extractingView.querySelector('[data-subtask="chunkEmbed"]')?.getAttribute("data-subtask-status")).toBe("done");
     expect(extractingView.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("active");
     expect(extractingView.querySelector('[data-subtask="entityEmbed"]')?.getAttribute("data-subtask-status")).toBe("pending");
-    expect(extractingView.querySelector('[data-progress-indeterminate="true"]')).toBeNull();
     expect(extractingView.querySelector('[role="progressbar"]')).not.toBeNull();
+    expect(extractingView.querySelector('[aria-valuenow]')).not.toBeNull();
 
     // All chunks reported but not yet published: the engine has moved on to
     // persisting events/entities, so entity embedding becomes the active step.
+    // No real progress is known for it, so no bar renders.
     const finalizingView = list({ ...base, processed_chunks: 20 });
     expect(finalizingView.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("done");
     expect(finalizingView.querySelector('[data-subtask="entityEmbed"]')?.getAttribute("data-subtask-status")).toBe("active");
-    expect(finalizingView.querySelector('[data-progress-indeterminate="true"]')?.getAttribute("aria-label")).toBe("整理并保存结果");
-    expect(finalizingView.querySelector('[aria-valuenow]')).toBeNull();
+    expect(finalizingView.querySelector('[role="progressbar"]')).toBeNull();
 
     const pausedView = list({ ...base, status: "paused", processing_stage: "extracting" });
     expect(pausedView.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("done");
     expect(pausedView.querySelector('[data-subtask="chunkEmbed"]')?.getAttribute("data-subtask-status")).toBe("done");
     expect(pausedView.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("paused");
     expect(pausedView.querySelector('[data-subtask="entityEmbed"]')?.getAttribute("data-subtask-status")).toBe("pending");
-    expect(pausedView.querySelector('[data-progress-indeterminate="true"]')).toBeNull();
+    expect(pausedView.querySelector('[role="progressbar"]')).toBeNull();
 
     const readyView = list({ ...base, status: "ready", processing_stage: "ready" });
     expect(readyView.querySelector('[data-subtask]')).toBeNull();
@@ -195,7 +194,7 @@ describe("document processing in existing list layouts", () => {
     expect(view.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("done");
     expect(view.querySelector('[data-subtask="chunkEmbed"]')?.getAttribute("data-subtask-status")).toBe("active");
     expect(view.textContent).toContain("分块向量嵌入");
-    expect(view.querySelector('[data-progress-indeterminate="true"]')?.getAttribute("aria-label")).toBe("划分分块");
+    expect(view.querySelector('[role="progressbar"]')).toBeNull();
   });
 
   it.each(["failed", "paused"] as const)("does not blame parsing when %s before it started", (status) => {
@@ -213,9 +212,7 @@ describe("document processing in existing list layouts", () => {
       "实体向量嵌入未开始",
     ]);
     expect(view.querySelector("ol")?.getAttribute("role")).toBe("list");
-    const bar = view.querySelector('[data-progress-indeterminate="true"]');
-    expect(bar?.getAttribute("role")).toBe("progressbar");
-    expect(bar?.getAttribute("aria-label")).toBe("生成分块向量");
+    expect(view.querySelector('[role="progressbar"]')).toBeNull();
   });
 });
 
