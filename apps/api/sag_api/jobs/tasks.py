@@ -372,12 +372,15 @@ async def _process_document_unlocked(
         values: dict = {"processing_stage": stage}
         if stage in {"parsing", "chunking", "indexing"}:
             values["status"] = DocumentStatus.LOADING
-            values["progress"] = case((Document.progress < 5, 5), else_=Document.progress)
+            # Each preparation stage raises a floor so progress never regresses;
+            # only the transition into indexing is a distinct, visible step.
+            floor = 18 if stage == "indexing" else 10
+            values["progress"] = case((Document.progress < floor, floor), else_=Document.progress)
         else:
             values["status"] = DocumentStatus.EXTRACTING
             if stage == "waiting_extraction":
                 values.update(
-                    progress=20,
+                    progress=case((Document.progress < 20, 20), else_=Document.progress),
                     processed_chunks=0,
                     total_chunks=document.total_chunks,
                 )
@@ -386,6 +389,8 @@ async def _process_document_unlocked(
                     (or_(Document.processed_chunks.is_(None), Document.processed_chunks == 0), 20),
                     else_=Document.progress,
                 )
+            elif stage == "finalizing":
+                values["progress"] = case((Document.progress < 95, 95), else_=Document.progress)
         await update_display(values)
 
     async def on_progress(completed: int, total: int) -> None:
@@ -400,7 +405,14 @@ async def _process_document_unlocked(
             },
             condition=(
                 (Document.status == DocumentStatus.EXTRACTING)
-                & or_(Document.processed_chunks.is_(None), Document.processed_chunks < completed)
+                & or_(
+                    Document.processed_chunks.is_(None),
+                    Document.processed_chunks < completed,
+                    # A resumed run restarts at 0 and may not know the total yet;
+                    # the extraction start (0/N) must still fill it in.
+                    (Document.processed_chunks == completed)
+                    & or_(Document.total_chunks.is_(None), Document.total_chunks != total),
+                )
             ),
         )
 
@@ -591,6 +603,7 @@ async def _process_document_unlocked(
             if request is not None:
                 return request
             parser_stage = True
+            await on_stage("parsing")
             try:
                 prepared = await prepare_document(
                     input_path,

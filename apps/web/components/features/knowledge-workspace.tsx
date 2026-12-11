@@ -7,6 +7,8 @@ import {
   ArrowLeft,
   ChevronRight,
   Download,
+  Eye,
+  EyeOff,
   Files,
   Layers,
   LayoutGrid,
@@ -16,7 +18,9 @@ import {
   Upload,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
+import { toast } from "sonner";
 
+import { api, ApiError } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
 import type { Source } from "@/lib/types";
 import { dispatchUniverseSourceFocus } from "@/lib/universe-events";
@@ -35,6 +39,7 @@ import { SourceCard } from "@/components/features/source-card";
 import { SourceDeletionStatus, useSourceDeletion } from "./source-deletion";
 import { SourceIdCopy } from "@/components/features/source-id-copy";
 import { SourceCreateForm } from "@/components/features/source-create-form";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -66,6 +71,27 @@ export function setKnowledgeSourceSelected(
 
 export function setAllKnowledgeSourcesSelected(sources: readonly Source[], selected: boolean) {
   return new Set(selected ? sources.map((source) => source.id) : []);
+}
+
+export function sourcesNeedingHiddenChange(sources: readonly Source[], hidden: boolean) {
+  return sources.filter((source) => Boolean(source.hidden) !== hidden);
+}
+
+export async function updateSourcesHidden(
+  sources: readonly Source[],
+  hidden: boolean,
+  update: (sourceId: string, hidden: boolean) => Promise<unknown>,
+) {
+  const targets = sourcesNeedingHiddenChange(sources, hidden);
+  const results = await Promise.allSettled(targets.map((source) => update(source.id, hidden)));
+  const failures = results.filter(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
+  return {
+    attempted: targets.length,
+    failed: failures.length,
+    firstError: failures[0]?.reason,
+  };
 }
 
 export function KnowledgeBundleExportButtons({
@@ -113,10 +139,18 @@ export function KnowledgeSourceSelectionBar({
   sourceCount,
   selectedCount,
   onSelectAll,
+  onBatchHidden,
+  batchHiddenBusy = false,
+  selectedHasVisible = false,
+  selectedHasHidden = false,
 }: {
   sourceCount: number;
   selectedCount: number;
   onSelectAll: (selected: boolean) => void;
+  onBatchHidden?: (hidden: boolean) => void;
+  batchHiddenBusy?: boolean;
+  selectedHasVisible?: boolean;
+  selectedHasHidden?: boolean;
 }) {
   const t = useTranslations("Knowledge");
   const allSelected = sourceCount > 0 && selectedCount === sourceCount;
@@ -136,6 +170,34 @@ export function KnowledgeSourceSelectionBar({
       <span className="text-xs tabular-nums text-muted-foreground" aria-live="polite">
         {t("selectedSources", { count: selectedCount })}
       </span>
+      {onBatchHidden && selectedCount > 0 && (
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {selectedHasVisible && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={batchHiddenBusy}
+              onClick={() => onBatchHidden(true)}
+            >
+              <EyeOff className="size-3.5" />
+              {t("batchHide")}
+            </Button>
+          )}
+          {selectedHasHidden && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={batchHiddenBusy}
+              onClick={() => onBatchHidden(false)}
+            >
+              <Eye className="size-3.5" />
+              {t("batchUnhide")}
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -154,14 +216,34 @@ export function SourceRow({
   onSelectedChange?: (selected: boolean) => void;
 }) {
   const t = useTranslations("Knowledge");
+  const cardT = useTranslations("SourceCard");
   const locale = useLocale();
   const { capabilities, timezone } = useApp();
   const deletion = useSourceDeletion(source, onChanged);
+  const [togglingHidden, setTogglingHidden] = React.useState(false);
+  const isHidden = Boolean(source.hidden);
+
+  async function toggleHidden() {
+    if (togglingHidden || deletion.active) return;
+    setTogglingHidden(true);
+    try {
+      const nextHidden = !isHidden;
+      await api.updateSource(source.id, { hidden: nextHidden });
+      toast.success(nextHidden ? cardT("hiddenToast") : cardT("unhiddenToast"));
+      onChanged?.();
+    } catch (error) {
+      toast.error(error instanceof ApiError ? error.message : cardT("toggleHiddenFailed"));
+    } finally {
+      setTogglingHidden(false);
+    }
+  }
+
   return (
     <div
       className={cn(
         "group/source relative flex items-center gap-3 px-4 py-3 text-sm transition-colors hover:bg-muted/50 focus-within:bg-muted/60",
         !first && "border-t",
+        isHidden && "opacity-75",
         selected && "bg-primary/[0.035]",
       )}
     >
@@ -186,7 +268,15 @@ export function SourceRow({
         <Layers className="size-4" />
       </div>
       <div className="pointer-events-none relative z-10 min-w-0 flex-1">
-        <div className="truncate font-medium">{source.name}</div>
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="truncate font-medium">{source.name}</div>
+          {isHidden && (
+            <Badge variant="outline" className="shrink-0 gap-1 text-[11px] font-normal text-muted-foreground">
+              <EyeOff className="size-3" />
+              {cardT("hiddenBadge")}
+            </Badge>
+          )}
+        </div>
         {source.description && (
           <div className="truncate text-xs text-muted-foreground">{source.description}</div>
         )}
@@ -202,6 +292,20 @@ export function SourceRow({
         <span>{t("eventsCount", { count: source.event_count })}</span>
         <span>{relativeTime(source.updated_at, timezone, locale)}</span>
       </div>
+      {!deletion.active && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          disabled={togglingHidden}
+          aria-label={isHidden ? cardT("unhideSource") : cardT("hideSource")}
+          title={isHidden ? cardT("unhideSourceHint") : cardT("hideSourceHint")}
+          onClick={() => void toggleHidden()}
+          className="pointer-events-auto relative z-20 size-8 shrink-0 text-muted-foreground hover:text-foreground"
+        >
+          {isHidden ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
+        </Button>
+      )}
       <SourceDeletionStatus deletion={deletion} />
       {!deletion.active && <ChevronRight className="pointer-events-none relative z-10 size-4 shrink-0 text-muted-foreground" />}
     </div>
@@ -268,6 +372,45 @@ export function KnowledgeWorkspace({
   const [creating, setCreating] = React.useState(false);
   const [selectedSourceIds, setSelectedSourceIds] = React.useState<Set<string>>(new Set());
   const [exportScope, setExportScope] = React.useState<"selected" | "all" | null>(null);
+  const [batchHiddenBusy, setBatchHiddenBusy] = React.useState(false);
+
+  const selectedSourceItems = React.useMemo(
+    () => (sources ?? []).filter((source) => selectedSourceIds.has(source.id)),
+    [selectedSourceIds, sources],
+  );
+  const selectedHasVisible = selectedSourceItems.some((source) => !source.hidden);
+  const selectedHasHidden = selectedSourceItems.some((source) => Boolean(source.hidden));
+
+  async function handleBatchHidden(hidden: boolean) {
+    if (batchHiddenBusy) return;
+    const targets = sourcesNeedingHiddenChange(selectedSourceItems, hidden);
+    if (targets.length === 0) return;
+    setBatchHiddenBusy(true);
+    try {
+      const outcome = await updateSourcesHidden(targets, hidden, (sourceId, nextHidden) =>
+        api.updateSource(sourceId, { hidden: nextHidden }),
+      );
+      if (outcome.failed === 0) {
+        toast.success(hidden ? t("batchHiddenToast") : t("batchUnhiddenToast"));
+      } else if (outcome.failed === outcome.attempted) {
+        toast.error(
+          outcome.firstError instanceof ApiError
+            ? outcome.firstError.message
+            : t("batchHiddenFailed"),
+        );
+      } else {
+        toast.error(t("batchHiddenPartial", { failed: outcome.failed, total: outcome.attempted }));
+      }
+    } finally {
+      // A partial failure still applied some PATCHes; refresh so the badges and
+      // selection bar reflect what the server actually holds.
+      try {
+        await refresh();
+      } finally {
+        setBatchHiddenBusy(false);
+      }
+    }
+  }
   const [importOpen, setImportOpen] = React.useState(false);
   const [selectedSource, setSelectedSource] = React.useState<{
     id: string;
@@ -526,6 +669,10 @@ export function KnowledgeWorkspace({
               sourceCount={sources.length}
               selectedCount={selectedSourceIds.size}
               onSelectAll={(selected) => setSelectedSourceIds(setAllKnowledgeSourcesSelected(sources, selected))}
+              onBatchHidden={(hidden) => void handleBatchHidden(hidden)}
+              batchHiddenBusy={batchHiddenBusy}
+              selectedHasVisible={selectedHasVisible}
+              selectedHasHidden={selectedHasHidden}
             />
           </div>
         )}

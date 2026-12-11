@@ -9,11 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from octx import open_octx, validate_octx
+from octx import open_octx, validate_octx, vector_profile_fingerprint
 
 from sag_api.sag.octx_vector_protocol import (
     ROLE_TARGETS,
     input_sha256,
+    normalize_embedding_model_name,
     render_recipe_input,
     vector_profile,
     vector_profile_from_identity,
@@ -154,6 +155,20 @@ class VectorRoleCompatibility:
     compatible_roles: frozenset[str]
 
 
+def _compatibility_key(profile: dict[str, Any]) -> str:
+    canonical = {
+        "role": str(profile["role"]),
+        "model": normalize_embedding_model_name(profile["model"]),
+        "dimensions": int(profile["dimensions"]),
+        "dtype": str(profile["dtype"]),
+        "normalized": bool(profile["normalized"]),
+        "recipe_id": profile["recipe_id"],
+        "recipe": profile["recipe"],
+        "input_hash_algorithm": profile["input_hash_algorithm"],
+    }
+    return vector_profile_fingerprint(canonical)
+
+
 def _profile_matches_local(
     profile: Any,
     *,
@@ -161,6 +176,8 @@ def _profile_matches_local(
     embedding_client: Any,
 ) -> bool:
     if not isinstance(profile, dict) or profile.get("reuse_policy", "compatible") != "compatible":
+        return False
+    if not profile.get("fingerprint"):
         return False
     try:
         role = str(profile["role"])
@@ -173,10 +190,11 @@ def _profile_matches_local(
             local_profile = vector_profile(role, embedding_client, local_dimensions)
         if profile_dimensions != local_dimensions:
             return False
+        if local_profile.get("reuse_policy", "compatible") != "compatible" or not local_profile.get("fingerprint"):
+            return False
+        return _compatibility_key(profile) == _compatibility_key(local_profile)
     except (KeyError, TypeError, ValueError):
         return False
-    local_fingerprint = local_profile.get("fingerprint")
-    return bool(local_fingerprint and local_fingerprint == profile.get("fingerprint"))
 
 
 def assess_vector_profiles(

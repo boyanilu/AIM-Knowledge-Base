@@ -70,6 +70,7 @@ export interface Source {
   source_type: SourceType;
   connector_kind: string;
   status: SourceStatus;
+  hidden?: boolean;
   extraction_models?: string[];
   embedding_models?: { model: string; dimensions?: number | null }[];
   deletion_job?: BackgroundJob | null;

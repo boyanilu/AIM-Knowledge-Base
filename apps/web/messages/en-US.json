@@ -195,6 +195,20 @@
       "image_vectors": "Cleaning image vectors",
       "files": "Cleaning local files",
       "completed": "Deletion complete"
+    },
+    "subtasksTitle": "Document processing subtasks",
+    "subtasks": {
+      "parse": "Document Parsing",
+      "chunkEmbed": "Chunk Embedding",
+      "extract": "Document Extraction",
+      "entityEmbed": "Entity Embedding"
+    },
+    "subtaskStatus": {
+      "pending": "pending",
+      "active": "in progress",
+      "done": "done",
+      "paused": "paused",
+      "failed": "failed"
     }
   },
   "DocumentStatus": {
@@ -326,6 +340,14 @@
       "files": "cleaning local files",
       "completed": "completed"
     },
+    "hiddenBadge": "Hidden",
+    "hideSource": "Hide source",
+    "unhideSource": "Unhide source",
+    "hideSourceHint": "Exclude from default search and chat (still accessible via @)",
+    "unhideSourceHint": "Include in default search and chat again",
+    "hiddenToast": "Source hidden from default search and chat",
+    "unhiddenToast": "Source restored to default search and chat",
+    "toggleHiddenFailed": "Failed to update source visibility",
     "noDescription": "No description",
     "documents": "{count, plural, one {# document} other {# documents}}",
     "chunks": "{count, plural, one {# chunk} other {# chunks}}",
@@ -613,6 +635,12 @@
     "selectAllSources": "Select all",
     "clearAllSources": "Clear selection",
     "selectedSources": "{count, plural, one {# selected} other {# selected}}",
+    "batchHide": "Hide selected",
+    "batchUnhide": "Unhide selected",
+    "batchHiddenToast": "Selected sources hidden",
+    "batchUnhiddenToast": "Selected sources restored",
+    "batchHiddenFailed": "Failed to update selected sources",
+    "batchHiddenPartial": "Updated {total, number} sources, but {failed, number} failed; the list has been refreshed",
     "batchExport": "Batch export ({count, number})",
     "batchExportAria": "Batch export, {count, plural, one {# selected} other {# selected}}",
     "exportAllSources": "Export all sources",
