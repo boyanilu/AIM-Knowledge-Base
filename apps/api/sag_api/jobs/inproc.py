@@ -1132,6 +1132,12 @@ class InProcessAsyncQueue(JobQueue):
                     if retry:
                         # 退避重排：状态回 QUEUED，延迟 base**attempts 秒后重新入队
                         delay = min(_BACKOFF_BASE_SECONDS ** min(attempts, 10), 60.0)
+                        retry_values: dict[str, object] = {
+                            "status": JobStatus.QUEUED,
+                            "error": f"第 {attempts} 次失败，将重试：{msg}",
+                        }
+                        if not delete_cleanup:
+                            retry_values["progress"] = 0.0
                         retry_update = await session.execute(
                             update(Job)
                             .where(
@@ -1139,11 +1145,7 @@ class InProcessAsyncQueue(JobQueue):
                                 Job.status == JobStatus.RUNNING,
                                 Job.started_at == claimed_started_at,
                             )
-                            .values(
-                                status=JobStatus.QUEUED,
-                                progress=0.0,
-                                error=f"第 {attempts} 次失败，将重试：{msg}",
-                            )
+                            .values(**retry_values)
                         )
                         if retry_update.rowcount:
                             if delete_cleanup and job.document_id:

@@ -318,6 +318,36 @@ def _image_table_schema(dimensions: int):
     )
 
 
+def _all_lancedb_generations(data_dir: str, active_generation: str | None = None) -> list[str | None]:
+    """Enumerate default lancedb/ plus every aim_vectors_<hex> generation directory."""
+    from uuid import UUID
+
+    seen: set[str | None] = {None}
+    ordered: list[str | None] = [None]
+    if active_generation:
+        normalized = str(UUID(active_generation))
+        if normalized not in seen:
+            seen.add(normalized)
+            ordered.append(normalized)
+    generations_root = Path(data_dir) / "vector-generations"
+    if generations_root.is_dir():
+        for entry in sorted(generations_root.iterdir(), key=lambda p: p.name):
+            if not entry.is_dir() or entry.is_symlink():
+                continue
+            name = entry.name
+            if not name.startswith("aim_vectors_"):
+                continue
+            raw_hex = name.removeprefix("aim_vectors_")
+            try:
+                gen_id = str(UUID(raw_hex))
+            except ValueError:
+                continue
+            if gen_id not in seen:
+                seen.add(gen_id)
+                ordered.append(gen_id)
+    return ordered
+
+
 def _delete_rows_sync(data_dir: str, predicate: str, generation: str | None = None) -> None:
     db_path = _lancedb_dir(data_dir, generation)
     if not db_path.exists():
@@ -329,24 +359,48 @@ def _delete_rows_sync(data_dir: str, predicate: str, generation: str | None = No
     table.delete(predicate)
 
 
-def delete_by_document(data_dir: str, document_id: str, *, generation: str | None = None) -> None:
+def delete_by_document(
+    data_dir: str,
+    document_id: str,
+    *,
+    generation: str | None = None,
+    all_generations: bool = False,
+    strict: bool = False,
+) -> None:
     """删除某文档对应的全部图片向量（用于删除文档或重处理前清理）。"""
     if not document_id:
         return
-    try:
-        _delete_rows_sync(data_dir, f"document_id = {_sql_literal(document_id)}", generation)
-    except Exception:  # noqa: BLE001 - 旁路索引清理不应阻断主流程
-        log.warning("清理文档图片向量失败 doc=%s", document_id, exc_info=True)
+    predicate = f"document_id = {_sql_literal(document_id)}"
+    targets = _all_lancedb_generations(data_dir, generation) if all_generations else [generation]
+    for target_gen in targets:
+        try:
+            _delete_rows_sync(data_dir, predicate, target_gen)
+        except Exception:  # noqa: BLE001 - 严格模式上抛供删除任务重试，非严格模式不阻断主流程
+            if strict:
+                raise
+            log.warning("清理文档图片向量失败 doc=%s gen=%s", document_id, target_gen, exc_info=True)
 
 
-def delete_by_source(data_dir: str, source_id: str, *, generation: str | None = None) -> None:
+def delete_by_source(
+    data_dir: str,
+    source_id: str,
+    *,
+    generation: str | None = None,
+    all_generations: bool = False,
+    strict: bool = False,
+) -> None:
     """删除某信源对应的全部图片向量（用于删除信源清理）。"""
     if not source_id:
         return
-    try:
-        _delete_rows_sync(data_dir, f"source_id = {_sql_literal(source_id)}", generation)
-    except Exception:  # noqa: BLE001 - 旁路索引清理不应阻断主流程
-        log.warning("清理信源图片向量失败 source=%s", source_id, exc_info=True)
+    predicate = f"source_id = {_sql_literal(source_id)}"
+    targets = _all_lancedb_generations(data_dir, generation) if all_generations else [generation]
+    for target_gen in targets:
+        try:
+            _delete_rows_sync(data_dir, predicate, target_gen)
+        except Exception:  # noqa: BLE001 - 严格模式上抛供删除任务重试，非严格模式不阻断主流程
+            if strict:
+                raise
+            log.warning("清理信源图片向量失败 source=%s gen=%s", source_id, target_gen, exc_info=True)
 
 
 def _upsert_rows_sync(

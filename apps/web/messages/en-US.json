@@ -186,7 +186,16 @@
     "waiting_retry": "Waiting for background retry",
     "chunks": "Processed {completed, number} / {total, number} chunks",
     "chunkProgress": "Chunk extraction progress for this attempt",
-    "finalizingDescription": "Checking and saving the results. The document will be searchable when this finishes."
+    "finalizingDescription": "Checking and saving the results. The document will be searchable when this finishes.",
+    "deleteProgress": "Document deletion progress",
+    "deleteStages": {
+      "default": "Deleting",
+      "preparing": "Preparing cleanup",
+      "engine_data": "Cleaning index and vectors",
+      "image_vectors": "Cleaning image vectors",
+      "files": "Cleaning local files",
+      "completed": "Deletion complete"
+    }
   },
   "DocumentStatus": {
     "deletePaused": "Waiting to continue deletion manually",
@@ -309,6 +318,14 @@
     "continueDelete": "Continue deletion",
     "deleted": "Source deleted",
     "deleteFailed": "Failed to delete source",
+    "deleteProgress": "Source deletion progress",
+    "deleteStages": {
+      "preparing": "preparing cleanup",
+      "engine_data": "cleaning index and vectors",
+      "image_vectors": "cleaning image vectors",
+      "files": "cleaning local files",
+      "completed": "completed"
+    },
     "noDescription": "No description",
     "documents": "{count, plural, one {# document} other {# documents}}",
     "chunks": "{count, plural, one {# chunk} other {# chunks}}",
