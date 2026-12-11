@@ -95,14 +95,19 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
           />
         </div>
       )}
-      {showIndeterminateBar && (
-        <div
-          role="progressbar"
-          data-progress-indeterminate="true"
-          aria-label={t("subtasksProgress")}
-          className={cn("h-1.5 overflow-hidden rounded-full bg-muted", barWidthClass)}
-        >
-          <div className="h-full w-2/5 rounded-full bg-primary/45 motion-safe:animate-pulse" />
+      {/* Labeled with the active stage so this bar reads as that one subtask's
+          progress, never as an ambiguous overall indicator. */}
+      {showIndeterminateBar && stage && (
+        <div className="space-y-1">
+          {!showFinalizingDetail && <span className="block font-medium text-foreground">{t(stage)}</span>}
+          <div
+            role="progressbar"
+            data-progress-indeterminate="true"
+            aria-label={t(stage)}
+            className={cn("h-1.5 overflow-hidden rounded-full bg-muted", barWidthClass)}
+          >
+            <div className="h-full w-2/5 rounded-full bg-primary/45 motion-safe:animate-pulse" />
+          </div>
         </div>
       )}
     </div>

@@ -7,7 +7,7 @@ const STAGES = [
 ] as const;
 
 export type DocumentProcessingStage = typeof STAGES[number];
-export type DocumentSubtaskId = "parse" | "embed" | "extract";
+export type DocumentSubtaskId = "parse" | "chunkEmbed" | "extract" | "entityEmbed";
 export type DocumentSubtaskStatus = "pending" | "active" | "done" | "paused" | "failed";
 
 export interface DocumentSubtask {
@@ -15,21 +15,25 @@ export interface DocumentSubtask {
   status: DocumentSubtaskStatus;
 }
 
-const SUBTASK_ORDER: readonly DocumentSubtaskId[] = ["parse", "embed", "extract"];
+const SUBTASK_ORDER: readonly DocumentSubtaskId[] = ["parse", "chunkEmbed", "extract", "entityEmbed"];
 
+// Chunking groups with indexing (splitting and embedding chunks are one
+// user-visible subtask), not with parsing; finalizing is where extracted
+// entities/events are persisted, so it is its own "entity embedding" subtask.
 function stageSubtaskIndex(stage: DocumentProcessingStage): number {
   switch (stage) {
     case "queued":
     case "parsing":
-    case "chunking":
     case "waiting_retry":
       return 0;
+    case "chunking":
     case "indexing":
       return 1;
     case "waiting_extraction":
     case "extracting":
-    case "finalizing":
       return 2;
+    case "finalizing":
+      return 3;
     default: {
       const unreachable: never = stage;
       return unreachable;

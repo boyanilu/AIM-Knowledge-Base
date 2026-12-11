@@ -188,11 +188,11 @@
     "chunkProgress": "本轮分块抽取进度",
     "finalizingDescription": "正在检查处理结果并保存，完成后即可检索",
     "subtasksTitle": "文档处理子任务",
-    "subtasksProgress": "文档处理进度",
     "subtasks": {
-      "parse": "文档解析与分块",
-      "embed": "嵌入向量",
-      "extract": "文本抽取"
+      "parse": "文档解析",
+      "chunkEmbed": "分块向量嵌入",
+      "extract": "文档抽取",
+      "entityEmbed": "实体向量嵌入"
     },
     "subtaskStatus": {
       "pending": "未开始",
