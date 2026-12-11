@@ -415,7 +415,9 @@ async def test_export_can_exclude_vectors_and_originals(bundle_sessions, tmp_pat
     ("identity_override", "profile_override", "expected"),
     [
         ({"model": "another-model"}, {}, "incompatible"),
-        ({}, {"fingerprint": "sha256:another-endpoint"}, "incompatible"),
+        ({"model": "Provider/EMBEDDING-CURRENT"}, {"fingerprint": "sha256:another-endpoint"}, "compatible"),
+        ({}, {"dimensions": 2560}, "incompatible"),
+        ({}, {"fingerprint": ""}, "incompatible"),
         ({}, {"reuse_policy": "rebuild_required"}, "incompatible"),
         ({}, {}, "compatible"),
     ],

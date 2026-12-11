@@ -52,7 +52,9 @@ def _digest(value: object) -> str:
 
 def _target_signature(target: Settings) -> str:
     connection = [
-        configured_embedding_identity(target), target.effective_embedding_request_dimensions,
+        configured_embedding_identity(target),
+        target.effective_embedding_base_url,
+        target.effective_embedding_request_dimensions,
         target.effective_embedding_api_key,
     ]
     return hmac.new(settings.secret_key.encode(), _digest(connection).encode(), hashlib.sha256).hexdigest()
