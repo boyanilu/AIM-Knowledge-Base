@@ -72,6 +72,14 @@ async def test_reset_probes_before_confirmation_and_only_publishes_complete_vect
             changed = await client.post(path, json={"target": {**target, "embedding_dimensions": 3},
                                                     "confirmation_token": token})
             assert changed.status_code == 409
+            changed_url = await client.post(
+                path,
+                json={
+                    "target": {**target, "embedding_base_url": "https://other-endpoint.invalid/v1"},
+                    "confirmation_token": token,
+                },
+            )
+            assert changed_url.status_code == 409
             body = {"target": target, "confirmation_token": token}
             accepted = await client.post(path, json=body)
             assert accepted.status_code == 202
