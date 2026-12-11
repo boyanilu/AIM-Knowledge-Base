@@ -64,6 +64,28 @@ describe("document processing in existing list layouts", () => {
     expect(bar?.getAttribute("aria-valuemax")).toBe("20");
   });
 
+  // The backend now publishes 0/N as soon as extraction starts and then every
+  // checkpointed chunk, so small documents (under the engine's 10-chunk report
+  // interval) still show real progress.
+  it.each([
+    [0, 20, "已处理 0 / 20 个分块"],
+    [2, 3, "已处理 2 / 3 个分块"],
+  ] as const)("shows the extraction bar at %i of %i chunks", (completed, total, label) => {
+    const view = list({ ...base, processed_chunks: completed, total_chunks: total });
+    expect(view.textContent).toContain(label);
+    expect(view.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("active");
+    const bar = view.querySelector('[role="progressbar"]');
+    expect(bar?.getAttribute("aria-valuenow")).toBe(String(completed));
+    expect(bar?.getAttribute("aria-valuemax")).toBe(String(total));
+  });
+
+  it("keeps extraction active without a bar until its chunk total is known", () => {
+    const view = list({ ...base, processed_chunks: null, total_chunks: null });
+    expect(view.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("active");
+    expect(view.querySelector('[role="progressbar"]')).toBeNull();
+    expect(view.textContent).not.toContain("已处理");
+  });
+
   it.each([
     ["queued", "pending", "等待处理"],
     ["parsing", "loading", "解析文档"],
