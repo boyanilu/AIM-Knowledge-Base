@@ -187,6 +187,15 @@
     "chunks": "Processed {completed, number} / {total, number} chunks",
     "chunkProgress": "Chunk extraction progress for this attempt",
     "finalizingDescription": "Checking and saving the results. The document will be searchable when this finishes.",
+    "deleteProgress": "Document deletion progress",
+    "deleteStages": {
+      "default": "Deleting",
+      "preparing": "Preparing cleanup",
+      "engine_data": "Cleaning index and vectors",
+      "image_vectors": "Cleaning image vectors",
+      "files": "Cleaning local files",
+      "completed": "Deletion complete"
+    },
     "subtasksTitle": "Document processing subtasks",
     "subtasks": {
       "parse": "Document Parsing",
@@ -323,6 +332,14 @@
     "continueDelete": "Continue deletion",
     "deleted": "Source deleted",
     "deleteFailed": "Failed to delete source",
+    "deleteProgress": "Source deletion progress",
+    "deleteStages": {
+      "preparing": "preparing cleanup",
+      "engine_data": "cleaning index and vectors",
+      "image_vectors": "cleaning image vectors",
+      "files": "cleaning local files",
+      "completed": "completed"
+    },
     "hiddenBadge": "Hidden",
     "hideSource": "Hide source",
     "unhideSource": "Unhide source",

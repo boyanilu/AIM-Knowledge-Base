@@ -10,7 +10,6 @@ import asyncio
 import json
 import os
 import re
-import shutil
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
@@ -870,8 +869,20 @@ async def _delete_document_task_unlocked(
         raise NotFoundError("信源不存在")
 
     await session.refresh(document)
-    from sag_api.parsing.service import remove_parsed_sidecars
-    from sag_api.services.document_service import _document_cleanup_targets
+    from sag_api.core.config import settings
+    from sag_api.sag.image_vectors import delete_by_document
+    from sag_api.services.deletion_cleanup import (
+        octx_document_workspace_dir,
+        remove_document_upload_prefix_files,
+        remove_parsed_sidecars_strict,
+        remove_path_strict,
+    )
+    from sag_api.services.document_service import _document_cleanup_targets, _refresh_source_counts
+
+    async def set_delete_progress(progress: float, stage: str) -> None:
+        job.progress = max(float(job.progress or 0.0), progress)
+        job.payload = {**(job.payload or {}), "delete_stage": stage}
+        await session.commit()
 
     targets = await _document_cleanup_targets(session, document)
     bound = dict((job.payload or {}).get("delete_requests") or {})
@@ -919,36 +930,65 @@ async def _delete_document_task_unlocked(
         request = DeleteSourceRequest.model_validate(bound[input_id])
         if request.data_source_id != source.sag_source_config_id or request.source_id != input_id:
             raise ConflictError("文档删除请求与目标不匹配", layer=ErrorLayer.ENGINE, stage=ErrorStage.PERSIST)
-    job.payload = {**(job.payload or {}), **targets, "target_document_id": document.id, "delete_requests": bound}
+    job.payload = {
+        **(job.payload or {}),
+        **targets,
+        "target_document_id": document.id,
+        "delete_requests": bound,
+        "delete_stage": "preparing",
+    }
+    job.progress = max(float(job.progress or 0.0), 0.1)
     await session.commit()
-    for derived_source_id in targets["derived_source_ids"]:
-        request = DeleteSourceRequest.model_validate(bound[derived_source_id])
-        result = await engine_manager.delete_data(request, source=source)
-        _require_delete_completion(request, result)
+
+    derived_ids = targets["derived_source_ids"]
+    if derived_ids:
+        await set_delete_progress(0.2, "engine_data")
+        for idx, derived_source_id in enumerate(derived_ids, start=1):
+            request = DeleteSourceRequest.model_validate(bound[derived_source_id])
+            result = await engine_manager.delete_data(request, source=source)
+            _require_delete_completion(request, result)
+            step_progress = 0.2 + 0.35 * (idx / len(derived_ids))
+            await set_delete_progress(round(step_progress, 3), "engine_data")
+
+    runtime_settings = getattr(engine_manager, "_settings", None)
+    effective_data_dir = (
+        runtime_settings.effective_data_dir if runtime_settings is not None else settings.effective_data_dir
+    )
+    upload_dir = runtime_settings.upload_dir if runtime_settings is not None else settings.upload_dir
+
+    active_generation = (
+        getattr(runtime_settings, "active_vector_generation", None) if runtime_settings is not None else None
+    )
+    await set_delete_progress(0.65, "image_vectors")
+    await asyncio.to_thread(
+        delete_by_document,
+        effective_data_dir,
+        document.id,
+        generation=active_generation,
+        all_generations=True,
+        strict=True,
+    )
+
+    await set_delete_progress(0.75, "files")
     for path in targets["artifact_paths"]:
-        remove_parsed_sidecars(path)
+        await asyncio.to_thread(remove_parsed_sidecars_strict, path)
     for directory in targets["candidate_directories"]:
-        if Path(directory).exists():
-            shutil.rmtree(directory)
+        await asyncio.to_thread(remove_path_strict, directory)
+    await asyncio.to_thread(remove_document_upload_prefix_files, upload_dir, source.id, document.id)
+    doc_workspace = octx_document_workspace_dir(effective_data_dir, document.id)
+    if doc_workspace is not None:
+        await asyncio.to_thread(remove_path_strict, doc_workspace)
+
+    # All external cleanup completed before deleting SQL Document so crash-replay stays idempotent.
     job.document_id = None
     await session.flush()
     await session.delete(document)
     await session.flush()
-    from sag_api.sag.image_vectors import delete_by_document
-    from sag_api.services.document_service import _refresh_source_counts
-
-    runtime_settings = getattr(engine_manager, "_settings", None)
-    if runtime_settings is not None:
-        await asyncio.to_thread(
-            delete_by_document,
-            runtime_settings.effective_data_dir,
-            document.id,
-            generation=getattr(runtime_settings, "active_vector_generation", None),
-        )
     await _refresh_source_counts(session, source)
     await refresh_source_vector_identity(session, source)
     job.status = JobStatus.SUCCEEDED
     job.progress = 1.0
+    job.payload = {**(job.payload or {}), "delete_stage": "completed"}
     job.finished_at = datetime.now(UTC)
     job.error = None
     await session.commit()
@@ -1014,9 +1054,23 @@ async def delete_source_task(session: AsyncSession, job: Job, *, engine_manager:
 async def _delete_source_task_unlocked(
     session: AsyncSession, job: Job, *, engine_manager: EngineManager, job_queue=None,
 ) -> None:
-    from sag_api.parsing.service import remove_parsed_sidecars
+    from sag_api.core.config import settings
+    from sag_api.enums import OctxTransferStatus
+    from sag_api.sag.image_vectors import delete_by_source
+    from sag_api.services.deletion_cleanup import (
+        octx_document_workspace_dir,
+        octx_source_workspace_dir,
+        octx_transfer_staging_dir,
+        remove_parsed_sidecars_strict,
+        remove_path_strict,
+    )
     from sag_api.services.document_service import _document_cleanup_targets
     from sag_api.services.source_service import _range_delete_request
+
+    async def set_delete_progress(progress: float, stage: str) -> None:
+        job.progress = max(float(job.progress or 0.0), progress)
+        job.payload = {**(job.payload or {}), "delete_stage": stage}
+        await session.commit()
 
     payload = dict(job.payload or {})
     source_id = str(payload.get("target_source_id") or "")
@@ -1030,51 +1084,93 @@ async def _delete_source_task_unlocked(
     # intent. Capture them before any engine or filesystem cleanup.
     paths = set(payload.get("artifact_paths") or [])
     directories = set(payload.get("candidate_directories") or [])
-    documents = await session.scalars(select(Document).where(Document.source_id == source_id))
+    document_ids = set(payload.get("document_ids") or [])
+    documents = (await session.scalars(select(Document).where(Document.source_id == source_id))).all()
     for document in documents:
+        document_ids.add(document.id)
         closure = await _document_cleanup_targets(session, document)
         paths.update(closure["artifact_paths"])
         directories.update(closure["candidate_directories"])
     ranges = set(await session.scalars(select(OctxInstallation.sag_source_config_id).where(
         OctxInstallation.source_id == source_id,
     )))
-    transfers = await session.scalars(select(OctxTransfer).where(OctxTransfer.target_source_id == source_id))
+    transfers = (await session.scalars(select(OctxTransfer).where(OctxTransfer.target_source_id == source_id))).all()
+    cleanup_transfer_ids = set(payload.get("cleanup_transfer_ids") or [])
+    terminal_cleanup_states = {
+        OctxTransferStatus.FAILED,
+        OctxTransferStatus.CANCELLED,
+        OctxTransferStatus.EXPIRED,
+    }
     for transfer in transfers:
         range_id = (transfer.checkpoint or {}).get("source_config_id")
         if isinstance(range_id, str) and range_id:
             ranges.add(range_id)
+        if transfer.status in terminal_cleanup_states:
+            cleanup_transfer_ids.add(transfer.id)
     for range_id in ranges:
         if range_id not in bound:
             bound[range_id] = _range_delete_request(range_id, job.id).model_dump(mode="json")
     job.payload = {
-        **payload, "artifact_paths": sorted(paths), "candidate_directories": sorted(directories),
+        **payload,
+        "artifact_paths": sorted(paths),
+        "candidate_directories": sorted(directories),
+        "document_ids": sorted(document_ids),
+        "cleanup_transfer_ids": sorted(cleanup_transfer_ids),
         "delete_requests": bound,
+        "delete_stage": "preparing",
     }
+    job.progress = max(float(job.progress or 0.0), 0.1)
     await session.commit()
-    for range_id, serialized in bound.items():
+
+    await set_delete_progress(0.2, "engine_data")
+    range_items = list(bound.items())
+    for idx, (range_id, serialized) in enumerate(range_items, start=1):
         request = DeleteDataSourceRequest.model_validate(serialized)
         if request.data_source_id != range_id:
             raise ConflictError("信源删除请求与目标不匹配")
         runtime_source = source if source is not None and range_id == source.sag_source_config_id else None
         result = await engine_manager.delete_data(request, source=runtime_source)
         _require_delete_completion(request, result)
+        step_progress = 0.2 + 0.35 * (idx / max(1, len(range_items)))
+        await set_delete_progress(round(step_progress, 3), "engine_data")
     for range_id in bound:
         await engine_manager.release(range_id)
-    for path in paths:
-        remove_parsed_sidecars(path)
-    for directory in directories:
-        if Path(directory).exists():
-            shutil.rmtree(directory)
-    from sag_api.sag.image_vectors import delete_by_source
 
     runtime_settings = getattr(engine_manager, "_settings", None)
-    if runtime_settings is not None:
-        await asyncio.to_thread(
-            delete_by_source,
-            runtime_settings.effective_data_dir,
-            source_id,
-            generation=getattr(runtime_settings, "active_vector_generation", None),
-        )
+    effective_data_dir = (
+        runtime_settings.effective_data_dir if runtime_settings is not None else settings.effective_data_dir
+    )
+
+    active_generation = (
+        getattr(runtime_settings, "active_vector_generation", None) if runtime_settings is not None else None
+    )
+    await set_delete_progress(0.65, "image_vectors")
+    await asyncio.to_thread(
+        delete_by_source,
+        effective_data_dir,
+        source_id,
+        generation=active_generation,
+        all_generations=True,
+        strict=True,
+    )
+
+    await set_delete_progress(0.75, "files")
+    for path in sorted(paths):
+        await asyncio.to_thread(remove_parsed_sidecars_strict, path)
+    for directory in sorted(directories):
+        await asyncio.to_thread(remove_path_strict, directory)
+    source_workspace = octx_source_workspace_dir(effective_data_dir, source_id)
+    if source_workspace is not None:
+        await asyncio.to_thread(remove_path_strict, source_workspace)
+    for doc_id in sorted(document_ids):
+        doc_workspace = octx_document_workspace_dir(effective_data_dir, doc_id)
+        if doc_workspace is not None:
+            await asyncio.to_thread(remove_path_strict, doc_workspace)
+    for transfer_id in sorted(cleanup_transfer_ids):
+        staging_dir = octx_transfer_staging_dir(effective_data_dir, transfer_id)
+        if staging_dir is not None:
+            await asyncio.to_thread(remove_path_strict, staging_dir)
+
     # Keep the request and cleanup intent outside Source's CASCADE boundary.
     job.source_id = None
     await session.flush()
@@ -1085,6 +1181,7 @@ async def _delete_source_task_unlocked(
         await session.delete(source)
     job.status = JobStatus.SUCCEEDED
     job.progress = 1.0
+    job.payload = {**(job.payload or {}), "delete_stage": "completed"}
     job.finished_at = datetime.now(UTC)
     job.error = None
     await session.commit()

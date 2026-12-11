@@ -187,6 +187,15 @@
     "chunks": "已处理 {completed, number} / {total, number} 个分块",
     "chunkProgress": "本轮分块抽取进度",
     "finalizingDescription": "正在检查处理结果并保存，完成后即可检索",
+    "deleteProgress": "文档删除进度",
+    "deleteStages": {
+      "default": "正在删除",
+      "preparing": "正在准备清理",
+      "engine_data": "正在清理索引与向量",
+      "image_vectors": "正在清理图片向量",
+      "files": "正在清理本地文件",
+      "completed": "已完成删除"
+    },
     "subtasksTitle": "文档处理子任务",
     "subtasks": {
       "parse": "文档解析",
@@ -323,6 +332,14 @@
     "continueDelete": "继续删除",
     "deleted": "信源已删除",
     "deleteFailed": "删除失败",
+    "deleteProgress": "信源删除进度",
+    "deleteStages": {
+      "preparing": "准备清理",
+      "engine_data": "清理索引与向量",
+      "image_vectors": "清理图片向量",
+      "files": "清理本地文件",
+      "completed": "已完成"
+    },
     "hiddenBadge": "已隐藏",
     "hideSource": "隐藏信源",
     "unhideSource": "取消隐藏",

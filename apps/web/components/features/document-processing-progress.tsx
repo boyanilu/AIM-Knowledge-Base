@@ -10,6 +10,7 @@ import {
 } from "@/lib/document-processing";
 import type { Doc } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { DeleteStageList } from "./delete-stage-list";
 import { DocumentActivityBadge } from "./status-badge";
 
 type Props = { document: Doc; activity?: DocumentActivity };
@@ -34,7 +35,19 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
   compact?: boolean;
 }) {
   const t = useTranslations("DocumentProcessing");
-  const { stage, counts, showBar, subtasks } = documentProcessingState(document, activity);
+  const { stage, counts, showBar, subtasks, phase } = documentProcessingState(document, activity);
+  if (phase === "deleting") {
+    // The detail panel does not derive a mutation activity object; fall back to
+    // the deletion job carried on the document so the checklist follows it.
+    return (
+      <DeleteStageList
+        stage={activity?.deleteStage ?? document.deletion_job?.stage}
+        namespace="DocumentProcessing"
+        compact={compact}
+        className="mt-1.5"
+      />
+    );
+  }
   const showFinalizingDetail = detail && stage === "finalizing";
   if (!subtasks && !counts && !showFinalizingDetail) return null;
 

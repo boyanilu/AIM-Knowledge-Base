@@ -831,6 +831,7 @@ export interface BackgroundJob {
   source_id: string | null;
   document_id: string | null;
   progress: number;
+  stage?: string | null;
   attempts: number;
   error: string | null;
   created_at: string;
