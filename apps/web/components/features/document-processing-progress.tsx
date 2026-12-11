@@ -17,6 +17,7 @@ type Props = { document: Doc; activity?: DocumentActivity };
 export function DocumentProcessingBadge({ document, activity }: Props) {
   const t = useTranslations("DocumentProcessing");
   const state = documentProcessingState(document, activity);
+  if (state.subtasks?.some((task) => task.status === "active")) return null;
   return <DocumentActivityBadge phase={state.phase} label={state.stage ? t(state.stage) : undefined} />;
 }
 

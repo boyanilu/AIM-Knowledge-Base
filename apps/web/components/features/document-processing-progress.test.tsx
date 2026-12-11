@@ -58,6 +58,7 @@ describe("document processing in existing list layouts", () => {
   it.each(["normal", "compact"] as const)("shows real chunk counts without an overall percentage in %s rows", (variant) => {
     const view = list(base, variant);
     expect(view.textContent).toContain("已处理 8 / 20 个分块");
+    expect(view.textContent).not.toContain("抽取中");
     expect(view.textContent).not.toContain("%");
     const bar = view.querySelector('[role="progressbar"]');
     expect(bar?.getAttribute("aria-valuenow")).toBe("8");
@@ -87,23 +88,41 @@ describe("document processing in existing list layouts", () => {
   });
 
   it.each([
-    ["queued", "pending", "等待处理"],
-    ["parsing", "loading", "解析文档"],
-    ["chunking", "loading", "划分分块"],
-    ["indexing", "loading", "生成分块向量"],
-    ["waiting_extraction", "extracting", "等待抽取"],
-    ["finalizing", "extracting", "整理并保存结果"],
-    ["waiting_retry", "pending", "等待后台重试"],
-  ] as const)("shows %s without borrowing counts from the previous stage", (stage, status, label) => {
-    const view = list({ ...base, status, processing_stage: stage, processed_chunks: 20 });
-    expect(view.textContent).toContain(label);
-    expect(view.textContent).not.toContain("已处理");
-    expect(view.querySelector('[aria-valuenow]')).toBeNull();
+    ["parsing", "loading", "parse", "文档解析", "解析文档"],
+    ["chunking", "loading", "chunkEmbed", "分块向量嵌入", "划分分块"],
+    ["indexing", "loading", "chunkEmbed", "分块向量嵌入", "生成分块向量"],
+    ["waiting_extraction", "extracting", "extract", "文档抽取", "等待抽取"],
+    ["finalizing", "extracting", "entityEmbed", "实体向量嵌入", "整理并保存结果"],
+  ] as const)("shows only the active subtask for %s in both list layouts", (stage, status, subtask, label, formerBadgeLabel) => {
+    for (const variant of ["normal", "compact"] as const) {
+      const view = list({ ...base, status, processing_stage: stage, processed_chunks: 20 }, variant);
+      expect(view.querySelector(`[data-subtask="${subtask}"]`)?.getAttribute("data-subtask-status")).toBe("active");
+      expect(view.textContent).toContain(label);
+      expect(view.textContent).not.toContain(formerBadgeLabel);
+      expect(view.textContent).not.toContain("已处理");
+      expect(view.querySelector('[aria-valuenow]')).toBeNull();
+    }
+  });
+
+  it.each([
+    ["queued", "等待处理"],
+    ["waiting_retry", "等待后台重试"],
+  ] as const)("keeps the overall waiting badge for %s", (stage, label) => {
+    for (const variant of ["normal", "compact"] as const) {
+      const view = list({ ...base, status: "pending", processing_stage: stage, processed_chunks: 20 }, variant);
+      expect(view.textContent).toContain(label);
+      expect(Array.from(view.querySelectorAll("[data-subtask]")).map((item) => item.getAttribute("data-subtask-status")))
+        .toEqual(["pending", "pending", "pending", "pending"]);
+      expect(view.textContent).not.toContain("已处理");
+      expect(view.querySelector('[aria-valuenow]')).toBeNull();
+    }
   });
 
   it("treats all chunks as awaiting persistence, never as a finished document", () => {
     const view = list({ ...base, processed_chunks: 20 });
-    expect(view.textContent).toContain("整理并保存结果");
+    expect(view.querySelector('[data-subtask="entityEmbed"]')?.getAttribute("data-subtask-status")).toBe("active");
+    expect(view.textContent).toContain("实体向量嵌入");
+    expect(view.textContent).not.toContain("整理并保存结果");
     expect(view.textContent).not.toContain("就绪");
     expect(view.querySelector('[aria-valuenow]')).toBeNull();
   });
@@ -157,16 +176,23 @@ describe("document processing in existing list layouts", () => {
     { processed_chunks: 21, total_chunks: 20 },
   ])("does not invent chunk counts or use legacy percentages for incomplete data %j", (patch) => {
     const view = list({ ...base, ...patch });
-    expect(view.textContent).toContain("抽取中");
+    const processingStage = "processing_stage" in patch ? patch.processing_stage : base.processing_stage;
+    if (processingStage === "extracting") {
+      expect(view.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("active");
+      expect(view.textContent).not.toContain("抽取中");
+    } else {
+      expect(view.textContent).toContain("抽取中");
+    }
     expect(view.textContent).not.toContain("%");
     expect(view.textContent).not.toContain("已处理");
     expect(view.querySelector('[aria-valuenow]')).toBeNull();
   });
 
-  it("renders equivalent English stage and count information", () => {
+  it("renders equivalent English subtask and count information", () => {
     expect(list(base, "normal", "en-US").textContent).toContain("Processed 8 / 20 chunks");
-    expect(list({ ...base, processing_stage: "finalizing" }, "compact", "en-US").textContent)
-      .toContain("Organizing and saving results");
+    const finalizingView = list({ ...base, processing_stage: "finalizing" }, "compact", "en-US");
+    expect(finalizingView.textContent).toContain("Entity Embedding");
+    expect(finalizingView.textContent).not.toContain("Organizing and saving results");
   });
 
   it("shows completed, active, and pending subtasks, with a progress bar only for extraction", () => {
@@ -307,6 +333,20 @@ describe("live document details", () => {
     expect(container.textContent).not.toContain("%");
   });
 
+  it("shows only the active subtask while processing in document details", async () => {
+    vi.spyOn(api, "getDocument").mockResolvedValue({
+      ...base,
+      status: "loading",
+      processing_stage: "parsing",
+      processed_chunks: null,
+      total_chunks: null,
+    });
+    await render();
+    expect(container.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("active");
+    expect(container.textContent).toContain("文档解析");
+    expect(container.textContent).not.toContain("解析文档");
+  });
+
   it("never applies a previous document's delayed response after switching selection", async () => {
     let release!: (doc: Doc) => void;
     vi.spyOn(api, "getDocument").mockImplementation((_source, id) => id === "doc-1"
@@ -362,7 +402,9 @@ describe("live document details", () => {
     await act(async () => root.render(provider(<SourceControls />)));
     expect(container.textContent).toContain("已暂停");
     await act(async () => container.querySelector("button")!.click());
-    expect(container.textContent).toContain("等待抽取");
+    expect(container.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("active");
+    expect(container.textContent).toContain("文档抽取");
+    expect(container.textContent).not.toContain("等待抽取");
     expect(container.textContent).not.toContain("已暂停");
   });
 
