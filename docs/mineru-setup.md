@@ -77,7 +77,8 @@ SAG_MINERU_ALLOW_PRIVATE_BASE_URL=true
 
 - 把 MinerU 启动命令中的监听地址改为 `--host 0.0.0.0`（或宿主机局域网 IP）。
 - 将 `SAG_MINERU_BASE_URL` 改为 `http://host.docker.internal:8001`（或宿主机局域网地址），保持 `SAG_MINERU_ALLOW_PRIVATE_BASE_URL=true`。容器内的 `127.0.0.1` 指向容器自身，不能用于访问宿主机服务。
-- 如果容器使用 HTTP 代理，将 `host.docker.internal` 加入其 `NO_PROXY`，并确保 Compose 将该变量传入 `api` 容器。
+- Compose 默认等待 MinerU 任务完成的时间为 2 小时。可在根目录 `.env` 用 `SAG_MINERU_POLL_TIMEOUT` 调整秒数，默认值为 `7200`。
+- 如需为 API 容器启用出站代理，在根目录 `.env` 设置 `SAG_HTTP_PROXY` 和 `SAG_HTTPS_PROXY`。Compose 会将它们映射到容器的代理环境变量。`SAG_NO_PROXY` 默认包含 `localhost,127.0.0.1,host.docker.internal`。若使用局域网地址访问 MinerU，请把对应主机或 IP 也加入此列表。
 - 在共享网络上，启动 MinerU 时用 `--api-key` 指定密钥，并将 `SAG_MINERU_API_KEY` 设为相同的值。
 
 在仓库根目录执行 `docker compose up -d --force-recreate api`，使部署配置生效。Linux Docker 如未默认解析 `host.docker.internal`，需在 Compose 中为 API 服务添加 `extra_hosts: ["host.docker.internal:host-gateway"]`。

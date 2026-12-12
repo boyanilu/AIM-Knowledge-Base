@@ -45,6 +45,20 @@ function is302Api(url: string | null) {
   }
 }
 
+function sameEmbeddingOrigin(embeddingUrl: string, generationUrl: string) {
+  // The URL constructor accepts missing slashes and normalizes backslashes.
+  for (const value of [embeddingUrl, generationUrl]) {
+    const authority = /^https?:\/\/([^/]+)/i.exec(value)?.[1];
+    if (!authority || authority.includes("@") || /[\\\s?#]/.test(value)) return false;
+  }
+  try {
+    const target = new URL(embeddingUrl);
+    return target.port !== "0" && target.origin === new URL(generationUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
 type BaseTarget = "generation" | "embedding" | "parser";
 const belongsTo = (target: BaseTarget, key: string) => target === "generation" ? key.startsWith("llm_")
   : target === "embedding" ? key.startsWith("embedding_") : key === "document_parser" || key.startsWith("mineru_");
@@ -493,13 +507,15 @@ function BaseModelConfigForm() {
     embeddingAddressDescription = t("embeddingAddressDefault", { status: embeddingAddressStatus });
   }
   const hasSeparateEmbeddingKey = Boolean(embKey.trim() || cfg.embedding_api_key_set);
-  const hasGenerationKey = Boolean(cfg.llm_api_key_set);
+  const canReuseGenerationKey = !hasSeparateEmbeddingKey && cfg.llm_api_key_set &&
+    savedProviderSpec.can_reuse_embedding_credentials &&
+    (!embeddingUrl || sameEmbeddingOrigin(embeddingUrl, generationUrl));
   let embeddingKeyDescription: string;
   if (embKey.trim()) {
     embeddingKeyDescription = t("embeddingKeyNew");
   } else if (cfg.embedding_api_key_set) {
     embeddingKeyDescription = t("embeddingKeySaved");
-  } else if (savedProviderSpec.can_reuse_embedding_credentials && hasGenerationKey) {
+  } else if (canReuseGenerationKey) {
     embeddingKeyDescription = t("embeddingKeyInherited");
   } else {
     embeddingKeyDescription = t("embeddingKeyRequired");
@@ -840,7 +856,7 @@ function BaseModelConfigForm() {
                 placeholder={
                   cfg.embedding_api_key_set
                     ? t("keyConfigured")
-                    : savedProviderSpec.can_reuse_embedding_credentials
+                    : canReuseGenerationKey
                       ? t("reuseGeneration")
                       : t("separateEmbeddingKey")
                 }

@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from sag_api.core.embedding_policy import same_embedding_origin
 from sag_api.core.model_providers import ModelProviderId, get_model_provider
 from sag_api.core.responses import Config as ResponsesConfig
 from sag_api.core.responses import ResponsesProviderId
@@ -124,7 +125,7 @@ class Settings(BaseSettings):
     data_dir: str = "./.data/engine"  # zleap-sag data_dir（LanceDB + SQLite）
     upload_dir: str = "./.data/uploads"  # 上传原始文件落盘
     max_upload_mb: int = 25  # 单文件上传上限
-    job_concurrency: int = 2  # 后台处理并发
+    job_concurrency: int = Field(default=2, ge=1)  # 后台处理并发
     document_extract_concurrency: int = Field(default=30, ge=1, le=50)  # 单文档 chunk 抽取并发
     document_chunk_max_tokens: int = Field(default=1_000, ge=100, le=100_000)
     document_chunk_mode: Literal["standard", "heading_strict"] = "standard"
@@ -484,8 +485,14 @@ class Settings(BaseSettings):
 
     @property
     def effective_embedding_api_key(self) -> str | None:
-        provider = get_model_provider(self.llm_provider)
-        return self.embedding_api_key or (self.llm_api_key if provider.can_reuse_embedding_credentials else None)
+        if self.embedding_api_key:
+            return self.embedding_api_key
+        if not self.llm_api_key or not get_model_provider(self.llm_provider).can_reuse_embedding_credentials:
+            return None
+        # 向量地址留空时沿用生成地址。显式指定地址时，仅同源才允许复用生成密钥。
+        if self.embedding_base_url and not same_embedding_origin(self.embedding_base_url, self.llm_base_url):
+            return None
+        return self.llm_api_key
 
     @property
     def effective_embedding_base_url(self) -> str | None:

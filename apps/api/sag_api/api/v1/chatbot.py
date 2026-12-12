@@ -12,7 +12,9 @@ from sag_api.core.chatbot_config import EmbeddingUpdate, LLMUpdate, OriginalEmbe
 from sag_api.core.config import expand_embedding_dimensions
 from sag_api.core.db import get_session
 from sag_api.core.deps import get_current_user
+from sag_api.core.embedding_policy import same_embedding_origin
 from sag_api.core.errors import ConfigurationError
+from sag_api.core.model_providers import get_model_provider
 from sag_api.generation.chatbot import QueryLLM
 from sag_api.sag.embedding_probe import probe_embedding_connection
 from sag_api.schemas.system import ModelConfigUpdate
@@ -94,12 +96,13 @@ async def test_original_embedding(
     })
     stock = rt.manager.stock
     active = stock.model_copy(update=updates, deep=True)
-    if (
-        active.llm_provider != stock.llm_provider
-        and "responses" in {active.llm_provider, stock.llm_provider}
-        and not updates.get("llm_api_key")
-    ):
-        active.llm_api_key = None
+    # A draft can change both URLs together. A saved generation key still belongs to its original endpoint.
+    if not active.embedding_api_key and "llm_api_key" not in updates and active.effective_embedding_api_key:
+        if not get_model_provider(stock.llm_provider).can_reuse_embedding_credentials or (
+            active.llm_base_url != stock.llm_base_url
+            and not same_embedding_origin(active.llm_base_url, stock.llm_base_url)
+        ):
+            active.llm_api_key = None
     return await probe_embedding_connection(active)
 
 

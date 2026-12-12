@@ -1,6 +1,6 @@
 """模型配置端点：GET 脱敏、PUT 持久化+生效、密钥保留、非法值 422、连接测试（离线）。
 
-全程离线且**不留全局副作用**：`finally` 删除 settings 表行 + 还原被改的 `settings` 单例字段，
+全程离线且**不留全局副作用**：测试结束后删除 settings 表行并还原被改的 `settings` 单例字段，
 避免跨测试泄漏（端点会就地覆盖进程级单例）。连接测试仅替换外部模型传输（无网络）。
 """
 
@@ -76,6 +76,20 @@ def test_chinese_query_segmentation_can_be_disabled(monkeypatch):
     assert Settings(_env_file=None).search_chinese_segmentation_enabled is False
 
 
+def test_job_concurrency_defaults_to_two_and_accepts_one(monkeypatch):
+    monkeypatch.delenv("SAG_JOB_CONCURRENCY", raising=False)
+    assert Settings(_env_file=None).job_concurrency == 2
+    monkeypatch.setenv("SAG_JOB_CONCURRENCY", "1")
+    assert Settings(_env_file=None).job_concurrency == 1
+
+
+@pytest.mark.parametrize("raw", ["0", "-1"])
+def test_job_concurrency_rejects_nonpositive_values(monkeypatch, raw):
+    monkeypatch.setenv("SAG_JOB_CONCURRENCY", raw)
+    with pytest.raises(ValueError, match="job_concurrency"):
+        Settings(_env_file=None)
+
+
 def test_agent_tool_timeout_defaults_to_30s_and_accepts_env(monkeypatch):
     monkeypatch.delenv("SAG_AGENT_TOOL_TIMEOUT_SECONDS", raising=False)
     assert Settings(_env_file=None).agent_tool_timeout_seconds == 30.0
@@ -144,6 +158,56 @@ def test_provider_base_urls_default_to_302_china_endpoint(monkeypatch):
     assert configured.llm_base_url == "https://api.302ai.cn/v1"
     assert configured.embedding_base_url == "https://api.302ai.cn/v1"
     assert configured.mineru_base_url == "https://api.302ai.cn"
+
+
+@pytest.mark.parametrize(
+    "model,endpoint,expected_key",
+    [
+        ("qwen3-vl-embedding", "https://DASHSCOPE.aliyuncs.com:443/api/v1", "generation-key"),
+        ("qwen3-vl-embedding", "https://other.invalid/v1", None),
+        ("BAAI/bge-m3", "https://other.invalid/v1", None),
+        ("text-embedding-3-small", "https://dashscope.aliyuncs.com/v1", "generation-key"),
+        ("text-embedding-3-small", "https://other.invalid/v1", None),
+        ("text-embedding-3-small", "https://dashscope.aliyuncs.com:8443/v1", None),
+        ("text-embedding-3-small", "http://dashscope.aliyuncs.com/v1", None),
+        ("text-embedding-3-small", "https://dashscope.aliyuncs.com:invalid/v1", None),
+        ("text-embedding-3-small", "https://dashscope.aliyuncs.com:0/v1", None),
+        ("text-embedding-3-small", "https://user@dashscope.aliyuncs.com/v1", None),
+        ("text-embedding-3-small", "https://dashscope.aliyuncs.com/v1?query=1", None),
+    ],
+)
+def test_embedding_reuses_generation_key_only_for_same_origin(model, endpoint, expected_key):
+    configured = Settings(
+        _env_file=None,
+        llm_provider="openai",
+        llm_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        llm_api_key="generation-key",
+        embedding_model=model,
+        embedding_base_url=endpoint,
+        embedding_api_key="",
+    )
+    assert configured.effective_embedding_api_key == expected_key
+
+
+@pytest.mark.parametrize(
+    "overrides,expected",
+    [
+        ({"embedding_api_key": "independent"}, "independent"),
+        ({"llm_api_key": ""}, None),
+        ({"llm_provider": "anthropic"}, None),
+        ({"embedding_base_url": ""}, "generation-key"),
+    ],
+)
+def test_embedding_skips_origin_check_when_no_comparison_is_needed(monkeypatch, overrides, expected):
+    def unexpected_check(*_args):
+        pytest.fail("An origin comparison was not needed")
+
+    monkeypatch.setattr("sag_api.core.config.same_embedding_origin", unexpected_check)
+    configured = Settings(
+        _env_file=None, llm_provider="openai", llm_api_key="generation-key", llm_base_url="https://llm.invalid",
+        embedding_base_url="https://embedding.invalid", embedding_api_key=None,
+    ).model_copy(update=overrides)
+    assert configured.effective_embedding_api_key == expected
 
 
 def test_mineru_provider_defaults_to_302(monkeypatch):
@@ -512,7 +576,11 @@ async def test_model_config_crud_masking_and_test(monkeypatch: pytest.MonkeyPatc
     from sag_api.enums import DocumentStatus
     from sag_api.main import app
 
-    snapshot = {k: getattr(settings, k) for k in _RESTORE}
+    # 单例在导入时已加载 .env。只取模型字段的声明默认值，保留 conftest 的临时数据库和目录。
+    defaults = Settings.model_construct()
+    for field in (*_RESTORE, "lock_llm_config", "llm_extra_body", "allow_registration"):
+        monkeypatch.setattr(settings, field, getattr(defaults, field))
+
     seeded_source_id: str | None = None
     transport = httpx.ASGITransport(app=app)
     try:
@@ -521,7 +589,7 @@ async def test_model_config_crud_masking_and_test(monkeypatch: pytest.MonkeyPatc
                 A = await _register(c, "modelcfg@t.com")
 
                 preferences = (await c.get("/api/v1/system/preferences", headers=A)).json()
-                assert preferences["timezone"] == snapshot["timezone"]
+                assert preferences["timezone"] == defaults.timezone
                 changed = await c.put(
                     "/api/v1/system/preferences",
                     headers=A,
@@ -608,8 +676,8 @@ async def test_model_config_crud_masking_and_test(monkeypatch: pytest.MonkeyPatc
                     "key": "draft-secret",
                 }
                 assert "draft-secret" not in draft.text
-                assert settings.llm_provider == snapshot["llm_provider"]
-                assert settings.llm_api_key == snapshot["llm_api_key"]
+                assert settings.llm_provider == defaults.llm_provider
+                assert settings.llm_api_key == defaults.llm_api_key
 
                 # PUT 非密钥字段 → 持久化 + 生效 + capabilities 反映
                 r = await c.put(
@@ -828,8 +896,6 @@ async def test_model_config_crud_masking_and_test(monkeypatch: pytest.MonkeyPatc
             )
             await s.execute(delete(User).where(User.email == "modelcfg@t.com"))
             await s.commit()
-        for key, value in snapshot.items():
-            setattr(settings, key, value)
 
 
 def test_startup_warns_when_env_differs_from_persisted_config(monkeypatch, caplog):

@@ -137,9 +137,9 @@ The UI and services still start without model credentials. Embeddings are requir
 
 `SAG_LLM_*` values in Docker Compose or `.env` provide the initial model configuration. After an administrator saves model settings in the web UI, the persisted Settings value is used for subsequent extraction and generation jobs without a restart.
 
-New model setup suggests `qwen3.8-flash` for generation and `Qwen/Qwen3-Embedding-4B` for embeddings. Upgrades preserve saved model settings and explicit environment values; deployments without an explicit generation model retain the existing runtime default `qwen3.6-flash`. When upgrading an existing BGE index, retain `SAG_EMBEDDING_MODEL=bge-large-en-v1.5`. To switch models, wait for existing indexed documents to finish deleting, change the model, then import them again.
+Quick setup suggests `qwen3.8-flash` for generation. Deployments without an explicit generation model retain `qwen3.6-flash`. Docker Compose defaults to DashScope's `qwen3-vl-embedding` with 2560 dimensions for text and images. Set `SAG_EMBEDDING_API_KEY` in the root `.env` to your DashScope key or configure the [embedding connection](docs/chatbot-connections.md#configuration) in Settings. Quick setup applies the selected provider's embedding preset.
 
-`qwen3-vl-embedding` is also supported for pure-text embeddings; image, video, and other media embedding are not currently included. See [embedding connection requirements](docs/chatbot-connections.md#configuration) for setup.
+**Before upgrading an existing knowledge base**, retain its embedding model, endpoint, API key and dimensions. If you relied on the previous Compose defaults, first set `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`, `SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` and `SAG_EMBEDDING_DIMENSIONS=1024` in the root `.env`. To switch models or dimensions, test the new connection in **Settings → Models → Embedding** and select **Reset all knowledge-base vectors**.
 
 To make the deployment configuration mandatory, set `SAG_LOCK_LLM_CONFIG=true`. SAG then shows the generation fields as locked in Settings and continues to use the `SAG_LLM_*` values. Change Docker Compose or `.env` and recreate the API container to update a locked configuration. API keys remain deployment-managed and are never returned by the Settings API.
 

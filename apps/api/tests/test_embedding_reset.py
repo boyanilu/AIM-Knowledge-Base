@@ -11,12 +11,25 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sag_api.core.config import Settings
 from sag_api.core.db import get_session
 from sag_api.core.deps import get_current_user, get_job_queue
+from sag_api.core.errors import ConfigurationError
 from sag_api.db.base import Base
 from sag_api.db.models import Document, Job, Setting, Source
 from sag_api.enums import DocumentStatus, JobType
 from sag_api.jobs.inproc import InProcessAsyncQueue
 from sag_api.jobs.tasks import TASK_HANDLERS
 from sag_api.services import embedding_reset as reset
+
+
+def test_reset_requires_a_replacement_key_when_switching_embedding_origins(monkeypatch):
+    stock = Settings(
+        _env_file=None, embedding_api_key="saved-key", embedding_base_url="https://old.invalid/v1",
+    )
+    monkeypatch.setattr(reset, "settings", stock)
+    patch = {"embedding_base_url": "https://new.invalid/v1"}
+    with pytest.raises(ConfigurationError):
+        reset._target_settings(patch)
+    target = reset._target_settings({**patch, "embedding_api_key": "replacement-key"})
+    assert target.effective_embedding_api_key == "replacement-key"
 
 
 @pytest.mark.parametrize("fail_build", [False, True], ids=["publish", "failed-batch"])

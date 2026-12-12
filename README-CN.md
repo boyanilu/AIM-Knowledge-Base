@@ -137,9 +137,9 @@ DeepSeek 使用 Flash 非思考模式。两种快速配置均可选择 302.AI、
 
 Docker Compose 或 `.env` 中的 `SAG_LLM_*` 用于提供首次启动时的模型默认值。管理员在 Web 设置页保存模型配置后，后续抽取和生成任务会直接使用已持久化的设置，无需重启服务。
 
-新配置入口建议生成模型 `qwen3.8-flash`、向量模型 `Qwen/Qwen3-Embedding-4B`。升级会保留已保存的模型设置和显式环境配置；未显式设置生成模型的部署仍沿用原运行默认值 `qwen3.6-flash`。升级已有 BGE 索引时，请保留 `SAG_EMBEDDING_MODEL=bge-large-en-v1.5`；如需切换模型，请先完成已有索引文档的删除，再更换模型并重新导入。
+快速配置建议使用生成模型 `qwen3.8-flash`。未显式设置生成模型的部署仍沿用 `qwen3.6-flash`。Docker Compose 默认使用百炼的 `qwen3-vl-embedding`（2560 维）进行文本和图片向量化。请在根目录 `.env` 填写百炼密钥 `SAG_EMBEDDING_API_KEY`，或在设置页配置[向量连接](docs/chatbot-connections.md#configuration)。快速配置会采用所选服务商的向量预设。
 
-`qwen3-vl-embedding` 也支持纯文本向量化，当前不处理图片、视频等其他模态的输入。端点配置要求详见[向量连接配置](docs/chatbot-connections.md#configuration)。
+**升级已有知识库前**，请保留原向量模型、服务地址、密钥和维度。若原来依赖 Compose 的默认值，请先在根目录 `.env` 固定 `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`、`SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` 和 `SAG_EMBEDDING_DIMENSIONS=1024`。需要切换模型或维度时，在 **设置 → 模型 → 向量模型** 测试新连接，再选择 **重置所有知识库向量**。
 
 如需由部署环境强制统一配置，请设置 `SAG_LOCK_LLM_CONFIG=true`。SAG 会在设置页明确显示生成模型字段已锁定，并持续使用 `SAG_LLM_*` 的值。此时请修改 Docker Compose 或 `.env`，再重新创建 API 容器使改动生效。API Key 始终由部署环境管理，Settings API 不会返回密钥明文。
 
