@@ -1,6 +1,7 @@
 """/ask SSE full path: model turns, tools, terminal errors, and persistence."""
 
 import asyncio
+import uuid
 from contextlib import asynccontextmanager
 
 import httpx
@@ -105,8 +106,11 @@ class WebSearchFixtureTool(HostTool):
 
 
 async def _setup(c):
+    # id(c) can be recycled by CPython after a client is collected, which
+    # occasionally collided with a user registered by an earlier test.
     r = await c.post(
-        "/api/v1/auth/register", json={"email": f"stream{id(c)}@t.com", "password": "password123"}
+        "/api/v1/auth/register",
+        json={"email": f"stream-{uuid.uuid4().hex}@t.com", "password": "password123"},
     )
     assert r.status_code == 201, r.text
     H = {"Authorization": f"Bearer {r.json()['access_token']}"}
@@ -158,7 +162,7 @@ async def test_ask_web_switch_isolates_external_tools_and_records_run_mode(monke
         async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=60) as c:
             register = await c.post(
                 "/api/v1/auth/register",
-                json={"email": "web-toggle@t.com", "password": "password123"},
+                json={"email": f"web-toggle-{uuid.uuid4().hex}@t.com", "password": "password123"},
             )
             headers = {"Authorization": f"Bearer {register.json()['access_token']}"}
             source = (await c.post("/api/v1/sources", headers=headers, json={"name": "本地资料"})).json()
