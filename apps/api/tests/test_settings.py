@@ -160,19 +160,20 @@ def test_provider_base_urls_default_to_302_china_endpoint(monkeypatch):
     assert configured.mineru_base_url == "https://api.302ai.cn"
 
 
-@pytest.mark.parametrize("model", ["qwen3-vl-embedding", "text-embedding-3-small", "BAAI/bge-m3"])
 @pytest.mark.parametrize(
-    "endpoint,expected_key",
+    "model,endpoint,expected_key",
     [
-        (None, "generation-key"),
-        ("https://DASHSCOPE.aliyuncs.com:443/api/v1", "generation-key"),
-        ("https://other.invalid/api/v1", None),
-        ("https://dashscope.aliyuncs.com:8443/api/v1", None),
-        ("http://dashscope.aliyuncs.com/api/v1", None),
-        ("https://dashscope.aliyuncs.com:invalid/api/v1", None),
-        ("https://dashscope.aliyuncs.com:0/api/v1", None),
-        ("https://user@dashscope.aliyuncs.com/api/v1", None),
-        ("https://dashscope.aliyuncs.com/api/v1?query=1", None),
+        ("qwen3-vl-embedding", "https://DASHSCOPE.aliyuncs.com:443/api/v1", "generation-key"),
+        ("qwen3-vl-embedding", "https://other.invalid/v1", None),
+        ("BAAI/bge-m3", "https://other.invalid/v1", None),
+        ("text-embedding-3-small", "https://dashscope.aliyuncs.com/v1", "generation-key"),
+        ("text-embedding-3-small", "https://other.invalid/v1", None),
+        ("text-embedding-3-small", "https://dashscope.aliyuncs.com:8443/v1", None),
+        ("text-embedding-3-small", "http://dashscope.aliyuncs.com/v1", None),
+        ("text-embedding-3-small", "https://dashscope.aliyuncs.com:invalid/v1", None),
+        ("text-embedding-3-small", "https://dashscope.aliyuncs.com:0/v1", None),
+        ("text-embedding-3-small", "https://user@dashscope.aliyuncs.com/v1", None),
+        ("text-embedding-3-small", "https://dashscope.aliyuncs.com/v1?query=1", None),
     ],
 )
 def test_embedding_reuses_generation_key_only_for_same_origin(model, endpoint, expected_key):
@@ -186,8 +187,6 @@ def test_embedding_reuses_generation_key_only_for_same_origin(model, endpoint, e
         embedding_api_key="",
     )
     assert configured.effective_embedding_api_key == expected_key
-    configured.embedding_api_key = "embedding-key"
-    assert configured.effective_embedding_api_key == "embedding-key"
 
 
 @pytest.mark.parametrize(

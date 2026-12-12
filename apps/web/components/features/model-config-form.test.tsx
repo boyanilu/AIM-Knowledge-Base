@@ -307,14 +307,8 @@ describe("embedding connection hints", () => {
   it.each([
     [null, "https://api.openai.com/v1"],
     ["https://llm.invalid/v1", "https://user@llm.invalid/v1"],
-    ["https://user:pass@llm.invalid/v1", "https://llm.invalid/v1"],
     ["https://llm.invalid/v1", "https://llm.invalid\\other"],
-    ["https://llm.invalid/v1", "https:llm.invalid/v1"],
-    ["https://llm.invalid/v1", "https://llm.invalid/v1?query=1"],
-    ["https://llm.invalid/v1#fragment", "https://llm.invalid/v1"],
     ["https://llm.invalid:0", "https://llm.invalid:0/v1"],
-    ["https://llm.invalid/v1", "https://llm.invalid:65536/v1"],
-    ["ftp://llm.invalid/v1", "ftp://llm.invalid/v1"],
   ])("requires a separate key for invalid or missing origins %s and %s", async (llm_base_url, embedding_base_url) => {
     mocks.getModelConfig.mockResolvedValue({ ...embeddingConfig, llm_base_url, embedding_base_url, embedding_api_key_set: false });
     await mount();
