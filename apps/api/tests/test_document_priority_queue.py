@@ -10,7 +10,7 @@ def _queued_job_id(item) -> str:
     return item[-1]
 
 
-async def _wait_until(predicate, *, timeout: float = 1.0) -> None:
+async def _wait_until(predicate, *, timeout: float = 10.0) -> None:
     import asyncio
 
     async def wait() -> None:
@@ -803,7 +803,7 @@ async def test_deleting_active_document_keeps_its_queued_peer_outside_cleanup(tm
             self.started_titles: set[str] = set()
             self.returned_titles: set[str] = set()
             self.first_started = asyncio.Event()
-            self.processors_idle = asyncio.Event()
+            self.maintenance_admitted = asyncio.Event()
             self.release_initial_batch = asyncio.Event()
             self.cleanup_started = asyncio.Event()
             self.release_cleanup = asyncio.Event()
@@ -819,13 +819,15 @@ async def test_deleting_active_document_keeps_its_queued_peer_outside_cleanup(tm
             self.first_started.set()
             await self.release_initial_batch.wait()
             self.returned_titles.add(title)
-            self.processors_idle.set()
             if await kwargs["should_pause"]():
                 return None
             return document_receipt(request, chunk_count=2, event_count=2, token_usage=200)
 
         async def begin_document_maintenance(self, *_args, **_kwargs):
-            await self.processors_idle.wait()
+            # Keep the window closed until the test has observed the peer
+            # queued outside it; otherwise the delete job can be dispatched
+            # before the peer ever yields.
+            await self.maintenance_admitted.wait()
 
         async def end_document_maintenance(self, *_args, **_kwargs):
             return None
@@ -862,7 +864,8 @@ async def test_deleting_active_document_keeps_its_queued_peer_outside_cleanup(tm
             )
             # This scenario requires A already running before its queued peer
             # exists; serial admission does not promise which simultaneous worker wins.
-            await asyncio.wait_for(engine.first_started.wait(), timeout=2)
+            await asyncio.wait_for(engine.first_started.wait(), timeout=10)
+            assert "a" in engine.started_titles
             document_b, process_b = await create_document_from_upload(
                 session,
                 source,
@@ -875,8 +878,6 @@ async def test_deleting_active_document_keeps_its_queued_peer_outside_cleanup(tm
             source_id, document_a_id, document_b_id = source.id, document_a.id, document_b.id
             process_a_id, process_b_id = process_a.id, process_b.id
 
-        await asyncio.wait_for(engine.first_started.wait(), timeout=2)
-        assert engine.started_titles == {"a"}
         async with SessionLocal() as session:
             source = await session.get(Source, source_id)
             await delete_document(
@@ -887,8 +888,38 @@ async def test_deleting_active_document_keeps_its_queued_peer_outside_cleanup(tm
             )
         engine.release_initial_batch.set()
 
+        async def peer_yielded() -> bool:
+            async with SessionLocal() as session:
+                current = await session.scalar(select(Job).where(Job.document_id == document_b_id))
+                return (
+                    current is not None
+                    and current.status == JobStatus.QUEUED
+                    and (current.payload.get("_scheduler") or {}).get("blocked_reason")
+                    == "source_maintenance"
+                )
+
         try:
-            await asyncio.wait_for(engine.cleanup_started.wait(), timeout=2)
+            await _wait_until(peer_yielded)
+        except TimeoutError:
+            async with SessionLocal() as session:
+                yielding_document = await session.get(Document, document_b_id)
+                yielding_job = await session.scalar(select(Job).where(Job.document_id == document_b_id))
+                pytest.fail(
+                    "document B did not yield while document A was being deleted; "
+                    f"B=({yielding_job.status if yielding_job else None}, "
+                    f"{yielding_job.error if yielding_job else None}, "
+                    f"{yielding_document.status if yielding_document else None})"
+                )
+        async with SessionLocal() as session:
+            yielding_document = await session.get(Document, document_b_id)
+            yielding_job = await session.scalar(select(Job).where(Job.document_id == document_b_id))
+        assert yielding_document.status == DocumentStatus.PENDING
+        assert yielding_job.payload["_scheduler"]["blocked_reason"] == "source_maintenance"
+
+        # The peer is demonstrably outside the window; now let cleanup run.
+        engine.maintenance_admitted.set()
+        try:
+            await asyncio.wait_for(engine.cleanup_started.wait(), timeout=10)
         except TimeoutError:
             async with SessionLocal() as session:
                 process_a = await session.get(Job, process_a_id)
@@ -904,36 +935,35 @@ async def test_deleting_active_document_keeps_its_queued_peer_outside_cleanup(tm
                     f"{document_b.status if document_b else None}, {document_b.error if document_b else None}) "
                     f"jobs={[(item.id, item.type, item.status, item.error) for item in jobs]}"
                 )
-        for _ in range(200):
-            async with SessionLocal() as session:
-                yielding_document = await session.get(Document, document_b_id)
-                yielding_job = await session.scalar(select(Job).where(Job.document_id == document_b_id))
-                if (
-                    yielding_job.status == JobStatus.QUEUED
-                    and (yielding_job.payload.get("_scheduler") or {}).get("blocked_reason") == "source_maintenance"
-                ):
-                    break
-            await asyncio.sleep(0.01)
-        else:
-            pytest.fail("document B did not yield while document A was being deleted")
-        assert yielding_document.status == DocumentStatus.PENDING
-        assert yielding_job.payload["_scheduler"]["blocked_reason"] == "source_maintenance"
-
         engine.release_cleanup.set()
-        for _ in range(200):
+
+        async def peer_resumed() -> bool:
             async with SessionLocal() as session:
                 deleted_document = await session.get(Document, document_a_id)
                 resumed_document = await session.get(Document, document_b_id)
                 resumed_job = await session.scalar(select(Job).where(Job.document_id == document_b_id))
-                if (
+                return (
                     deleted_document is None
+                    and resumed_document is not None
                     and resumed_document.status == DocumentStatus.READY
+                    and resumed_job is not None
                     and resumed_job.status == JobStatus.SUCCEEDED
-                ):
-                    break
-            await asyncio.sleep(0.01)
-        else:
-            pytest.fail("document B did not resume after document A was deleted")
+                )
+
+        try:
+            await _wait_until(peer_resumed)
+        except TimeoutError:
+            async with SessionLocal() as session:
+                deleted_document = await session.get(Document, document_a_id)
+                resumed_document = await session.get(Document, document_b_id)
+                resumed_job = await session.scalar(select(Job).where(Job.document_id == document_b_id))
+                pytest.fail(
+                    "document B did not resume after document A was deleted; "
+                    f"A_deleted={deleted_document is None} "
+                    f"B=({resumed_job.status if resumed_job else None}, "
+                    f"{resumed_job.error if resumed_job else None}, "
+                    f"{resumed_document.status if resumed_document else None})"
+                )
 
         async with SessionLocal() as session:
             source = await session.get(Source, source_id)

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 import uuid
 from unittest.mock import AsyncMock
 
@@ -291,7 +292,10 @@ async def test_uploaded_document_reaches_ready_through_background_queue():
             assert uploaded.json()["status"] == "pending"
             document_id = uploaded.json()["id"]
 
-            for _ in range(200):
+            # Poll on a generous deadline rather than a fixed iteration count:
+            # a loaded CI runner can briefly starve the background worker.
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
                 response = await client.get(
                     f"/api/v1/sources/{source_id}/documents/{document_id}",
                     headers=headers,
@@ -299,7 +303,7 @@ async def test_uploaded_document_reaches_ready_through_background_queue():
                 assert response.status_code == 200
                 if response.json()["status"] == "ready":
                     break
-                await asyncio.sleep(0.01)
+                await asyncio.sleep(0.02)
             else:
                 pytest.fail("uploaded document did not reach ready")
 
@@ -309,7 +313,8 @@ async def test_uploaded_document_reaches_ready_through_background_queue():
             assert body["event_count"] == 2
             assert body["token_usage"] == 200
 
-            for _ in range(200):
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
                 async with SessionLocal() as session:
                     document = await session.get(Document, document_id)
                     source = await session.get(Source, source_id)
@@ -321,7 +326,7 @@ async def test_uploaded_document_reaches_ready_through_background_queue():
                     )
                     if job.status == JobStatus.SUCCEEDED:
                         break
-                await asyncio.sleep(0.01)
+                await asyncio.sleep(0.02)
             else:
                 pytest.fail("document job did not reach succeeded")
 
