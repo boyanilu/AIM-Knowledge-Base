@@ -10,7 +10,6 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
 import jwt
 from sqlalchemy import and_, select, update
@@ -20,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sag_api.core.chatbot_config import EmbeddingModelDraft
 from sag_api.core.config import Settings, expand_embedding_dimensions, settings
 from sag_api.core.db import SessionLocal
+from sag_api.core.embedding_policy import embedding_origin
 from sag_api.core.errors import ConfigurationError, ConflictError, ServiceUnavailableError
 from sag_api.core.logging import get_logger
 from sag_api.db.base import new_id
@@ -60,11 +60,6 @@ def _target_signature(target: Settings) -> str:
     return hmac.new(settings.secret_key.encode(), _digest(connection).encode(), hashlib.sha256).hexdigest()
 
 
-def _origin(url: str | None) -> tuple:
-    parsed = urlsplit(url or "https://api.openai.com/v1")
-    return parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80)
-
-
 def _target_patch(draft: EmbeddingModelDraft) -> dict:
     patch = draft.model_dump(exclude_unset=True)
     if not patch.get("embedding_api_key"):
@@ -77,7 +72,7 @@ def _target_patch(draft: EmbeddingModelDraft) -> dict:
 
 def _target_settings(patch: dict) -> Settings:
     target = settings.model_copy(update=patch, deep=True)
-    if _origin(target.effective_embedding_base_url) != _origin(settings.effective_embedding_base_url):
+    if embedding_origin(target.effective_embedding_base_url) != embedding_origin(settings.effective_embedding_base_url):
         if target.effective_embedding_api_key and "embedding_api_key" not in patch:
             raise ConfigurationError("目标向量服务地址已更改，请填写该服务的密钥后测试连接")
     return target

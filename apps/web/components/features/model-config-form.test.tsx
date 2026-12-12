@@ -282,6 +282,25 @@ describe("embedding connection hints", () => {
     expect(saveButton().disabled).toBe(true);
   });
 
+  it("only suggests reusing the generation key for Qwen VL at the saved generation origin", async () => {
+    mocks.getModelConfig.mockResolvedValue({ ...embeddingConfig, embedding_api_key_set: false });
+    await mount();
+    const key = container.querySelector<HTMLInputElement>("#emb-key")!;
+    expect(fieldDescription("#emb-key")).toContain("Uses the generation model key.");
+    await edit("#emb-model", "Qwen/Qwen3-VL-Embedding:latest");
+    expect(fieldDescription("#emb-key")).toContain("Configure a separate key.");
+    expect(key.placeholder).toBe("separateEmbeddingKey");
+    await edit("#emb-url", "https://LLM.invalid:443/api/v1");
+    expect(fieldDescription("#emb-key")).toContain("Uses the generation model key.");
+    expect(key.placeholder).toBe("reuseGeneration");
+    await edit("#emb-url", "https://llm.invalid:8443/v1");
+    expect(fieldDescription("#emb-key")).toContain("Configure a separate key.");
+    await edit("#emb-url", "http://llm.invalid/v1");
+    expect(fieldDescription("#emb-key")).toContain("Configure a separate key.");
+    await edit("#emb-url", "");
+    expect(fieldDescription("#emb-key")).toContain("Uses the generation model key.");
+  });
+
   it("inherits a new generation key only after its independent save", async () => {
     mocks.getModelConfig.mockResolvedValue({ ...embeddingConfig, embedding_base_url: null,
       llm_api_key_set: false, embedding_api_key_set: false });

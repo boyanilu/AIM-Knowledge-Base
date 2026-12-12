@@ -8,6 +8,12 @@ def is_qwen_vl_embedding(model: str) -> bool:
     return name == "qwen3-vl-embedding"
 
 
+def embedding_origin(url: str | None) -> tuple[str, str | None, int]:
+    """Compare credential destinations using the SDK default and effective HTTP port."""
+    parsed = urlsplit(url or "https://api.openai.com/v1")
+    return parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80)
+
+
 def dashscope_base_url(base_url: str) -> str:
     """Keep the configured host and gateway prefix when switching to the native SDK."""
     url = urlsplit(base_url)

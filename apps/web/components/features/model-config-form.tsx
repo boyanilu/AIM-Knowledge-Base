@@ -45,6 +45,19 @@ function is302Api(url: string | null) {
   }
 }
 
+function allowsGenerationKey(model: string, embeddingUrl: string, generationUrl: string) {
+  const name = model.trim().split("/").pop()?.split(":")[0].toLowerCase();
+  if (name !== "qwen3-vl-embedding" || !embeddingUrl) return true;
+  try {
+    const target = new URL(embeddingUrl);
+    const source = new URL(generationUrl);
+    return (target.protocol === "https:" || target.protocol === "http:") &&
+      target.protocol === source.protocol && target.host === source.host;
+  } catch {
+    return false;
+  }
+}
+
 type BaseTarget = "generation" | "embedding" | "parser";
 const belongsTo = (target: BaseTarget, key: string) => target === "generation" ? key.startsWith("llm_")
   : target === "embedding" ? key.startsWith("embedding_") : key === "document_parser" || key.startsWith("mineru_");
@@ -494,12 +507,14 @@ function BaseModelConfigForm() {
   }
   const hasSeparateEmbeddingKey = Boolean(embKey.trim() || cfg.embedding_api_key_set);
   const hasGenerationKey = Boolean(cfg.llm_api_key_set);
+  const canReuseGenerationKey = savedProviderSpec.can_reuse_embedding_credentials &&
+    allowsGenerationKey(embModel, embeddingUrl, generationUrl);
   let embeddingKeyDescription: string;
   if (embKey.trim()) {
     embeddingKeyDescription = t("embeddingKeyNew");
   } else if (cfg.embedding_api_key_set) {
     embeddingKeyDescription = t("embeddingKeySaved");
-  } else if (savedProviderSpec.can_reuse_embedding_credentials && hasGenerationKey) {
+  } else if (canReuseGenerationKey && hasGenerationKey) {
     embeddingKeyDescription = t("embeddingKeyInherited");
   } else {
     embeddingKeyDescription = t("embeddingKeyRequired");
@@ -840,7 +855,7 @@ function BaseModelConfigForm() {
                 placeholder={
                   cfg.embedding_api_key_set
                     ? t("keyConfigured")
-                    : savedProviderSpec.can_reuse_embedding_credentials
+                    : canReuseGenerationKey
                       ? t("reuseGeneration")
                       : t("separateEmbeddingKey")
                 }

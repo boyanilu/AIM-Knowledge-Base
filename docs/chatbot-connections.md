@@ -57,7 +57,10 @@ behavior.
 For `qwen3-vl-embedding`, set the embedding base URL to
 `https://dashscope.aliyuncs.com/compatible-mode/v1` (mapped to
 `https://dashscope.aliyuncs.com/api/v1`) or directly to the latter native URL,
-and configure the corresponding DashScope API key. Pure text is sent through
+and configure the corresponding DashScope API key. Compose defaults to this
+model with 2560 dimensions. Without a separate embedding key, Qwen VL can reuse
+an OpenAI-compatible generation key only when the two endpoints share a scheme,
+host and effective port. Pure text is sent through
 the native multimodal embedding API in batches of at most 20 entries. A custom
 host must implement the same native API; an OpenAI-only gateway cannot serve
 this route.
