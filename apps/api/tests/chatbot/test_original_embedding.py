@@ -168,6 +168,31 @@ async def test_original_embedding_retains_keys_and_stock_provider_reuse(
     assert clients[0].is_closed
 
 
+@pytest.mark.parametrize(
+    "draft",
+    [
+        {"embedding_base_url": "https://other.invalid/v1"},
+        {"llm_base_url": "https://other.invalid/v1", "embedding_base_url": ""},
+        {"llm_base_url": "https://other.invalid/v1", "embedding_base_url": "https://other.invalid/api"},
+    ],
+)
+async def test_embedding_probe_never_sends_saved_generation_key_to_another_origin(
+    client, isolate, embedding_transport, draft
+):
+    app, http = client
+    app.dependency_overrides[get_current_user] = lambda: object()
+    isolate.stock.llm_provider = "openai"
+    isolate.stock.embedding_api_key = None
+    path = "/api/v1/system/model-config/embedding/test"
+    result = await http.post(path, json=draft)
+    assert result.status_code == 200 and not result.json()["ok"]
+    assert not embedding_transport[0] and not embedding_transport[1]
+    result = await http.post(path, json={**draft, "embedding_api_key": "independent-key"})
+    assert result.json()["ok"]
+    assert embedding_transport[0][0][1] == "Bearer independent-key"
+    assert isolate.stock.llm_api_key == "stock-key" and isolate.stock.embedding_api_key is None
+
+
 @pytest.mark.parametrize("provider", ["anthropic", "gemini", "responses"])
 async def test_original_embedding_non_openai_provider_needs_separate_key(
     client, isolate, embedding_transport, provider
@@ -180,12 +205,14 @@ async def test_original_embedding_non_openai_provider_needs_separate_key(
     assert not embedding_transport[0] and not embedding_transport[1]
 
 
-async def test_original_embedding_does_not_reuse_saved_responses_key_after_protocol_change(
-    client, isolate, embedding_transport
+@pytest.mark.parametrize("provider", ["anthropic", "gemini", "responses"])
+async def test_original_embedding_does_not_reuse_ineligible_saved_key_after_protocol_change(
+    client, isolate, embedding_transport, provider
 ):
     app, client = client
     app.dependency_overrides[get_current_user] = lambda: object()
-    isolate.stock.llm_provider = "responses"
+    isolate.stock.llm_provider = provider
+    isolate.stock.llm_base_url = "https://draft.invalid/v1"
     isolate.stock.embedding_api_key = None
     body = {"llm_provider": "openai", "embedding_base_url": "", "llm_base_url": "https://draft.invalid/v1"}
     result = await client.post("/api/v1/system/model-config/embedding/test", json=body)
@@ -195,7 +222,7 @@ async def test_original_embedding_does_not_reuse_saved_responses_key_after_proto
     )
     assert result.json()["ok"]
     assert embedding_transport[0][0][:2] == ("https://draft.invalid/v1/embeddings", "Bearer explicit-chat-key")
-    assert isolate.stock.llm_api_key == "stock-key" and isolate.stock.llm_provider == "responses"
+    assert isolate.stock.llm_api_key == "stock-key" and isolate.stock.llm_provider == provider
 
 
 async def test_original_embedding_omits_unsupported_request_dimensions(client, isolate, embedding_transport):

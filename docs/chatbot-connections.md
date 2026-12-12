@@ -49,6 +49,14 @@ unsupported. Returned vector count, dimensions, and finite numeric values are
 validated. The administrator must select an endpoint with the same model and vector
 space; equal dimensions alone do not establish compatibility.
 
+For every original embedding model, a separate `SAG_EMBEDDING_API_KEY` or
+saved embedding key takes priority, including when the services use different
+hosts. Without a separate key, only an OpenAI-compatible generation connection
+can supply its key. A blank embedding URL inherits the generation URL. An
+explicit embedding URL must match the generation URL's scheme, host and
+effective port to reuse the key. Paths may differ. For a different origin,
+provide an embedding key before testing the connection or indexing documents.
+
 Only `qwen3-vl-embedding` selects the official DashScope SDK for indexing,
 queries, and connection tests. Other model names, including Qwen text and
 namespaced models, keep the OpenAI-compatible adapter and their existing batch
@@ -58,9 +66,7 @@ For `qwen3-vl-embedding`, set the embedding base URL to
 `https://dashscope.aliyuncs.com/compatible-mode/v1` (mapped to
 `https://dashscope.aliyuncs.com/api/v1`) or directly to the latter native URL,
 and configure the corresponding DashScope API key. Compose defaults to this
-model with 2560 dimensions. Without a separate embedding key, Qwen VL can reuse
-an OpenAI-compatible generation key only when the two endpoints share a scheme,
-host and effective port. Pure text is sent through
+model with 2560 dimensions. Pure text is sent through
 the native multimodal embedding API in batches of at most 20 entries. A custom
 host must implement the same native API; an OpenAI-only gateway cannot serve
 this route.

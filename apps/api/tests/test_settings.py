@@ -160,6 +160,7 @@ def test_provider_base_urls_default_to_302_china_endpoint(monkeypatch):
     assert configured.mineru_base_url == "https://api.302ai.cn"
 
 
+@pytest.mark.parametrize("model", ["qwen3-vl-embedding", "text-embedding-3-small", "BAAI/bge-m3"])
 @pytest.mark.parametrize(
     "endpoint,expected_key",
     [
@@ -169,21 +170,45 @@ def test_provider_base_urls_default_to_302_china_endpoint(monkeypatch):
         ("https://dashscope.aliyuncs.com:8443/api/v1", None),
         ("http://dashscope.aliyuncs.com/api/v1", None),
         ("https://dashscope.aliyuncs.com:invalid/api/v1", None),
+        ("https://dashscope.aliyuncs.com:0/api/v1", None),
+        ("https://user@dashscope.aliyuncs.com/api/v1", None),
+        ("https://dashscope.aliyuncs.com/api/v1?query=1", None),
     ],
 )
-def test_qwen_vl_reuses_generation_key_only_for_same_origin(endpoint, expected_key):
+def test_embedding_reuses_generation_key_only_for_same_origin(model, endpoint, expected_key):
     configured = Settings(
         _env_file=None,
         llm_provider="openai",
         llm_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         llm_api_key="generation-key",
-        embedding_model="qwen3-vl-embedding",
+        embedding_model=model,
         embedding_base_url=endpoint,
         embedding_api_key="",
     )
     assert configured.effective_embedding_api_key == expected_key
     configured.embedding_api_key = "embedding-key"
     assert configured.effective_embedding_api_key == "embedding-key"
+
+
+@pytest.mark.parametrize(
+    "overrides,expected",
+    [
+        ({"embedding_api_key": "independent"}, "independent"),
+        ({"llm_api_key": ""}, None),
+        ({"llm_provider": "anthropic"}, None),
+        ({"embedding_base_url": ""}, "generation-key"),
+    ],
+)
+def test_embedding_skips_origin_check_when_no_comparison_is_needed(monkeypatch, overrides, expected):
+    def unexpected_check(*_args):
+        pytest.fail("An origin comparison was not needed")
+
+    monkeypatch.setattr("sag_api.core.config.same_embedding_origin", unexpected_check)
+    configured = Settings(
+        _env_file=None, llm_provider="openai", llm_api_key="generation-key", llm_base_url="https://llm.invalid",
+        embedding_base_url="https://embedding.invalid", embedding_api_key=None,
+    ).model_copy(update=overrides)
+    assert configured.effective_embedding_api_key == expected
 
 
 def test_mineru_provider_defaults_to_302(monkeypatch):

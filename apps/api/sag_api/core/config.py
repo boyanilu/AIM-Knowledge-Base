@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from sag_api.core.embedding_policy import embedding_origin, is_qwen_vl_embedding
+from sag_api.core.embedding_policy import same_embedding_origin
 from sag_api.core.model_providers import ModelProviderId, get_model_provider
 from sag_api.core.responses import Config as ResponsesConfig
 from sag_api.core.responses import ResponsesProviderId
@@ -487,17 +487,11 @@ class Settings(BaseSettings):
     def effective_embedding_api_key(self) -> str | None:
         if self.embedding_api_key:
             return self.embedding_api_key
-        if not get_model_provider(self.llm_provider).can_reuse_embedding_credentials:
+        if not self.llm_api_key or not get_model_provider(self.llm_provider).can_reuse_embedding_credentials:
             return None
-        # Qwen VL 使用原生 DashScope 接口。仅同源时才可沿用生成模型密钥。
-        if is_qwen_vl_embedding(self.embedding_model) and self.embedding_base_url:
-            if not self.llm_base_url:
-                return None
-            try:
-                if embedding_origin(self.embedding_base_url) != embedding_origin(self.llm_base_url):
-                    return None
-            except ValueError:
-                return None
+        # 向量地址留空时沿用生成地址。显式指定地址时，仅同源才允许复用生成密钥。
+        if self.embedding_base_url and not same_embedding_origin(self.embedding_base_url, self.llm_base_url):
+            return None
         return self.llm_api_key
 
     @property

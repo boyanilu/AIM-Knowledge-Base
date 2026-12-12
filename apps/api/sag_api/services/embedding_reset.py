@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sag_api.core.chatbot_config import EmbeddingModelDraft
 from sag_api.core.config import Settings, expand_embedding_dimensions, settings
 from sag_api.core.db import SessionLocal
-from sag_api.core.embedding_policy import embedding_origin
+from sag_api.core.embedding_policy import same_embedding_origin
 from sag_api.core.errors import ConfigurationError, ConflictError, ServiceUnavailableError
 from sag_api.core.logging import get_logger
 from sag_api.db.base import new_id
@@ -72,8 +72,12 @@ def _target_patch(draft: EmbeddingModelDraft) -> dict:
 
 def _target_settings(patch: dict) -> Settings:
     target = settings.model_copy(update=patch, deep=True)
-    if embedding_origin(target.effective_embedding_base_url) != embedding_origin(settings.effective_embedding_base_url):
-        if target.effective_embedding_api_key and "embedding_api_key" not in patch:
+    # A replacement key belongs to the new endpoint. Protect existing credentials when switching services.
+    if "embedding_base_url" in patch and "embedding_api_key" not in patch and target.effective_embedding_api_key:
+        default_url = "https://api.openai.com/v1"
+        if not same_embedding_origin(
+            target.effective_embedding_base_url or default_url, settings.effective_embedding_base_url or default_url,
+        ):
             raise ConfigurationError("目标向量服务地址已更改，请填写该服务的密钥后测试连接")
     return target
 

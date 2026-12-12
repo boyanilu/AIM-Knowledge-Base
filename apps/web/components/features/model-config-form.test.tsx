@@ -273,24 +273,27 @@ describe("embedding connection hints", () => {
   it("reuses a configured generation key only when no separate embedding key exists", async () => {
     mocks.getModelConfig.mockResolvedValue({ ...embeddingConfig, embedding_base_url: null, embedding_api_key_set: false });
     await mount();
+    const key = container.querySelector<HTMLInputElement>("#emb-key")!;
     expect(fieldDescription("#emb-key")).toContain("Uses the generation model key.");
     expect(fieldDescription("#emb-url")).not.toContain("with the separate embedding key");
     await edit("#emb-key", "new-independent-key");
     expect(fieldDescription("#emb-key")).toContain("new separate embedding key");
+    expect(key.placeholder).toBe("separateEmbeddingKey");
     await edit("#emb-key", "   ");
     expect(fieldDescription("#emb-key")).toContain("Uses the generation model key.");
+    expect(key.placeholder).toBe("reuseGeneration");
     expect(saveButton().disabled).toBe(true);
   });
 
-  it("only suggests reusing the generation key for Qwen VL at the saved generation origin", async () => {
-    mocks.getModelConfig.mockResolvedValue({ ...embeddingConfig, embedding_api_key_set: false });
+  it.each([
+    "text-embedding-3-small", "Qwen/Qwen3-VL-Embedding:latest",
+  ])("suggests reusing the generation key for %s only at the saved generation origin", async embedding_model => {
+    mocks.getModelConfig.mockResolvedValue({ ...embeddingConfig, embedding_model, embedding_api_key_set: false });
     await mount();
     const key = container.querySelector<HTMLInputElement>("#emb-key")!;
-    expect(fieldDescription("#emb-key")).toContain("Uses the generation model key.");
-    await edit("#emb-model", "Qwen/Qwen3-VL-Embedding:latest");
     expect(fieldDescription("#emb-key")).toContain("Configure a separate key.");
     expect(key.placeholder).toBe("separateEmbeddingKey");
-    await edit("#emb-url", "https://LLM.invalid:443/api/v1");
+    await edit("#emb-url", "HTTPS://LLM.invalid:443/api/v1");
     expect(fieldDescription("#emb-key")).toContain("Uses the generation model key.");
     expect(key.placeholder).toBe("reuseGeneration");
     await edit("#emb-url", "https://llm.invalid:8443/v1");
@@ -301,11 +304,30 @@ describe("embedding connection hints", () => {
     expect(fieldDescription("#emb-key")).toContain("Uses the generation model key.");
   });
 
+  it.each([
+    [null, "https://api.openai.com/v1"],
+    ["https://llm.invalid/v1", "https://user@llm.invalid/v1"],
+    ["https://user:pass@llm.invalid/v1", "https://llm.invalid/v1"],
+    ["https://llm.invalid/v1", "https://llm.invalid\\other"],
+    ["https://llm.invalid/v1", "https:llm.invalid/v1"],
+    ["https://llm.invalid/v1", "https://llm.invalid/v1?query=1"],
+    ["https://llm.invalid/v1#fragment", "https://llm.invalid/v1"],
+    ["https://llm.invalid:0", "https://llm.invalid:0/v1"],
+    ["https://llm.invalid/v1", "https://llm.invalid:65536/v1"],
+    ["ftp://llm.invalid/v1", "ftp://llm.invalid/v1"],
+  ])("requires a separate key for invalid or missing origins %s and %s", async (llm_base_url, embedding_base_url) => {
+    mocks.getModelConfig.mockResolvedValue({ ...embeddingConfig, llm_base_url, embedding_base_url, embedding_api_key_set: false });
+    await mount();
+    expect(fieldDescription("#emb-key")).toContain("Configure a separate key.");
+    expect(container.querySelector<HTMLInputElement>("#emb-key")!.placeholder).toBe("separateEmbeddingKey");
+  });
+
   it("inherits a new generation key only after its independent save", async () => {
     mocks.getModelConfig.mockResolvedValue({ ...embeddingConfig, embedding_base_url: null,
       llm_api_key_set: false, embedding_api_key_set: false });
     await mount();
     expect(fieldDescription("#emb-key")).toContain("No embedding key is configured. Configure a separate key.");
+    expect(container.querySelector<HTMLInputElement>("#emb-key")!.placeholder).toBe("separateEmbeddingKey");
     await edit("#llm-key", "generation-secret-draft");
     expect(fieldDescription("#emb-key")).toContain("No embedding key is configured. Configure a separate key.");
     expect(fieldDescription("#emb-key")).not.toContain("generation-secret-draft");
@@ -333,6 +355,7 @@ describe("embedding connection hints", () => {
     expect(fieldDescription("#emb-url")).not.toContain("with the separate embedding key");
     expect(fieldDescription("#emb-key")).toContain(keyDescription);
     expect(fieldDescription("#emb-key")).not.toContain("Uses the generation model key");
+    expect(container.querySelector<HTMLInputElement>("#emb-key")!.placeholder).toBe(embedding_api_key_set ? "keyConfigured" : "separateEmbeddingKey");
     await edit("#emb-url", "https://native-embedding.invalid/v1");
     await edit("#emb-key", "separate-native-key");
     expect(fieldDescription("#emb-url")).toContain("Used after saving: https://native-embedding.invalid/v1 (separate embedding URL)");

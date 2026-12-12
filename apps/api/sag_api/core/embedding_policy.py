@@ -1,4 +1,4 @@
-"""Select Qwen VL embedding resources and apply provider batch limits."""
+"""Embedding credential origins, adapter selection and provider batch limits."""
 
 from urllib.parse import urlsplit
 
@@ -8,10 +8,26 @@ def is_qwen_vl_embedding(model: str) -> bool:
     return name == "qwen3-vl-embedding"
 
 
-def embedding_origin(url: str | None) -> tuple[str, str | None, int]:
-    """Compare credential destinations using the SDK default and effective HTTP port."""
-    parsed = urlsplit(url or "https://api.openai.com/v1")
+def embedding_origin(url: str) -> tuple[str, str, int]:
+    """Return a validated HTTP origin without treating the API path as part of it."""
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.port == 0
+        or parsed.username is not None or parsed.password is not None
+        or any(char.isspace() or char in "\\?#" for char in url)
+    ):
+        raise ValueError("Invalid embedding credential origin")
     return parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80)
+
+
+def same_embedding_origin(first: str | None, second: str | None) -> bool:
+    """Only reuse credentials when both configured destinations can be verified."""
+    if not first or not second:
+        return False
+    try:
+        return embedding_origin(first) == embedding_origin(second)
+    except ValueError:
+        return False
 
 
 def dashscope_base_url(base_url: str) -> str:

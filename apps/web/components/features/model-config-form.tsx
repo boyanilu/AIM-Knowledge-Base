@@ -45,14 +45,15 @@ function is302Api(url: string | null) {
   }
 }
 
-function allowsGenerationKey(model: string, embeddingUrl: string, generationUrl: string) {
-  const name = model.trim().split("/").pop()?.split(":")[0].toLowerCase();
-  if (name !== "qwen3-vl-embedding" || !embeddingUrl) return true;
+function sameEmbeddingOrigin(embeddingUrl: string, generationUrl: string) {
+  // The URL constructor accepts missing slashes and normalizes backslashes.
+  for (const value of [embeddingUrl, generationUrl]) {
+    const authority = /^https?:\/\/([^/]+)/i.exec(value)?.[1];
+    if (!authority || authority.includes("@") || /[\\\s?#]/.test(value)) return false;
+  }
   try {
     const target = new URL(embeddingUrl);
-    const source = new URL(generationUrl);
-    return (target.protocol === "https:" || target.protocol === "http:") &&
-      target.protocol === source.protocol && target.host === source.host;
+    return target.port !== "0" && target.origin === new URL(generationUrl).origin;
   } catch {
     return false;
   }
@@ -506,15 +507,15 @@ function BaseModelConfigForm() {
     embeddingAddressDescription = t("embeddingAddressDefault", { status: embeddingAddressStatus });
   }
   const hasSeparateEmbeddingKey = Boolean(embKey.trim() || cfg.embedding_api_key_set);
-  const hasGenerationKey = Boolean(cfg.llm_api_key_set);
-  const canReuseGenerationKey = savedProviderSpec.can_reuse_embedding_credentials &&
-    allowsGenerationKey(embModel, embeddingUrl, generationUrl);
+  const canReuseGenerationKey = !hasSeparateEmbeddingKey && cfg.llm_api_key_set &&
+    savedProviderSpec.can_reuse_embedding_credentials &&
+    (!embeddingUrl || sameEmbeddingOrigin(embeddingUrl, generationUrl));
   let embeddingKeyDescription: string;
   if (embKey.trim()) {
     embeddingKeyDescription = t("embeddingKeyNew");
   } else if (cfg.embedding_api_key_set) {
     embeddingKeyDescription = t("embeddingKeySaved");
-  } else if (canReuseGenerationKey && hasGenerationKey) {
+  } else if (canReuseGenerationKey) {
     embeddingKeyDescription = t("embeddingKeyInherited");
   } else {
     embeddingKeyDescription = t("embeddingKeyRequired");
