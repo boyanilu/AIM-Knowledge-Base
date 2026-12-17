@@ -42,6 +42,7 @@ log = get_logger("jobs")
 # 退避基数（秒）：第 n 次重试等待 base**n。测试可 monkeypatch 缩短。
 _BACKOFF_BASE_SECONDS = 2.0
 _RECOVERY_LOCK_RETRIES = 4
+_TRANSFER_GC_INTERVAL_SECONDS = 15 * 60
 _MAINTENANCE_CLOSE_RETRY_SECONDS = 0.5
 _RETRY_ENQUEUE_RETRY_SECONDS = 0.5
 _MAINTENANCE_JOB_TYPES = {
@@ -130,6 +131,7 @@ class InProcessAsyncQueue(JobQueue):
         self._queue: asyncio.PriorityQueue[tuple[int, int, str]] = asyncio.PriorityQueue()
         self._enqueue_sequence = itertools.count()
         self._workers: list[asyncio.Task] = []
+        self._transfer_gc_task: asyncio.Task | None = None
         self._retry_tasks: set[asyncio.Task] = set()
         self._index_writable = asyncio.Event()
         self._index_writable.set()
@@ -663,6 +665,22 @@ class InProcessAsyncQueue(JobQueue):
         self._retry_tasks.add(task)
         task.add_done_callback(self._retry_tasks.discard)
 
+    async def _schedule_transfer_gc(self) -> None:
+        from sag_api.services.octx_gc_service import schedule_transfer_gc
+
+        while True:
+            await asyncio.sleep(_TRANSFER_GC_INTERVAL_SECONDS)
+            try:
+                async with self._session_factory() as session:
+                    job = await schedule_transfer_gc(session)
+                    job_id = job.id if job is not None else None
+                    # Persist expired decisions even when a sweep is already queued.
+                    await session.commit()
+                if job_id is not None:
+                    await self.enqueue_durably(job_id)
+            except Exception:
+                log.exception("定期调度过期导入导出文件清理失败")
+
     async def start(self) -> None:
         if self._started:
             return
@@ -673,12 +691,17 @@ class InProcessAsyncQueue(JobQueue):
             await self._recover()
             for i in range(self._concurrency):
                 self._workers.append(asyncio.create_task(self._worker_loop(i), name=f"sag-worker-{i}"))
+            self._transfer_gc_task = asyncio.create_task(self._schedule_transfer_gc(), name="sag-transfer-gc")
         except BaseException:
             await self.stop()
             raise
         log.info("任务队列已启动（并发=%d）", self._concurrency)
 
     async def stop(self) -> None:
+        if self._transfer_gc_task is not None:
+            self._transfer_gc_task.cancel()
+            await asyncio.gather(self._transfer_gc_task, return_exceptions=True)
+            self._transfer_gc_task = None
         # Stop every task that can mutate maintenance state before reading that
         # state. In particular, a delete worker may finish maintenance while
         # shutdown is awaiting a database lookup; iterating the live set there
@@ -1132,6 +1155,12 @@ class InProcessAsyncQueue(JobQueue):
                     if retry:
                         # 退避重排：状态回 QUEUED，延迟 base**attempts 秒后重新入队
                         delay = min(_BACKOFF_BASE_SECONDS ** min(attempts, 10), 60.0)
+                        retry_values: dict[str, object] = {
+                            "status": JobStatus.QUEUED,
+                            "error": f"第 {attempts} 次失败，将重试：{msg}",
+                        }
+                        if not delete_cleanup:
+                            retry_values["progress"] = 0.0
                         retry_update = await session.execute(
                             update(Job)
                             .where(
@@ -1139,11 +1168,7 @@ class InProcessAsyncQueue(JobQueue):
                                 Job.status == JobStatus.RUNNING,
                                 Job.started_at == claimed_started_at,
                             )
-                            .values(
-                                status=JobStatus.QUEUED,
-                                progress=0.0,
-                                error=f"第 {attempts} 次失败，将重试：{msg}",
-                            )
+                            .values(**retry_values)
                         )
                         if retry_update.rowcount:
                             if delete_cleanup and job.document_id:

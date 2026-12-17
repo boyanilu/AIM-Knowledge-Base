@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.error_taxonomy import ErrorCode, ErrorLayer, ErrorStage
@@ -107,6 +107,21 @@ def _export_progress(detail: dict[str, Any]) -> float:
         return 0.45 + width * (index + fraction)
     start, end = _EXPORT_SNAPSHOT_RANGES.get(kind, (0.10, 0.45))
     return start + (end - start) * fraction
+
+
+async def _claim_pending_decision(session: AsyncSession, transfer: OctxTransfer) -> None:
+    """Serialize decisions with periodic expiry, including on SQLite without FOR UPDATE."""
+    claimed = await session.execute(
+        update(OctxTransfer)
+        .where(
+            OctxTransfer.id == transfer.id,
+            OctxTransfer.status == OctxTransferStatus.DECISION_REQUIRED,
+            or_(OctxTransfer.decision_expires_at.is_(None), OctxTransfer.decision_expires_at > datetime.now(UTC)),
+        )
+        .values(status=OctxTransfer.status)
+    )
+    if claimed.rowcount != 1:
+        raise ConflictError("OCTX decision is no longer pending", code=ErrorCode.OCTX_DECISION_STALE)
 
 
 async def _create_job(

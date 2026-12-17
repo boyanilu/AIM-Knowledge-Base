@@ -96,6 +96,35 @@ def test_v1_zip_keeps_images_structured_outputs_and_headings():
     ]
 
 
+def test_paginated_pdf_maps_headings_to_source_pages_without_copying_the_pdf():
+    middle = json.loads(_v1_middle_json())
+    middle["pages"].append({"page_idx": 2, "blocks": [{"type": "title", "content": "Appendix"}]})
+    plan = {
+        "scope": "document",
+        "source_page_count": 2,
+        "output_page_count": 3,
+        "page_mappings": [
+            {"output_page_index": i, "source_page_index": source} for i, source in enumerate([0, 0, 1])
+        ],
+    }
+    entries = {
+        "paper/markdown.md": "# Report",
+        "paper/pagination/source.pdf": b"%PDF",
+        "paper/pagination/plan.json": json.dumps(plan),
+        "paper/middle_json.json": json.dumps(middle),
+    }
+    result = result_from_zip(_zip(entries), 4096)
+    assert set(result.files) == {"headings.json", "middle.json"}
+    assert json.loads(result.files["middle.json"]) == middle
+    assert [h["page_idx"] for h in json.loads(result.files["headings.json"])] == [0, 0, 0, 0, 1]
+
+    # An internally consistent plan for fewer output pages must not shift just part of the document.
+    plan.update(source_page_count=1, output_page_count=2, page_mappings=plan["page_mappings"][:2])
+    entries["paper/pagination/plan.json"] = json.dumps(plan)
+    result = result_from_zip(_zip(entries), 4096)
+    assert [h["page_idx"] for h in json.loads(result.files["headings.json"])] == [0, 0, 1, 1, 2]
+
+
 def test_legacy_zip_prefers_content_list_for_heading_levels():
     content_list = [
         {"type": "text", "text": "Paper Title", "text_level": 1, "page_idx": 0},
@@ -131,23 +160,25 @@ def test_legacy_zip_prefers_content_list_for_heading_levels():
 
 
 def test_unsafe_and_oversized_sidecars_are_skipped_without_failing():
+    # Windows 上 zipfile 写入时会规范化反斜杠，直接替换 ZIP 头中的等长文件名。
     result = result_from_zip(
         _zip(
             {
                 "markdown.md": "# Title\n",
                 "images/../../escape.jpg": PNG,
                 "/images/abs.jpg": PNG,
-                "images/sub\\win.jpg": PNG,
+                "images/sub/win.jpg": PNG,
+                "images/sub/valid.jpg": PNG,
                 "images/notes.txt": b"not an image",
                 "images/big.jpg": b"x" * 4096,
                 "images/small.jpg": PNG,
             }
-        ),
+        ).replace(b"images/sub/win.jpg", b"images/sub\\win.jpg"),
         2048,
     )
 
     assert result.markdown == "# Title\n"
-    assert set(result.files) == {"images/small.jpg"}
+    assert set(result.files) == {"images/small.jpg", "images/sub/valid.jpg"}
 
 
 def test_markdown_from_zip_still_returns_markdown_only():

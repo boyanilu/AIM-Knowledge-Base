@@ -4,6 +4,9 @@ import type { ResolvedLocalConfig } from '../config.js'
 import { KgApiError, type KgDocument, type KgJob } from '../local/api-client.js'
 import { jsonRender, localInputError, localOperation, requireToolCapability, selectSource, type ConnectionManager } from './local.js'
 
+const SOURCE_ID = { type: 'string', description: 'One KB ID from sources[].id. Omit only for the default or sole KB.' } as const
+const DOCUMENT_ID = { type: 'string', required: true, description: 'Document ID from kg_list_documents (documents[].id) in this KB.' } as const
+
 const DOCUMENT = {
   type: 'object', additionalProperties: false, properties: {
     id: { type: 'string', required: true }, sourceId: { type: 'string' },
@@ -62,7 +65,7 @@ export function createDocumentTools(manager: ConnectionManager, config: Resolved
   const list = defineTool({
     name: 'kg_list_documents',
     description: 'List documents and current processing states in a selected local KG knowledge base.',
-    parameters: { source_id: { type: 'string', description: 'Knowledge-base id.' } },
+    parameters: { source_id: SOURCE_ID },
     output: {
       schema: { type: 'object', additionalProperties: false, properties: {
         sourceId: { type: 'string', required: true }, documents: { type: 'array', required: true, items: DOCUMENT },
@@ -85,8 +88,8 @@ export function createDocumentTools(manager: ConnectionManager, config: Resolved
     name: 'kg_get_document',
     description: 'Get one local KG document and its current background processing status.',
     parameters: {
-      document_id: { type: 'string', required: true, description: 'Document id.' },
-      source_id: { type: 'string', description: 'Knowledge-base id.' },
+      document_id: DOCUMENT_ID,
+      source_id: SOURCE_ID,
     },
     output: { schema: DOCUMENT, render: (_args, value) => jsonRender(value) },
     timeoutMs: config.requestTimeoutMs,
@@ -105,8 +108,8 @@ export function createDocumentTools(manager: ConnectionManager, config: Resolved
     name: 'kg_reprocess_document',
     description: 'Queue asynchronous reprocessing for one local KG document and return the accepted job state.',
     parameters: {
-      document_id: { type: 'string', required: true, description: 'Document id.' },
-      source_id: { type: 'string', description: 'Knowledge-base id.' },
+      document_id: DOCUMENT_ID,
+      source_id: SOURCE_ID,
     },
     output: { schema: {
       type: 'object', additionalProperties: false, properties: {
@@ -137,8 +140,8 @@ export function createDocumentTools(manager: ConnectionManager, config: Resolved
     name: 'kg_delete_document',
     description: 'Request permanent document deletion after dsh user approval and return the accepted cleanup job state.',
     parameters: {
-      document_id: { type: 'string', required: true, description: 'Document id.' },
-      source_id: { type: 'string', description: 'Knowledge-base id.' },
+      document_id: DOCUMENT_ID,
+      source_id: SOURCE_ID,
     },
     output: { schema: {
       type: 'object', additionalProperties: false, properties: {

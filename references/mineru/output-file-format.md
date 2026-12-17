@@ -20,6 +20,10 @@ Find your interface in the table before choosing an output. Command responses, s
 
 A `mineru parse --json` response is not MiddleJson and cannot be passed directly to `ParseResult.from_dict()`. Remote output availability is defined by the remote service.
 
+## Long-page pagination
+
+Since 4.4, a Tasks ZIP that includes `default` also contains `pagination/source.pdf` and `pagination/plan.json` when MinerU splits long pages. The PDF is the paginated input to the parser. For a PDF upload, each entry in `page_mappings` maps an `output_page_index` to a `source_page_index`. Both start at zero. Several output pages can belong to one original page. See the [MinerU release notes](https://opendatalab.github.io/MinerU/reference/changelog/).
+
 ## ZIP image names
 
 `mineru-kit parse --format zip`, V1 API ZIP, and Gradio Markdown/JSON/LaTeX downloads
@@ -29,7 +33,7 @@ keeps its existing archive name and document members.
 Direct image/table/chart payloads use `images/page_{page_idx}_{parent_type}_{parent_index}.{ext}`;
 standalone equations use `equation`. Images inside visual HTML use `image_{index}_{ordinal}`,
 `table_image_{index}_{ordinal}`, or `chart_image_{index}_{ordinal}` after the page prefix.
-Page indices refer to the original document and start at zero. Inline ordinals start at one
+Page indices start at zero in the parsed document, including any split pages. Inline ordinals start at one
 within each body, counting every `<img src=...>`, including external images whose URLs remain unchanged.
 
 Identical bytes at the same path are reused; different bytes receive `_duplicate_n` suffixes.

@@ -18,7 +18,7 @@ test("guides signature-mismatched test builds to the official download", () => {
   assert.match(presentation.detail, /覆盖安装一次/);
   assert.equal(
     presentation.actionUrl,
-    "https://github.com/Zleap-AI/SAG/releases",
+    "https://github.com/boyanilu/AIM-Knowledge-Base/releases",
   );
 });
 

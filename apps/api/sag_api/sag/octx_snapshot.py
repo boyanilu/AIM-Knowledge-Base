@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
@@ -14,17 +15,20 @@ from sqlalchemy import and_, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
-from sag_api.octx.errors import OctxSourceReextractRequiredError
 from sag_api.sag.octx_ids import ProducerIdMap
 from sag_api.sag.octx_importer import extraction_model_metadata
 from sag_api.sag.octx_vector_manifest import VectorExportManifest
 from sag_api.sag.octx_vector_protocol import input_sha256, render_role_input
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
 class SnapshotStats:
     counts: dict[str, int]
     vector_roles: frozenset[str] = frozenset()
+    # Events left out because they have no Entity relation (see export_snapshot).
+    skipped_events: int = 0
 
 
 def _json_default(value: object) -> object:
@@ -118,6 +122,9 @@ async def export_snapshot(
     source partition; it controls whether exported vector profiles are declared
     ``compatible`` or ``rebuild_required``. It is never derived from the current
     runtime configuration, and export never calls the embedding provider.
+
+    Events without any Entity relation are not exported (OCTX cannot represent
+    them); their number is reported as ``SnapshotStats.skipped_events``.
     """
     from zleap.sag.db.models import Article, Entity, EventEntity, SourceChunk, SourceEvent
 
@@ -273,32 +280,27 @@ async def export_snapshot(
                 SourceEvent.article_id.in_(selected_ids),
                 SourceEvent.not_deleted(),
             )
-            missing_relation_rows = (
-                await session.execute(
-                    select(SourceEvent.article_id, func.count(SourceEvent.id))
-                    .where(
-                        *selected_event_filter,
-                        ~exists(select(EventEntity.id).where(EventEntity.event_id == SourceEvent.id)),
-                    )
-                    .group_by(SourceEvent.article_id)
-                    .order_by(SourceEvent.article_id)
+
+            def has_entity_relation(event: Any) -> Any:
+                return exists(select(EventEntity.id).where(EventEntity.event_id == event.id)).correlate(event)
+
+            # OCTX rejects an Event that no Entity relation points to
+            # (`event_in_entity_relation`), but the engine legitimately stores one
+            # when extraction yields no usable entity, e.g. only one-character names
+            # such as `k` or `c`, which it discards. Such Events cannot be published,
+            # so leave them out instead of failing the whole export.
+            exportable_event_filter = (*selected_event_filter, has_entity_relation(SourceEvent))
+            skipped_events = int(
+                await session.scalar(
+                    select(func.count(SourceEvent.id)).where(*selected_event_filter, ~has_entity_relation(SourceEvent))
                 )
-            ).all()
-            if missing_relation_rows:
-                missing_count = sum(int(count) for _, count in missing_relation_rows)
-                raise OctxSourceReextractRequiredError(
-                    [
-                        {
-                            "id": document_metadata.get(article_id, {}).get("id", article_id),
-                            "filename": document_metadata.get(article_id, {}).get(
-                                "filename", filenames.get(article_id, article_id)
-                            ),
-                            "event_count": count,
-                        }
-                        for raw_article_id, count in missing_relation_rows
-                        for article_id in (str(raw_article_id),)
-                    ],
-                    event_count=missing_count,
+                or 0
+            )
+            if skipped_events:
+                logger.warning(
+                    "OCTX export skipped events without entity relations source_config=%s events=%d",
+                    source_config_id,
+                    skipped_events,
                 )
             missing_entities = (
                 await session.scalars(
@@ -320,7 +322,7 @@ async def export_snapshot(
                 )
 
             event_total = int(
-                await session.scalar(select(func.count(SourceEvent.id)).where(*selected_event_filter)) or 0
+                await session.scalar(select(func.count(SourceEvent.id)).where(*exportable_event_filter)) or 0
             )
             relation_total = int(
                 await session.scalar(
@@ -384,9 +386,11 @@ async def export_snapshot(
                             parent_event.data_source_id == source_config_id,
                             parent_event.article_id.in_(selected_ids),
                             parent_event.not_deleted(),
+                            # A skipped parent would leave a dangling parent_id.
+                            has_entity_relation(parent_event),
                         ),
                     )
-                    .where(*selected_event_filter)
+                    .where(*exportable_event_filter)
                     .order_by(SourceEvent.id)
                     .execution_options(yield_per=500)
                 )
@@ -490,4 +494,4 @@ async def export_snapshot(
     finally:
         vector_manifest_path.unlink(missing_ok=True)
     await report("complete", sum(counts.values()), sum(counts.values()), phase="snapshot_complete")
-    return SnapshotStats(counts=counts, vector_roles=frozenset(vector_roles))
+    return SnapshotStats(counts=counts, vector_roles=frozenset(vector_roles), skipped_events=skipped_events)

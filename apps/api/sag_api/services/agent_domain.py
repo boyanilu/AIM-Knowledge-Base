@@ -276,7 +276,8 @@ async def resolve_sources(
     """解析本轮可见信源。
 
     显式 `source_ids` 来自输入框的 @ 范围，优先于持久绑定；所有入口共用同一
-    候选上限，避免默认 Agent 或大量绑定造成无界 fan-out。
+    候选上限，避免默认 Agent 或大量绑定造成无界 fan-out。持久绑定属于配置，
+    不是本轮显式范围，因此隐藏信源不会参与；只有本轮 @ 指定才会检索隐藏信源。
     """
     if source_ids:
         return await search_source_candidates(session, source_ids)
@@ -286,7 +287,7 @@ async def resolve_sources(
     src_ids = [b.target_id for b in bindings if b.target_type == BindingTargetType.SOURCE]
     if not src_ids:
         return []
-    return await search_source_candidates(session, src_ids)
+    return await search_source_candidates(session, src_ids, include_hidden=False)
 
 
 async def resolve_mcp_specs(session: AsyncSession, agent: Agent) -> list[tuple[str, dict]]:

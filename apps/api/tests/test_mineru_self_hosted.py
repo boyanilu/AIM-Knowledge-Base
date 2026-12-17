@@ -1,6 +1,6 @@
 """自部署 MinerU 4.2+ V1 Tasks API 适配：创建任务 → 按需 PUT 上传 → 轮询 → 下载 zip。
 
-模拟响应按 MinerU 4.2.3 `mineru-kit api-server` 的 Tasks 协议真实返回结构编写。
+模拟响应参照 MinerU 4.4.6 `mineru-kit api-server` 的 V1 Tasks 协议。
 """
 
 from __future__ import annotations
@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from collections import OrderedDict
 from typing import Any
 
 import httpx
@@ -16,12 +17,13 @@ import pytest
 from sag_api.core.config import Settings
 from sag_api.core.errors import ConfigurationError, ServiceUnavailableError, UpstreamError
 from sag_api.jobs.tasks import _parser_state_values
-from sag_api.parsing import service
+from sag_api.parsing import mineru_auto, service
 from sag_api.parsing.mineru import MinerUClient, ParsePaused, _markdown_from_zip
 from sag_api.parsing.mineru_v1 import SelfHostedMinerUClient
 from sag_api.services import settings_service
 
 BASE = "http://127.0.0.1:18000"
+UPLOAD_PATH = "/v1/tasks/task_1/uploads/file-src"
 API_KEY = "self-hosted-key"
 
 
@@ -65,25 +67,21 @@ def _task(
         "task_id": task_id,
         "status": status,
         "created_at": "2026-10-02T08:03:31Z",
-        "started_at": None,
-        "finished_at": None,
         "output_formats": ["default"],
-        "progress": {"completed": 0, "failed": 0, "total": 1},
+        "progress": {
+            "completed": int(file_status == "completed"),
+            "failed": int(file_status == "failed"),
+            "total": 1,
+        },
         "files": [
             {
                 "file_id": file_id,
                 "file_name": "paper.pdf",
                 "status": file_status,
                 "bytes": 20,
-                "url": None,
-                "upload": None,
-                "parse": None,
-                "result_url": None,
-                "error": None,
                 **file_fields,
             }
         ],
-        "error": None,
     }
 
 
@@ -99,18 +97,19 @@ def _completed_task(
         "completed",
         "completed",
         file_id=file_id,
-        parse={"tier": "flash", "duration_ms": 120, "parser_version": "4.2.3"},
+        parse={"tier": "flash", "duration_ms": 120, "parser_version": "4.4.6"},
         result_url=result_url or f"{base}/v1/files/{file_id}/content",
     )
 
 
 class FakeV1Server:
-    """有状态的 MinerU 4.2 Tasks V1 服务模拟；按需替换某一步的响应。"""
+    """模拟有状态的 MinerU V1 Tasks 服务，可按需替换某一步的响应。"""
 
     def __init__(self, base: str = BASE, *, markdown: str = "# Self hosted result") -> None:
         self.base = base
         self.markdown = markdown
         self.requests: list[httpx.Request] = []
+        self.probes: list[httpx.Request] = []
         self.upload_url: str | None = None
         self.polls: list[dict[str, Any]] | None = None
         self.overrides: dict[tuple[str, str], Any] = {}
@@ -123,6 +122,9 @@ class FakeV1Server:
         ]
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/v1/health":
+            self.probes.append(request)
+            return httpx.Response(200, json={"status": "ok", "version": "4.4.6"})
         self.requests.append(request)
         key = (request.method, request.url.path)
         if key in self.overrides:
@@ -130,7 +132,7 @@ class FakeV1Server:
             return override(request) if callable(override) else override
         if key == ("POST", "/v1/tasks"):
             return httpx.Response(
-                200,
+                202,
                 json={
                     "task_id": "task_1",
                     "status": "waiting-file",
@@ -140,8 +142,7 @@ class FakeV1Server:
                             "file_name": "paper.pdf",
                             "status": "waiting-file",
                             "upload": {
-                                "url": self.upload_url
-                                or f"{self.base}/v1/tasks/task_1/files/file-src/upload",
+                                "url": self.upload_url or f"{self.base}{UPLOAD_PATH}",
                                 "headers": {"Content-Type": "application/octet-stream"},
                                 "expires_at": 1791000000,
                             },
@@ -176,6 +177,7 @@ class FakeV1Server:
 
 @pytest.fixture
 def v1_server(monkeypatch):
+    monkeypatch.setattr(mineru_auto, "_protocols", OrderedDict())
     server = FakeV1Server()
     real_client = httpx.AsyncClient
 
@@ -210,9 +212,10 @@ async def test_self_hosted_v1_full_flow(v1_server, pdf):
     markdown = await client.parse(str(pdf), on_state=lambda state: _collect(states, state))
 
     assert markdown == "# Self hosted result\n"
+    assert [str(r.url) for r in v1_server.probes] == [f"{BASE}/v1/health"]
     assert v1_server.calls() == [
         ("POST", f"{BASE}/v1/tasks"),
-        ("PUT", f"{BASE}/v1/tasks/task_1/files/file-src/upload"),
+        ("PUT", f"{BASE}{UPLOAD_PATH}"),
         ("GET", f"{BASE}/v1/tasks/task_1"),
         ("GET", f"{BASE}/v1/tasks/task_1"),
         ("GET", f"{BASE}/v1/tasks/task_1"),
@@ -271,7 +274,7 @@ async def test_create_task_uses_valid_mineru_logical_file_name(
 @pytest.mark.asyncio
 async def test_self_hosted_deduplicated_upload_skips_byte_upload(v1_server, pdf):
     v1_server.overrides[("POST", "/v1/tasks")] = httpx.Response(
-        200,
+        202,
         json={
             "task_id": "task_1",
             "status": "pending",
@@ -280,7 +283,6 @@ async def test_self_hosted_deduplicated_upload_skips_byte_upload(v1_server, pdf)
                     "file_id": "file-src",
                     "file_name": "paper.pdf",
                     "status": "pending",
-                    "upload": None,
                 }
             ],
         },
@@ -453,7 +455,7 @@ async def test_resume_polls_saved_task_and_resubmits_after_service_restart(v1_se
     assert paths[:3] == [
         "/v1/tasks/task_lost",
         "/v1/tasks",
-        "/v1/tasks/task_1/files/file-src/upload",
+        UPLOAD_PATH,
     ]
 
 
@@ -566,7 +568,7 @@ async def test_put_timeout_recovers_original_task_through_prepare_document(
     def timeout(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("upload response lost", request=request)
 
-    v1_server.overrides[("PUT", "/v1/tasks/task_1/files/file-src/upload")] = timeout
+    v1_server.overrides[("PUT", UPLOAD_PATH)] = timeout
     v1_server.polls = [
         _task("task_1", "pending", "pending"),
         _completed_task(),
@@ -584,7 +586,7 @@ async def test_put_timeout_recovers_original_task_through_prepare_document(
     assert states[-1]["task_id"] == "task_1"
     assert v1_server.calls() == [
         ("POST", f"{BASE}/v1/tasks"),
-        ("PUT", f"{BASE}/v1/tasks/task_1/files/file-src/upload"),
+        ("PUT", f"{BASE}{UPLOAD_PATH}"),
         ("GET", f"{BASE}/v1/tasks/task_1"),
         ("GET", f"{BASE}/v1/tasks/task_1"),
         ("GET", f"{BASE}/v1/files/file-src/content"),
@@ -605,14 +607,14 @@ async def test_put_timeout_retries_only_when_snapshot_requests_upload(v1_server,
             json={"task_id": "task_1", "file_id": "file-src", "status": "pending"},
         )
 
-    v1_server.overrides[("PUT", "/v1/tasks/task_1/files/file-src/upload")] = timeout_once
+    v1_server.overrides[("PUT", UPLOAD_PATH)] = timeout_once
     v1_server.polls = [
         _task(
             "task_1",
             "waiting-file",
             "waiting-file",
             upload={
-                "url": f"{BASE}/v1/tasks/task_1/files/file-src/upload",
+                "url": f"{BASE}{UPLOAD_PATH}",
                 "headers": {"Content-Type": "application/octet-stream"},
                 "expires_at": 1791000000,
             },
@@ -632,14 +634,14 @@ async def test_lost_put_responses_have_bounded_upload_retries(v1_server, pdf):
     def timeout(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("upload response lost", request=request)
 
-    v1_server.overrides[("PUT", "/v1/tasks/task_1/files/file-src/upload")] = timeout
+    v1_server.overrides[("PUT", UPLOAD_PATH)] = timeout
     v1_server.polls = [
         _task(
             "task_1",
             "waiting-file",
             "waiting-file",
             upload={
-                "url": f"{BASE}/v1/tasks/task_1/files/file-src/upload",
+                "url": f"{BASE}{UPLOAD_PATH}",
                 "headers": {"Content-Type": "application/octet-stream"},
                 "expires_at": 1791000000,
             },
@@ -654,7 +656,7 @@ async def test_lost_put_responses_have_bounded_upload_retries(v1_server, pdf):
 
 @pytest.mark.asyncio
 async def test_put_http_503_is_not_treated_as_lost_response(v1_server, pdf):
-    v1_server.overrides[("PUT", "/v1/tasks/task_1/files/file-src/upload")] = httpx.Response(
+    v1_server.overrides[("PUT", UPLOAD_PATH)] = httpx.Response(
         503,
         json={"error": {"code": "server_shutting_down", "message": "server shutting down"}},
     )
@@ -673,7 +675,7 @@ async def test_put_gateway_timeout_downloads_completed_original_task(
     source = tmp_path / "paper.pdf"
     source.write_bytes(b"%PDF-1.4 gateway timeout")
     monkeypatch.setattr(service, "_markitdown_sync", lambda _path: "# Wrong fallback\n")
-    v1_server.overrides[("PUT", "/v1/tasks/task_1/files/file-src/upload")] = httpx.Response(
+    v1_server.overrides[("PUT", UPLOAD_PATH)] = httpx.Response(
         status_code, text="Gateway Timeout"
     )
     v1_server.polls = [_completed_task()]
@@ -684,7 +686,7 @@ async def test_put_gateway_timeout_downloads_completed_original_task(
     assert prepared.fallback_from is None
     assert v1_server.calls() == [
         ("POST", f"{BASE}/v1/tasks"),
-        ("PUT", f"{BASE}/v1/tasks/task_1/files/file-src/upload"),
+        ("PUT", f"{BASE}{UPLOAD_PATH}"),
         ("GET", f"{BASE}/v1/tasks/task_1"),
         ("GET", f"{BASE}/v1/files/file-src/content"),
     ]
@@ -712,14 +714,14 @@ async def test_put_upload_interrupted_recovers_through_prepare_document(
             json={"task_id": "task_1", "file_id": "file-src", "status": "pending"},
         )
 
-    v1_server.overrides[("PUT", "/v1/tasks/task_1/files/file-src/upload")] = interrupted_once
+    v1_server.overrides[("PUT", UPLOAD_PATH)] = interrupted_once
     v1_server.polls = [
         _task(
             "task_1",
             "waiting-file",
             "waiting-file",
             upload={
-                "url": f"{BASE}/v1/tasks/task_1/files/file-src/upload",
+                "url": f"{BASE}{UPLOAD_PATH}",
                 "headers": {"Content-Type": "application/octet-stream"},
                 "expires_at": 1791000000,
             },
@@ -740,9 +742,9 @@ async def test_put_upload_interrupted_recovers_through_prepare_document(
     assert states[-1]["task_id"] == "task_1"
     assert v1_server.calls() == [
         ("POST", f"{BASE}/v1/tasks"),
-        ("PUT", f"{BASE}/v1/tasks/task_1/files/file-src/upload"),
+        ("PUT", f"{BASE}{UPLOAD_PATH}"),
         ("GET", f"{BASE}/v1/tasks/task_1"),
-        ("PUT", f"{BASE}/v1/tasks/task_1/files/file-src/upload"),
+        ("PUT", f"{BASE}{UPLOAD_PATH}"),
         ("GET", f"{BASE}/v1/tasks/task_1"),
         ("GET", f"{BASE}/v1/files/file-src/content"),
     ]
@@ -777,7 +779,7 @@ async def test_resume_upload_expired_snapshot_rebuilds_through_prepare_document(
     assert v1_server.calls() == [
         ("GET", f"{BASE}/v1/tasks/task_1"),
         ("POST", f"{BASE}/v1/tasks"),
-        ("PUT", f"{BASE}/v1/tasks/task_1/files/file-src/upload"),
+        ("PUT", f"{BASE}{UPLOAD_PATH}"),
         ("GET", f"{BASE}/v1/tasks/task_1"),
         ("GET", f"{BASE}/v1/files/file-src/content"),
     ]
@@ -820,7 +822,7 @@ async def test_put_404_and_410_trigger_bounded_rebuild(v1_server, pdf, status_co
             json={"task_id": "task_1", "file_id": "file-src", "status": "pending"},
         )
 
-    v1_server.overrides[("PUT", "/v1/tasks/task_1/files/file-src/upload")] = fail_once
+    v1_server.overrides[("PUT", UPLOAD_PATH)] = fail_once
     markdown = await MinerUClient(_settings()).parse(str(pdf))
     assert markdown == "# Self hosted result\n"
     assert sum(1 for r in v1_server.requests if r.method == "POST" and r.url.path == "/v1/tasks") == 2
@@ -829,7 +831,7 @@ async def test_put_404_and_410_trigger_bounded_rebuild(v1_server, pdf, status_co
     # 连续两次 404/410 须有界停止，不能无限重建。
     v1_server.requests.clear()
     v1_server.polls = None
-    v1_server.overrides[("PUT", "/v1/tasks/task_1/files/file-src/upload")] = httpx.Response(
+    v1_server.overrides[("PUT", UPLOAD_PATH)] = httpx.Response(
         status_code,
         json={"error": {"code": "upload_expired", "message": "upload window gone"}},
     )
@@ -840,7 +842,7 @@ async def test_put_404_and_410_trigger_bounded_rebuild(v1_server, pdf, status_co
 
 @pytest.mark.asyncio
 async def test_put_409_requeries_task_snapshot_before_failing(v1_server, pdf):
-    v1_server.overrides[("PUT", "/v1/tasks/task_1/files/file-src/upload")] = httpx.Response(
+    v1_server.overrides[("PUT", UPLOAD_PATH)] = httpx.Response(
         409,
         json={"error": {"code": "file_already_terminal", "message": "already uploaded"}},
     )

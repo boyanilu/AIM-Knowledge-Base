@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from sag_api.jobs import JobQueue
 
 from sag_api.services.octx_transfer_common import (
+    _claim_pending_decision,
     _create_job,
     _ensure_transfer_active,
     _export_checkpoint,
@@ -425,6 +426,7 @@ async def submit_export_decision(
         return transfer
     if transfer.status is not OctxTransferStatus.DECISION_REQUIRED:
         raise ConflictError("OCTX export transfer no longer accepts decisions")
+    await _claim_pending_decision(session, transfer)
     if action is OctxExportAction.CANCEL:
         transfer.cancellation_requested = True
         transition_transfer(transfer, OctxTransferStatus.CANCELLED)

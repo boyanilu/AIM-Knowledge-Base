@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { evaluatePluginCompatibility, getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot'
 import { describe, expect, it } from 'vitest'
 
 interface PackageManifest {
@@ -6,6 +7,7 @@ interface PackageManifest {
   readonly bin: Readonly<Record<string, string>>
   readonly files: readonly string[]
   readonly dsh: { readonly bundle: { readonly patch: string } }
+  readonly engines: { readonly dsh: string }
   readonly dependencies: Readonly<Record<string, string>>
   readonly peerDependencies: Readonly<Record<string, string>>
   readonly devDependencies: Readonly<Record<string, string>>
@@ -31,32 +33,37 @@ describe('package manifest', () => {
     expect(manifest.files).toContain('runtime')
     expect(manifest.files).toContain('README.md')
     expect(manifest.files).toContain('README.zh.md')
-    expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('~4.1.0')
-    const supportedHostRange = '0.2.2-rc.5'
-    expect(manifest.peerDependencies['@deepseek-ai/dsh-tools']).toBe(supportedHostRange)
-    expect(manifest.peerDependencies['@deepseek-ai/dsh-subprocess']).toBe(supportedHostRange)
-    for (const hostPeer of [
-      '@deepseek-ai/cordis',
-      '@deepseek-ai/dsh-credentials',
-      '@deepseek-ai/dsh-credentials-local',
-      '@deepseek-ai/dsh-settings',
-      '@deepseek-ai/dsh-home-paths',
-      '@deepseek-ai/dsh-atomic-write',
-      '@deepseek-ai/dsh-app-boot',
+    expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('~4.2.0')
+    for (const service of [
+      'tools', 'subprocess', 'attachment', 'credentials', 'credentials-local',
+      'settings', 'home-paths', 'atomic-write', 'app-boot',
     ]) {
-      expect(manifest.dependencies[hostPeer]).toBeUndefined()
-      expect(manifest.peerDependencies[hostPeer]).toBe(hostPeer === '@deepseek-ai/cordis' ? '~4.1.0' : supportedHostRange)
+      expect(manifest.peerDependencies).toHaveProperty(`@deepseek-ai/dsh-${service}`)
     }
     expect(Object.keys(manifest.dependencies).filter(name => name in manifest.peerDependencies)).toEqual([])
     for (const [name, version] of Object.entries(manifest.peerDependencies)) {
-      expect(manifest.devDependencies[name], `${name} must mirror its host peer for development`).toBeDefined()
-      if (name.startsWith('@deepseek-ai/dsh-')) expect(manifest.devDependencies[name]).toBe('0.2.2-rc.5')
+      expect(manifest.devDependencies, name).toHaveProperty(name)
+      if (name.startsWith('@deepseek-ai/dsh-')) expect(version, name).toBe(manifest.engines.dsh)
+    }
+    const baseline = getDshRuntimeVersion()
+    for (const [name, version] of Object.entries(manifest.devDependencies)) {
+      if (name.startsWith('@deepseek-ai/dsh-')) expect(version, name).toBe(baseline)
     }
     expect(manifest.files).toContain('THIRD_PARTY_NOTICES')
     expect(manifest.scripts.build).toContain('build-cli.mjs')
   })
 
-  it('ships the KG image browser view and declares the attachment host peer', async () => {
+  it('admits later DSH prereleases, patches and minors without crossing a major version', async () => {
+    const manifest = JSON.parse(await readText('../package.json')) as PackageManifest
+    for (const host of [getDshRuntimeVersion(), '0.3.0-rc.1', '0.3.0-rc.3', '0.3.0', '0.3.1', '0.4.0-rc.1', '0.4.0']) {
+      expect(evaluatePluginCompatibility(manifest, {}, host), host).toBeUndefined()
+    }
+    for (const host of ['0.3.0-alpha.1', '1.0.0-rc.1', '1.0.0']) {
+      expect(evaluatePluginCompatibility(manifest, {}, host), host).toBeDefined()
+    }
+  })
+
+  it('ships the KG image browser view', async () => {
     const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as any
 
     expect(manifest.exports['./client']).toBe('./client.js')
@@ -65,8 +72,6 @@ describe('package manifest', () => {
       platform: 'web', immediately: true,
       inject: ['@deepseek-ai/dsh-client-ui-tool'],
     })
-    expect(manifest.peerDependencies['@deepseek-ai/dsh-attachment']).toBe('0.2.2-rc.5')
-    expect(manifest.devDependencies['@deepseek-ai/dsh-attachment']).toBe('0.2.2-rc.5')
   })
 
   it('preserves bundled license comments and generates notices from installed manifests', async () => {
@@ -82,7 +87,6 @@ describe('package manifest', () => {
 
     expect(packCheck).toContain("['--profile', 'web', '--no-open', '--port', '0']")
     expect(packCheck).toContain("process.env.DSH_BIN ?? 'dsh'")
-    expect(packCheck).not.toContain('expectedDshVersion')
     expect(packCheck).toContain('mode: invalid')
     expect(packCheck).toContain("kill('SIGTERM')")
     expect(packCheck).not.toContain("['--profile', 'web', '--help']")

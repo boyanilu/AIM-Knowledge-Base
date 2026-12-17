@@ -16,12 +16,12 @@ permissions:
 jobs:
   quality:
     name: Release quality gates
-    if: github.repository == 'Zleap-AI/SAG'
+    if: github.repository == 'boyanilu/AIM-Knowledge-Base'
     uses: ./.github/workflows/ci.yml
 
   metadata:
     name: Verify desktop build metadata
-    if: github.repository == 'Zleap-AI/SAG'
+    if: github.repository == 'boyanilu/AIM-Knowledge-Base'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -40,14 +40,14 @@ jobs:
             }
             git fetch origin "+refs/heads/main:refs/remotes/origin/main"
             git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
-              echo "::error::Release tag must point to a commit contained in public/main."
+              echo "::error::Release tag must point to a commit contained in origin/main."
               exit 1
             }
             node scripts/release-public.mjs --verify "$GITHUB_REF_NAME"
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           else
             test "$GITHUB_REF" = "refs/heads/main" || {
-              echo "::error::Manual signing checks must run from public/main."
+              echo "::error::Manual signing checks must run from main."
               exit 1
             }
             version=$(node -p "require('./apps/desktop/package.json').version")
@@ -57,7 +57,7 @@ jobs:
 
   macos:
     name: macOS 15 · Apple Silicon · signed + notarized
-    if: github.repository == 'Zleap-AI/SAG'
+    if: github.repository == 'boyanilu/AIM-Knowledge-Base'
     # Build in parallel with quality checks; publish still requires every gate.
     needs: [metadata]
     runs-on: macos-15
@@ -153,7 +153,7 @@ jobs:
 
   windows:
     name: Windows 2025 · x64 · unsigned
-    if: github.repository == 'Zleap-AI/SAG'
+    if: github.repository == 'boyanilu/AIM-Knowledge-Base'
     needs: [metadata]
     runs-on: windows-2025
     timeout-minutes: 120
@@ -212,7 +212,7 @@ jobs:
 
   publish:
     name: Publish immutable GitHub Release
-    if: github.repository == 'Zleap-AI/SAG' && github.event_name == 'push'
+    if: github.repository == 'boyanilu/AIM-Knowledge-Base' && github.event_name == 'push'
     needs: [quality, metadata, macos, windows]
     runs-on: ubuntu-24.04
     permissions:
@@ -265,7 +265,7 @@ jobs:
             '## Downloads' \
             '- **macOS Apple Silicon:** download the `.dmg` installer.' \
             '- **Windows x64:** download the `Setup.exe` installer. It is currently unsigned, so Windows may show an unknown-publisher warning.' \
-            '- Desktop updates require choosing Download, then Restart and install. Older clients first receive the compatible bridge release.' \
+            '- To update the desktop app, choose Download, then Restart and install.' \
             '' \
             '## Changes' > release-notes.md
           node scripts/release-public.mjs --notes "$GITHUB_REF_NAME" >> release-notes.md

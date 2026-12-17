@@ -1,6 +1,6 @@
 # dsh-kg embedded 模式
 
-embedded 模式面向需要由 DeepSeek Harness 0.2.2-rc.5 直接启动 `zleap-sag==0.15.0` 引擎的高级部署。普通本机 KG 用户不需要此模式。插件与 Python 侧车均要求精确的引擎版本；其他版本会在初始化前失败。
+embedded 模式面向需要由 [DeepSeek Harness](../README.zh.md#兼容版本) 直接启动 `zleap-sag==0.15.0` 引擎的高级部署。普通本机 KG 用户不需要此模式。插件与 Python 侧车均要求精确的引擎版本，其他版本会在初始化前失败。
 
 ## 准备运行时
 

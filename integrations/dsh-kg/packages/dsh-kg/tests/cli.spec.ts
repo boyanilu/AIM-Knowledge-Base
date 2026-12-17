@@ -6,13 +6,12 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   isDirectCliEntry,
   runCli,
-  type CliDependencies,
   type CliIo,
   type CliRuntime,
 } from '../src/cli.js'
 import { startCliRuntime } from '../src/cli/runtime.js'
 import type { ConnectionInspection } from '../src/connection/manager.js'
-import type { KgConnectionStore } from '../src/connection/store.js'
+import { KgConnectionStore } from '../src/connection/store.js'
 import type { KgConnectionDescriptor } from '../src/connection/types.js'
 
 const descriptor: KgConnectionDescriptor = {
@@ -50,23 +49,25 @@ function output(): { io: CliIo; stdout: string[]; stderr: string[] } {
 function dependencies(options: {
   readonly saved?: KgConnectionDescriptor
   readonly discovered?: KgConnectionDescriptor
-} = {}): { deps: CliDependencies; runtime: CliRuntime & { readonly discovery: ReturnType<typeof vi.fn>; readonly store: { readonly save: ReturnType<typeof vi.fn> } } } {
+} = {}) {
   const discovery = vi.fn(async () => ({
     source: options.discovered === undefined ? undefined : 'loopback' as const,
     descriptor: options.discovered,
     diagnostics: [],
   }))
   let stored = options.saved
-  const store = {
-    load: vi.fn(async () => stored),
-    save: vi.fn(async (next: KgConnectionDescriptor) => { stored = next }),
-  }
+  const store = new KgConnectionStore({
+    settings: { get: vi.fn(), update: vi.fn(), replace: vi.fn() },
+    credentials: { readRecord: vi.fn(), modifyRecord: vi.fn(), deleteRecord: vi.fn() },
+  })
+  vi.spyOn(store, 'load').mockImplementation(async () => stored)
+  vi.spyOn(store, 'save').mockImplementation(async next => { stored = next })
   const runtime = {
     store,
-    discovery: { discover: discovery as CliRuntime['discovery']['discover'] },
-    inspect: vi.fn(async () => ready),
+    discovery: { discover: discovery },
+    inspect: vi.fn<NonNullable<CliRuntime['inspect']>>(async () => ready),
     dispose: vi.fn(async () => undefined),
-  }
+  } satisfies CliRuntime
   return { deps: { createRuntime: async () => runtime }, runtime }
 }
 
@@ -161,13 +162,13 @@ describe('dsh-kg CLI', () => {
     const secret = 'kg_local_never_print_this'
     const { deps, runtime } = dependencies({ saved: descriptor })
     const captured = output()
-    runtime.inspect = vi.fn(async () => ({
+    runtime.inspect.mockResolvedValue({
       status: 'unreachable',
       health: false,
       ready: false,
       sourceCount: 0,
       errors: [`HTTP 401: renew credentials with Bearer ${secret}; then retry https://kg.test/?access_token=${secret}`],
-    }))
+    })
 
     await expect(runCli(['doctor'], captured.io, deps)).resolves.toBe(1)
 
@@ -190,7 +191,7 @@ describe('dsh-kg CLI', () => {
     vi.useFakeTimers()
     try {
       const { deps, runtime } = dependencies({ discovered: descriptor })
-      runtime.inspect = vi.fn(() => new Promise(() => undefined))
+      runtime.inspect.mockImplementation(() => new Promise(() => undefined))
       const captured = output()
       const running = runCli(['setup'], captured.io, { ...deps, requestTimeoutMs: 25 })
       await vi.advanceTimersByTimeAsync(0)
@@ -217,7 +218,7 @@ describe('dsh-kg CLI', () => {
     const newDescriptor = { ...descriptor, accessToken: 'NEW_SETUP_SECRET' }
     const { deps, runtime } = dependencies({ saved: oldDescriptor, discovered: newDescriptor })
     let disposed = false
-    runtime.store.load.mockImplementation(async () => {
+    vi.mocked(runtime.store.load).mockImplementation(async () => {
       if (disposed) throw new Error('store is closed')
       return oldDescriptor
     })
@@ -233,7 +234,7 @@ describe('dsh-kg CLI', () => {
 
   it('retains the command failure while redacting a second disposal failure', async () => {
     const { deps, runtime } = dependencies({ saved: descriptor })
-    runtime.inspect = vi.fn(async () => { throw new Error(`command ${descriptor.accessToken}`) })
+    runtime.inspect.mockRejectedValue(new Error(`command ${descriptor.accessToken}`))
     runtime.dispose.mockRejectedValue(new Error(`dispose ${descriptor.accessToken}`))
     const captured = output()
     await expect(runCli(['doctor'], captured.io, deps)).resolves.toBe(1)

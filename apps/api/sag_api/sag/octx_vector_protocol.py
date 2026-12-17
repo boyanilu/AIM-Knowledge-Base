@@ -11,7 +11,7 @@ from typing import Any
 
 from octx import vector_profile_fingerprint
 
-from sag_api.core.embedding_policy import dashscope_base_url, is_qwen_vl_embedding
+from sag_api.core.embedding_policy import is_qwen_vl_embedding
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +120,11 @@ def input_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def normalize_embedding_model_name(model: str | None) -> str:
+    """Normalize an embedding model name by stripping provider prefixes and case."""
+    return str(model or "").strip().rsplit("/", 1)[-1].casefold()
+
+
 def _embedding_provider(embedding_client: Any) -> str:
     model = str(getattr(embedding_client, "model", ""))
     return "dashscope" if is_qwen_vl_embedding(model) else "openai-compatible"
@@ -127,13 +132,9 @@ def _embedding_provider(embedding_client: Any) -> str:
 
 def model_fingerprint(embedding_client: Any) -> str:
     provider = _embedding_provider(embedding_client)
-    base_url = str(getattr(embedding_client, "base_url", "") or "")
     identity = {
         "implementation": f"{provider}/1",
-        "model": str(getattr(embedding_client, "model", "")),
-        # The endpoint is hashed, never serialized. This prevents two providers
-        # from reusing vectors merely because they expose the same mutable alias.
-        "base_url": dashscope_base_url(base_url) if base_url and provider == "dashscope" else base_url,
+        "model": normalize_embedding_model_name(getattr(embedding_client, "model", "")),
         "dimensions": getattr(embedding_client, "dimensions", None),
     }
     encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
@@ -220,6 +221,27 @@ def _complete_vector_identity(identity: dict[str, Any] | None) -> bool:
     )
 
 
+def vector_identities_compatible(
+    left: dict[str, Any] | None,
+    right: dict[str, Any] | None,
+) -> bool:
+    """Check whether two vector identities represent the same embedding space."""
+    if not (_complete_vector_identity(left) and _complete_vector_identity(right)):
+        return False
+    assert left is not None and right is not None
+    if normalize_embedding_model_name(left.get("model")) != normalize_embedding_model_name(right.get("model")):
+        return False
+    if int(left["dimensions"]) != int(right["dimensions"]):
+        return False
+    if left.get("dtype") != right.get("dtype") or left.get("normalized") != right.get("normalized"):
+        return False
+    left_revision = left.get("revision")
+    right_revision = right.get("revision")
+    if left_revision or right_revision:
+        return left_revision == right_revision
+    return True
+
+
 def _assign_vector_identity_config(source: Any, updated: dict[str, Any]) -> bool:
     current = dict(getattr(source, "config", None) or {})
     if current == updated:
@@ -245,9 +267,8 @@ def apply_vector_identity_record(source: Any, identity: dict[str, Any] | None) -
         current[_VECTOR_IDENTITY_KEY] = dict(identity or {})
     elif (
         state == _KNOWN
-        and _complete_vector_identity(identity)
         and isinstance(recorded, dict)
-        and recorded == identity
+        and vector_identities_compatible(recorded, identity)
     ):
         current[_VECTOR_IDENTITY_STATE_KEY] = _KNOWN
         current[_VECTOR_IDENTITY_KEY] = recorded
@@ -276,7 +297,7 @@ def reconcile_vector_identity_records(
 
     first = identities[0]
     compatible = _complete_vector_identity(first) and all(
-        _complete_vector_identity(identity) and identity == first
+        vector_identities_compatible(first, identity)
         for identity in identities
     )
     if compatible:

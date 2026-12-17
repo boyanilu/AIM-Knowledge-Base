@@ -2,18 +2,20 @@
 
 dsh-kg 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的 KG 知识库插件，让 dsh 检索和阅读知识、上传文件、写入笔记并管理文档。
 
-本地 KG 版本基于 [AIM Knowledge Base 官方源码](https://github.com/boyanilu/AIM-Knowledge-Base/tree/d538cfe8b05f22362c4eaf7e7370d63b8aff3053)。
+插件与 [AIM Knowledge Base](../../README-CN.md) 独立编号。构建安装包时使用[插件清单](packages/dsh-kg/package.json)中的版本号。
 
 ## 安装和连接
 
-本源码版本为 `0.0.2`，适配 DeepSeek Harness `0.2.2-rc.5`。默认连接已运行的 KG，不需要 Python；高级 embedded 模式使用 `zleap-sag==0.15.0`。
+插件 `0.0.4` 已在 DeepSeek Harness `0.3.0-rc.2` 上验证。默认连接已运行的 KG，无需 Python。高级 embedded 模式使用 `zleap-sag==0.15.0`。
 
-先启动 KG，准备 Node.js 24、pnpm 11.7.0 和 dsh 0.2.2-rc.5。如果尚未安装 dsh，可以运行 `npm install --global @deepseek-ai/dsh@0.2.2-rc.5`。
+从旧版插件升级时，在原 profile 中用下面的 `add` 命令覆盖安装一次。此后，DSH 在 `>=0.3.0-rc.1 <1.0.0-0` 范围内升级（含预发布版）时，无需同步升级插件。
+
+先启动 KG，准备 Node.js 24.22.3 和 pnpm 11.7.0。如果尚未安装 dsh，可以运行 `npm install --global @deepseek-ai/dsh@0.3.0-rc.2`。
 
 在安装包所在目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.2.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.4.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -60,7 +62,7 @@ cp -r skills/kg-knowledge-qa .dsh/skills/
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.2.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.4.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。
@@ -76,7 +78,9 @@ pnpm run test:release
 pnpm run check:pack
 ```
 
-`check:pack` 使用 `DSH_BIN` 指定的宿主（默认 PATH 中的 dsh），验证干净 profile 的真实 tarball 安装、CLI、Web 起停、错误配置拒绝和 Cordis 共享。Python 测试验证 installed 0.15.0 引擎及 stdio 生命周期；模型服务使用隔离的确定性响应，不能代表外部模型质量。
+`check:pack` 使用 `DSH_BIN` 指定的宿主（默认 PATH 中的 dsh），验证干净 profile 的实际安装、CLI、Web 起停、错误配置拒绝和 Cordis 共享。Python 测试验证已安装的 0.15.0 引擎及 stdio 生命周期。
+
+在完整仓库中，先执行 `npm --prefix ../dsh-brand run pack`，再执行 `pnpm run check:pack --with-web-integrations`，可同时验证品牌插件和无联网搜索预设。详见[打包说明](docs/releasing.md)。
 
 在完整仓库的 integrations 目录下使用本工程时，可运行真实后端验收。单独存放时用 AIM_API_ROOT 指定 apps/api 的绝对路径。
 
@@ -86,4 +90,4 @@ pnpm run build
 node scripts/run-live-kg.mjs
 ```
 
-脚本使用临时目录和动态本机端口，启动真实 KG API 与已发布的 0.15.0 引擎，验证核心插件工具、上传处理、检索阅读及 API 重启后的连接恢复，结束时停止所创建的服务。它输出证据目录；外部模型由本机确定性响应代替。
+脚本使用临时目录和动态本机端口，启动真实 KG API 与已发布的 0.15.0 引擎，逐项调用 12 个工具，检查上传处理、检索阅读、图片缺失响应、删除审批及 API 重启后的连接恢复。外部模型由本机固定响应代替。脚本结束时停止所创建的服务，并输出验证结果所在的目录。

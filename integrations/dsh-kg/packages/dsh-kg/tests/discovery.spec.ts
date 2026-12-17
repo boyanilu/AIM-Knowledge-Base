@@ -34,7 +34,7 @@ function memoryFs(files: Readonly<Record<string, string>>): Pick<FileSystem, 're
   }
 }
 
-function response(value: unknown, status = 200): Awaited<ReturnType<DiscoveryFetch>> {
+function response(value: unknown, status = 200): ReturnType<DiscoveryFetch> {
   return Promise.resolve({ ok: status >= 200 && status < 300, status, json: async () => value })
 }
 

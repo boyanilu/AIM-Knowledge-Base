@@ -63,7 +63,7 @@ function renderLocalSearch(value: unknown): string {
     : result.evidences.map((item, index) =>
       `${index + 1}. [${item.sourceName ?? item.sourceId}] ${item.title} (score ${item.score.toFixed(3)})\n   ${item.excerpt}\n   evidence_ref: ${item.evidenceRef}`,
     ).join('\n\n')
-  const more = result.hasMore ? '\n\nMore evidence matched than KG returned; refine the query or raise limit to inspect it.' : ''
+  const more = result.hasMore ? '\n\nMore matches exist. Returned passages are directly citable without a second read.' : ''
   const images = result.images.length === 0 ? '' : '\n\nImages:\n' + result.images.map(renderImage).join('\n')
   return notice + evidence + more + images
 }
@@ -78,12 +78,12 @@ function createEmbeddedSearchTool(client: KgRuntimeClient, config: ResolvedEmbed
   const labels = new Map(config.namespaces.map(namespace => [namespace.id, namespace.label]))
   return defineTool({
     name: 'kg_search',
-    description: 'Search configured embedded KG namespaces and return evidence_ref values for follow-up kg_read calls.',
+    description: 'Search configured embedded KG namespaces for citable excerpts and their opaque evidence_ref values.',
     parameters: {
-      query: { type: 'string', required: true, description: 'Natural-language or identifier search query.' },
-      namespaces: { type: 'array', items: { type: 'string' }, description: 'Optional configured namespace ids.' },
-      mode: { type: 'string', enum: ['fast', 'precise'], description: 'Embedded retrieval expansion mode.' },
-      limit: { type: 'integer', description: 'Maximum evidence items requested.' },
+      query: { type: 'string', required: true, description: 'Nonblank question, terms or identifier.' },
+      namespaces: { type: 'array', items: { type: 'string' }, description: 'Configured namespace IDs. Omit for all configured namespaces.' },
+      mode: { type: 'string', enum: ['fast', 'precise'], description: `Fast vector search or precise expansion. Defaults to ${config.defaultMode}.` },
+      limit: { type: 'integer', description: `Positive result count. Defaults to ${config.maxResults} and is capped there.` },
     },
     output: { schema: SEARCH_OUTPUT_SCHEMA, render: (_args, value) => [{ type: 'text', text: renderSearch(value as unknown as SearchResult, labels) }] },
     timeoutMs: config.requestTimeoutMs,
@@ -107,12 +107,12 @@ function createEmbeddedSearchTool(client: KgRuntimeClient, config: ResolvedEmbed
 function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnected'>) {
   return defineTool({
     name: 'kg_search',
-    description: 'Search one or more local KG knowledge bases and return opaque evidence_ref values for kg_read.',
+    description: 'Search local KG knowledge bases for citable passages, their opaque evidence_ref values and images.',
     parameters: {
-      query: { type: 'string', required: true, description: 'Natural-language or identifier search query.' },
-      source_ids: { type: 'array', items: { type: 'string' }, description: 'Optional local KG knowledge-base ids.' },
-      strategy: { type: 'string', enum: ['vector', 'multi', 'multi_es_fast', 'multi_jev'], description: 'KG search strategy. JEV requires a configured scoring service and lexical search support.' },
-      limit: { type: 'integer', description: 'Maximum evidence items, from 1 through 50.' },
+      query: { type: 'string', required: true, description: 'Nonblank question or terms, up to 4,000 characters. Include document titles here.' },
+      source_ids: { type: 'array', items: { type: 'string' }, description: '1–256 known KB IDs from kg_list_sources (sources[].id). Omit for unrestricted scope. Never pass names or titles.' },
+      strategy: { type: 'string', enum: ['vector', 'multi', 'multi_es_fast', 'multi_jev'], description: 'Use vector for fast Q&A. Omit for the configured KG default. JEV requires a configured scoring service and lexical search support.' },
+      limit: { type: 'integer', description: 'Maximum results per query, 1–50. Omit to use KG top_k.' },
     },
     output: { schema: LOCAL_SEARCH_OUTPUT_SCHEMA, render: (_args, value) => [{ type: 'text', text: renderLocalSearch(value) }] },
     // KG bounds recall and JEV ranking. Forward host cancellation without

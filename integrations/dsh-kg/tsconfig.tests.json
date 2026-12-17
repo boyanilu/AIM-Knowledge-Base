@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "target": "ES2024",
+    "noEmit": true,
+    "allowJs": true,
+    "allowImportingTsExtensions": true
+  },
+  "include": ["packages/dsh-kg/tests/**/*.ts"]
+}

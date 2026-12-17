@@ -1,27 +1,31 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import workspace from '../../package.json' with { type: 'json' }
+import manifest from '../../packages/dsh-kg/package.json' with { type: 'json' }
 import { validateRelease } from '../check-release.mjs'
 
-const manifest = {
-  name: '@aim-lab/dsh-kg',
-  version: '0.0.2',
-  private: true,
-}
+const tag = `dsh-kg-v${manifest.version}`
 
-test('accepts an independent plugin release without using the KG application version', () => {
-  assert.equal(validateRelease('dsh-kg-v0.0.2', manifest), '0.0.2')
+test('uses the plugin version for the release tag, workspace and latest changelog entry', async () => {
+  const changelog = await readFile(new URL('../../packages/dsh-kg/CHANGELOG.md', import.meta.url), 'utf8')
+  assert.equal(validateRelease(tag, manifest), manifest.version)
+  assert.equal(workspace.version, manifest.version)
+  assert.equal(changelog.match(/^## (.+)$/mu)?.[1], `${manifest.name} ${manifest.version}`)
 })
 
 test('rejects KG desktop release tags and plugin version mismatches', () => {
-  assert.throws(() => validateRelease('v0.0.2', manifest), /dsh-kg-v0\.0\.2/)
-  assert.throws(() => validateRelease('dsh-kg-v0.0.3', manifest), /dsh-kg-v0\.0\.2/)
+  const expected = { message: `Plugin release tag must be ${tag}` }
+  assert.throws(() => validateRelease(`v${manifest.version}`, manifest), expected)
+  assert.throws(() => validateRelease('dsh-kg-v0.0.2', manifest), expected)
 })
 
 test('rejects an unintended npm package or public manifest', () => {
-  assert.throws(() => validateRelease('dsh-kg-v0.0.2', { ...manifest, name: 'kg' }), /package name/)
-  assert.throws(() => validateRelease('dsh-kg-v0.0.2', { ...manifest, private: false }), /private/)
+  assert.throws(() => validateRelease(tag, { ...manifest, name: 'kg' }), /package name/)
+  assert.throws(() => validateRelease(tag, { ...manifest, private: false }), /private/)
 })
 
 test('rejects unstable versions rather than silently publishing them as npm latest', () => {
-  assert.throws(() => validateRelease('dsh-kg-v0.0.3-alpha.1', { ...manifest, version: '0.0.3-alpha.1' }), /stable/)
+  const version = `${manifest.version}-alpha.1`
+  assert.throws(() => validateRelease(`dsh-kg-v${version}`, { ...manifest, version }), /stable/)
 })

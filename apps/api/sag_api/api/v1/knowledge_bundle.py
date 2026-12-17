@@ -18,11 +18,16 @@ from sag_api.schemas.knowledge_bundle import (
     KnowledgeBundleTransferOut,
 )
 from sag_api.services.knowledge_bundle_export import (
+    cancel_export_transfer,
     create_export_transfer,
     default_knowledge_bundle_storage,
     is_knowledge_bundle_transfer,
 )
-from sag_api.services.knowledge_bundle_import import create_import_transfer, submit_import_decision
+from sag_api.services.knowledge_bundle_import import (
+    create_import_transfer,
+    require_import_owner,
+    submit_import_decision,
+)
 
 router = APIRouter(prefix="/knowledge-bundle", tags=["knowledge-bundle"])
 
@@ -59,10 +64,24 @@ async def create_export(
 @router.get("/transfers/{transfer_id}", response_model=KnowledgeBundleTransferOut)
 async def get_transfer(
     transfer_id: str,
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> KnowledgeBundleTransferOut:
-    return KnowledgeBundleTransferOut.from_transfer(await _transfer(session, transfer_id))
+    transfer = await _transfer(session, transfer_id)
+    if transfer.direction is OctxTransferDirection.IMPORT:
+        require_import_owner(transfer, user.id)
+    return KnowledgeBundleTransferOut.from_transfer(transfer)
+
+
+@router.delete("/exports/{transfer_id}", response_model=KnowledgeBundleTransferOut)
+async def cancel_export(
+    transfer_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> KnowledgeBundleTransferOut:
+    transfer = await _transfer(session, transfer_id)
+    cancelled = await cancel_export_transfer(session, transfer, user_id=user.id)
+    return KnowledgeBundleTransferOut.from_transfer(cancelled)
 
 
 @router.get("/exports/{transfer_id}/artifact")
@@ -114,7 +133,7 @@ async def create_import(
 async def decide_import(
     transfer_id: str,
     body: KnowledgeBundleImportDecision,
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     job_queue: JobQueue = Depends(get_job_queue),
 ) -> KnowledgeBundleTransferOut:
@@ -124,6 +143,8 @@ async def decide_import(
         action=body.action,
         decision_token=body.decision_token,
         reset_vectors=body.reset_vectors,
+        resume=body.resume,
+        requested_by_user_id=user.id,
         job_queue=job_queue,
     )
     return KnowledgeBundleTransferOut.from_transfer(transfer)

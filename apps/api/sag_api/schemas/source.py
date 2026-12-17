@@ -28,6 +28,7 @@ class SourceUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     description: str | None = None
     status: SourceStatus | None = None
+    hidden: bool | None = None
 
 
 class SourceEmbeddingOut(BaseModel):
@@ -44,6 +45,7 @@ class SourceOut(BaseModel):
     source_type: SourceType
     connector_kind: ConnectorKind
     status: SourceStatus
+    hidden: bool = False
     document_count: int
     chunk_count: int
     event_count: int

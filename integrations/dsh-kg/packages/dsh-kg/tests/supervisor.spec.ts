@@ -26,7 +26,7 @@ function fakeRuntime(options: { health?: string; engineVersion?: string } = {}) 
   })
   stdin.on('finish', () => doneResolve({ exitCode: 0, signal: null }))
   const handle: SubprocessHandle = {
-    pid: 42, stdin, stdout, stderr: undefined, collected: {}, done,
+    stdin, stdout, stderr: undefined, control: undefined, collected: {}, done,
     terminate() { terminateCalls += 1; doneResolve({ exitCode: null, signal: 'SIGTERM' }) },
     async waitForExit() { await done; return true },
   }

@@ -126,14 +126,22 @@ async def published_asset_image(
     old_prefix = legacy_asset_name(prefix)
     if not assets_dir.startswith(prefix) and assets_dir.startswith(old_prefix):
         assets_dir = prefix + assets_dir[len(old_prefix):]
-    if publication is None or not parsed_path:
-        source_dir = Path(upload_dir) / source.id
-        if raw.parent.resolve() != source_dir.resolve() or not raw.name.startswith(f"{document_id}_"):
-            return None
+    source_dir = (Path(upload_dir) / source.id).resolve()
+    published_parent = raw.parent.resolve()
+    original = published_parent == source_dir and raw.name.startswith(f"{document_id}_")
+    if (publication is None or not parsed_path) and not original:
+        return None
     if parsed_path:
         sidecar = Path(assets_dir_for(parsed_path))
-        if sidecar.parent.resolve() != raw.parent.resolve() or sidecar.name != assets_dir:
+        if sidecar.name != assets_dir:
             return None
+        parsed_parent = sidecar.parent.resolve()
+        if parsed_parent != published_parent:
+            # Restored bundles isolate parser outputs by document. Compare the resolved
+            # parent to the exact child so a link to a sibling cannot redirect the read.
+            if not publication or not original or parsed_parent != source_dir / document_id:
+                return None
+            published_parent = parsed_parent
     else:
         # Older publications can predate parsed_artifact. Match the actual published
         # Markdown as well as the original upload, since multiple parser caches may coexist.
@@ -144,7 +152,7 @@ async def published_asset_image(
         )
         if not markdown or not references_asset_directory(markdown, assets_dir):
             return None
-    return resolve_source_asset_image(upload_dir, source.id, assets_dir, image_path, published_parent=raw.parent)
+    return resolve_source_asset_image(upload_dir, source.id, assets_dir, image_path, published_parent=published_parent)
 
 
 async def read_document_lines(

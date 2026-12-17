@@ -48,6 +48,9 @@ def _build_vector(settings: Settings, data_dir: str) -> Any:
     namespace = generation_name(generation) if generation else None
     provider = settings.sag_vector_provider
     if provider == "lancedb":
+        from sag_api.sag.lancedb_delete import install_lancedb_batch_delete
+
+        install_lancedb_batch_delete()
         if namespace:
             return LanceDBVectorConfig(path=str(Path(data_dir) / "vector-generations" / namespace))
         return None  # EngineConfig 派生 data_dir/lancedb

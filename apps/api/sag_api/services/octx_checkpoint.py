@@ -17,7 +17,15 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-__all__ = ["merge_checkpoint"]
+__all__ = ["has_import_progress", "merge_checkpoint"]
+
+
+def has_import_progress(checkpoint: dict, *, staged: bool) -> bool:
+    """Archive expiry only removes plan files. Graph and vector writes survive staging GC."""
+    return not checkpoint.get("resumed_by") and any(
+        state.get("restoring_structure") or state.get("restoring_vectors") or (staged and state.get("building_plan"))
+        for state in (checkpoint.get("restore_state") or {}).values()
+    )
 
 
 class CheckpointHost(Protocol):

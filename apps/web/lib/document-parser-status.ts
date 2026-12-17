@@ -4,6 +4,7 @@ export type DocumentParserMethodKey =
   | "officialMineruVlm"
   | "officialMineruPipeline"
   | "ai302Mineru"
+  | "selfHostedMineru"
   | "anydoc"
   | "anydocFallback"
   | "markitdown"
@@ -66,6 +67,9 @@ export function documentParserStatus(
   // Only a MinerU-identified provider falls through to the MinerU labels: an
   // unrecognized provider must not be presented as MinerU.
   if (parserProvider === "mineru") {
+    if (mineruProvider === "self_hosted") {
+      return { methodKey: "selfHostedMineru", progressKey };
+    }
     if (mineruProvider === "302" || mineruModel === "2.5") {
       return { methodKey: "ai302Mineru", progressKey };
     }

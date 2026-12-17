@@ -4,9 +4,51 @@
 >
 > This file tracks changes in AIM Knowledge Base only and does not include SAG historical changelogs.
 
-This project follows Semantic Versioning. Subsequent releases and installation packages for AIM Knowledge Base will be published on [Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases).
+AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [release](https://github.com/boyanilu/AIM-Knowledge-Base/releases) uses a `vX.Y.Z` tag. The API, Web app and desktop client share that version.
 
 ## [Unreleased]
+
+## [0.0.4] - 2026-12-14
+
+### Upgrade notes
+
+- Docker Compose now defaults to DashScope’s `qwen3-vl-embedding` with 2560 dimensions. Keep your existing model, endpoint, API key and dimensions until you rebuild the index. For an index built with the previous defaults, set `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`, `SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` and `SAG_EMBEDDING_DIMENSIONS=1024` in the root `.env` before upgrading (#32).
+- Embeddings can reuse an OpenAI-compatible LLM key only when both endpoints share the same scheme, host and effective port. Otherwise, set `SAG_EMBEDDING_API_KEY` or save a separate key in Settings (#32).
+- Docker Compose allows two hours for MinerU polling by default. Set `SAG_HTTP_PROXY` and `SAG_HTTPS_PROXY` to enable API proxy forwarding. Set `SAG_JOB_CONCURRENCY` to at least 1 (#32).
+- AIM detects the task API for self-hosted MinerU 3.4.5 and the V1 Tasks API for 4.2.3 and 4.4.6. Keep the existing provider and base URL. Allow the relevant health check (`/v1/health` or `/health`) through your reverse proxy. AIM can also check `/openapi.json`. Each protocol has separate task IDs and parse caches (#36, #47).
+- Reinstall the DeepSeek Harness (DSH) integrations you use in your existing profile. The KG plugin 0.0.4, Web branding plugin 0.1.3 and no-web-search preset 1.0.2 accept DSH `>=0.3.0-rc.1 <1.0.0-0` and were tested with `0.3.0-rc.2`. Use Node.js `^24.22.3` or `>=26.13.1` (#37, #39).
+
+### Added
+
+- Track four stages of document processing, see how many chunks have been extracted and follow deletion through five stages (#25, #29, #31).
+- Hide sources from default search, chat, agent and MCP queries while keeping them available for explicit selection (#27).
+- Configure public URLs, upload limits, job concurrency, search settings and knowledge bundle limits through Docker Compose (#32).
+- Disable the built-in `web_search` and `web_fetch` tools with an optional DSH preset (#33).
+- Configure self-hosted MinerU in Web settings. AIM clears the old API key when you change the self-hosted URL or switch between hosted and self-hosted MinerU (#36).
+- Resume interrupted Knowledge Bundle imports from saved progress. After a failed import, upload the same ZIP with the same account and confirm whether to resume or start over. Resuming requires matching import settings and unchanged update targets (#45, #46).
+
+### Changed
+
+- Closing the export dialog cancels a pending export. Once the ZIP is ready, closing the dialog stops download preparation and leaves the ZIP available until it expires (#42).
+- Large ZIP imports batch SQLite writes and save progress while building the import plan and restoring the knowledge graph and vectors. Sources become visible together after validation (#43, #45).
+- Only the uploader can inspect, confirm, cancel or resume a ZIP import. Upload the ZIP again if an older import awaiting confirmation has no recorded uploader (#46).
+- Source cards show a compact deletion status. Open it to inspect cleanup progress for each partition and vector table (#45, #46).
+- The KG Q&A skill avoids redundant searches and reads, allows a focused retry when evidence is missing, and shows requested figures with citations to the original documents (#40, #41, #44).
+
+### Fixed
+
+- Images in imported documents now open from the published Markdown. Re-exporting with **Include original files** preserves the parsed Markdown and images. To replace an incomplete ZIP, export again from a source that still has those files (#46, #48).
+- Interrupted exports can recover a completed ZIP after verifying its checksum. Temporary files are cleaned up after completion, failure or cancellation. The server checks for expired transfers at startup and every 15 minutes, and retries locked files on Windows (#42, #44).
+- OCTX exports skip events without entities (#28). Imports can reuse vectors across endpoints when normalized model names, dimensions and other compatibility settings match. Model name comparisons ignore case and provider prefixes (#30).
+- Deleting documents and sources cleans up associated files and image vectors. Whole-source deletion also removes orphaned LanceDB vectors when the graph is already empty (#31, #45, #46).
+- The Web and desktop sidebars now show the version from the Web package. Release checks, README badges and desktop updates use AIM Knowledge Base versions and the project's own GitHub repository (#35).
+- When MinerU splits long PDF pages, AIM uses the pagination plan to restore the original page numbers in the heading index (#36).
+
+### Maintenance
+
+- Updated all stages of the Web Docker image to Node.js 24 (#32).
+- Stabilized API tests for job queues, streaming and teardown (#33).
+- Updated the agent guide for DSH packaging, presets and skills (#34). Documented the MinerU and DSH upgrade steps (#38).
 
 ## [0.0.3] - 2026-12-10
 

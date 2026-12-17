@@ -11,7 +11,7 @@ from sag_api.core.deps import get_current_user, get_job_queue
 from sag_api.core.errors import ConflictError, ForbiddenError, NotFoundError
 from sag_api.db.models import OctxRelease, OctxSourceBinding, OctxTransfer, User
 from sag_api.db.models.octx import transition_transfer
-from sag_api.enums import OctxTransferStatus
+from sag_api.enums import OctxTransferDirection, OctxTransferStatus
 from sag_api.jobs import JobQueue
 from sag_api.schemas.octx import (
     OctxExportCreate,
@@ -19,6 +19,8 @@ from sag_api.schemas.octx import (
     OctxImportDecisionIn,
     OctxTransferOut,
 )
+from sag_api.services.knowledge_bundle_export import cancel_export_transfer, is_knowledge_bundle_transfer
+from sag_api.services.knowledge_bundle_import import require_import_owner
 from sag_api.services.octx_conflict_service import ImportDecision
 from sag_api.services.octx_diagnostics_service import build_octx_diagnostic_snapshot
 from sag_api.services.octx_transfer_service import (
@@ -34,10 +36,12 @@ from sag_api.services.source_operation_service import export_request_admission
 router = APIRouter(tags=["octx"])
 
 
-async def _transfer(session: AsyncSession, transfer_id: str) -> OctxTransfer:
+async def _transfer(session: AsyncSession, transfer_id: str, user: User) -> OctxTransfer:
     transfer = await session.get(OctxTransfer, transfer_id)
     if transfer is None:
         raise NotFoundError("OCTX transfer not found")
+    if transfer.direction is OctxTransferDirection.IMPORT and is_knowledge_bundle_transfer(transfer):
+        require_import_owner(transfer, user.id)
     return transfer
 
 
@@ -95,7 +99,7 @@ async def get_transfer(
     _user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> OctxTransferOut:
-    return OctxTransferOut.from_transfer(await _transfer(session, transfer_id))
+    return OctxTransferOut.from_transfer(await _transfer(session, transfer_id, _user))
 
 
 @router.get("/octx/transfers/{transfer_id}/diagnostics")
@@ -104,7 +108,7 @@ async def get_transfer_diagnostics(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    transfer = await _transfer(session, transfer_id)
+    transfer = await _transfer(session, transfer_id, user)
     owner_id = str((transfer.checkpoint or {}).get("requested_by_user_id") or "")
     if not owner_id or owner_id != user.id:
         raise ForbiddenError("OCTX diagnostic bundle is not available for this user")
@@ -141,7 +145,7 @@ async def download_artifact(
     _user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
-    transfer = await _transfer(session, transfer_id)
+    transfer = await _transfer(session, transfer_id, _user)
     if transfer.status is not OctxTransferStatus.READY or not transfer.artifact_key:
         raise ConflictError("OCTX artifact is not ready")
     storage = default_octx_storage()
@@ -246,7 +250,9 @@ async def cancel_transfer(
     _user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> OctxTransferOut:
-    transfer = await _transfer(session, transfer_id)
+    transfer = await _transfer(session, transfer_id, _user)
+    if is_knowledge_bundle_transfer(transfer) and transfer.direction is OctxTransferDirection.EXPORT:
+        return OctxTransferOut.from_transfer(await cancel_export_transfer(session, transfer, user_id=_user.id))
     if transfer.status is OctxTransferStatus.SWITCHING:
         raise ConflictError("OCTX transfer can no longer be cancelled while switching")
     if transfer.status in {
@@ -259,4 +265,5 @@ async def cancel_transfer(
         transfer.cancellation_requested = True
         transition_transfer(transfer, OctxTransferStatus.CANCELLED)
         await session.commit()
+        await session.refresh(transfer)
     return OctxTransferOut.from_transfer(transfer)

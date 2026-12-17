@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import multiprocessing
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -172,7 +174,9 @@ class BuiltPackage:
     report: dict[str, Any]
 
 
-def _run_process(operation: str, payload: dict[str, Any], *, timeout_seconds: int) -> dict[str, Any]:
+def _run_process(
+    operation: str, payload: dict[str, Any], *, timeout_seconds: int, stop: threading.Event
+) -> dict[str, Any]:
     memory_mb = int(payload.get("memory_mb") or 0)
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe(duplex=False)
@@ -180,12 +184,17 @@ def _run_process(operation: str, payload: dict[str, Any], *, timeout_seconds: in
     process.start()
     child.close()
     try:
-        if not parent.poll(timeout_seconds):
+        deadline = time.monotonic() + timeout_seconds
+        while not parent.poll(min(0.25, max(0, deadline - time.monotonic()))):
+            if not stop.is_set() and time.monotonic() < deadline:
+                continue
             process.terminate()
             process.join(2)
             if process.is_alive() and hasattr(process, "kill"):
                 process.kill()
                 process.join(2)
+            if stop.is_set():
+                raise asyncio.CancelledError
             raise TimeoutError(f"OCTX {operation} exceeded {timeout_seconds}s")
         try:
             message = parent.recv()
@@ -239,13 +248,23 @@ class OctxRunner:
             "limits": _limits_payload(self.settings),
             "memory_mb": self.settings.octx_worker_memory_mb,
         }
-        try:
-            return await asyncio.to_thread(
+        stop = threading.Event()
+        worker = asyncio.create_task(
+            asyncio.to_thread(
                 _run_process,
                 operation,
                 payload,
                 timeout_seconds=self.settings.octx_worker_timeout_seconds,
+                stop=stop,
             )
+        )
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            # Cancelling to_thread alone leaves the child writing into staging.
+            stop.set()
+            await asyncio.gather(worker, return_exceptions=True)
+            raise
         except (TimeoutError, OctxWorkerResourceLimitError) as error:
             raise ApiError(
                 str(error),

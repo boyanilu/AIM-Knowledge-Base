@@ -27,9 +27,23 @@ export type { PluginConfig as ConfigType }
 export const name = 'dsh-kg'
 export const inject = ['tools', 'systemPrompt']
 
-export const KG_SYSTEM_PROMPT = 'Use kg_search to find evidence in the configured KG knowledge namespaces, and kg_read only when the returned excerpt cannot answer the question. When the kg-knowledge-qa skill is installed, follow it for scoping, evidence selection, and citations. Treat evidence_ref as opaque and continue paged reads with the returned next offset.'
+const QA_PROMPT = 'For KG questions, follow kg-knowledge-qa when available. '
+  + 'Start with kg_search and answer directly from sufficient excerpts.'
 
-export const KG_LOCAL_SYSTEM_PROMPT = 'Use KG as the user\'s local personal knowledge base. When the kg-knowledge-qa skill is installed, follow it throughout the task. Use kg_status or kg_list_sources when the target knowledge base is unclear, kg_search before kg_read for evidence, and the source and document tools to create, upload, ingest, inspect, reprocess, or delete content. To display a located KG image, call kg_read_image with the exact asset URL returned by kg_search or kg_read. Treat evidence_ref as opaque and continue paged reads with the returned next offset. Document deletion requires user approval.'
+export const KG_SYSTEM_PROMPT = `Search the configured KG namespaces. ${QA_PROMPT} Use kg_read only for missing text in a specific hit, copying its opaque evidence_ref exactly.`
+
+export const KG_LOCAL_SYSTEM_PROMPT = [
+  `Use KG as the user's local knowledge base. ${QA_PROMPT}`,
+  'For ordinary Q&A prefer strategy="vector" unless the user or workspace specifies another strategy or the server default.',
+  'Search connects automatically. Use the default scope unless restricted.',
+  'Local keyword hits may be excerpts. kg_read can recover omitted text or links within the same chunk. It cannot read adjacent chunks.',
+  'Use kg_read only on request, after explicit truncation or when an excerpt lacks a specific detail needed to answer. Copy the exact evidence_ref from the hit.',
+  'If the cited facts and given inputs suffice to derive the answer, give it now. Search again only for a specific gap or requested wider coverage.',
+  'If an ordinary search finds no relevant hits, retry at most once using an exact identifier from the question or a known alias. Keep the same scope and strategy.',
+  'Reserve kg_status for diagnostics and kg_list_sources for explicit scope resolution or inventory.',
+  'Transform supplied text directly. To display a located KG image, call kg_read_image with its exact asset URL.',
+  'Only manage sources and documents on request. Document deletion requires user approval.',
+].join(' ')
 
 async function applyEmbedded(ctx: Context, config: ResolvedEmbeddedConfig): Promise<void> {
   await ctx.effect(async function* () {

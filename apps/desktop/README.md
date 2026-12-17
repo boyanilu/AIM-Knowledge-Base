@@ -1,6 +1,6 @@
-# SAG Desktop
+# AIM Knowledge Base 桌面版
 
-SAG Desktop 用 Electron 承载现有 Next.js 工作台，并在本机管理两个随包运行的服务：
+AIM Knowledge Base 桌面版用 Electron 承载现有 Next.js 工作台，并在本机管理两个随包运行的服务。
 
 - Next.js standalone 本地 Web 运行时；
 - PyInstaller `onedir` 形式的 FastAPI/Python sidecar。
@@ -39,46 +39,15 @@ npm run dev
 
 ## 用户下载与更新
 
-> 以下发布与更新说明仍描述继承自 SAG 的实际配置，目标仓库为 `Zleap-AI/SAG`。迁移到 `boyanilu/AIM-Knowledge-Base` 时，必须同步修改发布脚本、Actions、应用更新源和本文，不能只替换文档链接。
-
-正式安装包统一发布在 [`Zleap-AI/SAG` Releases](https://github.com/Zleap-AI/SAG/releases)：
+请从 [AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载正式安装包。安装包文件名和本机数据目录沿用 `SAG` 名称。
 
 - macOS Apple Silicon：DMG 用于安装，ZIP 与 `latest-mac.yml` 用于应用内更新；
 - Windows x64：暂不签名的 NSIS EXE 用于安装，`latest.yml` 与 blockmap 用于应用内更新；Windows 可能显示“未知发布者”提示；
 - `SHA256SUMS.txt` 用于校验下载完整性。
 
-客户端后台检查更新；用户选择“下载更新”后才下载，完成后再次选择“重启并安装”才安装。普通退出、稍后处理或重启应用都不会自动安装。旧客户端通过兼容过渡版获得此能力。
+客户端后台检查更新。用户选择“下载更新”后才下载，完成后再次选择“重启并安装”才安装。普通退出、稍后处理或重启应用都不会自动安装。
 
-## 正式发布流程
-
-桌面版正式发布分为两个阶段：先在 PR 中准备并审核版本元数据，PR 合入 `main` 后，再从 `Zleap-AI/SAG` 的干净 `main` 分支创建并推送发布标签。请仅使用官方公开仓库，不要包含内部 Git 历史。
-
-在版本 PR 分支上输入计划发布的下一个稳定版本号：
-
-```bash
-printf "请输入下一个稳定版本号: "
-read -r VERSION
-node scripts/release-public.mjs --prepare "$VERSION"
-```
-
-脚本会更新 Desktop/Web/API 版本、lockfile、README 版本徽章和 `CHANGELOG.md` 发布记录。它不会暂存或提交文件，也不会推送变更或创建标签；请按常规 PR 流程审核并合入这些元数据变更。
-
-PR 合入后，使用已同步到最新状态的干净克隆，并输入与 PR 中准备的版本号相同的版本：
-
-```bash
-git checkout main
-git pull --ff-only
-printf "请输入已合入的版本号: "
-read -r VERSION
-make release-dry-run VERSION="$VERSION"
-make release VERSION="$VERSION"
-```
-
-仅创建标签的发布脚本会检查干净的 `main` 工作区和已准备的版本元数据，然后创建注解版本标签，并将标签指向公开仓库 `origin/main` 当前提交。标签会触发 `.github/workflows/desktop-release.yml`。流水线在原生 `macos-15` ARM64 和 `windows-2025` x64 runner 上构建。版本校验通过后，两个平台构建与质量检查并行；只有完整质量检查通过、macOS 签名与公证成功，并且两个平台的更新元数据和校验文件齐全后，才会创建公开 GitHub Release。质量检查失败仍会阻止发布，但此时已经启动的构建可能继续消耗 runner 时间。
-
-脚本不会在本地构建或上传二进制。推送标签失败时，请先排查原因再重试；已经公开的标签不可移动或复用。
-
-### 发布耗时与缓存
+## 发布耗时与缓存
 
 `.github/workflows/desktop-dependency-cache.yml` 在 `main` 上的依赖或发布配置变化后，使用与正式构建相同的 macOS/Windows runner 预热 npm 与 uv 下载缓存。两条流水线共用 `.github/actions/setup-desktop-build/action.yml`，保持工具链和缓存键一致。预热不构建安装包、不使用签名凭据，也不发布版本。
 
@@ -88,7 +57,7 @@ Actions 将 Electron 编译、Next.js 构建、Python 冻结、资源组装分�
 
 ## GitHub 发布环境
 
-打开 public 仓库的 [`Settings → Environments`](https://github.com/Zleap-AI/SAG/settings/environments)，创建名称完全一致的 `desktop-release` Environment。若启用 Deployment branches and tags 限制，需要同时允许 `main`（手动验收）与 `v*.*.*`（正式发布标签）；可选配 Required reviewers 作为人工发布闸门。
+打开 AIM 仓库的 [`Settings → Environments`](https://github.com/boyanilu/AIM-Knowledge-Base/settings/environments)，创建名为 `desktop-release` 的 Environment。若启用 Deployment branches and tags 限制，需要同时允许 `main`（手动验收）与 `v*.*.*`（正式发布标签）。可选配 Required reviewers 作为人工发布闸门。
 
 在该 Environment 的 **Environment secrets** 中配置：
 
@@ -166,7 +135,7 @@ npm run package:dir
 | `SAG_DESKTOP_APP_ID` | `ai.zleap.sag` | 应用唯一标识；首次公开发布后不得随意修改 |
 | `SAG_DESKTOP_API_PORT` | `8000` | 本地 API 端口；同时写入 Web 构建和桌面运行时 |
 | `SAG_DESKTOP_WEB_PORT` | `32100` | 本地 Web 首选端口；被占用时向后寻找可用端口 |
-| `SAG_UPDATE_GITHUB_REPOSITORY` | 未设置 | GitHub 更新源，格式 `owner/repository`；正式流水线传入 `Zleap-AI/SAG` |
+| `SAG_UPDATE_GITHUB_REPOSITORY` | 未设置 | GitHub 更新源，格式 `owner/repository`。正式流水线传入 `boyanilu/AIM-Knowledge-Base` |
 | `SAG_UPDATE_BASE_URL` | 未设置 | 备用通用更新源根地址；不能与 GitHub 更新源同时设置 |
 | `SAG_NOTARIZE` | `false` | 设为 `true` 时执行 macOS notarization |
 | `SAG_DESKTOP_PYTHON` | `apps/api/.venv` 中的 Python | 构建 sidecar 使用的解释器 |
@@ -204,21 +173,17 @@ macOS 签名凭据只注入 electron-builder 的最终签名与公证步骤，�
 
 桌面版采用整包版本和整包更新：Electron、Next.js、Python API 及其原生依赖使用同一个 `apps/desktop/package.json` 版本发布。不要分别更新 Web 或 Python sidecar，否则无法保证接口和数据迁移兼容。
 
-public 正式构建将 `SAG_UPDATE_GITHUB_REPOSITORY` 转换为 generic provider，地址为 `https://github.com/<owner>/<repo>/releases/download/desktop-manual-updates`。electron-builder 将此配置写入安装包的 `app-update.yml`。独立通道的 `latest-mac.yml` 和 `latest.yml` 只存版本、安装包的绝对下载地址、大小和 SHA512；实际安装包、blockmap 和校验文件仍在不可覆盖的 `vX.Y.Z` Release 中。
+正式构建将 `SAG_UPDATE_GITHUB_REPOSITORY` 转换为 generic provider，地址为 `https://github.com/<owner>/<repo>/releases/download/desktop-manual-updates`。electron-builder 将此配置写入安装包的 `app-update.yml`。独立通道的 `latest-mac.yml` 和 `latest.yml` 包含版本、安装包的绝对下载地址、大小和 SHA512。安装包、blockmap 和校验文件保存在不可覆盖的 `vX.Y.Z` Release 中。
 
-`desktop-manual-updates` 是专用的可更新元数据预发布，不是安装包版本，也不能设置为 GitHub latest。旧版 GitHub provider 继续读取最后的兼容过渡版；新客户端读取独立通道。这样离线用户跳过中间发布，也不会自动安装移除迁移能力的版本。
+### 发布更新通道
 
-### 两阶段发布
+每次正式发布都会将新的稳定版设为 GitHub Latest。首次发布时，[发布脚本](../../scripts/desktop-update-feed.mjs) 同时创建 `desktop-manual-updates` 预发布，后续仅替换其中的两份更新元数据。该通道始终保持预发布状态，客户端从这里检查更新。AIM 使用独立的通道，无需 SAG 的过渡版本。
 
-1. 先发布包含手动更新、通道隔离和旧数据重建确认保护的兼容过渡版本，`apps/desktop/release-policy.json` 的 `legacyBridge` 为 `true`。发布脚本将其标记为旧通道 latest，并创建独立元数据通道与 `legacy-bridge.json` 标记。旧客户端可能自动安装此过渡版。过渡版保留既有迁移兼容能力，但 Windows 隐式重建及历史未确认重建均须重新获得用户确认，不能在启动时清理知识记录。
-2. 过渡版在 Windows/macOS 验收后，再合入移除旧数据迁移的后续改动，将 `legacyBridge` 设为 `false`。后续所有正式版本均使用 `--latest=false`，只更新独立通道元数据，不移动旧通道 latest。
-3. 发布脚本在缺少过渡标记、重复发布过渡版或发现旧 latest 被移动时停止。不要人工将后续版本设为 latest，也不要把两阶段改动合并成一个过渡发行包。
-
-独立通道是唯一允许覆盖的元数据 Release，版本安装包不覆盖。元数据替换不是原子的：脚本在覆盖前备份旧元数据，失败时重试并尝试恢复，仍然失败则令流水线报错。中断期间检查更新可能暂时不可用，已安装应用不受影响。若版本发布成功但元数据上传失败，使用原构建资产重试发布脚本；它会比对已发布的 SHA256SUMS，一致才恢复元数据发布，差异则停止。不能删除或重建版本标签。如果 GitHub 留下了未完成的草稿，先检查并补齐该草稿资产与校验文件，再恢复发布；脚本不会擅自覆盖草稿。GitHub Releases 列表用于人工下载安装，`/releases/latest` 有意停留在兼容过渡版。
+脚本在替换元数据前备份旧文件，上传失败时重试并尝试恢复。中断期间检查更新可能暂时不可用，已安装应用不受影响。若版本发布成功但元数据上传失败，使用原构建资产重试。脚本会比对已发布的 `SHA256SUMS.txt`，一致才恢复元数据发布。请勿删除或重建版本标签。如果 GitHub 留下了未完成的草稿，先检查并补齐草稿资产与校验文件，再恢复发布。
 
 ### 更新验收
 
-在两个平台验证：拒绝下载时无包下载；下载完成后退出和重新启动不安装；仅点击“重启并安装”才升级；反复点击和定时检查不覆盖当前下载；旧客户端仅发现过渡版；新客户端能从独立通道发现后续版本。单元测试和类型检查不能代替安装包验收。
+在两个平台确认客户端能从独立通道发现新版本。拒绝下载时不应下载文件，反复点击和定时检查不应覆盖当前下载。下载完成后退出和重新启动应保留原版本，只有点击“重启并安装”才升级。请用实际安装包验收。
 
 备用自托管场景可以设置 `SAG_UPDATE_BASE_URL` 使用 generic provider，但必须自行保证同一稳定 URL 始终提供最新元数据和对应载荷。未配置 provider 的开发/本地产物不会生成更新配置，也不会检查更新。
 

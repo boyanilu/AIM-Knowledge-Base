@@ -23,7 +23,9 @@ All agents must follow the contribution workflow in [CONTRIBUTING.md](CONTRIBUTI
 | `apps/api/sag_agent/` | Framework-independent Agent runtime core |
 | `apps/web/` | Next.js frontend |
 | `apps/desktop/` | Electron desktop shell |
-| `integrations/dsh-sag/` | DeepSeek Harness integration |
+| `integrations/dsh-kg/` | DeepSeek Harness knowledge base plugin (`@aim-lab/dsh-kg`) |
+| `integrations/dsh-no-web-search-preset/` | DeepSeek Harness preset that disables the built-in `web_search` and `web_fetch` tools |
+| `skills/` | Agent skills for knowledge base Q&A, source verification, and image search (`kg-knowledge-qa`) |
 | `docs/` | This project's configuration, usage, and integration documentation |
 | `references/` | Third-party library and tool documentation used for project development |
 | `scripts/` | Development, test, and release scripts |
@@ -47,7 +49,7 @@ Edit `apps/api/.env` locally for model and storage settings, and never commit it
 
 ### Self-hosted MinerU
 
-MinerU 4.2.3 runs as a separate V1 Tasks API service. Use the [MinerU setup guide](docs/mineru-setup.md) as the canonical reference for installation, model preparation, service startup, host and Docker configuration, proxy settings, verification, and troubleshooting. Keep these instructions in the guide rather than duplicating them in README files or this file.
+MinerU 4.4.6 runs as a separate V1 Tasks API service. Use the [MinerU setup guide](docs/mineru-setup.md) as the canonical reference for installation, model preparation, service startup, host and Docker configuration, proxy settings, verification, and troubleshooting. Keep these instructions in the guide rather than duplicating them in README files or this file.
 
 ## Frontend Development
 
@@ -63,15 +65,15 @@ The Web app is available at `http://localhost:3000`. If the API address differs,
 
 ## Plugin Packaging
 
-The `integrations/dsh-sag` plugin uses Node.js 24 and `pnpm@11.7.0`. Install dependencies and build the local tarball from the integration root:
+Use Node.js 24 and `pnpm@11.7.0` for [@aim-lab/dsh-kg](integrations/dsh-kg/README.md). From the repository root, run the following commands to build the local tarball.
 
 ```bash
-cd integrations/dsh-sag
+cd integrations/dsh-kg
 pnpm install --frozen-lockfile
 pnpm run pack
 ```
 
-`pnpm run pack` builds before packaging and writes `integrations/dsh-sag/artifacts/zleap-ai-dsh-sag-0.2.0.tgz`. Run `pnpm run check:pack` after changing the packaging code.
+`pnpm run pack` builds the plugin and writes `integrations/dsh-kg/artifacts/aim-lab-dsh-kg-<version>.tgz` using the version in the [package manifest](integrations/dsh-kg/packages/dsh-kg/package.json). After changing packaging code, run `pnpm run check:pack` with `dsh` on `PATH` or set `DSH_BIN` to the host executable.
 
 ## Checks
 

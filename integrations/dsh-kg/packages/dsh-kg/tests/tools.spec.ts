@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { resolveConfig } from '../src/config.ts'
-import { KG_SYSTEM_PROMPT } from '../src/index.ts'
+import { KG_LOCAL_SYSTEM_PROMPT, KG_SYSTEM_PROMPT } from '../src/index.ts'
 import { createReadTool } from '../src/tools/read.ts'
 import { createSearchTool } from '../src/tools/search.ts'
 
@@ -36,7 +36,11 @@ describe('model tools', () => {
     const value = await tool.execute({ query: '上传限制', limit: 50 }, { signal: controller.signal } as any)
 
     expect(tool.name).toBe('kg_search')
-    expect(Object.keys(tool.parameters.properties)).toEqual(['query', 'namespaces', 'mode', 'limit'])
+    expect(tool.parameters.properties).toMatchObject({
+      mode: { description: expect.stringContaining('fast') },
+      limit: { description: expect.stringContaining('8') },
+    })
+    expect(Object.keys(tool.parameters.properties ?? {})).toEqual(['query', 'namespaces', 'mode', 'limit'])
     expect(tool.parameters.required).toEqual(['query'])
     expect(tool.isConcurrencySafe?.({ query: '上传限制' })).toBe(true)
     expect(client.calls[0]).toEqual({
@@ -58,25 +62,37 @@ describe('model tools', () => {
       .rejects.toThrow(/configured/)
   })
 
-  it('kg_read renders content and an explicit continuation call', async () => {
+  it('kg_read shows an optional continuation with the exact next offset', async () => {
     const client = new FakeClient()
     const tool = createReadTool(client as any, config)
     const value = await tool.execute({ evidence_ref: 'YWJj' }, { signal: new AbortController().signal } as any)
     const text = (tool.output.render({}, value as any)[0] as any).text
 
     expect(tool.name).toBe('kg_read')
-    expect(Object.keys(tool.parameters.properties)).toEqual(['evidence_ref', 'offset', 'max_chars', 'include_events'])
+    expect(tool.parameters.properties).toMatchObject({
+      max_chars: { description: expect.stringContaining(String(config.maxReadChars)) },
+    })
+    expect(Object.keys(tool.parameters.properties ?? {})).toEqual(['evidence_ref', 'offset', 'max_chars', 'include_events'])
     expect(client.calls[0]?.params).toEqual({ evidenceRef: 'YWJj', offset: 0, maxChars: 20_000, includeEvents: false })
     expect(text).toContain('甲😀乙')
-    expect(text).toContain('kg_read')
+    expect(text).toContain('If more text is needed, use kg_read')
     expect(text).toContain('offset=3')
     expect(tool.presentCall?.({ evidence_ref: 'YWJj' })).toEqual({
       card: 'generic', title: 'Read KG evidence', kind: 'read', rawInput: 'YWJj',
     })
   })
 
-  it('publishes stable prompt guidance for search then read', () => {
-    expect(KG_SYSTEM_PROMPT).toContain('kg_search')
-    expect(KG_SYSTEM_PROMPT).toContain('kg_read')
+  it('allows both modes to answer from search alone and scopes strategy guidance to local KG', () => {
+    for (const prompt of [KG_SYSTEM_PROMPT, KG_LOCAL_SYSTEM_PROMPT]) {
+      expect(prompt).toContain('kg_search and answer directly from sufficient excerpts')
+      expect(prompt).toContain('evidence_ref')
+    }
+    expect(KG_SYSTEM_PROMPT).toContain('kg_read only for missing text')
+    expect(KG_LOCAL_SYSTEM_PROMPT).toContain('recover omitted text or links within the same chunk')
+    expect(KG_LOCAL_SYSTEM_PROMPT).toContain('cannot read adjacent chunks')
+    expect(KG_LOCAL_SYSTEM_PROMPT).toContain('no relevant hits, retry at most once')
+    expect(KG_LOCAL_SYSTEM_PROMPT).toContain('Keep the same scope and strategy')
+    expect(KG_LOCAL_SYSTEM_PROMPT).toContain('strategy="vector"')
+    expect(KG_SYSTEM_PROMPT).not.toContain('strategy=')
   })
 })

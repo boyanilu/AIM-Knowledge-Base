@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { CheckCircle2, Database, FileArchive, PackageOpen, TriangleAlert, Upload } from "lucide-react";
+import { CheckCircle2, CircleX, Database, FileArchive, PackageOpen, TriangleAlert, Upload } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import {
   isKnowledgeBundleTransferPending,
@@ -28,6 +28,7 @@ import {
 import type {
   KnowledgeBundleImportDecision,
   KnowledgeBundleModel,
+  KnowledgeBundleSegment,
   KnowledgeBundleSource,
   KnowledgeBundleTransfer,
 } from "@/lib/types";
@@ -44,6 +45,24 @@ function modelLabel(model: KnowledgeBundleModel) {
 
 function sourceIncludesOriginals(source: KnowledgeBundleSource, transfer: KnowledgeBundleTransfer) {
   return source.originals_included ?? transfer.include_originals;
+}
+
+function SavedSegments({ detail }: { detail: KnowledgeBundleSegment }) {
+  const t = useTranslations("KnowledgeBundle");
+  const { phase, completed_records, total_records, completed_segments, total_segments } = detail;
+  if (!total_segments || completed_segments == null || !total_records || completed_records == null) return null;
+  const stage = phase === "building_plan" ? t("planStage")
+    : phase === "restoring_structure" ? t("graphStage") : t("vectorStage");
+  return (
+    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
+      <span>
+        {detail.total_sources && detail.total_sources > 1 &&
+          t("sourcePosition", { current: detail.source_index ?? 1, total: detail.total_sources })}
+        {t("segmentPosition", { stage, done: completed_segments, total: total_segments })}
+      </span>
+      <span>{t("savedRows", { done: completed_records, total: total_records })}</span>
+    </div>
+  );
 }
 
 export function KnowledgeBundleImportSummary({ transfer }: { transfer: KnowledgeBundleTransfer }) {
@@ -161,6 +180,7 @@ export function KnowledgeBundleImportDialog({
   const [dragActive, setDragActive] = React.useState(false);
   const [action, setAction] = React.useState<KnowledgeBundleImportDecision["action"]>("create_new");
   const [resetVectors, setResetVectors] = React.useState(false);
+  const [resume, setResume] = React.useState(true);
   const [error, setError] = React.useState<unknown | null>(null);
 
   React.useEffect(() => {
@@ -176,25 +196,37 @@ export function KnowledgeBundleImportDialog({
     completionNotified.current = null;
   }, [open]);
 
-  const reportPollingError = React.useCallback((reason: unknown | null) => {
+  const reportImportError = React.useCallback((reason: unknown | null) => {
+    if (reason instanceof ApiError && reason.code === "knowledge_bundle_reupload_required") {
+      setTransfer(null);
+      setFile(null);
+      setError(new Error(t("reuploadRequired")));
+      return;
+    }
     setError(reason);
-  }, []);
+  }, [t]);
   useKnowledgeBundleTransferPolling({
     open,
     transfer,
     onTransfer: setTransfer,
-    onError: reportPollingError,
+    onError: reportImportError,
   });
 
   const status = transfer ? normalizedKnowledgeBundleStatus(transfer.status) : null;
   const pending = status ? isKnowledgeBundleTransferPending(status) : false;
   const ready = status === "READY";
+  const failed = status === "FAILED";
   const progress = knowledgeBundleProgressPercent(transfer?.progress ?? 0);
   const conflicts = transfer?.conflicts ?? [];
   const canOverwrite = Boolean(transfer?.allowed_actions.includes("update"))
     && conflicts.length > 0
     && conflicts.every((conflict) => Boolean(conflict.target_source_id));
   const decisionRequired = status === "DECISION_REQUIRED";
+  const detail = transfer?.progress_detail;
+  const offer = decisionRequired ? detail?.resume : undefined;
+  const sameAction = offer?.action === (action === "overwrite" ? "update" : "new");
+  const canResume = sameAction && resetVectors === offer?.reset_vectors;
+  const continuing = canResume && resume;
   const vectorResetOffered = decisionRequired && (transfer?.sources ?? []).some(
     (source) => ["missing", "incompatible", "partial"].includes(source.vector_status ?? ""),
   );
@@ -202,6 +234,7 @@ export function KnowledgeBundleImportDialog({
   React.useEffect(() => {
     setAction("create_new");
     setResetVectors(false);
+    setResume(true);
   }, [transfer?.id]);
 
   React.useEffect(() => {
@@ -230,7 +263,7 @@ export function KnowledgeBundleImportDialog({
       const next = await api.uploadKnowledgeBundle(nextFile);
       setTransfer(next);
     } catch (reason) {
-      setError(reason);
+      reportImportError(reason);
     } finally {
       setUploading(false);
     }
@@ -244,10 +277,11 @@ export function KnowledgeBundleImportDialog({
       const next = await api.decideKnowledgeBundleImport(transfer.id, {
         action,
         ...(vectorResetOffered && resetVectors ? { reset_vectors: true } : {}),
+        ...(offer && !continuing ? { resume: false } : {}),
       });
       setTransfer(next);
     } catch (reason) {
-      setError(reason);
+      reportImportError(reason);
     } finally {
       setDeciding(false);
     }
@@ -265,15 +299,17 @@ export function KnowledgeBundleImportDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[calc(100svh-2rem)] max-w-2xl flex-col gap-0 overflow-hidden p-0">
-        <DialogHeader className="shrink-0 border-b px-6 pb-5 pr-12 pt-6">
-          <div className="mb-2 grid size-10 place-items-center rounded-lg border bg-muted/50">
+        <DialogHeader className="shrink-0 flex-row items-center gap-3 border-b px-6 py-5 pr-12">
+          <div className="grid size-10 shrink-0 place-items-center rounded-lg border bg-muted/50">
             <PackageOpen className="size-5" aria-hidden="true" />
           </div>
-          <DialogTitle>{t("importTitle")}</DialogTitle>
-          <DialogDescription className="leading-6">{t("importDescription")}</DialogDescription>
+          <div className="space-y-1">
+            <DialogTitle>{t("importTitle")}</DialogTitle>
+            <DialogDescription className={file ? "sr-only" : "leading-6"}>{t("importDescription")}</DialogDescription>
+          </div>
         </DialogHeader>
 
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-5 [&>*]:shrink-0">
           <input
             ref={inputRef}
             id="knowledge-bundle-import-file"
@@ -338,6 +374,78 @@ export function KnowledgeBundleImportDialog({
                 </Button>
               )}
             </div>
+          )}
+
+          {offer && (
+            <section className="rounded-lg border border-primary/20 bg-primary/[0.035] p-4">
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="knowledge-bundle-resume"
+                  checked={continuing}
+                  disabled={!canResume || deciding}
+                  onCheckedChange={(checked) => setResume(checked === true)}
+                />
+                <label htmlFor="knowledge-bundle-resume" className="flex-1 cursor-pointer text-sm font-medium">
+                  {t("resumeSaved")}
+                </label>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {t("previousProgress", { progress: knowledgeBundleProgressPercent(offer.progress) })}
+                </span>
+              </div>
+              <SavedSegments detail={offer} />
+              <p className="mt-2 text-xs leading-5 text-muted-foreground">
+                {!sameAction
+                  ? t("resumeAction", { action: offer.action === "new" ? t("createNew") : t("overwrite") })
+                  : !canResume ? t(offer.reset_vectors ? "resumeWithReset" : "resumeWithoutReset")
+                    : continuing ? t("resumeHint") : t("restartHint")}
+              </p>
+            </section>
+          )}
+
+          {transfer && !offer && (
+            <section
+              className={cn(
+                "rounded-lg border p-4",
+                failed ? "border-destructive/35 bg-destructive/5 dark:bg-destructive/10" : "bg-muted/20",
+              )}
+              aria-labelledby="knowledge-bundle-import-progress"
+            >
+              <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                {(pending || uploading) && <Spinner className="size-4" />}
+                {ready && <CheckCircle2 className="size-4 text-emerald-600" aria-hidden="true" />}
+                <span
+                  id="knowledge-bundle-import-progress"
+                  role={failed ? "alert" : undefined}
+                  className={cn(
+                    "flex min-w-0 flex-1 items-center gap-2",
+                    failed ? "font-semibold text-red-700 dark:text-red-400" : "font-medium",
+                  )}
+                >
+                  {failed && <CircleX className="size-4 shrink-0" aria-hidden="true" />}
+                  {status === "IMPORTING" && detail?.phase === "building_plan" ? t("buildingPlan")
+                    : status ? t(`status.${status}`) : null}
+                </span>
+                {pending && detail?.resumed && (
+                  <span className="order-last w-full text-xs text-muted-foreground sm:order-none sm:w-auto">
+                    {t("resumed")}
+                  </span>
+                )}
+                <span className="text-xs tabular-nums text-muted-foreground">{t("overallProgress", { progress })}</span>
+              </div>
+              <Progress
+                className={failed ? "bg-destructive/15 [&>div]:bg-destructive" : undefined}
+                value={progress}
+                aria-valuenow={progress}
+                aria-label={t("importProgress")}
+              />
+              {detail && <SavedSegments detail={detail} />}
+              {failed && detail?.can_resume && (
+                <p className="mt-2 text-xs leading-5 text-muted-foreground">
+                  {t("retrySameZip")}
+                </p>
+              )}
+              {ready && <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-400">{t("importComplete")}</p>}
+            </section>
           )}
 
           {transfer && <KnowledgeBundleImportSummary transfer={transfer} />}
@@ -409,7 +517,7 @@ export function KnowledgeBundleImportDialog({
             </section>
           )}
 
-          {transfer && decisionRequired && (
+          {decisionRequired && conflicts.length > 0 && (
             <fieldset className="space-y-3" disabled={deciding}>
               <legend className="mb-2 text-sm font-medium">{t("decisionLegend")}</legend>
               <label className="flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 has-checked:border-primary/60 has-checked:bg-primary/5">
@@ -449,21 +557,6 @@ export function KnowledgeBundleImportDialog({
             </fieldset>
           )}
 
-          {transfer && (
-            <section className="rounded-lg border bg-muted/20 p-4" aria-labelledby="knowledge-bundle-import-progress">
-              <div className="mb-2 flex items-center gap-2 text-sm">
-                {(pending || uploading) && <Spinner className="size-4" />}
-                {ready && <CheckCircle2 className="size-4 text-emerald-600" aria-hidden="true" />}
-                <span id="knowledge-bundle-import-progress" className="min-w-0 flex-1 font-medium">
-                  {status ? t(`status.${status}`) : null}
-                </span>
-                <span className="text-xs tabular-nums text-muted-foreground">{progress}%</span>
-              </div>
-              <Progress value={progress} aria-label={t("importProgress")} />
-              {ready && <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-400">{t("importComplete")}</p>}
-            </section>
-          )}
-
           {error !== null && (
             <p role="alert" className="rounded-md bg-destructive/8 px-3 py-2 text-sm text-destructive">
               {errorMessage(error, pending ? t("pollingFailed") : t("importFailed"))}
@@ -482,7 +575,9 @@ export function KnowledgeBundleImportDialog({
               disabled={deciding || (action === "overwrite" && !canOverwrite)}
             >
               {deciding && <Spinner />}
-              {deciding ? t("deciding") : action === "overwrite" ? t("overwrite") : t("createNew")}
+              {deciding ? t("deciding") : continuing
+                ? t(action === "overwrite" ? "resumeOverwrite" : "resumeImport")
+                : action === "overwrite" ? t("overwrite") : t("createNew")}
             </Button>
           )}
         </DialogFooter>

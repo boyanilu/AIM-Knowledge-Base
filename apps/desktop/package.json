@@ -1,15 +1,15 @@
 {
   "name": "sag-desktop",
   "productName": "SAG",
-  "version": "1.9.2",
+  "version": "0.0.4",
   "private": true,
   "description": "SAG desktop client for macOS and Windows",
   "author": "Zleap AI",
   "license": "MIT",
-  "homepage": "https://github.com/Zleap-AI/SAG",
+  "homepage": "https://github.com/boyanilu/AIM-Knowledge-Base",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Zleap-AI/SAG.git"
+    "url": "git+https://github.com/boyanilu/AIM-Knowledge-Base.git"
   },
   "main": "dist/main.js",
   "packageManager": "npm@10.9.2",

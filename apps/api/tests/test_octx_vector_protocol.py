@@ -305,10 +305,10 @@ def test_vector_identity_record_becomes_durably_mixed_when_configuration_changed
     from sag_api.sag.octx_vector_protocol import apply_vector_identity_record
 
     previous = configured_embedding_identity(
-        Settings(_env_file=None, embedding_model="old/model", embedding_dimensions=1024)
+        Settings(_env_file=None, embedding_model="old/model-v1", embedding_dimensions=1024)
     )
     current = configured_embedding_identity(
-        Settings(_env_file=None, embedding_model="new/model", embedding_dimensions=1024)
+        Settings(_env_file=None, embedding_model="new/model-v2", embedding_dimensions=1024)
     )
     assert previous != current, "同维度但不同模型必须产生不同身份"
 
@@ -344,17 +344,88 @@ def test_complete_partition_replacement_overwrites_mixed_or_stale_identity() -> 
     assert source.config["octx"] == {"asset_id": "asset-1"}
 
 
-def test_embedding_identity_distinguishes_service_endpoints_without_exposing_them() -> None:
-    from sag_api.sag.octx_vector_protocol import embedding_identity
+def test_embedding_identity_ignores_service_endpoints_and_model_prefix_case_while_preserving_exact_model() -> None:
+    from sag_api.sag.octx_vector_protocol import (
+        apply_vector_identity_record,
+        embedding_identity,
+        reconcile_vector_identity_records,
+    )
 
-    first = SimpleNamespace(model="test/embedding", base_url="https://one.invalid/v1", dimensions=3)
-    second = SimpleNamespace(model="test/embedding", base_url="https://two.invalid/v1", dimensions=3)
+    first = SimpleNamespace(model="Qwen/Qwen3-Embedding-4B", base_url="https://one.invalid/v1", dimensions=3)
+    second = SimpleNamespace(model="qwen3-embedding-4b", base_url="https://two.invalid/v1", dimensions=3)
 
     first_identity = embedding_identity(first)
     second_identity = embedding_identity(second)
 
-    assert first_identity != second_identity
+    assert first_identity is not None and second_identity is not None
+    assert first_identity["model"] == "Qwen/Qwen3-Embedding-4B"
+    assert second_identity["model"] == "qwen3-embedding-4b"
+    assert first_identity["model_fingerprint"] == second_identity["model_fingerprint"]
     assert "base_url" not in first_identity
+
+    source = SimpleNamespace(config={"octx_vector_identity_state": "empty"})
+    assert apply_vector_identity_record(source, first_identity) is True
+    assert source.config["octx_vector_identity"]["model"] == "Qwen/Qwen3-Embedding-4B"
+    assert apply_vector_identity_record(source, second_identity) is False
+    assert source.config["octx_vector_identity_state"] == "known"
+    assert source.config["octx_vector_identity"]["model"] == "Qwen/Qwen3-Embedding-4B"
+
+    reconciled = SimpleNamespace(config={"octx_vector_identity_state": "mixed"})
+    assert reconcile_vector_identity_records(reconciled, [first_identity, second_identity]) is True
+    assert reconciled.config["octx_vector_identity_state"] == "known"
+    assert reconciled.config["octx_vector_identity"]["model"] == "Qwen/Qwen3-Embedding-4B"
+
+
+async def test_prepare_vector_reuse_ignores_url_and_model_prefix_case_across_legacy_packages(
+    tmp_path: Path,
+) -> None:
+    from sag_api.sag.octx_importer import build_structured_plan
+    from sag_api.sag.octx_vector_protocol import (
+        configured_embedding_identity,
+        vector_profile_from_identity,
+    )
+
+    chunk_id = "019c2222-2222-7222-8222-222222222222"
+    legacy_exported_identity = {
+        "provider": "dashscope",
+        "model": "Qwen/Qwen3-VL-Embedding",
+        "dimensions": 3,
+        "model_fingerprint": "sag-config:sha256:legacy-url-bound-fingerprint",
+        "dtype": "float32",
+        "normalized": False,
+    }
+    profile = vector_profile_from_identity("chunk.content", legacy_exported_identity, 3)
+    assert profile["model"] == "Qwen/Qwen3-VL-Embedding"
+    package = _compatible_reuse_package(
+        tmp_path,
+        name="cross-endpoint-prefix-case",
+        profiles=[profile],
+        arrow_rows={"chunk.content": [(chunk_id, [0.1, 0.2, 0.3])]},
+    )
+    plan_path = tmp_path / "cross-endpoint-plan.sqlite3"
+    build_structured_plan(package, plan_path, str(uuid.uuid4()))
+
+    class RuntimeAdapter:
+        async def batch_generate(self, texts):  # pragma: no cover
+            raise AssertionError("reuse must not call the embedding provider")
+
+    local_identity = configured_embedding_identity(
+        SimpleNamespace(
+            embedding_model="openai/qwen3-vl-embedding",
+            effective_embedding_base_url="https://relay.example.invalid/v1",
+            embedding_dimensions=3,
+        )
+    )
+    assert local_identity is not None
+    assert local_identity["model"] == "openai/qwen3-vl-embedding"
+    assert prepare_vector_reuse(
+        package, plan_path, RuntimeAdapter(), local_identity=local_identity
+    ) == {"chunk.content"}
+
+    wrong_dim_identity = {**local_identity, "dimensions": 4}
+    assert prepare_vector_reuse(
+        package, plan_path, RuntimeAdapter(), local_identity=wrong_dim_identity
+    ) == set()
 
 
 def test_malformed_stored_identity_falls_back_to_rebuild_required_profile() -> None:
@@ -1116,6 +1187,31 @@ def test_vector_arrow_conversion_reuses_float_lists_without_flattening_them() ->
     assert normalized.to_pylist() == variable.to_pylist()
 
 
+def test_arrow_reuse_selects_sparse_rows_from_multiple_batches(tmp_path: Path) -> None:
+    import sqlite3
+
+    import pyarrow as pa
+    import pyarrow.ipc as ipc
+
+    plan = tmp_path / "plan.sqlite3"
+    payload = tmp_path / "vectors.arrow"
+    schema = pa.schema([("vector", pa.list_(pa.float32(), 2))])
+    with ipc.new_file(str(payload), schema) as writer:
+        for first in (0, 3):
+            vectors = [[i, -i] for i in range(first, first + 3)]
+            writer.write_batch(pa.record_batch([pa.array(vectors, type=schema.field(0).type)], schema=schema))
+
+    with ArrowVectorReuseReader(plan) as reader:
+        with sqlite3.connect(plan) as db:
+            db.execute("INSERT INTO vector_reuse_sources VALUES ('role', 'test', ?, 2)", (str(payload),))
+            db.executemany(
+                "INSERT INTO vector_reuse_locations VALUES ('role', ?, ?, ?, 'hash')",
+                [(str(i), i // 3, i % 3) for i in range(6)],
+            )
+        selected = reader.get_many("role", ["5", "missing", "1", "3"])
+    assert selected == {"1": [1.0, -1.0], "3": [3.0, -3.0], "5": [5.0, -5.0]}
+
+
 def test_reused_vector_batch_size_stays_inside_memory_budget() -> None:
     from sag_api.sag.octx_vector_rebuilder import _effective_reuse_batch_size
 
@@ -1582,7 +1678,7 @@ async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: 
     build_structured_plan(package, mismatched_plan, namespace)
 
     class DifferentEmbedding(Embedding):
-        model = "different/embedding"
+        model = "different/embedding-v2"
         calls: list[list[str]] = []
 
         async def batch_generate(self, texts):

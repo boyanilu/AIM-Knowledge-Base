@@ -24,13 +24,19 @@ const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../package
 const actualProfile = Boolean(values['profile-dir'] && values['dsh-home'] && values['install-anchor'] && values['packed-package'])
 const require = createRequire(actualProfile ? resolve(values['install-anchor']) : join(packageRoot, 'package.json'))
 const load = name => import(pathToFileURL(require.resolve(name)).href)
-const [{ boot, readProfilePatches, loadProfileDirectory, createRuntimeResolution, PluginPackages },
+const [appBoot,
   { default: ConfigEditor }, { LocalCredentialProvider }, { default: SettingsForms },
-  { default: SystemPrompt }, NativeToolExecutor, { default: ToolRuntime }, { ToolCallId }] = await Promise.all([
+  { default: PersistedSessionDataService }, { default: SessionProjectionRegistry },
+  { default: SystemPrompt }, NativeToolRegistry, { default: ToolsService }, { ToolCallId }] = await Promise.all([
   load('@deepseek-ai/dsh-app-boot'), load('@deepseek-ai/dsh-config-editor'), load('@deepseek-ai/dsh-credentials-local'),
-  load('@deepseek-ai/dsh-settings'), load('@deepseek-ai/dsh-system-prompt'), load('@deepseek-ai/dsh-tool-executor-native'),
+  load('@deepseek-ai/dsh-settings'), load('@deepseek-ai/dsh-session-data-persisted'), load('@deepseek-ai/dsh-session-projection'),
+  load('@deepseek-ai/dsh-system-prompt'), load('@deepseek-ai/dsh-tool-registry-native'),
   load('@deepseek-ai/dsh-tools'), load('@deepseek-ai/dsh-llm'),
 ])
+const {
+  boot, readProfilePatches, loadProfileDirectory, createRuntimeResolution, PluginPackages,
+  evaluatePluginCompatibility, pluginCompatibilityWarning,
+} = appBoot
 const DshKg = actualProfile ? undefined : await import(pathToFileURL(join(packageRoot, 'lib/index.js')).href)
 const { createCliRuntime } = actualProfile ? {} : await import(pathToFileURL(join(packageRoot, 'lib/cli/runtime.js')).href)
 const { runCli } = actualProfile ? {} : await import(pathToFileURL(join(packageRoot, 'lib/cli.js')).href)
@@ -41,10 +47,12 @@ assert.equal(new URL(descriptor.apiUrl).hostname, '127.0.0.1', 'Acceptance must 
 const token = descriptor.accessToken
 const bootstrapAuth = values['bootstrap-auth'] ? JSON.parse(await readFile(resolve(values['bootstrap-auth']), 'utf8')) : undefined
 process.env.KG_DSH_CONNECTION_FILE = resolve(values.connection)
+const manifest = JSON.parse(await readFile(join(actualProfile ? values['packed-package'] : packageRoot, 'package.json'), 'utf8'))
+const issue = evaluatePluginCompatibility(manifest)
+if (issue) throw new Error(pluginCompatibilityWarning(issue))
 const hostVersions = {}
 for (const name of ['dsh-app-boot', 'dsh-settings', 'dsh-credentials-local', 'dsh-tools']) {
   hostVersions[name] = JSON.parse(await readFile(require.resolve(`@deepseek-ai/${name}/package.json`), 'utf8')).version
-  assert.equal(hostVersions[name], '0.2.2-rc.5')
 }
 const resultPath = join(evidence, 'registered-tools.json')
 const previous = values['read-only'] ? JSON.parse(await readFile(resultPath, 'utf8')) : undefined
@@ -56,8 +64,7 @@ if (!previous && !actualProfile) {
   const bundle = join(dir, 'node_modules/kg-live-bundle')
   await mkdir(bundle, { recursive: true })
   await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'dsh-kg-live-acceptance-profile', dsh: { profile: { bundles: ['kg-live-bundle'] } } }))
-  const manifest = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'))
-  await writeFile(join(bundle, 'package.json'), JSON.stringify({ name: 'kg-live-bundle', version: '1.0.0', peerDependencies: manifest.peerDependencies, dsh: { bundle: { patch: 'cordis.patch.yml' } } }))
+  await writeFile(join(bundle, 'package.json'), JSON.stringify({ name: 'kg-live-bundle', version: '1.0.0', engines: manifest.engines, dsh: { bundle: { patch: 'cordis.patch.yml' } } }))
   await writeFile(join(bundle, 'cordis.patch.yml'), '- insert:\n    - id: config-editor\n      name: cordis:config-editor\n    - id: settings\n      name: cordis:settings\n    - id: dsh-kg\n      name: cordis:dsh-kg\n      config:\n        requestTimeoutMs: 30000\n        connectionCacheTtlMs: 1\n        discoveryUrls: [http://127.0.0.1:1]\n')
   await writeFile(join(dir, 'cordis.patch.yml'), '# Isolated real KG acceptance profile\n- id: dsh-kg\n  config:\n    maxReadChars: 12000\n')
   await writeFile(join(dir, 'cordis.yml'), '[]\n')
@@ -102,10 +109,10 @@ async function host() {
   if (actualProfile) {
     const installAnchor = resolve(values['install-anchor'])
     const profile = loadProfileDirectory('dsh-kg-live', dir, installAnchor)
-    assert.deepEqual(profile.skippedBundles, [], 'The packed KG bundle must pass real host peer checks')
+    assert.deepEqual(profile.skippedBundles, [], 'The installed host must accept the packed KG bundle')
     assert.ok(profile.layers.some(layer => layer.packageName === '@aim-lab/dsh-kg'))
     const profileContext = { name: 'live-acceptance', home, dir, patchPath: join(dir, 'cordis.patch.yml'),
-      cwd: evidence, installAnchor, startedBundles: profile.layers.map(layer => layer.packageName), overlays: [], telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED }
+      cwd: evidence, installAnchor, startedBundles: profile.layers.map(layer => layer.packageName), overlayPaths: [], telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED }
     const resolution = await createRuntimeResolution({ installAnchor, profile, home })
     const { provideCmdline } = await load('@deepseek-ai/dsh-cmdline')
     let applicationReady = false
@@ -130,14 +137,20 @@ async function host() {
     return { ctx, dispose: () => ctx.fiber.dispose() }
   }
   const profileContext = { name: 'live-acceptance', home, dir, patchPath: join(dir, 'cordis.patch.yml'),
-    cwd: dir, installAnchor: join(dir, 'package.json'), startedBundles: ['kg-live-bundle'], overlays: [], telemetryDisabledEnv: undefined }
+    cwd: dir, installAnchor: join(dir, 'package.json'), startedBundles: ['kg-live-bundle'], overlayPaths: [], telemetryDisabledEnv: undefined }
   const ctx = await boot('dsh-kg-live', join(dir, 'cordis.yml'), await readProfilePatches('dsh', profileContext), async child => {
     child.provide('profileContext', profileContext)
+    await child.plugin(PersistedSessionDataService)
+    await child.plugin(SessionProjectionRegistry)
     await child.plugin(SystemPrompt)
-    await child.plugin(ToolRuntime)
-    await child.plugin(NativeToolExecutor)
+    await child.plugin(ToolsService)
+    await child.plugin(NativeToolRegistry)
     await child.plugin(LocalCredentialProvider, { dshHome: home, watch: false })
     Object.assign(child.loader.builtins, { 'config-editor': ConfigEditor, settings: SettingsForms, 'dsh-kg': DshKg })
+    child.provide('attachments', {
+      imageLimits: { maxImageBytes: 1024, maxMessageImageBytes: 2048 },
+      async saveImage() { throw new Error('This text-only acceptance fixture does not store images') },
+    })
     child.provide('fs', {
       async resolve(path) { const filename = resolve(path); return { targetKey: filename, displayPath: filename } },
       async readText(target) { return readFile(target.displayPath, 'utf8') },
@@ -151,7 +164,7 @@ async function host() {
 
 async function call(ctx, name, args, expectError = false) {
   const batch = await ctx.tools.execute({
-    calls: [{ type: 'tool/call', id: ToolCallId(`live-${++callSequence}`), name, arguments: JSON.stringify(args) }],
+    calls: [{ type: 'tool-call', id: ToolCallId(`live-${++callSequence}`), name, arguments: JSON.stringify(args) }],
     signal: new AbortController().signal,
   })
   const response = batch.results[0].result
@@ -191,6 +204,7 @@ try {
   await cli(['doctor'])
   await standaloneDoctor()
   active = await host()
+  report.registeredTools = active.ctx.tools.getAll().map(tool => tool.name).filter(name => name.startsWith('kg_')).sort()
   const status = await call(active.ctx, 'kg_status', {})
   assert.equal(status.status, 'ready')
   await call(active.ctx, 'kg_list_sources', {})
@@ -217,6 +231,12 @@ try {
     const readyUpload = await waitReady(active.ctx, upload.documentId)
     assert.ok(readyUpload.chunkCount >= 1)
     record('registered upload processed by real KG', { document: readyUpload })
+    // This Markdown upload has no extracted image. Exercise the authenticated asset API.
+    const missingImage = await call(active.ctx, 'kg_read_image', {
+      image_url: `/api/v1/sources/${source.id}/assets/${upload.documentId}_uploaded.md.assets/images/missing.png`,
+    }, true)
+    assert.ok(missingImage.content.some(part => part.type === 'text' && part.text.includes('KG API 404 image_download_failed')))
+    record('registered image read reports a missing KG asset', { status: 404 })
     const ingest = await call(active.ctx, 'kg_ingest_text', { text: 'ORBIT-7246 ingestion: the review code is COMET-5812.', title: 'Direct ingestion acceptance', ...sourceArgs })
     report.ingestedDocumentId = ingest.documentId
     record('registered text ingestion processed by real KG', { document: await waitReady(active.ctx, ingest.documentId) })
@@ -245,7 +265,7 @@ try {
     const denial = denied.content.map(part => part.type === 'text' ? part.text : '').join('\n')
     assert.ok(actualProfile
       ? denial.includes('tool "kg_delete_document" requires approval, but the call has no agent to route it through')
-      : denial.includes('删除 KG 文档后无法恢复'), 'Deletion must fail at the real host approval gate')
+      : denial.includes('Deleting a KG document cannot be undone'), 'Deletion must fail at the approval gate')
     assert.equal((await call(active.ctx, 'kg_get_document', { document_id: ingest.documentId, ...sourceArgs })).status, 'ready')
     record('registered deletion requires approval and preserves document', { denied: true })
   } else await searchRead(active.ctx)

@@ -8,27 +8,29 @@ The default `local` mode connects to a running KG application. It uses KG REST o
 
 ## Compatibility
 
-The current dsh-kg **0.0.2** supports DeepSeek Harness **0.2.2-rc.5**.
+Plugin **0.0.4** was tested with DeepSeek Harness **0.3.0-rc.2**. The host range is `>=0.3.0-rc.1 <1.0.0-0`. Once you install this plugin, a later DSH 0.x release or prerelease alone does not require reinstallation.
 
-Prepare Node.js 24 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must include **Settings → Integrations → Connect dsh** and the local connector API.
+Prepare Node.js 24.22.3 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must include **Settings → Integrations → Connect dsh** and the local connector API.
 
 ## Install and start
 
-Start KG first. To install the supported dsh host, run the following command.
+Start KG first. If you need to install dsh, run the following command.
 
 ```sh
-npm install --global @deepseek-ai/dsh@0.2.2-rc.5
+npm install --global @deepseek-ai/dsh@0.3.0-rc.2
 ```
 
 Run these commands from the directory containing the local package archive.
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.2.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.4.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 Once `doctor` reports `KG 已连接`, use KG in the dsh conversation. Local discovery usually connects automatically without manual credentials.
+
+For DSH Desktop, open the app once to initialize its profile, then quit it completely, including the tray process. Use the CLI bundled with the app to run `dsh plugin --profile desktop add ./aim-lab-dsh-kg-0.0.4.tgz` and reopen the app. Keep the archive in a stable location. The Web and Desktop profiles have separate plugin lists.
 
 ## Save a connection
 
@@ -70,15 +72,77 @@ The plugin registers these 12 tools. Knowledge-base and document operations chec
 
 Upload, text ingestion and reprocessing run asynchronously. Use document inspection to check progress, and search the document once its status is `ready`. KG declares the allowed file types; file size must satisfy both KG and plugin limits.
 
-For uploads, text ingestion and document operations, specify the target knowledge base when more than one exists and no default is configured. Use `kg_search` before `kg_read`; pass the returned `evidence_ref` unchanged and continue reading with the returned next offset.
+For uploads, text ingestion and document operations, specify the target knowledge base when more than one exists and no default is configured.
 
-When KG matched more evidence than `kg_search` returned, the result sets `hasMore`; refine the query or raise the limit before concluding that nothing else matches. Deployments with image embeddings also return image hits, each carrying its caption, heading, source name, and original image URL.
+Answers can cite the text returned by `kg_search` directly. Local keyword hits may be excerpts. `kg_read` can recover omitted text or links within the same chunk. If the user requests a read, the tool truncates the output, or an excerpt lacks a specific detail needed for the answer, pass the exact `evidence_ref` and use the returned offset only as needed. For a missing passage elsewhere, search for that specific detail. A `hasMore` flag means more results matched. Stop once the evidence answers the question. Deployments with image embeddings also return image hits, each carrying its caption, heading, source name, and original image URL.
 
 To display an image, call `kg_read_image` with the exact `imageUrl` from an image hit, or an explicit KG asset image link verified beside its caption in source text. The plugin accepts only image asset addresses on the connected KG origin, enforces the DSH attachment size limit, and saves the bytes through the DSH attachment service. The browser view loads that attachment through the session-authorized image loader; it does not expose the connector token or require a public image URL.
 
 ## Question-answering skill
 
-The repository's `skills/kg-knowledge-qa/` directory is a companion skill for knowledge-base Q&A. It fixes how the agent scopes a search, selects supporting evidence, numbers citations, and handles images, which removes most exploratory retrieval rounds. dsh discovers `<name>/SKILL.md` bundles in `<project>/.dsh/skills`, `~/.dsh/skills` (`$DSH_HOME/skills`), and `~/.agents/skills`.
+The companion [kg-knowledge-qa skill](../../../skills/kg-knowledge-qa/SKILL.md) prefers `vector` for ordinary local Q&A, matching the Web agent's usual strategy. Reuse the previous answer's citations when applying the same rule. Search afresh for a new question or scope.
+
+| Request | When to continue or answer |
+| --- | --- |
+| Ordinary question or simple comparison | Search once. Allow at most one follow-up to fill a specific gap or, if nothing relevant matched, to focus the query on an exact identifier from the question or a known alias. Keep the same scope and strategy. |
+| Cross-chapter reasoning, checking a calculation or resolving a conflict | Search two independent topics together. Follow dependent leads in order, normally within three searches total. Stop when supported. Cite both sides of unresolved conflicts. |
+| “Find as much evidence as possible” or “broaden the search” | Start another round for independent support or a counterexample within scope. Follow only leads that add evidence, normally up to five searches total. Keep the same sources and strategy. Avoid automatic limit increases. |
+
+Two parallel searches count as one round and two calls. A pair followed by one search, or a single search followed by a pair, uses two rounds and three calls. For a typical cross-chapter question, answer at that point and identify any remaining gap. These counts guide the model. Explicit limits and scope take precedence. A request to avoid broadening stays on the ordinary path. Once a formula and its conditions are supported, cite the formula and label the derived result. There is no need to find a worked example with identical inputs.
+
+### Choosing search parameters
+
+The Web agent can select a strategy through a persona or global JEV settings. Ask dsh to use the knowledge base's configured default to omit `strategy`. An explicit choice applies to that search.
+
+| `kg_search` argument | Selection |
+| --- | --- |
+| `query` | Required, nonblank. The local API accepts up to 4,000 characters. Include the subject, conditions, proper names and exact identifiers. After a relevant hit, target only missing relations on follow-up. |
+| `source_ids` (local) | Supply up to 256 selected KB IDs in a nonempty array. Use `kg_list_sources` to resolve a named KB before searching. Put book titles in `query`. Omit this array only for unrestricted KB scope. |
+| `strategy` (local) | Prefer `vector` for semantic Q&A. Use `multi_es_fast` for lexical entity matching and multi-hop events without LLM reranking, `multi` for relationship expansion with LLM reranking, or `multi_jev` for configured JEV scoring. Both `multi_es_fast` and `multi_jev` require lexical search support. |
+| `namespaces` (embedded) | Array of configured namespace IDs. Omit to search all configured namespaces. |
+| `mode` (embedded) | Omit to use `defaultMode`, normally `fast` for vector search. Choose `precise` for full expansion. |
+| `limit` | Maximum evidence items per request. Local accepts integers 1 through 50 and defaults to the server's `top_k`. Embedded accepts positive integers, capped at `maxResults` (default 20). Omitting it uses that cap. |
+
+Omit `limit` for ordinary local Q&A. Use 8 per independent topic, focused follow-up or ordinary embedded query. Use 12 when several relations must share a single query. For example, search axial elongation and shaft twist in the same turn with 8 hits each. Skip the redundant overview query.
+
+The skill numbers sources used in the answer and reuses a number for repeated citations. When a usable link to the original is available, the answer can link to it. Otherwise, the citation includes a number, the book or document title and the most specific known location, such as `[1] Exhibition Guide · Section 2.3 · Figure 2-3 Floor plan`. An `evidence_ref` is a tool argument and cannot be opened in a browser. For routine Q&A the skill requests at most 2,000 characters on a read. Explicit full-text requests can use larger pages within the configured limit.
+
+When asked to show a figure, the skill directs the model to embed the image path supplied by DSH in the answer. On Windows, start with the drive letter, as in `![Floor plan](<C:/My Files/plan.png>)`. If the host supplies no usable path, expand the `kg_read_image` tool result to view the returned attachment.
+
+### Knowledge bases, documents and hits
+
+| Tool | Required arguments | Optional arguments and value sources |
+| --- | --- | --- |
+| `kg_list_sources`, `kg_status` | None. Pass `{}`. | None. Use the first to resolve a KB name or list KBs, and the second for connection diagnostics. |
+| `kg_list_documents` | None | `source_id` is one string from `sources[].id`. Omit it only for the intended default or sole KB. |
+| `kg_get_document` | `document_id` is a string from that KB's `documents[].id`. | Same `source_id` rule. Skip this call if the list already shows the requested status. |
+| `kg_read` | `evidence_ref` is the exact reference string from one hit. | `offset` counts Unicode characters from zero. The positive integer `max_chars` defaults to the configured `maxReadChars` cap (normally 40,000). Embedded mode also accepts the boolean `include_events` for related event summaries, default `false`. |
+| `kg_read_image` | `image_url` is the complete `imageUrl` string from a hit, including query parameters. | The optional `caption` string defaults to the filename. |
+
+The `source_ids` array in `kg_search` restricts searches to knowledge bases. Book titles and filenames in `query` are search terms. Other documents in the same KB may still match. For a single-document request, check the title and provenance of each hit. Use only the requested document, ignore other hits and flag any gap you cannot verify.
+
+For example, “Use only the Room A notice to tell me when the room closes on weekdays. Do not mention other documents.” Report the time and citation from the notice even if a duty schedule in the same KB gives another time.
+
+### Examples for common tools
+
+Each row shows a separate call. Replace `src-demo` with a `sources[].id` from `kg_list_sources({})` and `doc-7` with a `documents[].id` from that KB. Search for a book by title and topic directly. If the user restricts the search to a named KB, resolve its ID first and ask for clarification if necessary.
+
+| Request | Tool | JSON arguments |
+| --- | --- | --- |
+| Find a passage by title and topic | `kg_search` | `{"query":"Engineering Drawing section line direction","strategy":"vector"}` |
+| Search the selected KB for axial elongation | `kg_search` | `{"query":"uniform bar axial elongation","source_ids":["src-demo"],"strategy":"vector","limit":8}` |
+| Search for the independent relation in the same turn | `kg_search` | `{"query":"circular shaft angle of twist","source_ids":["src-demo"],"strategy":"vector","limit":8}` |
+| Read the first 500 characters of a requested hit | `kg_read` | `{"evidence_ref":"<evidence_ref>","offset":0,"max_chars":500}` |
+| Display an image with a custom caption | `kg_read_image` | `{"image_url":"<imageUrl>","caption":"Axial deformation"}` |
+| List documents in one KB | `kg_list_documents` | `{"source_id":"src-demo"}` |
+| Check the processing status of a document | `kg_get_document` | `{"source_id":"src-demo","document_id":"doc-7"}` |
+| Search a configured namespace in embedded mode | `kg_search` | `{"query":"drawing scale","namespaces":["manual"],"mode":"fast","limit":8}` |
+
+Replace `<evidence_ref>` and `<imageUrl>` with the exact values from the corresponding hits and `manual` with a configured namespace ID. Never send angle brackets or example IDs as arguments.
+
+### Installation paths
+
+dsh discovers `<name>/SKILL.md` bundles in `<project>/.dsh/skills`, `~/.dsh/skills` (`$DSH_HOME/skills`), and `~/.agents/skills`.
 
 From the repository root, install it into the current project:
 
@@ -87,7 +151,9 @@ mkdir -p .dsh/skills
 cp -r skills/kg-knowledge-qa .dsh/skills/
 ```
 
-Copy it to `~/.dsh/skills/` instead to enable it everywhere. Start a new session or restart dsh to load it; the skill applies only while the `kg_*` tools are registered.
+Copy it to `~/.dsh/skills/` instead to enable it everywhere. Start a new session or restart dsh to load it. Check that the `kg_*` tools are registered.
+
+Ask naturally. For unrestricted factual questions the model can load the skill and search in the same round. You can also start a new conversation with `/kg-knowledge-qa What is the upload limit in the product manual?` The prefix loads the skill with the message, saving a separate `skill` tool call. Follow-ups need no prefix.
 
 ## Ask dsh naturally
 
@@ -111,9 +177,9 @@ To develop or debug plugin changes, build a local package from the plugin worksp
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.2.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.4.tgz
 ```
 
 Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that profile.
 
-See the [package user guide](../packages/dsh-kg/README.md) for upgrade and recovery, and the [independent release guide](releasing.md) for verification and npm publication.
+See the [package user guide](../packages/dsh-kg/README.md) for upgrade and recovery and the [build guide](releasing.md) for packaging and verifying the local archive.

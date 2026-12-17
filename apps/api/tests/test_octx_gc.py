@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -240,3 +241,192 @@ async def test_transfer_gc_removes_only_expired_terminal_staging(gc_sessions, tm
         assert result == {"transfers": 1, "artifacts": 0}
         assert not expired_dir.exists()
         assert active_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_gc_finds_untracked_bundle_zip_once_and_keeps_unrelated_files(gc_sessions, tmp_path):
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import JobStatus, OctxTransferDirection, OctxTransferStatus
+    from sag_api.octx.storage import OctxStorage
+    from sag_api.services.knowledge_bundle_export import TRANSFER_KIND, artifact_key_for
+    from sag_api.services.octx_gc_service import gc_expired_transfers, schedule_transfer_gc
+
+    storage = OctxStorage(tmp_path / "octx", max_upload_bytes=1024)
+    expired = datetime.now(UTC) - timedelta(hours=1)
+    async with gc_sessions() as session:
+        for name, kind, direction in (
+            ("lost", TRANSFER_KIND, OctxTransferDirection.EXPORT),
+            ("import", TRANSFER_KIND, OctxTransferDirection.IMPORT),
+            ("other", "octx", OctxTransferDirection.EXPORT),
+        ):
+            session.add(OctxTransfer(
+                id=name, direction=direction, status=OctxTransferStatus.FAILED, expires_at=expired,
+                checkpoint={"transfer_kind": kind, "progress_detail": {"phase": "hashing"}},
+            ))
+            archive = storage.resolve_key(artifact_key_for(name))
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(b"zip")
+            archive.chmod(0o400)
+        await session.commit()
+
+        job = await schedule_transfer_gc(session)
+        assert job is not None
+        assert await gc_expired_transfers(session, storage=storage) == {"transfers": 0, "artifacts": 1}
+        job.status = JobStatus.SUCCEEDED
+        await session.commit()
+        assert await schedule_transfer_gc(session) is None
+    assert not storage.resolve_key(artifact_key_for("lost")).exists()
+    for name in ("import", "other"):
+        assert storage.resolve_key(artifact_key_for(name)).read_bytes() == b"zip"
+
+
+@pytest.mark.asyncio
+async def test_gc_unlinks_readonly_staging_without_changing_published_release(gc_sessions, tmp_path):
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.octx.storage import OctxStorage
+    from sag_api.services.octx_gc_service import gc_expired_transfers, schedule_transfer_gc
+
+    storage = OctxStorage(tmp_path / "octx", max_upload_bytes=1024)
+    staged = storage.staging_dir("linked") / "input.octx"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(b"immutable")
+    release = storage.resolve_key(storage.publish_release(staged, "asset", "1.0.0", "sha256:" + "a" * 64))
+    before = release.stat()
+    assert before.st_nlink == 2
+
+    async with gc_sessions() as session:
+        session.add(OctxTransfer(
+            id="linked", direction=OctxTransferDirection.IMPORT, status=OctxTransferStatus.READY,
+            staging_key="staging/linked/input.octx", expires_at=datetime.now(UTC) - timedelta(seconds=1),
+        ))
+        await session.commit()
+        assert await gc_expired_transfers(session, storage=storage) == {"transfers": 1, "artifacts": 0}
+        assert await schedule_transfer_gc(session) is None
+
+    assert not staged.parent.exists()
+    assert release.read_bytes() == b"immutable"
+    after = release.stat()
+    assert after.st_nlink == 1
+    assert (after.st_ino, after.st_mode, after.st_mtime_ns) == (before.st_ino, before.st_mode, before.st_mtime_ns)
+
+
+@pytest.mark.asyncio
+async def test_periodic_gc_expires_abandoned_decisions_without_restart(gc_sessions, tmp_path, monkeypatch):
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.jobs import inproc, octx_tasks
+    from sag_api.octx.storage import OctxStorage
+
+    storage = OctxStorage(tmp_path / "octx", max_upload_bytes=1024)
+    monkeypatch.setattr(octx_tasks, "default_octx_storage", lambda: storage)
+    monkeypatch.setattr(inproc, "_TRANSFER_GC_INTERVAL_SECONDS", 0.05)
+    queue = inproc.InProcessAsyncQueue(gc_sessions, object(), concurrency=1)
+    await queue.start()
+    try:
+        now = datetime.now(UTC)
+        past = now - timedelta(seconds=1)
+        future = now + timedelta(hours=24)
+        async with gc_sessions() as session:
+            for name, status, deadline in (
+                ("abandoned", OctxTransferStatus.DECISION_REQUIRED, past),
+                ("waiting", OctxTransferStatus.DECISION_REQUIRED, future),
+                ("accepted", OctxTransferStatus.QUEUED, past),
+            ):
+                upload = storage.staging_dir(name) / "input.zip"
+                upload.parent.mkdir(parents=True)
+                upload.write_bytes(b"input")
+                upload.chmod(0o400)
+                session.add(OctxTransfer(
+                    id=name, direction=OctxTransferDirection.IMPORT, status=status,
+                    staging_key=f"staging/{name}/input.zip", decision_expires_at=deadline, expires_at=future,
+                ))
+            await session.commit()
+
+        async with asyncio.timeout(5):
+            while True:
+                async with gc_sessions() as session:
+                    abandoned = await session.get(OctxTransfer, "abandoned")
+                    if abandoned.staging_key is None:
+                        assert abandoned.status is OctxTransferStatus.EXPIRED
+                        assert not storage.staging_dir("abandoned").exists()
+                        waiting = await session.get(OctxTransfer, "waiting")
+                        assert waiting.status is OctxTransferStatus.DECISION_REQUIRED
+                        assert (await session.get(OctxTransfer, "accepted")).status is OctxTransferStatus.QUEUED
+                        break
+                await asyncio.sleep(0.01)
+        for name in ("waiting", "accepted"):
+            assert (storage.staging_dir(name) / "input.zip").read_bytes() == b"input"
+    finally:
+        await queue.stop()
+
+
+@pytest.mark.asyncio
+async def test_periodic_gc_removes_readonly_zip_and_retries_only_failed_staging(gc_sessions, tmp_path, monkeypatch):
+    from sqlalchemy import select
+
+    from sag_api.db.models import Job, OctxTransfer
+    from sag_api.enums import JobStatus, JobType, OctxTransferDirection, OctxTransferStatus
+    from sag_api.jobs import inproc, octx_tasks
+    from sag_api.services import octx_gc_service as gc
+    from sag_api.services.knowledge_bundle_export import KnowledgeBundleStorage
+
+    storage = KnowledgeBundleStorage(tmp_path / "octx", max_upload_bytes=1024)
+    upload = storage.staging_dir("locked") / "input.zip"
+    upload.parent.mkdir(parents=True)
+    upload.write_bytes(b"input")
+    upload.chmod(0o400)
+    temporary = tmp_path / "export.zip"
+    temporary.write_bytes(b"download")
+    key = storage.publish_artifact(temporary, "finished")
+    expired = datetime.now(UTC) - timedelta(minutes=1)
+    async with gc_sessions() as session:
+        session.add_all([
+            OctxTransfer(
+                id="locked", direction=OctxTransferDirection.IMPORT, status=OctxTransferStatus.READY,
+                staging_key="staging/locked/input.zip", expires_at=expired,
+            ),
+            OctxTransfer(
+                id="finished", direction=OctxTransferDirection.EXPORT, status=OctxTransferStatus.READY,
+                artifact_key=key, expires_at=expired,
+            ),
+        ])
+        await session.commit()
+
+    remove = gc.remove_path_strict
+    locked = True
+
+    def simulate_busy_path(path):
+        if path.name == "locked" and locked:
+            raise PermissionError("still open")
+        return remove(path)
+
+    monkeypatch.setattr(gc, "remove_path_strict", simulate_busy_path)
+    monkeypatch.setattr(octx_tasks, "default_octx_storage", lambda: storage)
+    monkeypatch.setattr(inproc, "_TRANSFER_GC_INTERVAL_SECONDS", 0.05)
+    queue = inproc.InProcessAsyncQueue(gc_sessions, object(), concurrency=1)
+    await queue.start()
+    timer = queue._transfer_gc_task
+    try:
+        async with asyncio.timeout(5):
+            while True:
+                async with gc_sessions() as session:
+                    done = await session.scalar(select(Job.id).where(
+                        Job.type == JobType.OCTX_GC_TRANSFER, Job.status == JobStatus.SUCCEEDED,
+                    ))
+                    if done:
+                        assert (await session.get(OctxTransfer, "locked")).staging_key
+                        assert (await session.get(OctxTransfer, "finished")).artifact_key is None
+                        break
+                await asyncio.sleep(0.01)
+            assert upload.exists() and not storage.resolve_key(key).exists()
+            locked = False
+            while upload.exists():
+                await asyncio.sleep(0.01)
+            async with gc_sessions() as session:
+                while (await session.get(OctxTransfer, "locked", populate_existing=True)).staging_key:
+                    await asyncio.sleep(0.01)
+                assert await gc.schedule_transfer_gc(session) is None
+    finally:
+        await queue.stop()
+    assert timer.done()

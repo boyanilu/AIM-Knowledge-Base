@@ -231,7 +231,7 @@ See the [cancellation receipt](https://opendatalab.github.io/MinerU/usage/tasks/
 
 | output_formats | Result per input |
 | --- | --- |
-| `["default"]` | ZIP with `markdown.md`, `middle_json.json`, `structured_content.json`, and `images/`. |
+| `["default"]` | ZIP with `markdown.md`, `middle_json.json`, `structured_content.json`, `images/`, and [pagination files](output-file-format.md#long-page-pagination) when long pages are split. |
 | `["docx"]` | A DOCX with embedded images. |
 | `["html"]` | An HTML file with embedded images; formula scripts retain renderer behavior. |
 | `["latex"]` | ZIP with `document.tex` and `images/`. |

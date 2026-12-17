@@ -29,6 +29,7 @@ from sag_api.parsing.mineru_artifacts import (
     rewrite_image_links,
     write_assets,
 )
+from sag_api.parsing.mineru_auto import AutoMinerUClient
 from sag_api.parsing.text import TextDecodingError, is_plain_text_path, normalize_newlines, read_text_file
 
 ParseStateCallback = Callable[[dict[str, Any]], Awaitable[None]]
@@ -63,7 +64,7 @@ class PreparedDocument:
 
 
 def document_parser_identity(path: str, settings: Settings) -> dict[str, Any]:
-    """Describe the same effective routing used by parsing without starting work."""
+    """保留原有配置摘要，避免服务可用性变化导致已绑定的文档处理请求失效。"""
     suffix = os.path.splitext(path)[1].lower()
     if suffix in {".md", ".markdown"}:
         return {"provider": "original", "signature": "markdown"}
@@ -93,6 +94,24 @@ async def prepare_document(
         return PreparedDocument(path=path, provider="original")
     provider: ParserProvider = identity["provider"]
     signature = identity["signature"]
+    self_hosted: AutoMinerUClient | ApiError | None = None
+    if provider == "mineru" and settings.mineru_provider == "self_hosted":
+        # 只有实际解析 PDF 才探测。缓存、锁、恢复状态和上传必须使用同一个协议。
+        try:
+            self_hosted = AutoMinerUClient(settings)
+            await self_hosted.identify()
+            signature = self_hosted.signature
+        except ApiError as exc:
+            # 恢复期间探测失败时保留已有任务，不能用空状态覆盖任务 ID。
+            if state and state.get("task_id") and state.get("mineru_service") == "self_hosted":
+                saved = str(state.get("signature"))
+                if saved in {signature, f"mineru-legacy-{settings.mineru_parse_method}"} and (
+                    _compatible_state(state, provider, saved, settings).get("task_id")
+                ):
+                    raise
+            # 沿用现有回退流程，隔离探测失败的标记，以便服务恢复后重新解析。
+            self_hosted = exc
+            signature = f"mineru-unavailable-{settings.mineru_parse_method}"
     # Rebuild plain-text caches from their originals: older Windows writers could
     # insert extra blank lines, which are indistinguishable from intentional ones.
     cache_name = f"{signature}-text-v2" if is_plain_text_path(path) else signature
@@ -128,6 +147,7 @@ async def prepare_document(
             provider,
             signature,
             settings,
+            self_hosted=self_hosted,
             state=state,
             on_state=on_state,
             should_pause=should_pause,
@@ -188,6 +208,7 @@ async def _prepare_and_cache(
     signature: str,
     settings: Settings,
     *,
+    self_hosted: AutoMinerUClient | ApiError | None,
     state: dict[str, Any] | None,
     on_state: ParseStateCallback | None,
     should_pause: PauseCallback | None = None,
@@ -240,9 +261,12 @@ async def _prepare_and_cache(
                 source_error_code=_state_string(fallback, "mineru_error_code")
                 or UpstreamError.code,
                 on_state=track_state,
+                should_pause=should_pause,
             )
         try:
-            client = MinerUClient(settings)
+            if isinstance(self_hosted, ApiError):
+                raise self_hosted
+            client = self_hosted or MinerUClient(settings)
             parse_result = getattr(client, "parse_result", None)
             if parse_result is None:
                 markdown = await client.parse(
@@ -267,6 +291,7 @@ async def _prepare_and_cache(
                 source_message=_exception_message(mineru_error),
                 source_error_code=mineru_error.code,
                 on_state=track_state,
+                should_pause=should_pause,
             )
     elif provider == "anydoc":
         return await _prepare_anydoc(
@@ -628,7 +653,10 @@ def _compatible_state(
         if settings.mineru_provider == "official":
             expected["mineru_model"] = settings.mineru_official_model
         elif settings.mineru_provider == "self_hosted":
-            expected["mineru_tier"] = settings.mineru_tier
+            if signature.startswith("mineru-legacy-"):
+                expected["mineru_model"] = "pipeline"
+            elif signature.startswith("mineru-v1-"):
+                expected["mineru_tier"] = settings.mineru_tier
         else:
             expected["mineru_version"] = settings.mineru_version
         if settings.mineru_provider == "302" and "mineru_service" not in current:

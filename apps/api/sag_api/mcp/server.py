@@ -190,7 +190,7 @@ def build_source_mcp(
     mcp = FastMCP(
         "sag-knowledge",
         instructions=(
-            "SAG 知识库 MCP：默认检索全部信源，也可向工具传 source_id 限定范围。"
+            "SAG 知识库 MCP：默认检索全部未隐藏信源，也可向工具传 source_id 限定范围。"
             "先用 list_sources/list_documents 了解资料范围，再用 search、grep、outline、"
             "read 和 get_chunk 获取可引用证据。回答请依据 search 返回的编号证据。"
         ),
@@ -557,16 +557,14 @@ def _stdio_vector_reader(engine_manager: EngineManager, deployment: Settings) ->
 
 
 async def serve_stdio(source_id: str | None = None) -> None:
-    """运行 stdio server；未提供 source_id 时开放全部信源。"""
-    from sqlalchemy import select
-
+    """运行 stdio server；未提供 source_id 时开放全部未隐藏信源。"""
     from sag_api.core.config import settings
     from sag_api.core.db import SessionLocal
     from sag_api.core.litellm_policy import install_litellm_policy, uninstall_litellm_policy
-    from sag_api.db.models import Source
     from sag_api.sag import EngineManager
     from sag_api.services.chatbot_service import SettingsView
     from sag_api.services.settings_service import apply_startup_overrides
+    from sag_api.services.source_service import list_mcp_scope_sources
     from sag_api.upgrades.active_engine import ActiveEngineStore
     from sag_api.upgrades.types import StorageLayout
 
@@ -576,10 +574,7 @@ async def serve_stdio(source_id: str | None = None) -> None:
     await apply_startup_overrides(SessionLocal)
     engine_manager = EngineManager(settings.model_copy(update={"data_dir": str(active)}))
     async with SessionLocal() as session:
-        statement = select(Source).order_by(Source.created_at, Source.id)
-        if source_id:
-            statement = statement.where(Source.id == source_id)
-        sources = tuple((await session.execute(statement)).scalars().all())
+        sources = tuple(await list_mcp_scope_sources(session, source_id))
     if source_id and not sources:
         raise SystemExit(f"信源不存在：{source_id}")
 

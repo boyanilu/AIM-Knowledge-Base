@@ -8,6 +8,7 @@ import test from 'node:test';
 
 const root = new URL('../../', import.meta.url);
 const script = new URL('../desktop-update-feed.mjs', import.meta.url);
+const repository = 'boyanilu/AIM-Knowledge-Base';
 
 function builder(env) {
   return spawnSync(process.execPath, ['-e', 'console.log(JSON.stringify(require("./apps/desktop/electron-builder.config.cjs").publish))'], {
@@ -16,24 +17,24 @@ function builder(env) {
 }
 
 test('official packages discover only the separate manual feed', () => {
-  const result = builder({ SAG_UPDATE_GITHUB_REPOSITORY: 'Zleap-AI/SAG' });
+  const result = builder({ SAG_UPDATE_GITHUB_REPOSITORY: repository });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), {
-    provider: 'generic', url: 'https://github.com/Zleap-AI/SAG/releases/download/desktop-manual-updates',
+    provider: 'generic', url: `https://github.com/${repository}/releases/download/desktop-manual-updates`,
     useMultipleRangeRequest: false,
   });
 });
 
 test('self-hosted feed remains available and conflicting providers are rejected', () => {
   assert.equal(JSON.parse(builder({ SAG_UPDATE_BASE_URL: 'https://updates.example/sag/' }).stdout).url, 'https://updates.example/sag');
-  assert.notEqual(builder({ SAG_UPDATE_BASE_URL: 'https://updates.example/sag', SAG_UPDATE_GITHUB_REPOSITORY: 'Zleap-AI/SAG' }).status, 0);
+  assert.notEqual(builder({ SAG_UPDATE_BASE_URL: 'https://updates.example/sag', SAG_UPDATE_GITHUB_REPOSITORY: repository }).status, 0);
   assert.notEqual(builder({ SAG_UPDATE_GITHUB_REPOSITORY: '../SAG' }).status, 0);
 });
 
 async function fixture(t) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'sag-manual-feed-'));
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'aim-manual-feed-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  for (const filename of ['SAG-1.8.10-mac-arm64.zip', 'SAG-1.8.10-mac-arm64.dmg', 'SAG-Setup-1.8.10-win-x64.exe']) {
+  for (const filename of ['SAG-0.0.4-mac-arm64.zip', 'SAG-0.0.4-mac-arm64.dmg', 'SAG-Setup-0.0.4-win-x64.exe']) {
     await writeFile(path.join(dir, filename), `signed payload ${filename}`);
   }
   await writeFile(path.join(dir, 'SHA256SUMS.txt'), 'test checksums\n');
@@ -43,15 +44,16 @@ async function fixture(t) {
 test('manual feed uses immutable release assets and correct SHA512 integrity metadata', async (t) => {
   const { buildManualFeed } = await import(script);
   const dir = await fixture(t);
-  const feed = await buildManualFeed({ assetsDir: dir, repository: 'Zleap-AI/SAG', tag: 'v1.8.10' });
+  const feed = await buildManualFeed({ assetsDir: dir, repository, tag: 'v0.0.4' });
   for (const [name, count] of [['latest-mac.yml', 2], ['latest.yml', 1]]) {
     const info = JSON.parse(feed[name]);
-    assert.equal(info.version, '1.8.10');
+    assert.equal(info.version, '0.0.4');
+    assert.equal(info.releaseName, 'AIM Knowledge Base v0.0.4');
     assert.equal(info.files.length, count);
     for (const file of info.files) {
       const filename = decodeURIComponent(new URL(file.url).pathname.split('/').at(-1));
       const payload = `signed payload ${filename}`;
-      assert.equal(file.url, `https://github.com/Zleap-AI/SAG/releases/download/v1.8.10/${filename}`);
+      assert.equal(file.url, `https://github.com/${repository}/releases/download/v0.0.4/${filename}`);
       assert.equal(file.sha512, createHash('sha512').update(payload).digest('base64'));
       assert.equal(file.size, Buffer.byteLength(payload));
     }
@@ -63,24 +65,21 @@ test('manual feed uses immutable release assets and correct SHA512 integrity met
 test('invalid targets, empty or incomplete payloads fail before publication', async (t) => {
   const { buildManualFeed } = await import(script);
   const dir = await fixture(t);
-  for (const tag of ['../main', 'v1.8.10-beta', '1.8.10']) {
-    await assert.rejects(buildManualFeed({ assetsDir: dir, repository: 'Zleap-AI/SAG', tag }));
+  for (const tag of ['../main', 'v0.0.4-beta', 'v0.0.04', '0.0.4']) {
+    await assert.rejects(buildManualFeed({ assetsDir: dir, repository, tag }), /Expected stable/);
   }
-  await assert.rejects(buildManualFeed({ assetsDir: dir, repository: '../SAG', tag: 'v1.8.10' }));
-  await writeFile(path.join(dir, 'SAG-Setup-1.8.10-win-x64.exe'), '');
-  await assert.rejects(buildManualFeed({ assetsDir: dir, repository: 'Zleap-AI/SAG', tag: 'v1.8.10' }));
+  await assert.rejects(buildManualFeed({ assetsDir: dir, repository: '../SAG', tag: 'v0.0.4' }), /Invalid GitHub/);
+  await writeFile(path.join(dir, 'SAG-Setup-0.0.4-win-x64.exe'), '');
+  await assert.rejects(buildManualFeed({ assetsDir: dir, repository, tag: 'v0.0.4' }), /empty release payload/);
 });
 
-test('only the first compatible bridge can become legacy latest', async () => {
-  const { releasePolicy } = await import(script);
-  assert.equal(releasePolicy({ legacyBridge: true }, null).makeLatest, true);
-  assert.throws(() => releasePolicy({ legacyBridge: true }, { bridgeTag: 'v1.8.10' }));
-  assert.throws(() => releasePolicy({ legacyBridge: false }, null));
-  assert.equal(releasePolicy({ legacyBridge: false }, { bridgeTag: 'v1.8.10' }).makeLatest, false);
-  assert.throws(() => releasePolicy({}, { bridgeTag: 'v1.8.10' }));
-});
+const stableRelease = { draft: false, prerelease: false };
+const updateChannel = { draft: false, prerelease: true, assets: [{ name: 'latest.yml' }, { name: 'latest-mac.yml' }] };
 
-async function publication(t, { bridge = false, existingBridge = 'v1.8.9', latest = 'v1.8.9', published = false, remoteChecksums = 'test checksums\n', uploadFailures = 0 } = {}) {
+async function publication(t, {
+  target = repository, channel = updateChannel, published = null,
+  remoteChecksums = 'test checksums\n', uploadFailures = 0,
+} = {}) {
   const { publishDesktopRelease } = await import(script);
   const assetsDir = await fixture(t);
   const calls = [];
@@ -89,15 +88,14 @@ async function publication(t, { bridge = false, existingBridge = 'v1.8.9', lates
   const run = async (args) => {
     calls.push(args);
     if (args[0] === 'api') {
-      if (args[1].endsWith('/tags/desktop-manual-updates')) return existingBridge ? JSON.stringify({ prerelease: true, draft: false, assets: [{name: 'latest.yml'}, {name: 'latest-mac.yml'}] }) : null;
-      if (args[1].endsWith('/latest')) return JSON.stringify({ tag_name: latest });
-      if (args[1].endsWith('/tags/v1.8.10')) return published ? JSON.stringify({ draft: false, prerelease: false }) : null;
+      if (args[1] === `repos/${target}/releases/tags/desktop-manual-updates`) return channel && JSON.stringify(channel);
+      if (args[1] === `repos/${target}/releases/tags/v0.0.4`) return published && JSON.stringify(published);
       throw new Error(`Unexpected API call ${args}`);
     }
     if (args[1] === 'download') {
       const dir = args[args.indexOf('--dir') + 1];
       const filename = args[args.indexOf('--pattern') + 1];
-      await writeFile(path.join(dir, filename), filename === 'legacy-bridge.json' ? JSON.stringify({ bridgeTag: existingBridge }) : filename === 'SHA256SUMS.txt' ? remoteChecksums : 'previous metadata');
+      await writeFile(path.join(dir, filename), filename === 'SHA256SUMS.txt' ? remoteChecksums : 'previous metadata');
     }
     if (args[1] === 'upload') {
       uploaded.push(await readFile(args[3], 'utf8'));
@@ -106,55 +104,68 @@ async function publication(t, { bridge = false, existingBridge = 'v1.8.9', lates
     return '';
   };
   let error;
-  try { await publishDesktopRelease({ repository: 'Zleap-AI/SAG', tag: 'v1.8.10', assetsDir, notesFile: 'notes.md', policy: { legacyBridge: bridge }, run }); }
+  try { await publishDesktopRelease({ repository: target, tag: 'v0.0.4', assetsDir, notesFile: 'notes.md', run }); }
   catch (value) { error = value; }
   return { calls, error, uploaded };
 }
 
-test('first bridge publishes legacy latest and seeds a non-latest prerelease index', async (t) => {
-  const { calls, error } = await publication(t, { bridge: true, existingBridge: null });
+test('publication rejects another repository before calling GitHub', async (t) => {
+  const { calls, error } = await publication(t, { target: 'Zleap-AI/SAG' });
+  assert.match(error.message, /must target boyanilu\/AIM-Knowledge-Base/);
+  assert.equal(calls.length, 0);
+});
+
+test('first desktop release becomes latest and seeds a separate prerelease index', async (t) => {
+  const { calls, error } = await publication(t, { target: repository.toLowerCase(), channel: null });
   assert.equal(error, undefined);
   const creates = calls.filter((args) => args[1] === 'create');
   assert.equal(creates.length, 2);
+  assert.equal(creates[0][2], 'v0.0.4');
+  assert.ok(creates[0].includes('AIM Knowledge Base v0.0.4'));
+  assert.ok(creates[0].includes('--verify-tag'));
   assert.ok(creates[0].includes('--latest=true'));
   assert.equal(creates[1][2], 'desktop-manual-updates');
+  assert.deepEqual(creates[1].slice(3, creates[1].indexOf('--repo')).map((file) => path.basename(file)).sort(),
+    ['latest-mac.yml', 'latest.yml']);
   assert.ok(creates[1].includes('--prerelease'));
   assert.ok(creates[1].includes('--latest=false'));
 });
 
-test('manual releases never promote legacy latest and never rewrite the bridge marker', async (t) => {
+test('subsequent releases become latest and refresh only the existing index', async (t) => {
   const { calls, error } = await publication(t);
   assert.equal(error, undefined);
   const creates = calls.filter((args) => args[1] === 'create');
   assert.equal(creates.length, 1);
-  assert.ok(creates[0].includes('--latest=false'));
+  assert.ok(creates[0].includes('--latest=true'));
   const upload = calls.find((args) => args[1] === 'upload');
   assert.equal(upload[2], 'desktop-manual-updates');
-  assert.equal(upload.some((arg) => arg.endsWith('legacy-bridge.json')), false);
+  assert.deepEqual(upload.slice(3, upload.indexOf('--repo')).map((file) => path.basename(file)).sort(),
+    ['latest-mac.yml', 'latest.yml']);
 });
 
-test('missing bridge, repeated bridge or displaced latest fail before any publication', async (t) => {
-  for (const options of [{ existingBridge: null }, { bridge: true }, { latest: 'v1.8.8' }]) {
+test('invalid channel or existing release status blocks publication', async (t) => {
+  for (const options of [
+    { channel: stableRelease }, { channel: { ...updateChannel, draft: true } },
+    { published: updateChannel }, { published: { ...stableRelease, draft: true } },
+  ]) {
     const { calls, error } = await publication(t, options);
-    assert.ok(error);
+    assert.match(error.message, options.channel ? /published prerelease/ : /published stable release/);
     assert.equal(calls.some((args) => ['create', 'upload', 'edit'].includes(args[1])), false);
   }
 });
 
-
 test('publication retry resumes feed upload without overwriting a verified version release', async (t) => {
-  const { calls, error } = await publication(t, { published: true });
+  const { calls, error } = await publication(t, { published: stableRelease });
   assert.equal(error, undefined);
   assert.equal(calls.some((args) => args[1] === 'create'), false);
   assert.ok(calls.some((args) => args[1] === 'upload'));
 });
 
 test('publication retry rejects changed checksums before updating the feed', async (t) => {
-  const { calls, error } = await publication(t, { published: true, remoteChecksums: 'different artifacts' });
-  assert.ok(error);
+  const { calls, error } = await publication(t, { published: stableRelease, remoteChecksums: 'different artifacts' });
+  assert.match(error.message, /checksums differ/);
   assert.equal(calls.some((args) => ['create', 'upload', 'edit'].includes(args[1])), false);
 });
-
 
 test('transient metadata upload failure is retried', async (t) => {
   const { calls, error } = await publication(t, { uploadFailures: 1 });

@@ -282,6 +282,36 @@ async def test_resume_invalidates_old_callbacks_and_resets_new_run(processing_do
 
 
 @pytest.mark.asyncio
+async def test_resumed_extraction_start_fills_unknown_total_without_regressing(processing_document):
+    _source_id, document_id, job_id, _request = processing_document
+    async with SessionLocal() as session:
+        document = await session.get(Document, document_id)
+        document.total_chunks = None
+        await session.commit()
+
+    class Manager(UncommittedDocumentManager):
+        async def process_document(self, *_args, on_stage, on_progress, **_kwargs):
+            await on_stage("extracting")
+            state = await snapshot(document_id)
+            assert (state.stage, state.completed, state.total) == ("extracting", 0, None)
+            # The engine's start event is 0/N: same count, but the total is new.
+            await on_progress(0, 2033)
+            state = await snapshot(document_id)
+            assert (state.stage, state.completed, state.total) == ("extracting", 0, 2033)
+            await on_progress(5, 2033)
+            await on_progress(0, 2033)
+            state = await snapshot(document_id)
+            assert (state.completed, state.total) == (5, 2033)
+            return None
+
+    async with SessionLocal() as session:
+        with pytest.raises(JobPaused):
+            await tasks._process_document_unlocked(
+                session, await session.get(Job, job_id), engine_manager=Manager(), lease_lost=asyncio.Event()
+            )
+
+
+@pytest.mark.asyncio
 async def test_retry_queue_invalidates_run_without_discarding_snapshot(processing_document):
     _source_id, document_id, job_id, _request = processing_document
 

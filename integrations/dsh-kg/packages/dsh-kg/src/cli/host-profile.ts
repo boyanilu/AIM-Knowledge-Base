@@ -34,7 +34,7 @@ export function resolveCliHostInstallation(dir: string, env: NodeJS.ProcessEnv =
     }
     throw new Error('dsh-kg: DSH_BIN does not locate an installed dsh CLI')
   }
-  try { return from(join(dir, 'package.json')) } catch { /* 0.2 may supply host modules only during boot. */ }
+  try { return from(join(dir, 'package.json')) } catch { /* The host may supply modules only during boot. */ }
   for (const binary of binaries(process.platform === 'win32' ? 'dsh.cmd' : 'dsh')) {
     if (!existsSync(binary)) continue
     try { return from(realpathSync(binary)) } catch { /* Keep looking for the installed CLI package. */ }

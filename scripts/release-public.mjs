@@ -9,11 +9,11 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const publicRemote = "origin";
-const publicRepository = "Zleap-AI/SAG";
+const { repository: publicRepository } = readJson("apps/desktop/release-policy.json");
 const releaseBranch = "main";
 const releaseTagger = Object.freeze({
-  name: "Zleap-AI Release",
-  email: "Zleap-Admin@users.noreply.github.com",
+  name: "AIM Knowledge Base Release",
+  email: "boyanilu@users.noreply.github.com",
 });
 const unsupportedTargetOverrides = [
   "SAG_PUBLIC_REMOTE",
@@ -69,10 +69,12 @@ function gitLines(args) {
   return output ? output.split(/\r?\n/).filter(Boolean) : [];
 }
 
+const stableVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+
 function normalizeVersion(value) {
   const version = String(value || "").replace(/^v/, "");
-  if (!/^\d+\.\d+\.\d+$/.test(version)) {
-    fail(`expected a stable semantic version such as 1.3.0, received ${value || "nothing"}`);
+  if (!stableVersion.test(version)) {
+    fail(`expected a stable semantic version such as 0.0.4, received ${value || "nothing"}`);
   }
   return version;
 }
@@ -120,36 +122,42 @@ function apiVersion() {
   return match[1];
 }
 
+function versionBadge(version) {
+  return `https://img.shields.io/badge/AIM-v${version}-18181b`;
+}
+
 function assertReleaseMetadata(version) {
   assertJsonVersion("apps/desktop/package.json", version);
   assertJsonVersion("apps/desktop/package-lock.json", version, { lockfile: true });
   assertJsonVersion("apps/web/package.json", version);
   assertJsonVersion("apps/web/package-lock.json", version, { lockfile: true });
-  if (apiVersion() !== version) {
-    fail(`apps/api/sag_api/__init__.py has version ${apiVersion()}, expected ${version}`);
+  const backendVersion = apiVersion();
+  if (backendVersion !== version) {
+    fail(`apps/api/sag_api/__init__.py has version ${backendVersion}, expected ${version}`);
   }
 
   for (const readme of ["README.md", "README-CN.md"]) {
-    if (!readText(readme).includes(`SAG-v${version}-18181b`)) {
-      fail(`${readme} does not contain the v${version} version badge`);
+    const contents = readText(readme);
+    if (!contents.includes(`src="${versionBadge(version)}"`)
+      || !contents.includes(`href="https://github.com/${publicRepository}/releases"`)) {
+      fail(`${readme} must link the AIM v${version} badge to ${publicRepository} releases`);
     }
   }
 
-  const heading = new RegExp(`^## v${version.replaceAll(".", "\\.")} · \\d{4}-\\d{2}-\\d{2}$`, "m");
-  if (!heading.test(readText("CHANGELOG.md"))) {
-    fail(`CHANGELOG.md does not contain a dated v${version} release section`);
-  }
+  changelogNotes(readText("CHANGELOG.md"), version);
 }
 
-function releaseNotes(version) {
-  const changelog = readText("CHANGELOG.md");
-  const heading = new RegExp(`^## v${version.replaceAll(".", "\\.")} · [^\\n]+$`, "m");
-  const match = heading.exec(changelog);
-  if (!match) fail(`CHANGELOG.md has no release notes for v${version}`);
-  const remainder = changelog.slice(match.index + match[0].length).replace(/^\s+/, "");
-  const nextHeading = remainder.search(/^## /m);
-  const notes = (nextHeading === -1 ? remainder : remainder.slice(0, nextHeading)).trim();
-  if (!notes) fail(`CHANGELOG.md release notes for v${version} are empty`);
+function changelogNotes(changelog, version) {
+  const title = `## [${version}]`;
+  const sections = changelog.split(/(?=^## )/m).filter((section) => section.startsWith(title));
+  if (sections.length !== 1) fail(`CHANGELOG.md must contain exactly one ${title} section`);
+  const [heading, ...body] = sections[0].split(/\r?\n/);
+  const suffix = heading.slice(title.length);
+  if (version === "Unreleased" ? suffix !== "" : !/^ - \d{4}-\d{2}-\d{2}$/.test(suffix)) {
+    fail(`CHANGELOG.md has an invalid heading for ${title}`);
+  }
+  const notes = body.join("\n").trim();
+  if (!notes) fail(`CHANGELOG.md ${title} section is empty`);
   return `${notes}\n`;
 }
 
@@ -172,25 +180,18 @@ function bumpApiVersion(currentVersion, nextVersion) {
 }
 
 function replaceVersionBadge(relativePath, currentVersion, nextVersion) {
-  const current = `SAG-v${currentVersion}-18181b`;
-  const next = `SAG-v${nextVersion}-18181b`;
   const contents = readText(relativePath);
-  if (!contents.includes(current)) fail(`${relativePath} does not contain the ${currentVersion} version badge`);
-  writeText(relativePath, contents.replaceAll(current, next));
+  writeText(relativePath, contents.replaceAll(versionBadge(currentVersion), versionBadge(nextVersion)));
 }
 
-function updateChangelog(version) {
+function prepareChangelog(version) {
   const changelog = readText("CHANGELOG.md");
-  if (new RegExp(`^## v${version.replaceAll(".", "\\.")} · `, "m").test(changelog)) {
+  if (changelog.split(/\r?\n/).some((line) => line.startsWith(`## [${version}]`))) {
     fail(`CHANGELOG.md already contains v${version}`);
   }
-  const unreleased = /^## Unreleased[^\n]*\n([\s\S]*?)(?=^## )/m.exec(changelog);
-  if (!unreleased || !unreleased[1].trim()) fail("CHANGELOG.md Unreleased section is empty");
+  changelogNotes(changelog, "Unreleased");
   const date = new Date().toISOString().slice(0, 10);
-  writeText(
-    "CHANGELOG.md",
-    changelog.replace(/^## Unreleased[^\n]*\n/m, `## Unreleased\n\n## v${version} · ${date}\n`),
-  );
+  return changelog.replace(/^## \[Unreleased\]$/m, `$&\n\n## [${version}] - ${date}`);
 }
 
 function resolveGitHubSshAlias(host) {
@@ -214,7 +215,7 @@ function remoteMatchesRepository(remoteUrl) {
   const normalized = remoteUrl.trim().replace(/\/$/, "").replace(/\.git$/, "");
   if (process.env.SAG_RELEASE_TEST_MODE === "1"
     && (path.isAbsolute(normalized) || normalized.startsWith("file://"))) {
-    return normalized.endsWith(`/${publicRepository}`);
+    return normalized.replaceAll("\\", "/").toLowerCase().endsWith(`/${publicRepository.toLowerCase()}`);
   }
 
   const scp = /^(?:[^@/]+@)?([^:/]+):(.+)$/.exec(normalized);
@@ -341,7 +342,7 @@ function ensureLocalAnnotatedTag(tag, expectedCommit) {
     assertLocalAnnotatedTag(tag, expectedCommit);
     return;
   }
-  git(["tag", "-a", tag, expectedCommit, "-m", `SAG ${tag}`], {
+  git(["tag", "-a", tag, expectedCommit, "-m", `AIM Knowledge Base ${tag}`], {
     env: releaseTagEnvironment(),
   });
   assertLocalAnnotatedTag(tag, expectedCommit);
@@ -376,7 +377,7 @@ function remoteStableTags() {
     ? output
       .split(/\r?\n/)
       .map((line) => line.split(/\s+/)[1]?.replace(/^refs\/tags\//, ""))
-      .filter((tag) => /^v\d+\.\d+\.\d+$/.test(tag || ""))
+      .filter((tag) => tag?.startsWith("v") && stableVersion.test(tag.slice(1)))
     : [];
   return [...new Set(tags)]
     .sort((left, right) => compareVersions(normalizeVersion(right), normalizeVersion(left)));
@@ -403,22 +404,7 @@ async function confirmAction(tag, remoteUrl, action, assumeYes) {
   if (answer.trim() !== tag) fail("release cancelled");
 }
 
-function currentReleaseVersion() {
-  const desktopVersion = normalizeVersion(readJson("apps/desktop/package.json").version);
-  const webVersion = normalizeVersion(readJson("apps/web/package.json").version);
-  if (desktopVersion !== webVersion) fail(`desktop ${desktopVersion} and web ${webVersion} versions differ`);
-  const backendVersion = normalizeVersion(apiVersion());
-  if (desktopVersion !== backendVersion) {
-    fail(`desktop ${desktopVersion} and backend ${backendVersion} versions differ`);
-  }
-  return desktopVersion;
-}
-
 function assertPreparedVersion(version) {
-  const currentVersion = currentReleaseVersion();
-  if (currentVersion !== version) {
-    fail(`public main metadata is v${currentVersion}, expected prepared version v${version}`);
-  }
   assertReleaseMetadata(version);
   const latestPublicTag = highestStableTag();
   if (latestPublicTag && compareVersions(version, normalizeVersion(latestPublicTag)) <= 0) {
@@ -426,7 +412,7 @@ function assertPreparedVersion(version) {
   }
 }
 
-function writeReleaseFiles(currentVersion, version) {
+function writeReleaseFiles(currentVersion, version, changelog) {
   bumpJsonVersion("apps/desktop/package.json", version);
   bumpJsonVersion("apps/desktop/package-lock.json", version, { lockfile: true });
   bumpJsonVersion("apps/web/package.json", version);
@@ -434,7 +420,7 @@ function writeReleaseFiles(currentVersion, version) {
   bumpApiVersion(currentVersion, version);
   replaceVersionBadge("README.md", currentVersion, version);
   replaceVersionBadge("README-CN.md", currentVersion, version);
-  updateChangelog(version);
+  writeText("CHANGELOG.md", changelog);
   assertReleaseMetadata(version);
 }
 
@@ -469,18 +455,20 @@ async function prepareReleaseMetadata(rawVersion, flags) {
   const version = normalizeVersion(rawVersion);
   const tag = `v${version}`;
   const dryRun = flags.has("--dry-run");
-  const currentVersion = currentReleaseVersion();
+  const currentVersion = normalizeVersion(apiVersion());
   if (localTagExists(tag)) fail(`tag ${tag} already exists locally`);
   if (compareVersions(version, currentVersion) <= 0) {
     fail(`new version ${version} must be greater than current version ${currentVersion}`);
   }
 
+  assertReleaseMetadata(currentVersion);
+  const changelog = prepareChangelog(version);
   if (dryRun) {
     console.log(`release: local preparation preflight passed; v${currentVersion} can advance to ${tag}`);
     return;
   }
 
-  writeReleaseFiles(currentVersion, version);
+  writeReleaseFiles(currentVersion, version, changelog);
   git(["diff", "--check", "--", ...releaseFiles]);
   git(["diff", "--stat", "--", ...releaseFiles]);
   console.log(
@@ -545,7 +533,7 @@ if (args[0] === "--verify") {
   assertReleaseMetadata(version);
   console.log(`release: metadata verified for v${version}`);
 } else if (args[0] === "--notes") {
-  process.stdout.write(releaseNotes(normalizeVersion(args[1])));
+  process.stdout.write(changelogNotes(readText("CHANGELOG.md"), normalizeVersion(args[1])));
 } else if (args[0] === "--verify-latest") {
   verifyLatestRelease(args[1], args[2]);
 } else if (args[0] === "--prepare") {

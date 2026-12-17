@@ -720,6 +720,7 @@ async function decideKnowledgeBundleImport(
         action: body.action === "create_new" ? "new" : "update",
         decision_token: current.decision_token,
         ...(body.reset_vectors ? { reset_vectors: true } : {}),
+        ...(body.resume === false ? { resume: false } : {}),
       }),
     },
   );
@@ -1294,11 +1295,16 @@ export const api = {
       body: JSON.stringify(body),
     }),
   getKnowledgeBundleTransfer,
-  downloadKnowledgeBundleArtifact: async (transferId: string): Promise<Blob> => {
+  cancelKnowledgeBundleExport: (transferId: string) =>
+    requestKnowledgeBundleTransfer(`/api/v1/knowledge-bundle/exports/${encodeURIComponent(transferId)}`, {
+      method: "DELETE",
+    }),
+  downloadKnowledgeBundleArtifact: async (transferId: string, signal?: AbortSignal): Promise<Blob> => {
     const token = getToken();
     const res = await fetch(
       `${API_BASE}/api/v1/knowledge-bundle/exports/${encodeURIComponent(transferId)}/artifact`,
       {
+        signal,
         headers: {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
           "Accept-Language": readClientLocale(),

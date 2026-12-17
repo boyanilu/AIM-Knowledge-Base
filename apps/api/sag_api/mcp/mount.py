@@ -16,13 +16,12 @@ from typing import TYPE_CHECKING
 from urllib.parse import parse_qs
 
 from mcp.server.transport_security import TransportSecuritySettings
-from sqlalchemy import select
 
 from sag_api.core.db import SessionLocal
 from sag_api.core.deps import authenticate_user_token
 from sag_api.core.logging import get_logger
-from sag_api.db.models import Source
 from sag_api.mcp.server import build_source_mcp, use_scope
+from sag_api.services.source_service import list_mcp_scope_sources
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -74,10 +73,7 @@ class ScopedKnowledgeMCP:
             if await authenticate_user_token(session, token) is None:
                 await _send_json(send, 401, {"error": "令牌无效或已过期"})
                 return
-            statement = select(Source).order_by(Source.created_at, Source.id)
-            if source_id:
-                statement = statement.where(Source.id == source_id)
-            sources = tuple((await session.execute(statement)).scalars().all())
+            sources = tuple(await list_mcp_scope_sources(session, source_id or None))
         if source_id and not sources:
             await _send_json(send, 404, {"error": "信源不存在"})
             return

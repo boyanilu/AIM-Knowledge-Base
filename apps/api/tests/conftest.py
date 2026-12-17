@@ -102,7 +102,10 @@ async def _isolate_persisted_jobs():
     if "sag_api.core.db" not in sys.modules:
         return
 
+    import asyncio
+
     from sqlalchemy import delete, inspect
+    from sqlalchemy.exc import OperationalError
 
     from sag_api.db.models import Document, Job
     from sag_api.enums import DocumentStatus
@@ -112,17 +115,27 @@ async def _isolate_persisted_jobs():
     if not exists:
         return
 
-    async with SessionLocal() as session:
-        await session.execute(delete(Job))
-        await session.execute(
-            delete(Document).where(
-                Document.status.in_(
-                    [
-                        DocumentStatus.PAUSING,
-                        DocumentStatus.DELETING,
-                        DocumentStatus.DELETE_FAILED,
-                    ]
+    # A test that just stopped its queue can leave a writer finishing on
+    # SQLite. Retry the cleanup instead of attributing the lock to the next
+    # test's teardown.
+    for attempt in range(8):
+        try:
+            async with SessionLocal() as session:
+                await session.execute(delete(Job))
+                await session.execute(
+                    delete(Document).where(
+                        Document.status.in_(
+                            [
+                                DocumentStatus.PAUSING,
+                                DocumentStatus.DELETING,
+                                DocumentStatus.DELETE_FAILED,
+                            ]
+                        )
+                    )
                 )
-            )
-        )
-        await session.commit()
+                await session.commit()
+            return
+        except OperationalError as error:
+            if "database is locked" not in str(error).lower() or attempt == 7:
+                raise
+            await asyncio.sleep(0.05 * (2**attempt))

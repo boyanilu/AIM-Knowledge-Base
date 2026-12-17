@@ -38,6 +38,18 @@ function knowledgeBundleTransfer(status: string, decisionToken?: string | null, 
   };
 }
 
+it("cancels a knowledge bundle export by its encoded transfer ID", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
+    ...knowledgeBundleTransfer("cancelled"), transfer_id: "export/1", direction: "export",
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+  const result = await api.cancelKnowledgeBundleExport("export/1");
+  const [url, options] = fetchMock.mock.calls[0];
+  expect(String(url)).toMatch(/\/knowledge-bundle\/exports\/export%2F1$/);
+  expect(options.method).toBe("DELETE");
+  expect(result).toMatchObject({ id: "export/1", status: "CANCELLED" });
+});
+
 describe("knowledge bundle import decision API", () => {
   it("drops the obsolete target_source_id from an overwrite decision request", async () => {
     const fetchMock = vi

@@ -12,6 +12,12 @@ from sqlalchemy import select
 logger = logging.getLogger(__name__)
 
 _REUSE_BATCH_MEMORY_BUDGET_BYTES = 16 * 1024 * 1024
+_VECTOR_COLLECTIONS = {
+    "chunks": "source_chunks",
+    "events": "event_vectors_wide",
+    "entities": "entity_vectors",
+    "event_entities": "event_entity_vectors",
+}
 
 
 def _effective_reuse_batch_size(
@@ -142,6 +148,7 @@ async def rebuild_vectors(
     batch_size: int = 50,
     reuse_batch_size: int = 500,
     enable_vector_reuse: bool = True,
+    verify_checkpoint: bool = False,
     session_factory: Any = None,
     embedding_client: Any = None,
     vector_store: Any = None,
@@ -235,6 +242,16 @@ async def rebuild_vectors(
 
     async def batches(model: Any, *, kind: str, size: int, join_event: bool = False):
         last_id = str(checkpoint.get(model.__tablename__) or "")
+        if verify_checkpoint and (last_id or counts[kind]):
+            # A saved cursor outlives the worker and may outlive the backing index.
+            # Replay just this collection if its last acknowledged row is gone.
+            rows = await vector_store.get_many(_VECTOR_COLLECTIONS[kind], [last_id]) if last_id else []
+            if not counts[kind] or not any(
+                row.id == last_id and row.payload.get("data_source_id") == source_config_id for row in rows
+            ):
+                checkpoint.pop(model.__tablename__, None)
+                counts[kind] = 0
+                last_id = ""
         while True:
             async with sessions() as session:
                 statement = select(model)
@@ -456,16 +473,7 @@ async def rebuild_vectors(
         ]
         counts["event_entities"] += await _write(vector_store, "event_entity_vectors", documents)
 
-    collections = tuple(
-        collection
-        for kind, collection in (
-            ("chunks", "source_chunks"),
-            ("events", "event_vectors_wide"),
-            ("entities", "entity_vectors"),
-            ("event_entities", "event_entity_vectors"),
-        )
-        if counts[kind]
-    )
+    collections = tuple(collection for kind, collection in _VECTOR_COLLECTIONS.items() if counts[kind])
     try:
         if collections:
             await vector_store.publish(collections)

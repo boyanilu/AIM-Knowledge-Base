@@ -54,8 +54,8 @@ export type DocumentParser = "auto" | "markitdown" | "mineru" | "anydoc";
 export type EffectiveDocumentParser = Exclude<DocumentParser, "auto">;
 export type ParserProvider = "mineru" | "markitdown" | "anydoc" | "original";
 export type ParserFallbackSource = "mineru" | "anydoc";
-export type MineruProvider = "official" | "302";
-export type MineruModel = "vlm" | "pipeline" | "2.5";
+export type MineruProvider = MinerUProvider;
+export type MineruModel = "vlm" | "pipeline" | "2.5" | "default" | "flash" | "basic" | "standard" | "advanced";
 export type ParserStatus =
   | "uploading"
   | "queued"
@@ -70,6 +70,7 @@ export interface Source {
   source_type: SourceType;
   connector_kind: string;
   status: SourceStatus;
+  hidden?: boolean;
   extraction_models?: string[];
   embedding_models?: { model: string; dimensions?: number | null }[];
   deletion_job?: BackgroundJob | null;
@@ -223,7 +224,7 @@ export interface ModelProviderSpec {
   api_key_placeholder: string;
 }
 
-export type MinerUProvider = "302" | "official";
+export type MinerUProvider = "302" | "official" | "self_hosted";
 
 export interface ChatbotConnection {
   enabled: boolean;
@@ -823,6 +824,18 @@ export interface UniverseTimelineSlice {
   as_of: string;
 }
 
+export interface VectorTableProgress {
+  kind: "entities" | "events" | "associations" | "chunks" | "other";
+  status: "pending" | "deleted" | "skipped";
+  deleted_rows: number | null;
+  elapsed_ms: number | null;
+}
+
+export interface SourceDeletionProgress {
+  partition: number;
+  partitions: { tables: VectorTableProgress[]; completed: boolean }[];
+}
+
 export interface BackgroundJob {
   id: string;
   type: string;
@@ -830,6 +843,8 @@ export interface BackgroundJob {
   source_id: string | null;
   document_id: string | null;
   progress: number;
+  stage?: string | null;
+  deletion_progress?: SourceDeletionProgress | null;
   attempts: number;
   error: string | null;
   created_at: string;
@@ -962,6 +977,22 @@ export interface KnowledgeBundleWarning {
   code?: string;
 }
 
+export interface KnowledgeBundleSegment {
+  phase?: string;
+  source_index?: number;
+  total_sources?: number;
+  completed_records?: number;
+  total_records?: number;
+  completed_segments?: number;
+  total_segments?: number;
+}
+
+export interface KnowledgeBundleResume extends KnowledgeBundleSegment {
+  action: "new" | "update";
+  reset_vectors: boolean;
+  progress: number;
+}
+
 export interface KnowledgeBundleTransfer {
   id: string;
   direction: KnowledgeBundleTransferDirection;
@@ -979,7 +1010,11 @@ export interface KnowledgeBundleTransfer {
   decision_token: string | null;
   artifact_name: string | null;
   record_counts?: Record<string, number>;
-  progress_detail?: Record<string, unknown>;
+  progress_detail?: Record<string, unknown> & KnowledgeBundleSegment & {
+    resume?: KnowledgeBundleResume;
+    resumed?: boolean;
+    can_resume?: boolean;
+  };
   validation_report?: Record<string, unknown> | null;
   warnings?: KnowledgeBundleWarning[];
   error?: { code?: string; message?: string } | null;
@@ -997,6 +1032,7 @@ export interface KnowledgeBundleExportRequest {
 export interface KnowledgeBundleImportDecision {
   action: "create_new" | "overwrite";
   reset_vectors?: boolean;
+  resume?: boolean;
 }
 
 export type OctxTransferDirection = "import" | "export";

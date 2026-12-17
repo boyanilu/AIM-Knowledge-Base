@@ -56,9 +56,17 @@ from sag_api.services.knowledge_bundle_export import (
     sanitize_config,
     stored_upload,
 )
+from sag_api.services.knowledge_bundle_resume import (
+    ImportProgress,
+    claim_resume,
+    copy_saved_plan,
+    restore_profile,
+    resume_candidate,
+    resume_offer,
+)
 from sag_api.services.octx_checkpoint import merge_checkpoint
 from sag_api.services.octx_gc_service import delete_source_partition
-from sag_api.services.octx_transfer_common import _create_job
+from sag_api.services.octx_transfer_common import _claim_pending_decision, _create_job, _ensure_transfer_active
 
 if TYPE_CHECKING:
     from sag_api.jobs import JobQueue
@@ -285,7 +293,7 @@ def _source_revision(source: Source) -> int:
 async def _analyze_conflicts(
     session: AsyncSession, metadata: dict[str, Any]
 ) -> tuple[list[dict], dict[str, str], dict[str, int]]:
-    sources = list((await session.scalars(select(Source))).all())
+    sources = list((await session.scalars(select(Source).execution_options(populate_existing=True))).all())
     by_id = {source.id: source for source in sources}
     conflicts: list[dict] = []
     targets: dict[str, str] = {}
@@ -332,14 +340,28 @@ async def _analyze_conflicts(
     return conflicts, targets, revisions
 
 
+def require_import_owner(transfer: OctxTransfer, user_id: str) -> None:
+    """An old decision token proves neither who uploaded a ZIP nor who may resume it."""
+    owner = (transfer.checkpoint or {}).get("requested_by_user_id")
+    if not owner and transfer.status is OctxTransferStatus.DECISION_REQUIRED:
+        raise ConflictError(
+            "This import has no recorded uploader. Upload the ZIP again.",
+            code="knowledge_bundle_reupload_required",
+        )
+    if not owner or owner != user_id:
+        raise NotFoundError("knowledge bundle import transfer not found")
+
+
 async def create_import_transfer(
     session: AsyncSession,
     upload: UploadFile,
     *,
     storage: KnowledgeBundleStorage,
     job_queue: JobQueue,
-    requested_by_user_id: str | None = None,
+    requested_by_user_id: str,
 ) -> OctxTransfer:
+    if not requested_by_user_id:
+        raise ValidationError("knowledge bundle import requires an uploader")
     if not str(upload.filename or "").casefold().endswith(".zip"):
         raise ValidationError("knowledge bundle import requires a .zip file")
     transfer = OctxTransfer(
@@ -348,7 +370,7 @@ async def create_import_transfer(
         progress=0.0,
         checkpoint={
             "transfer_kind": "knowledge_bundle",
-            **({"requested_by_user_id": requested_by_user_id} if requested_by_user_id else {}),
+            "requested_by_user_id": requested_by_user_id,
         },
         expires_at=datetime.now(UTC) + timedelta(hours=settings.octx_transfer_ttl_hours),
     )
@@ -389,7 +411,7 @@ async def preflight_import(
     existing_extraction = long_path(extraction)
     if existing_extraction.exists():
         shutil.rmtree(existing_extraction)
-    inspected = inspect_bundle_archive(upload.path, extraction)
+    inspected = await asyncio.to_thread(inspect_bundle_archive, upload.path, extraction)
     bundle_root = inspected["root"]
     manifest = inspected["manifest"]
     metadata = inspected["metadata"]
@@ -440,6 +462,7 @@ async def preflight_import(
         )
         reports.append({"source_id": source["source_id"], "valid": True, "record_counts": validated.record_counts})
     conflicts, targets, revisions = await _analyze_conflicts(session, metadata)
+    previous = await resume_candidate(session, transfer, targets, revisions, restore_profile(settings))
     expires_at = datetime.now(UTC) + timedelta(minutes=15)
     token = issue_decision_token(
         DecisionTokenClaims(
@@ -468,7 +491,11 @@ async def preflight_import(
         conflict_targets=targets,
         allowed_actions=["new", *(["update"] if conflicts else []), "cancel"],
         decision_token=token,
-        progress_detail={"phase": "decision_required", "conflict_count": len(conflicts)},
+        resume_candidate_id=previous.id if previous else None,
+        progress_detail={
+            "phase": "decision_required", "conflict_count": len(conflicts),
+            **({"resume": resume_offer(previous)} if previous else {}),
+        },
     )
     transition_transfer(transfer, OctxTransferStatus.DECISION_REQUIRED)
     await session.commit()
@@ -483,7 +510,9 @@ async def submit_import_decision(
     action: str,
     decision_token: str,
     job_queue: JobQueue,
+    requested_by_user_id: str,
     reset_vectors: bool = False,
+    resume: bool = True,
 ) -> OctxTransfer:
     transfer = await session.scalar(select(OctxTransfer).where(OctxTransfer.id == transfer_id).with_for_update())
     if (
@@ -492,6 +521,7 @@ async def submit_import_decision(
         or transfer.direction is not OctxTransferDirection.IMPORT
     ):
         raise NotFoundError("knowledge bundle import transfer not found")
+    require_import_owner(transfer, requested_by_user_id)
     if transfer.status is not OctxTransferStatus.DECISION_REQUIRED:
         raise ConflictError("knowledge bundle import no longer accepts a decision")
     try:
@@ -504,6 +534,7 @@ async def submit_import_decision(
         or claims.highest_version != BUNDLE_VERSION
     ):
         raise ConflictError("knowledge bundle import decision does not match this upload")
+    await _claim_pending_decision(session, transfer)
     if action == "cancel":
         transition_transfer(transfer, OctxTransferStatus.CANCELLED)
         transfer.cancellation_requested = True
@@ -518,8 +549,15 @@ async def submit_import_decision(
         raise ConflictError("knowledge bundle has no conflicting sources to update")
     if action == "update" and revisions != claims.source_revisions:
         raise ConflictError("a target source changed after conflict analysis; upload the bundle again")
-    restore_targets = []
-    for item in metadata["sources"]:
+    profile = restore_profile(settings)
+    previous = None
+    if resume:
+        previous = await claim_resume(
+            session, transfer, targets, revisions, action=action, reset_vectors=reset_vectors, profile=profile,
+        )
+    saved = previous.checkpoint if previous else {}
+    restore_targets = list(saved.get("restore_targets") or [])
+    for item in ([] if previous else metadata["sources"]):
         origin_id = str(item["id"])
         target_id = targets.get(origin_id) if action == "update" else None
         restore_targets.append(
@@ -535,13 +573,20 @@ async def submit_import_decision(
     transfer.target_source_id = (
         restore_targets[0]["target_source_id"] if action == "update" and len(restore_targets) == 1 else None
     )
+    if previous:
+        transfer.progress = previous.progress
     merge_checkpoint(
         transfer,
         restore_targets=restore_targets,
+        restore_profile=profile,
+        restore_state=saved.get("restore_state", {}),
+        resumed_from=previous.id if previous else None,
         confirmed_target_revisions=revisions if action == "update" else {},
         reset_vectors=reset_vectors,
         allowed_actions=[],
-        progress_detail={"phase": "queued", "action": action},
+        progress_detail={**saved["progress_detail"], "resumed": True} if previous else {
+            "phase": "queued", "action": action,
+        },
     )
     transition_transfer(transfer, OctxTransferStatus.QUEUED)
     job = await _create_job(session, transfer, JobType.OCTX_IMPORT, source_id=transfer.target_source_id)
@@ -608,11 +653,13 @@ def _restore_document_files(
             parser = original.get("parser_artifact")
             if isinstance(parser, dict) and isinstance(parser.get("path"), str):
                 parsed_source = bundle_source_root.joinpath(*_safe_archive_name(parser["path"]).parts)
-                parser_path = destination / _restore_filename(parser.get("filename"), parsed_source.name)
+                # Keep a retry's parser artifacts separate from the currently published document.
+                artifacts = destination / new_document_id
+                parser_path = artifacts / _restore_filename(parser.get("filename"), parsed_source.name)
                 _copy_file(parsed_source, parser_path)
                 if isinstance(parser.get("assets_path"), str):
                     assets_source = bundle_source_root.joinpath(*_safe_archive_name(parser["assets_path"]).parts)
-                    assets_target = destination / _restore_filename(parser.get("assets_filename"), assets_source.name)
+                    assets_target = artifacts / _restore_filename(parser.get("assets_filename"), assets_source.name)
                     write_target = long_path(assets_target)
                     if write_target.exists():
                         shutil.rmtree(write_target)
@@ -634,6 +681,34 @@ def _restore_document_files(
     return restored
 
 
+async def _stage_plan(
+    storage: KnowledgeBundleStorage, progress: ImportProgress, package: Path, path: Path,
+    namespace: str, counts: dict,
+) -> None:
+    """Keep SQLite and hashing off the event loop, and publish only committed milestones."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    receipt = progress.source.get("building_plan") or {}
+    key = path.relative_to(storage.root).as_posix()
+    total = sum(int(counts.get(kind) or 0) for kind in (
+        "documents", "chunks", "events", "entities", "chunk_events", "event_entities",
+    ))
+    loop = asyncio.get_running_loop()
+
+    def build() -> None:
+        def record(completed: int, size: int) -> None:
+            save = progress.save("building_plan", completed, size, key=key, sha256=file_sha256(path))
+            asyncio.run_coroutine_threadsafe(save, loop).result()
+
+        if copy_saved_plan(storage, receipt, path) and receipt["completed"] == receipt["total"]:
+            record(receipt["completed"], receipt["total"])
+            return
+        build_structured_plan(
+            package, path, namespace, validate=False, expected_records=total, on_commit=record,
+        )
+
+    await asyncio.to_thread(build)
+
+
 async def execute_import(
     session: AsyncSession,
     transfer: OctxTransfer,
@@ -651,6 +726,8 @@ async def execute_import(
     targets = list(checkpoint.get("restore_targets") or [])
     if not metadata or not targets:
         raise ValidationError("knowledge bundle import has no confirmed restore plan")
+    if checkpoint.get("restore_profile") and checkpoint["restore_profile"] != restore_profile(settings):
+        raise ConflictError("Embedding or vector storage configuration changed. Upload the bundle again.")
     if transfer.selected_action is OctxImportAction.UPDATE:
         _conflicts, _targets, current_revisions = await _analyze_conflicts(session, metadata)
         if current_revisions != dict(checkpoint.get("confirmed_target_revisions") or {}):
@@ -659,29 +736,30 @@ async def execute_import(
     if not upload.unchanged():
         raise ValidationError("knowledge bundle upload changed after validation")
     attempt_dir = storage.staging_dir(transfer.id) / f"import-{max(1, attempt)}"
+    if attempt_dir.exists():
+        attempt_dir = attempt_dir.with_name(f"{attempt_dir.name}-{new_id()}")
     attempt_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
-    inspected = inspect_bundle_archive(upload.path, attempt_dir / "bundle")
+    inspected = await asyncio.to_thread(inspect_bundle_archive, upload.path, attempt_dir / "bundle")
     bundle_root = inspected["root"]
     metadata_by_id = {str(item["id"]): item for item in metadata["sources"]}
     bundle_source_by_id = {str(item["source_id"]): item for item in checkpoint["bundle_sources"]}
     transition_transfer(transfer, OctxTransferStatus.IMPORTING)
-    transfer.progress = 0.15
-    merge_checkpoint(transfer, progress_detail={"phase": "restoring_structure", "total_sources": len(targets)})
+    transfer.error = None
+    if not checkpoint.get("restore_state"):
+        transfer.progress = 0.15
+        merge_checkpoint(transfer, progress_detail={"phase": "building_plan", "total_sources": len(targets)})
     await session.commit()
 
     staged = []
     for index, target in enumerate(targets):
         origin_id = target["source_id"]
         source_metadata = metadata_by_id[origin_id]
-        plan_path = attempt_dir / "plans" / f"{origin_id}.sqlite3"
-        plan_path.parent.mkdir(parents=True, exist_ok=True)
+        progress = ImportProgress(session, transfer, index)
+        plan_path = attempt_dir / "plans" / f"{index}.sqlite3"
         knowledge_path = bundle_root.joinpath(*PurePosixPath(bundle_source_by_id[origin_id]["knowledge_path"]).parts)
-        await asyncio.to_thread(
-            build_structured_plan,
-            knowledge_path,
-            plan_path,
-            target["id_namespace"],
-            validate=False,
+        await _stage_plan(
+            storage, progress, knowledge_path, plan_path, target["id_namespace"],
+            bundle_source_by_id[origin_id].get("counts") or {},
         )
         session_factory = await engine_manager.get_sag_session_factory(target["source_config_id"])
         imported = await import_structured_plan(
@@ -690,6 +768,8 @@ async def execute_import(
             source_config_id=target["source_config_id"],
             source_name=str(source_metadata.get("name") or "Imported source"),
             session_factory=session_factory,
+            on_commit=progress.graph_commit,
+            resume=bool(checkpoint.get("restore_state")),
         )
         staged.append(
             {
@@ -701,44 +781,41 @@ async def execute_import(
                 "imported": imported,
             }
         )
-        transfer.progress = 0.15 + 0.25 * (index + 1) / len(targets)
-        merge_checkpoint(
-            transfer,
-            progress_detail={
-                "phase": "restoring_structure",
-                "completed_sources": index + 1,
-                "total_sources": len(targets),
-            },
-        )
-        await session.commit()
-
     transition_transfer(transfer, OctxTransferStatus.INDEXING)
-    transfer.progress = 0.45
+    transfer.progress = max(transfer.progress, 0.45)
     await session.commit()
     local_identity = configured_embedding_identity(settings)
     for index, item in enumerate(staged):
         target = item["target"]
         imported = item["imported"]
+        progress = ImportProgress(session, transfer, index)
+        expected = {
+            kind: int(imported.counts.get(kind) or 0) for kind in ("chunks", "events", "entities", "event_entities")
+        }
+        vector_checkpoint = dict(progress.source.get("restoring_vectors", {}).get("cursor") or {})
+        reuse = (not checkpoint.get("reset_vectors") and bool(checkpoint.get("include_vectors", True))
+                 and settings.octx_arrow_vector_reuse_enabled)
+        # The Arrow reader writes its own SQLite indexes. Keep the saved plan immutable.
+        vector_plan = item["plan_path"]
+        if reuse:
+            vector_plan = vector_plan.with_suffix(".vectors.sqlite3")
+            await asyncio.to_thread(shutil.copyfile, item["plan_path"], vector_plan)
         await engine_manager.provision(target["source_config_id"])
-        vector_checkpoint: dict[str, Any] = {}
         vector_stats = await rebuild_vectors(
             target["source_config_id"],
             vector_checkpoint,
             reuse_batch_size=settings.octx_reused_vector_batch_size,
-            enable_vector_reuse=not bool(checkpoint.get("reset_vectors"))
-            and bool(checkpoint.get("include_vectors", True))
-            and settings.octx_arrow_vector_reuse_enabled,
+            enable_vector_reuse=reuse,
+            verify_checkpoint=True,
+            on_checkpoint=progress.vector_callback(sum(expected.values())),
             session_factory=item["session_factory"],
             embedding_client=await engine_manager.get_sag_embedding(target["source_config_id"]),
             vector_store=await engine_manager._vector_store(target["source_config_id"]),
             package_path=item["knowledge_path"],
-            plan_path=item["plan_path"],
+            plan_path=vector_plan,
             prevalidated_vector_valid=bool(bundle_source_by_id[target["source_id"]].get("vector_valid")),
             local_embedding_identity=local_identity,
         )
-        expected = {
-            kind: int(imported.counts.get(kind) or 0) for kind in ("chunks", "events", "entities", "event_entities")
-        }
         if any(int(vector_stats.get(kind, -1)) != count for kind, count in expected.items()):
             raise ValidationError("knowledge bundle vector restoration is incomplete")
         item["vector_checkpoint"] = vector_checkpoint
@@ -748,18 +825,7 @@ async def execute_import(
             engine_manager=engine_manager,
             sag_session_factory=item["session_factory"],
         )
-        transfer.progress = 0.45 + 0.35 * (index + 1) / len(staged)
-        merge_checkpoint(
-            transfer,
-            progress_detail={
-                "phase": "restoring_vectors",
-                "completed_sources": index + 1,
-                "total_sources": len(staged),
-                "reusable_vector_roles": list(vector_checkpoint.get("reusable_roles") or []),
-            },
-        )
-        await session.commit()
-
+    await _ensure_transfer_active(session, transfer, stage="before_activation")
     transition_transfer(transfer, OctxTransferStatus.SWITCHING)
     transfer.progress = 0.85
     merge_checkpoint(transfer, progress_detail={"phase": "activating"})
@@ -776,6 +842,13 @@ async def execute_import(
                 upload_root=upload_root,
             )
 
+    await _ensure_transfer_active(session, transfer, stage="before_publish")
+    if checkpoint.get("restore_profile") and checkpoint["restore_profile"] != restore_profile(settings):
+        raise ConflictError("Embedding or vector storage configuration changed during import.")
+    if transfer.selected_action is OctxImportAction.UPDATE:
+        _, current_targets, revisions = await _analyze_conflicts(session, metadata)
+        if revisions != checkpoint["confirmed_target_revisions"] or current_targets != checkpoint["conflict_targets"]:
+            raise ConflictError("a target source changed during import; restart the import")
     imported_sources = []
     old_partition_ids = []
     old_cleanup_targets: list[dict] = []

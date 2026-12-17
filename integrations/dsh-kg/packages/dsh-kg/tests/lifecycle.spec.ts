@@ -6,15 +6,14 @@ import type { CredentialKey, CredentialRecord } from '@deepseek-ai/dsh-credentia
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SubprocessRuntime, { type SubprocessHandle, type SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool } from '@deepseek-ai/dsh-tools'
 import { describe, expect, it, vi } from 'vitest'
 import * as DshKg from '../src/index.ts'
 import type { KgConnectionReport } from '../src/connection/manager.ts'
 import type { KgGateway } from '../src/local/gateway.ts'
 import { createDocumentTools, kgDeleteApprovalGate } from '../src/tools/documents.ts'
 import { resolveConfig } from '../src/config.ts'
+import { toolHost } from './tool-host.ts'
 
 class FakeSubprocess extends SubprocessRuntime {
   spawned = 0
@@ -24,6 +23,9 @@ class FakeSubprocess extends SubprocessRuntime {
   async resolveExecutable(): Promise<string> {
     return '/fake/python'
   }
+
+  terminalEnvironment(): never { throw new Error('The KG runtime only uses stdio') }
+  spawnTerminal(): never { throw new Error('The KG runtime only uses stdio') }
 
   spawn(_spec: SubprocessSpawnSpec): SubprocessHandle {
     this.spawned += 1
@@ -45,7 +47,7 @@ class FakeSubprocess extends SubprocessRuntime {
     })
     stdin.on('finish', () => finish({ exitCode: 0, signal: null }))
     return {
-      pid: 1, stdin, stdout, stderr: undefined, collected: {}, done,
+      stdin, stdout, stderr: undefined, control: undefined, collected: {}, done,
       terminate: () => { this.terminated += 1; finish({ exitCode: null, signal: 'SIGTERM' }) },
       waitForExit: async () => { await done; return true },
     }
@@ -54,11 +56,9 @@ class FakeSubprocess extends SubprocessRuntime {
 
 async function base() {
   const ctx = new Context()
-  await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(toolHost)
   await ctx.plugin(FakeSubprocess)
-  return ctx
+  return ctx as Context & { subprocess: FakeSubprocess }
 }
 
 const config = {
@@ -102,7 +102,7 @@ function localServices(ctx: Context): void {
 
 async function executeTool(ctx: Context, call: { callId: ToolCallId; name: string; arguments: Record<string, unknown>; signal: AbortSignal; agent?: Agent }) {
   const batch = await ctx.tools.execute({
-    calls: [{ type: 'tool/call', id: call.callId, name: call.name, arguments: JSON.stringify(call.arguments) }],
+    calls: [{ type: 'tool-call', id: call.callId, name: call.name, arguments: JSON.stringify(call.arguments) }],
     signal: call.signal,
     ...(call.agent === undefined ? {} : { agent: call.agent }),
   })
@@ -140,12 +140,8 @@ function managerFor(gateway: KgGateway) {
 
 describe('Cordis lifecycle', () => {
   it('defaults to local mode, starts no sidecar, registers twelve tools, and disposes every contribution', async () => {
-    const ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    const ctx = await base()
     await ctx.plugin(MemorySettingsProvider)
-    await ctx.plugin(FakeSubprocess)
     localServices(ctx)
 
     const fork = ctx.plugin(DshKg, {})
@@ -153,7 +149,7 @@ describe('Cordis lifecycle', () => {
 
     expect(ctx.subprocess.spawned).toBe(0)
     expect(ctx.subprocess.terminated).toBe(0)
-    expect(ctx.tools.schemas().map(tool => tool.name)).toEqual([
+    expect(ctx.tools.getAll().map(tool => tool.name)).toEqual([
       'kg_status', 'kg_list_sources', 'kg_create_source', 'kg_search', 'kg_read', 'kg_read_image',
       'kg_list_documents', 'kg_get_document', 'kg_reprocess_document', 'kg_delete_document',
       'kg_upload_file', 'kg_ingest_text',
@@ -182,17 +178,15 @@ describe('Cordis lifecycle', () => {
     const ctx = await base()
     try {
       await expect(ctx.plugin(DshKg, { mode: 'invalid' } as never)).rejects.toThrow(/mode/)
-      expect(ctx.tools.schemas()).toEqual([])
+      expect(ctx.tools.getAll()).toEqual([])
       expect((await ctx.systemPrompt.assemble()).sections.some(section => section.name === 'tool:dsh-kg')).toBe(false)
       expect(ctx.subprocess.spawned).toBe(0)
     } finally { await ctx.fiber.dispose() }
   })
 
-  it('fails closed before delete dispatch and allows exactly one approved execution through ToolRuntime', async () => {
+  it('fails closed before delete dispatch and allows exactly one approved execution through the native registry', async () => {
     const ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(toolHost)
     let deletes = 0
     const local = resolveConfig({})
     if (local.mode !== 'local') throw new Error('expected local config')

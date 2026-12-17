@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
-import { validateJsonSchemaValue, type JsonValue, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { validateJsonSchemaValue, type ToolExecutionSuccess, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { KgConnectionReport } from '../src/connection/manager.ts'
 import type { KgConnectionDescriptor } from '../src/connection/types.ts'
 import { resolveConfig } from '../src/config.ts'
@@ -17,6 +17,8 @@ import { createStatusTool } from '../src/tools/status.ts'
 import { createUploadTool } from '../src/tools/upload.ts'
 import type { ConnectionManager } from '../src/tools/local.ts'
 
+type JsonValue = ToolExecutionSuccess['value']
+
 const descriptor: KgConnectionDescriptor = {
   schemaVersion: 1,
   name: 'My KG',
@@ -27,6 +29,7 @@ const descriptor: KgConnectionDescriptor = {
 }
 
 const config = resolveConfig({ mode: 'local', maxUploadBytes: 12 * 1024 * 1024, maxReadChars: 7 })
+assert(config.mode === 'local')
 const exec = { signal: new AbortController().signal } as unknown as ToolRunContext
 const localRef = encodeLocalEvidenceRef({ v: 1, sourceId: 'default', chunkId: 'chunk-1' })
 const allCapabilities = [
@@ -37,6 +40,7 @@ const allCapabilities = [
 
 function gateway() {
   return {
+    close: vi.fn(),
     health: vi.fn(),
     ready: vi.fn(),
     capabilities: vi.fn().mockResolvedValue({
@@ -163,12 +167,17 @@ describe('local KG tools', () => {
       'kg_upload_file', 'kg_ingest_text',
     ])
     const localSearch = tools.find(tool => tool.name === 'kg_search')!
-    expect(Object.keys(localSearch.parameters.properties)).toEqual(['query', 'source_ids', 'strategy', 'limit'])
-    expect(localSearch.parameters.properties.strategy).toMatchObject({ enum: ['vector', 'multi', 'multi_es_fast', 'multi_jev'] })
+    expect(Object.keys(localSearch.parameters.properties ?? {})).toEqual(['query', 'source_ids', 'strategy', 'limit'])
+    expect(localSearch.parameters.properties).toMatchObject({
+      query: { description: expect.stringContaining('titles') },
+      source_ids: { type: 'array', items: { type: 'string' }, description: expect.stringContaining('sources[].id') },
+      strategy: { enum: ['vector', 'multi', 'multi_es_fast', 'multi_jev'] },
+      limit: { type: 'integer', description: expect.stringContaining('top_k') },
+    })
     expect(Object.keys((localSearch.output.schema as { properties: Record<string, unknown> }).properties)).toEqual(['query', 'retrieval', 'hasMore', 'evidences', 'images'])
     expect(JSON.stringify(localSearch.output.schema)).not.toContain('namespaceId')
     const localRead = tools.find(tool => tool.name === 'kg_read')!
-    expect(Object.keys(localRead.parameters.properties)).toEqual(['evidence_ref', 'offset', 'max_chars'])
+    expect(Object.keys(localRead.parameters.properties ?? {})).toEqual(['evidence_ref', 'offset', 'max_chars'])
     for (const tool of tools) {
       expect(tool.description.length).toBeGreaterThan(20)
       expect(tool.output.schema).toMatchObject({ type: 'object' })
@@ -395,6 +404,7 @@ describe('local KG tools', () => {
   it('uses both upload limits, admits exact and unknown sizes, enforces the final bound, and maps MIME', async () => {
     const api = gateway()
     const fourByteConfig = resolveConfig({ mode: 'local', maxUploadBytes: 4 })
+    assert(fourByteConfig.mode === 'local')
     const exact = fakeFs(new Uint8Array(4))
     await createUploadTool(managerWith(api), fourByteConfig, exact).execute({ path: '/tmp/a.md' }, exec)
     expect(exact.readBytes).toHaveBeenCalledWith(expect.anything(), exec.signal, 4)
@@ -471,7 +481,10 @@ describe('local KG tools', () => {
     expect(validateJsonSchemaValue(tool.output.schema, result as JsonValue)).toEqual([])
     expect(result).toMatchObject({ hasMore: true, images: [{ imageUrl, caption: '展厅平面图' }] })
     const rendered = tool.output.render({ query: '平面图' }, result as JsonValue)[0]!
-    expect(rendered.text).toContain('More evidence matched')
+    assert(rendered.type === 'text')
+    expect(rendered.text).toContain('More matches exist')
+    expect(rendered.text).toContain('directly citable')
+    expect(rendered.text).not.toMatch(/refine the query|raise limit/i)
     expect(rendered.text).toContain('展厅平面图')
     expect(rendered.text).toContain(imageUrl)
     expect(rendered.text).not.toContain('![')
@@ -514,7 +527,7 @@ describe('local KG tools', () => {
     const error = await tool.execute({
       image_url: '/api/v1/sources/default/assets/a.assets/images/p1.png',
     }, exec).catch((caught: unknown) => caught)
-    expect(error).toBeInstanceOf(AttachmentError)
+    assert.instanceOf(error, AttachmentError)
     expect(error).toMatchObject({ code: 'IMAGE_TOO_MANY_PIXELS', message: '图片像素超过限制' })
     expect(error.message).not.toContain('KG 连接已中断')
   })

@@ -396,9 +396,9 @@ class MinerUClient:
 
             return OfficialMinerUClient(settings)
         if settings.mineru_provider == "self_hosted":
-            from sag_api.parsing.mineru_v1 import SelfHostedMinerUClient
+            from sag_api.parsing.mineru_auto import AutoMinerUClient
 
-            return SelfHostedMinerUClient(settings)
+            return AutoMinerUClient(settings)
         return MinerU302Client(settings)
 
 

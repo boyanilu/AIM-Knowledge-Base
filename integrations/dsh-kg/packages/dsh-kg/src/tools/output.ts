@@ -66,6 +66,6 @@ export function renderRead(result: ReadResult): string {
     : ''
   const continuation = result.nextOffset === undefined
     ? ''
-    : `\n\nContinue with kg_read using the same evidence_ref and offset=${result.nextOffset}.`
+    : `\n\nIf more text is needed, use kg_read with the same evidence_ref and offset=${result.nextOffset}.`
   return `# ${result.title}\n\n${result.content}${events}${continuation}`
 }

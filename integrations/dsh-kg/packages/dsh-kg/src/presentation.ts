@@ -1,4 +1,4 @@
-import type { ToolCallView } from '@deepseek-ai/dsh-tools/presentation'
+import type { ToolCallView } from '@deepseek-ai/dsh-tools'
 
 export function presentSearchCall(args: { readonly query: string }): ToolCallView {
   return { card: 'generic', title: 'Search KG knowledge', kind: 'search', rawInput: args.query }

@@ -1,15 +1,15 @@
 {
   "name": "dsh-kg-workspace",
   "private": true,
-  "version": "0.0.2",
+  "version": "0.0.4",
   "type": "module",
   "packageManager": "pnpm@11.7.0",
   "engines": {
-    "node": "^22.19.0 || >=24.0.0"
+    "node": "^24.22.3 || >=26.13.1"
   },
   "scripts": {
     "build": "pnpm --filter @aim-lab/dsh-kg build",
-    "typecheck": "pnpm --filter @aim-lab/dsh-kg typecheck",
+    "typecheck": "pnpm --filter @aim-lab/dsh-kg typecheck && tsc -p tsconfig.tests.json",
     "lint": "eslint packages/dsh-kg/src --max-warnings=0",
     "test": "vitest run",
     "test:python": "uv run --project python/runtime pytest python/runtime/tests -q",

@@ -293,6 +293,17 @@ async def model_setup_status(session: AsyncSession) -> dict[str, bool]:
     }
 
 
+def _self_hosted_mineru_changed(settings: Settings, updates: dict) -> bool:
+    """切换自托管服务或地址时，不沿用另一个服务的密钥。"""
+    provider = updates.get("mineru_provider", settings.mineru_provider)
+    if "self_hosted" not in (settings.mineru_provider, provider):
+        return False
+    url = updates.get("mineru_base_url", settings.mineru_base_url)
+    return provider != settings.mineru_provider or (
+        str(url or "").strip().rstrip("/") != (settings.mineru_base_url or "").strip().rstrip("/")
+    )
+
+
 def apply_overrides(settings: Settings, overrides: dict) -> None:
     """把持久化配置写回 settings；部署锁定时保留 LLM 环境值。"""
     normalized = _normalize_overrides(overrides)
@@ -318,6 +329,8 @@ def apply_overrides(settings: Settings, overrides: dict) -> None:
         and "jev_api_key" not in updates
     ):
         updates["jev_api_key"] = None
+    if "mineru_api_key" not in updates and _self_hosted_mineru_changed(settings, updates):
+        updates["mineru_api_key"] = None
     for key, value in updates.items():
         setattr(settings, key, value)
     if settings is _settings:
@@ -536,6 +549,9 @@ async def _save_model_config_locked(session: AsyncSession, patch: dict) -> dict:
 
     if "embedding_dimensions" in patch:
         stored.update(expand_embedding_dimensions({"embedding_dimensions": stored["embedding_dimensions"]}))
+    # 表单只提交变动字段。自托管地址单独变更时，保留环境指定的服务商，避免旧配置推断为 302。
+    if "mineru_base_url" in patch and before.mineru_provider == "self_hosted":
+        stored.setdefault("mineru_provider", "self_hosted")
     stored = _normalize_overrides(stored)
     candidate = {**_settings.model_dump(), **stored}
     if _settings.lock_llm_config:
@@ -569,6 +585,12 @@ async def _save_model_config_locked(session: AsyncSession, patch: dict) -> dict:
         stored["jev_endpoint"] = candidate["jev_endpoint"]
     elif "jev_endpoint" in patch and candidate["jev_endpoint"] != raw.get("jev_endpoint", _settings.jev_endpoint):
         stored["jev_api_key"] = None
+    if patch.get("mineru_api_key"):
+        # 仅更新 Key 也要记录其目标，避免重启后跟随环境变量改发到其他服务。
+        stored["mineru_provider"] = candidate["mineru_provider"]
+        stored["mineru_base_url"] = candidate["mineru_base_url"]
+    elif _self_hosted_mineru_changed(before, candidate):
+        stored["mineru_api_key"] = None
     identity = ("llm_provider", "llm_responses_provider", "llm_responses_endpoint")
     if (
         not _settings.lock_llm_config

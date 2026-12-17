@@ -15,6 +15,10 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
+      - name: 校验当前 AIM 版本、徽章和更新日志
+        run: |
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          node scripts/release-public.mjs --verify "$version"
       - name: 测试公开仓标签发布边界
         run: node --test scripts/tests/release-public.test.mjs scripts/tests/desktop-update-feed.test.mjs
       - name: 测试内部快照导出边界

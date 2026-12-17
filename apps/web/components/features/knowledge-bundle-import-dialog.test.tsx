@@ -339,6 +339,64 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     expect(list!.textContent).toContain("src-a → local-a");
   });
 
+  const saved = {
+    action: "new" as const,
+    reset_vectors: false,
+    progress: 0.57,
+    phase: "restoring_vectors",
+    completed_segments: 3,
+    total_segments: 9,
+    completed_records: 6250,
+    total_records: 17963,
+  };
+
+  it.each([true, false])("offers saved segments and honors resume=%s", async (resume) => {
+    decideMock.mockResolvedValue(readyTransfer());
+    await mountDialog({ transfer: decisionTransfer({ conflicts: [], progress_detail: { resume: saved } }) });
+    await chooseFile();
+
+    expect(overwriteRadio()).toBeNull();
+    const checkbox = document.querySelector<HTMLButtonElement>("#knowledge-bundle-resume")!;
+    expect(checkbox.getAttribute("aria-checked")).toBe("true");
+    expect(document.body.textContent).toContain("上次进度 57%");
+    expect(document.body.textContent).toContain("向量索引 · 已保存 3/9 段");
+    expect(document.body.textContent).toContain("6,250 / 17,963 条记录");
+    if (!resume) await act(async () => checkbox.click());
+    await act(async () => buttonByText(resume ? "继续导入" : "创建为新信源")!.click());
+    expect(decideMock).toHaveBeenCalledWith("import-1", {
+      action: "create_new",
+      ...(!resume ? { resume: false } : {}),
+    });
+  });
+
+  it("requires an explicit overwrite choice before continuing an earlier update", async () => {
+    const resume = { ...saved, action: "update" as const };
+    await mountDialog({ transfer: decisionTransfer({ progress_detail: { resume } }) });
+    await chooseFile();
+    expect(overwriteRadio()!.checked).toBe(false);
+    expect(buttonByText("继续覆盖更新")).toBeUndefined();
+    await act(async () => overwriteRadio()!.click());
+    expect(buttonByText("继续覆盖更新")).toBeDefined();
+    expect(decideMock).not.toHaveBeenCalled();
+  });
+
+  it("shows the last saved segment and re-upload guidance after a failed import", async () => {
+    await mountDialog({
+      transfer: transferFixture({
+        status: "FAILED",
+        progress: saved.progress,
+        progress_detail: { ...saved, can_resume: true },
+      }),
+    });
+    await chooseFile();
+    const alert = document.querySelector('#knowledge-bundle-import-progress[role="alert"]');
+    expect(alert?.textContent).toBe("处理失败");
+    expect(alert?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(document.body.textContent).toContain("总进度 57%");
+    expect(document.body.textContent).toContain("向量索引 · 已保存 3/9 段");
+    expect(document.body.textContent).toContain("重新上传同一份 ZIP");
+  });
+
   it("submits a single overwrite decision for the whole bundle", async () => {
     decideMock.mockResolvedValue(readyTransfer());
     await mountDialog({ transfer: decisionTransfer() });
@@ -356,6 +414,17 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     expect(decideMock).toHaveBeenCalledTimes(1);
     expect(decideMock).toHaveBeenCalledWith("import-1", { action: "overwrite" });
     expect(onImported).toHaveBeenCalled();
+  });
+
+  it("returns to the file picker for a legacy import without a verified uploader", async () => {
+    decideMock.mockRejectedValue(new ApiError(409, "knowledge_bundle_reupload_required", "Unknown uploader"));
+    await mountDialog({ transfer: decisionTransfer() });
+    await chooseFile();
+    await act(async () => buttonByText("创建为新信源")!.click());
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("请重新上传 ZIP 文件");
+    expect(document.querySelector("#knowledge-bundle-import-dropzone")).not.toBeNull();
+    expect(buttonByText("创建为新信源")).toBeUndefined();
+    expect(uploadMock).toHaveBeenCalledTimes(1);
   });
 
   it("shows the backend conflict error without re-uploading or retrying the decision", async () => {

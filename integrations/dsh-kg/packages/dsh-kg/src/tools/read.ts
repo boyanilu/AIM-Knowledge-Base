@@ -23,14 +23,20 @@ function readResult(value: unknown): ReadOutput {
   return value as ReadOutput
 }
 
+function pageParameters(maxReadChars: number) {
+  return {
+    evidence_ref: { type: 'string', required: true, description: 'Copy the opaque evidence_ref from one kg_search hit exactly.' },
+    offset: { type: 'integer', description: 'Nonnegative Unicode character offset within this hit. Defaults to 0.' },
+    max_chars: { type: 'integer', description: `Positive page length in Unicode characters. Defaults to ${maxReadChars} and is capped there.` },
+  } as const
+}
+
 function createEmbeddedReadTool(client: KgRuntimeClient, config: ResolvedEmbeddedConfig) {
   return defineTool({
     name: 'kg_read', description: 'Read a bounded page from one embedded evidence_ref returned by kg_search.',
     parameters: {
-      evidence_ref: { type: 'string', required: true, description: 'Opaque reference returned by kg_search.' },
-      offset: { type: 'integer', description: 'Unicode character offset, starting at 0.' },
-      max_chars: { type: 'integer', description: 'Maximum characters to return.' },
-      include_events: { type: 'boolean', description: 'Include bounded related event summaries.' },
+      ...pageParameters(config.maxReadChars),
+      include_events: { type: 'boolean', description: 'Include bounded related event summaries. Defaults to false.' },
     },
     output: { schema: READ_OUTPUT_SCHEMA, render: (_args, value) => [{ type: 'text', text: renderRead(value as ReadResult) }] },
     timeoutMs: config.requestTimeoutMs, isConcurrencySafe: () => true,
@@ -50,12 +56,8 @@ function createEmbeddedReadTool(client: KgRuntimeClient, config: ResolvedEmbedde
 
 function createLocalReadTool(manager: Pick<KgConnectionManager, 'ensureConnected'>, config: ResolvedLocalConfig) {
   return defineTool({
-    name: 'kg_read', description: 'Read a bounded Unicode page from one local evidence_ref returned by kg_search.',
-    parameters: {
-      evidence_ref: { type: 'string', required: true, description: 'Opaque reference returned by kg_search.' },
-      offset: { type: 'integer', description: 'Unicode character offset, starting at 0.' },
-      max_chars: { type: 'integer', description: 'Maximum characters, capped by plugin configuration.' },
-    },
+    name: 'kg_read', description: 'Read a requested page of the same chunk returned by kg_search. No access to adjacent chunks.',
+    parameters: pageParameters(config.maxReadChars),
     output: { schema: READ_OUTPUT_SCHEMA, render: (_args, value) => [{ type: 'text', text: renderRead(value as ReadResult) }] },
     timeoutMs: config.requestTimeoutMs, isConcurrencySafe: () => true,
     execute(args, exec) {

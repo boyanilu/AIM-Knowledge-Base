@@ -4,16 +4,16 @@
 
 ## 安装
 
-宿主兼容范围为 DeepSeek Harness 0.2.2-rc.5 Web，以该版本的实机验收为准。本地打包使用 Node.js 24。
+插件 `0.1.3` 已在 DeepSeek Harness `0.3.0-rc.2` Web 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。本地打包使用 Node.js 24.22.3。
 
 本插件是零依赖、无构建步骤的 DSH bundle，可直接以本地目录安装；也可以在插件目录中打包后再安装：
 
 ```sh
 npm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-brand-0.1.1.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-brand-0.1.3.tgz
 ```
 
-把命令中的压缩包路径换成插件目录的绝对路径，效果相同。安装后在「设置 → 插件」确认 `@aim-lab/dsh-brand` 已启用，然后重启 DSH 或刷新页面。
+也可以把压缩包路径换成插件目录的绝对路径。升级插件时在原来的 Web profile 中执行上面的 `add` 命令，重启 DSH 后刷新页面。在侧边栏的「插件」页确认 `@aim-lab/dsh-brand` 已启用。
 
 ## 使用
 
@@ -32,10 +32,10 @@ dsh plugin --profile web add ./artifacts/aim-lab-dsh-brand-0.1.1.tgz
 - 名称文案：`client.js` 中 `BrandName` 组件的文本；
 - 首页标语：`client.js` 中的 `SLOGAN` 常量；
 - 标识图片：`client.js` 中的 `EMBLEM` 内联 `data:image/png;base64` 图片，需与 `icon.png` 保持一致（`npm test` 会校验两者一致）；
-- 插件在「设置 → 插件」中的标题和描述：`locale/zh.json`、`locale/en.json`。
+- 「插件」页中的标题和描述由 `locale/zh.json`、`locale/en.json` 提供。
 
 修改后执行 `npm run check`、`npm test`，重新安装或刷新页面生效。
 
 ## 卸载
 
-在「设置 → 插件」停用或移除 `@aim-lab/dsh-brand`，重新启用内置的 `@deepseek-ai/dsh-client-ui-brand-official`，然后重启 DSH 或刷新页面以恢复默认界面。
+执行 `dsh plugin --profile web remove @aim-lab/dsh-brand`，重启 DSH 并刷新页面。若曾手动停用内置品牌插件，请在「插件」页重新启用 `@deepseek-ai/dsh-client-ui-brand-official`。

@@ -5,6 +5,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.4-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="许可" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -137,9 +138,9 @@ DeepSeek 使用 Flash 非思考模式。两种快速配置均可选择 302.AI、
 
 Docker Compose 或 `.env` 中的 `SAG_LLM_*` 用于提供首次启动时的模型默认值。管理员在 Web 设置页保存模型配置后，后续抽取和生成任务会直接使用已持久化的设置，无需重启服务。
 
-新配置入口建议生成模型 `qwen3.8-flash`、向量模型 `Qwen/Qwen3-Embedding-4B`。升级会保留已保存的模型设置和显式环境配置；未显式设置生成模型的部署仍沿用原运行默认值 `qwen3.6-flash`。升级已有 BGE 索引时，请保留 `SAG_EMBEDDING_MODEL=bge-large-en-v1.5`；如需切换模型，请先完成已有索引文档的删除，再更换模型并重新导入。
+快速配置建议使用生成模型 `qwen3.8-flash`。未显式设置生成模型的部署仍沿用 `qwen3.6-flash`。Docker Compose 默认使用百炼的 `qwen3-vl-embedding`（2560 维）进行文本和图片向量化。请在根目录 `.env` 填写百炼密钥 `SAG_EMBEDDING_API_KEY`，或在设置页配置[向量连接](docs/chatbot-connections.md#configuration)。快速配置会采用所选服务商的向量预设。
 
-`qwen3-vl-embedding` 也支持纯文本向量化，当前不处理图片、视频等其他模态的输入。端点配置要求详见[向量连接配置](docs/chatbot-connections.md#configuration)。
+**升级已有知识库前**，请保留原向量模型、服务地址、密钥和维度。若原来依赖 Compose 的默认值，请先在根目录 `.env` 固定 `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`、`SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` 和 `SAG_EMBEDDING_DIMENSIONS=1024`。需要切换模型或维度时，在 **设置 → 模型 → 向量模型** 测试新连接，再选择 **重置所有知识库向量**。
 
 如需由部署环境强制统一配置，请设置 `SAG_LOCK_LLM_CONFIG=true`。SAG 会在设置页明确显示生成模型字段已锁定，并持续使用 `SAG_LLM_*` 的值。此时请修改 Docker Compose 或 `.env`，再重新创建 API 容器使改动生效。API Key 始终由部署环境管理，Settings API 不会返回密钥明文。
 
@@ -155,13 +156,19 @@ Docker Compose 或 `.env` 中的 `SAG_LLM_*` 用于提供首次启动时的模�
 
 上传时显示真实传输进度。后台处理时，文档列表和详情显示当前阶段与可用的分块计数（例如“已处理 810 / 2,033 个分块”），不显示整体百分比。文档变为**就绪**后即可检索。
 
+通过**导入数据包**恢复信源 ZIP 时，弹窗会分别显示总进度和当前阶段已保存的段数。每个信源的导入计划、知识图谱和向量索引各按记录数分为 1 至 10 段。全部信源检查通过后才会发布，覆盖更新期间仍可使用原信源。
+
+后端重启后会自动恢复还有重试次数的导入任务。如果任务已失败，请用同一账号重新上传原 ZIP，选择上次的导入方式和向量设置，确认**继续导入**。取消勾选可从头导入。服务器默认在上传 24 小时后清理已结束任务的暂存文件，停机时间也计入。重新上传可重建临时计划，继续使用仍然有效的图谱和向量进度。
+
+如果待确认的旧任务未记录上传账号，系统会提示重新上传 ZIP。新任务会从头导入，旧任务的进度不会转移到当前账号。
+
 PDF 在 MinerU 配置完整时优先使用 MinerU；未配置或解析失败时自动回退本地 MarkItDown。其他 Office 和文本格式默认使用 MarkItDown。
 
 也可以在设置页把解析方式切换为 **AnyDoc**（或设置 `SAG_DOCUMENT_PARSER=anydoc`）：docx/pptx/epub/pdf/csv 在本机由 [AnyDoc](https://github.com/firecrawl/anydoc) 转换，文件不上传、不调用托管 OCR；xls/xlsx 沿用本机 MarkItDown 转换，以保留引擎的 Excel 记录组和检索切片，并记录实际解析器。仅 AnyDoc 明确不支持的文件回退 MarkItDown，其他转换错误直接报告失败。CSV 先按 SAG 的编码识别规范成 UTF-8 再交给 AnyDoc，避免非 UTF-8 中文出现乱码。扫描版或图文混排 PDF 会被整体提示需要 OCR（保留页码），此时请用已配置的 MinerU 重新处理；该路径不缓存部分文本。`auto` 默认规则保持不变。
 
 #### 使用本地 MinerU 服务解析 PDF
 
-SAG 支持通过自托管 MinerU 4.2.3 Tasks API 解析 PDF。安装、模型准备、服务启动、宿主机与 Docker 配置、代理设置、验证和故障排查统一见 [MinerU 部署指南](docs/mineru-setup.md)。
+SAG 支持通过自托管 MinerU 4.4.6 Tasks API 解析 PDF。安装、模型准备、服务启动、宿主机与 Docker 配置、代理设置、验证和故障排查统一见 [MinerU 部署指南](docs/mineru-setup.md)。
 
 ### 检索并核对原文
 
@@ -235,19 +242,21 @@ cp -r "$SKILL_SRC/skill" ~/.codex/skills/sag-knowledge
 
 不方便安装 CLI 时，可以在 SAG 中打开 **设置 → 集成 → 知识库 MCP**，选择 HTTP 或本地命令，把完整配置复制粘贴到 Agent 的 MCP 配置文件里。HTTP 配置已自动带入当前 JWT，默认开放全部信源，也可以通过 `source_id` 限定范围。
 
-### 在 DeepSeek Harness 中使用 SAG
+### 在 DeepSeek Harness 中使用 KG
 
-通过 `dsh-sag` 将 SAG 知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。当前插件 **dsh-sag 0.2.0** 支持 **DeepSeek Harness 0.2.0-rc.2**。
+通过 `@aim-lab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.4** 已在 **DeepSeek Harness 0.3.0-rc.2** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
 
-启动 SAG，待 dsh-sag 0.2.0 发布到 npm 后安装并运行插件：
+启动知识库，按[打包说明](integrations/dsh-kg/docs/releasing.md)构建插件，然后在压缩包所在目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add @zleap-ai/dsh-sag@0.2.0
-dsh plugin --profile web exec dsh-sag doctor
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
-在 dsh 中说：“在 SAG 中查找上传限制，并给出原文依据。”连接方式和插件能力详见[插件使用指南](integrations/dsh-sag/docs/usage.zh.md)。
+可以在 dsh 中提问“在 KG 中查找上传限制，并给出原文依据。”连接方式和插件能力详见[插件使用指南](integrations/dsh-kg/docs/usage.zh.md)。
+
+可按需安装 [Web 品牌插件](integrations/dsh-brand/README.md)和[无联网搜索预设](integrations/dsh-no-web-search-preset/README.md)。该预设禁用内置的 `web_search` 和 `web_fetch`，保留原有的默认预设。
 
 ### 作为模型被调用（OpenAI 兼容）
 
@@ -336,7 +345,7 @@ apps/
     │   └── tools/          内置工具与远端 MCP Agent 工具
     └── sag_agent/          与框架无关的 Agent Runtime Core
 deploy/                     部署初始化资源
-integrations/dsh-sag/       独立发布的 DeepSeek Harness 插件及 embedded 运行时
+integrations/               DeepSeek Harness 知识库插件、嵌入式运行时、品牌插件和预设
 docs/assets/readme/         README 配图与示意图
 ```
 
@@ -486,7 +495,7 @@ config = EngineConfig.from_env()
 
 在“设置 → 知识库 → 检索”配置 302.AI、TypeSafe 官方或自定义 JEV 服务（默认 `jev-latest`，独立 API Key），再选择 **JEV 精排**。仅保存服务不会启用；默认限时 30 秒、失败报错，可选择粗排降级。
 
-支持 LanceDB、Elasticsearch，暂不支持 pgvector；PostgreSQL 作为关系库不受影响。未启用时沿用原检索策略，已有文档无需重新入库。效果与成本见[更新日志](CHANGELOG.md#jev-reranking)。
+支持 LanceDB、Elasticsearch，暂不支持 pgvector。PostgreSQL 作为关系库不受影响。未启用时沿用原检索策略，已有文档无需重新入库。效果与成本可参考 [SAG 历史评测](https://github.com/boyanilu/AIM-Knowledge-Base/blob/cc784f54203b6b2e169cf4c3100a4f158712a888/CHANGELOG.md#jev-reranking)。
 
 #### 存储后端
 

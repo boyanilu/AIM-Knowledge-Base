@@ -14,6 +14,8 @@ from sag_api.db.models import OctxRelease, OctxSourceBinding, OctxTransfer, Sour
 from sag_api.db.models.octx import transition_transfer
 from sag_api.enums import OctxImportAction, OctxTransferStatus
 from sag_api.octx.decision_token import DecisionTokenError, verify_decision_token
+from sag_api.services.knowledge_bundle_export import is_knowledge_bundle_transfer
+from sag_api.services.octx_transfer_common import _claim_pending_decision
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,10 +164,11 @@ async def confirm_import_decision(
     secret: str | None = None,
 ) -> OctxTransfer:
     transfer = await session.get(OctxTransfer, transfer_id)
-    if transfer is None:
+    if transfer is None or is_knowledge_bundle_transfer(transfer):
         raise NotFoundError("OCTX transfer not found")
     if transfer.status is not OctxTransferStatus.DECISION_REQUIRED:
         raise ConflictError("OCTX transfer is not waiting for a decision")
+    await _claim_pending_decision(session, transfer)
 
     try:
         claims = verify_decision_token(

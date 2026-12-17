@@ -39,7 +39,7 @@ class OctxPlanStore:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         elif not self.path.is_file():
             raise FileNotFoundError(self.path)
-        self._connection = sqlite3.connect(self.path, timeout=30)
+        self._connection = sqlite3.connect(self.path, timeout=30, isolation_level=None)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
         if create:
@@ -91,7 +91,6 @@ class OctxPlanStore:
             "INSERT OR IGNORE INTO metadata(key, value) VALUES ('namespace', ?)",
             (str(self.namespace),),
         )
-        self._connection.commit()
 
     def _verify_namespace(self) -> None:
         row = self._connection.execute(
@@ -102,15 +101,27 @@ class OctxPlanStore:
             raise OctxPlanError("plan store installation namespace does not match")
 
     def __enter__(self) -> OctxPlanStore:
+        # Callers that don't request intermediate commits keep one transaction.
+        self._connection.execute("BEGIN")
         return self
 
-    def __exit__(self, *_args: object) -> None:
-        self.close()
+    def __exit__(self, exc_type: object, *_args: object) -> None:
+        try:
+            if exc_type is None:
+                self._connection.commit()
+            else:
+                self._connection.rollback()
+        finally:
+            self.close()
 
     def close(self) -> None:
         if getattr(self, "_connection", None) is not None:
             self._connection.close()
             self._connection = None  # type: ignore[assignment]
+
+    def commit_segment(self) -> None:
+        self._connection.commit()
+        self._connection.execute("BEGIN")
 
     @staticmethod
     def _json(payload: Mapping[str, Any]) -> str:
@@ -153,7 +164,6 @@ class OctxPlanStore:
                     self._json(payload),
                 ),
             )
-            self._connection.commit()
         except sqlite3.IntegrityError as error:
             raise OctxPlanError(f"duplicate {kind} identity: {octx_id}") from error
         return local_id
@@ -167,7 +177,6 @@ class OctxPlanStore:
             "INSERT OR IGNORE INTO entity_types(type_key, local_id) VALUES (?, ?)",
             (normalized, local_id),
         )
-        self._connection.commit()
         return local_id
 
     def iter_entity_types(self) -> Iterator[tuple[str, str]]:
@@ -208,7 +217,6 @@ class OctxPlanStore:
                 """,
                 (kind, left_id, right_id, local_id, self._json(payload)),
             )
-            self._connection.commit()
         except sqlite3.IntegrityError as error:
             raise OctxPlanError(
                 f"duplicate {kind} relation: {left_id} -> {right_id}"
@@ -242,21 +250,31 @@ class OctxPlanStore:
             raise OctxPlanError(f"unknown {kind}: {octx_id}")
         return dict(json.loads(row["payload"]))
 
-    def iter_records(self, kind: str) -> Iterator[dict[str, Any]]:
+    def iter_records(self, kind: str, *, offset: int = 0) -> Iterator[dict[str, Any]]:
         rows = self._connection.execute(
-            "SELECT payload FROM records WHERE kind = ? ORDER BY sequence",
-            (kind.strip().casefold(),),
+            "SELECT payload FROM records WHERE kind = ? ORDER BY sequence LIMIT -1 OFFSET ?",
+            (kind.strip().casefold(), offset),
         )
         for row in rows:
             yield dict(json.loads(row["payload"]))
 
-    def iter_relations(self, kind: str) -> Iterator[dict[str, Any]]:
+    def iter_relations(self, kind: str, *, offset: int = 0) -> Iterator[dict[str, Any]]:
         rows = self._connection.execute(
-            "SELECT payload FROM relations WHERE kind = ? ORDER BY sequence",
-            (kind.strip().casefold(),),
+            "SELECT payload FROM relations WHERE kind = ? ORDER BY sequence LIMIT -1 OFFSET ?",
+            (kind.strip().casefold(), offset),
         )
         for row in rows:
             yield dict(json.loads(row["payload"]))
+
+    def prefix_ids(self, kind: str, count: int) -> Iterator[str]:
+        """Read the deterministic IDs of a committed prefix without decoding payloads."""
+        table = "records" if kind in _RECORD_KINDS else "relations"
+        rows = self._connection.execute(
+            f"SELECT local_id FROM {table} WHERE kind = ? ORDER BY sequence LIMIT ?",  # noqa: S608
+            (kind, count),
+        )
+        for row in rows:
+            yield str(row["local_id"])
 
     def chunk_ids_for_event(self, event_id: str) -> list[str]:
         rows = self._connection.execute(

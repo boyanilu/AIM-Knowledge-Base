@@ -10,6 +10,7 @@ from sag_api.core.errors import ApiError
 from sag_api.db.models import Document, Job, Source
 from sag_api.enums import DocumentStatus, JobStatus, JobType, SourceStatus
 from sag_api.jobs.inproc import InProcessAsyncQueue
+from sag_api.schemas.job import JobOut
 from sag_api.services.source_service import delete_source
 from tests.document_requests import deletion_receipt
 from tests.test_document_durable_processing import admitted_document_task as admitted_document_task
@@ -32,7 +33,7 @@ class SourceDeletionEngine:
         self.calls = []
         self.outcome = outcome
 
-    async def delete_data(self, request, *, source=None):
+    async def delete_data(self, request, *, source=None, on_vector_progress=None):
         self.calls.append(("delete", request))
         updates = {"status": "failed", "retryable": False} if self.outcome == "failure" else {}
         return deletion_receipt(request, **updates)
@@ -123,6 +124,58 @@ async def test_source_delete_cancels_transfer_and_binds_its_unactivated_range(de
         await session.refresh(transfer)
         assert transfer.cancellation_requested
         assert set(job.payload["delete_requests"]) == {range_id, shadow_range}
+
+
+async def test_source_delete_reports_committed_tables_per_range_across_retries(deleting_source):
+    from sag_api.jobs.tasks import _delete_source_task_unlocked
+    from sag_api.sag.lancedb_delete import VectorTableResult
+    from sag_api.services.source_service import _range_delete_request
+
+    source_id, _, _, primary, _, upload_dir = deleting_source
+    shadow = uuid4().hex
+    kinds = ("entities", "events", "associations", "chunks")
+    failures = [RuntimeError("interrupted")]
+
+    class Engine(SourceDeletionEngine):
+        async def delete_data(self, request, *, source, on_vector_progress):
+            await on_vector_progress(kinds, None)
+            if request.data_source_id == primary:
+                await on_vector_progress(kinds, VectorTableResult(0, 12 if failures else 0, 2))
+                if failures:
+                    raise failures.pop()
+            else:
+                await on_vector_progress(kinds, VectorTableResult(0, None, None))
+            for position in range(1, len(kinds)):
+                await on_vector_progress(kinds, VectorTableResult(position, position, 1))
+            return deletion_receipt(request)
+
+    async with SessionLocal() as session:
+        job = await delete_source(session, source_id, upload_dir=str(upload_dir), job_queue=RecordingQueue())
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await _delete_source_task_unlocked(session, job, engine_manager=Engine())
+        async with SessionLocal() as reader:
+            snapshot = JobOut.model_validate(await reader.get(Job, job.id))
+        progress = snapshot.deletion_progress
+        assert snapshot.stage == "engine_data" and progress.partition == 1
+        assert not progress.partitions[0].completed
+        assert [t.status for t in progress.partitions[0].tables] == ["deleted", "pending", "pending", "pending"]
+        assert primary not in snapshot.model_dump_json() and "artifact_paths" not in snapshot.model_dump_json()
+
+        # A new range may appear before the existing one after a restart.
+        job.payload = {**job.payload, "delete_requests": {
+            shadow: _range_delete_request(shadow, job.id).model_dump(mode="json"),
+            **job.payload["delete_requests"],
+        }}
+        await session.commit()
+        await _delete_source_task_unlocked(session, job, engine_manager=Engine())
+        public = JobOut.model_validate(job)
+        assert public.stage == "completed" and public.deletion_progress.partition == 2
+        first, second = public.deletion_progress.partitions
+        assert first.completed and second.completed
+        assert first.tables[0].status == "skipped" and first.tables[0].deleted_rows is None
+        assert second.tables[0].deleted_rows == 12 and second.tables[0].elapsed_ms == 4
+        assert [t.kind for t in second.tables] == list(kinds)
+        assert shadow not in public.model_dump_json() and primary not in public.model_dump_json()
 
 
 @pytest.mark.parametrize("status", [SourceStatus.DELETING, SourceStatus.DELETE_FAILED])
@@ -293,7 +346,7 @@ async def test_source_cleanup_requires_qualified_receipt_and_preserves_bound_req
     fail_once = True
 
     class Engine:
-        async def delete_data(self, request, *, source=None):
+        async def delete_data(self, request, *, source=None, on_vector_progress=None):
             calls.append(request)
             async with SessionLocal() as reader:
                 visible = await reader.get(Job, job_id)
@@ -506,6 +559,125 @@ async def test_upload_binds_the_initialized_document_control_revision(deleting_s
         assert job.payload["control_revision"] == document.control_revision == 1
 
 
+async def test_source_delete_sweeps_orphan_vectors_without_graph_rows(document_engine_manager):
+    from zleap.sag.core.adapters.models import VectorRecord
+
+    from sag_api.services.source_service import _range_delete_request
+
+    manager = document_engine_manager
+    target, peer = uuid4().hex, uuid4().hex
+    orphan_id, keep_id = uuid4().hex, uuid4().hex
+    store = await manager._vector_store(target)
+    collections = {
+        "entity_vectors": "vector",
+        "event_vectors_wide": "content_vector",
+        "event_entity_vectors": "vector",
+        "source_chunks": "content_vector",
+    }
+    for name, field in collections.items():
+        result = await store.upsert(name, [
+            VectorRecord(orphan_id, {"data_source_id": target}, {field: [1.0, 0.0]}),
+            VectorRecord(keep_id, {"data_source_id": peer}, {field: [0.0, 1.0]}),
+        ])
+        assert result.success_count == 2
+
+    receipts = []
+
+    async def record(kinds, result):
+        if result is not None:
+            receipts.append((kinds[result.position], result.deleted_rows))
+
+    result = await manager.delete_data(_range_delete_request(target, uuid4().hex), on_vector_progress=record)
+    assert result.status == "succeeded" and result.checkpoint == "ready"
+    for name in collections:
+        assert [row.id for row in await store.get_many(name, [orphan_id, keep_id])] == [keep_id]
+    assert receipts == [("entities", 1), ("events", 1), ("associations", 1), ("chunks", 1)]
+
+
+async def test_empty_graph_sweep_failure_retries_even_with_ready_receipt(document_engine_manager, monkeypatch):
+    from lancedb.table import AsyncTable
+    from zleap.sag.core.adapters.models import VectorRecord
+
+    from sag_api.core.errors import UpstreamError
+    from sag_api.services.source_service import _range_delete_request
+
+    manager = document_engine_manager
+    target = uuid4().hex
+    request = _range_delete_request(target, uuid4().hex)
+    store = await manager._vector_store(target)
+    await store.upsert("source_chunks", [
+        VectorRecord("orphan", {"data_source_id": target}, {"content_vector": [1.0, 0.0]}),
+    ])
+
+    async def fail(*_args):
+        raise OSError("temporary storage error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncTable, "delete", fail)
+        with pytest.raises(UpstreamError) as error:
+            await manager.delete_data(request)
+        assert error.value.retryable
+    assert await store.get_many("source_chunks", ["orphan"])
+    assert (await manager.delete_data(request)).status == "succeeded"
+    assert not await store.get_many("source_chunks", ["orphan"])
+
+
+async def test_source_vector_batch_replays_after_lost_write_acknowledgement(document_engine_manager, monkeypatch):
+    from lancedb.table import AsyncTable
+    from zleap.sag.core.adapters.models import VectorRecord
+    from zleap.sag.db.models import SourceChunk
+
+    from sag_api.services.source_service import _range_delete_request
+
+    manager = document_engine_manager
+    target, peer = uuid4().hex, uuid4().hex
+    sessions = await manager.get_sag_session_factory(target)
+    store = await manager._vector_store(target)
+    # Span two SAG batches, with absent vectors and one ID routed to a peer.
+    ids = sorted(uuid4().hex for _ in range(501))
+    async with sessions() as session:
+        session.add_all(
+            SourceChunk(id=key, data_source_id=target, source_type="article", source_id="test", rank=rank)
+            for rank, key in enumerate(ids)
+        )
+        await session.commit()
+    inserted = await store.upsert("source_chunks", [
+        VectorRecord(key, {"data_source_id": owner}, {"content_vector": [1.0, 0.0]})
+        for key, owner in ((ids[0], target), (ids[-1], target), (ids[2], peer))
+    ])
+    assert inserted.success_count == 3
+    # A cascaded child event can disappear from SQL before SAG requests its ID.
+    child = uuid4().hex
+    inserted = await store.upsert("event_vectors_wide", [
+        VectorRecord(child, {"data_source_id": target}, {"content_vector": [0.0, 1.0]}),
+    ])
+    assert inserted.success_count == 1
+
+    deleted_rows = []
+    original = AsyncTable.delete
+
+    async def lose_first_ack(table, where):
+        result = await original(table, where)
+        if table.name == "source_chunks":
+            deleted_rows.append(result.num_deleted_rows)
+            if len(deleted_rows) == 1:
+                raise OSError("lost response after vector commit")
+        return result
+
+    monkeypatch.setattr(AsyncTable, "delete", lose_first_ack)
+    request = _range_delete_request(target, uuid4().hex)
+    failed = await manager.delete_data(request)
+    assert failed.status == "failed" and failed.retryable
+    async with sessions() as session:
+        assert await session.get(SourceChunk, ids[0]) is not None
+
+    completed = await manager.delete_data(request)
+    assert completed.status == "succeeded" and completed.checkpoint == "ready"
+    assert deleted_rows == [2, 0]
+    assert [record.id for record in await store.get_many("source_chunks", ids)] == [ids[2]]
+    assert await store.get_many("event_vectors_wide", [child]) == []
+
+
 @pytest.mark.parametrize("lost_response", [False, True])
 async def test_actual_source_delete_removes_owned_inputs_and_preserves_another_range(
     admitted_document_task, monkeypatch, lost_response,
@@ -575,6 +747,11 @@ async def test_actual_source_delete_removes_owned_inputs_and_preserves_another_r
         assert all(request.model_dump(mode="json") == bound[range_a] for request in calls)
         assert await session.get(Source, source_a_id) is None
         assert deleting_job.source_id is None and deleting_job.payload["delete_requests"] == bound
+        partition, = JobOut.model_validate(deleting_job).deletion_progress.partitions
+        assert partition.completed
+        assert {table.kind for table in partition.tables} == {"entities", "events", "associations", "chunks"}
+        assert any(table.deleted_rows for table in partition.tables if table.status == "deleted")
+        assert all(table.elapsed_ms >= 0 for table in partition.tables if table.status == "deleted")
         assert not raw_a.exists() and raw_b.is_file()
         assert models.calls == models_before
         await session.refresh(document_b)

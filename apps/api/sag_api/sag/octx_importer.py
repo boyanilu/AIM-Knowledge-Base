@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from octx import ArchiveLimits, open_octx
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sag_api.sag.octx_ids import relation_local_id
@@ -24,6 +25,19 @@ class StructuredPlanStats:
 @dataclass(frozen=True, slots=True)
 class ImportStats:
     counts: dict[str, int]
+
+
+def import_segment_ends(total: int) -> tuple[int, ...]:
+    """Balance up to ten durable segments, aiming for 2,000 logical rows each."""
+    segments = min(10, max(1, (total + 1999) // 2000))
+    return tuple((total * i + segments - 1) // segments for i in range(1, segments + 1))
+
+
+def _row_batches(rows: Iterable[Any]) -> Iterator[list[Any]]:
+    """Limit SQL parameter lists independently of transaction boundaries."""
+    iterator = iter(rows)
+    while batch := list(islice(iterator, 500)):
+        yield batch
 
 
 async def import_knowledge_package(
@@ -320,6 +334,8 @@ def build_structured_plan(
     *,
     limits: ArchiveLimits | None = None,
     validate: bool = True,
+    expected_records: int = 0,
+    on_commit: Callable[[int, int], None] | None = None,
 ) -> StructuredPlanStats:
     """Stream a validated sag-structured package into a bounded SQLite plan."""
     counts = {
@@ -348,10 +364,32 @@ def build_structured_plan(
         if missing:
             raise OctxPlanError("sag-structured package is missing required paths: " + ", ".join(missing))
 
+        completed = 0
+        boundaries = import_segment_ends(expected_records)[:-1] if on_commit else ()
         with OctxPlanStore(plan_path, id_namespace) as store:
+            # Only the ZIP workflow supplies a verified, namespace-bound prefix.
+            saved = sum(store.count(kind) for kind in (
+                "document", "chunk", "event", "entity", "chunk_event", "event_entity",
+            )) if on_commit else 0
+
+            def append(kind: str, payload: dict[str, Any]) -> None:
+                nonlocal completed
+                completed += 1
+                if completed <= saved:
+                    return
+                if kind in ("chunk_event", "event_entity"):
+                    store.add_relation(kind, payload)
+                else:
+                    store.add_record(kind, payload)
+                    if kind == "entity":
+                        store.ensure_entity_type(str(payload.get("type") or ""))
+                if on_commit and completed in boundaries:
+                    store.commit_segment()
+                    on_commit(completed, expected_records)
+
             for document in package.iter_documents():
                 document_id = _document_id(dict(document.metadata), document.path)
-                store.add_record(
+                append(
                     "document",
                     {
                         "id": document_id,
@@ -362,22 +400,25 @@ def build_structured_plan(
                 )
                 document_ids.append(document_id)
             for record in package.iter_chunks():
-                store.add_record("chunk", record)
+                append("chunk", record)
                 counts["chunks"] += 1
             for record in package.iter_events():
-                store.add_record("event", record)
+                append("event", record)
                 counts["events"] += 1
             for record in package.iter_entities():
-                store.add_record("entity", record)
-                store.ensure_entity_type(str(record.get("type") or ""))
+                append("entity", record)
                 counts["entities"] += 1
             for relation in package.iter_chunk_events():
-                store.add_relation("chunk_event", relation)
+                append("chunk_event", relation)
                 counts["chunk_events"] += 1
             for relation in package.iter_event_entities():
-                store.add_relation("event_entity", relation)
+                append("event_entity", relation)
                 counts["event_entities"] += 1
+            if saved > completed:
+                raise OctxPlanError("saved plan is longer than the validated package")
 
+    if on_commit:
+        on_commit(completed, completed)
     return StructuredPlanStats(counts=counts, document_ids=tuple(document_ids))
 
 
@@ -388,8 +429,10 @@ async def import_structured_plan(
     source_config_id: str,
     source_name: str,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
+    on_commit: Callable[[int, int], Awaitable[None]] | None = None,
+    resume: bool = False,
 ) -> ImportStats:
-    """Atomically materialize one plan into a new isolated zleap-sag partition."""
+    """Build a private partition, optionally checkpointing verified prefixes for ZIP imports."""
     from zleap.sag.db.models import (
         Article,
         ArticleParseStatus,
@@ -404,73 +447,50 @@ async def import_structured_plan(
 
     if session_factory is None:
         raise RuntimeError("0.8.2 无全局会话工厂:import_structured_plan 必须注入 session_factory")
-    sessions = session_factory
-    counts = {
-        "documents": 0,
-        "chunks": 0,
-        "events": 0,
-        "entities": 0,
-        "event_entities": 0,
-    }
     with OctxPlanStore(plan_path, id_namespace, create=False) as plan:
         _validate_sag_compatibility(plan)
-        async with sessions() as session:
+        # A segment is a prefix of this dependency order. The isolated SAG
+        # partition is authoritative if the process died before the app commit.
+        models = {
+            "documents": ("document", Article),
+            "chunks": ("chunk", SourceChunk),
+            "entities": ("entity", Entity),
+            "events": ("event", SourceEvent),
+            "event_entities": ("event_entity", EventEntity),
+        }
+        expected = {key: plan.count(kind) for key, (kind, _) in models.items()}
+        total = sum(expected.values())
+        boundaries = import_segment_ends(total) if on_commit else (total,)
+        counts = dict.fromkeys(models, 0)
+        async with session_factory() as session:
             source_config = await session.get(DataSource, source_config_id)
             if source_config is not None:
-                expected = {
-                    "documents": plan.count("document"),
-                    "chunks": plan.count("chunk"),
-                    "events": plan.count("event"),
-                    "entities": plan.count("entity"),
-                    "event_entities": plan.count("event_entity"),
-                }
-                actual = {
-                    "documents": int(
-                        await session.scalar(
-                            select(func.count()).select_from(Article).where(Article.data_source_id == source_config_id)
+                prefix_complete = True
+                for key, (kind, model) in models.items():
+                    rows = select(func.count()).select_from(model)
+                    if model is EventEntity:
+                        rows = rows.join(SourceEvent, SourceEvent.id == model.event_id).where(
+                            SourceEvent.data_source_id == source_config_id,
                         )
-                        or 0
-                    ),
-                    "chunks": int(
-                        await session.scalar(
-                            select(func.count())
-                            .select_from(SourceChunk)
-                            .where(SourceChunk.data_source_id == source_config_id)
-                        )
-                        or 0
-                    ),
-                    "events": int(
-                        await session.scalar(
-                            select(func.count())
-                            .select_from(SourceEvent)
-                            .where(SourceEvent.data_source_id == source_config_id)
-                        )
-                        or 0
-                    ),
-                    "entities": int(
-                        await session.scalar(
-                            select(func.count()).select_from(Entity).where(Entity.data_source_id == source_config_id)
-                        )
-                        or 0
-                    ),
-                    "event_entities": int(
-                        await session.scalar(
-                            select(func.count())
-                            .select_from(EventEntity)
-                            .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                            .where(SourceEvent.data_source_id == source_config_id)
-                        )
-                        or 0
-                    ),
-                }
-                derived_count = sum(actual.values())
-                # 迁移注记:0.8.2 DataSource 无 target_config;id_namespace /
-                # 向量复用身份元数据待迁入 SAG 元库 Source.config(octx 向量
-                # 复用信任暂时关闭,导出走向量重建的安全路径)。
-                if derived_count and actual == expected:
-                    return ImportStats(counts=expected)
-                if derived_count:
+                    else:
+                        rows = rows.where(model.data_source_id == source_config_id)
+                    count = int(await session.scalar(rows) or 0)
+                    if count > expected[key] or (count and not prefix_complete):
+                        raise OctxPlanError(f"refusing to overwrite existing SAG partition: {source_config_id}")
+                    if on_commit and count:
+                        # Count alone cannot distinguish a different namespace or a hole in the prefix.
+                        for ids in _row_batches(plan.prefix_ids(kind, count)):
+                            if await session.scalar(rows.where(model.id.in_(ids))) != len(ids):
+                                raise OctxPlanError("SAG partition does not match the saved import plan")
+                    counts[key] = count
+                    prefix_complete = prefix_complete and count == expected[key]
+                existing = sum(counts.values())
+                if existing and (existing not in boundaries or (existing != total and not resume)):
                     raise OctxPlanError(f"refusing to overwrite existing SAG partition: {source_config_id}")
+                if existing and existing == total:
+                    if on_commit:
+                        await on_commit(existing, total)
+                    return ImportStats(counts=counts)
                 source_config.name = source_name[:100]
                 source_config.description = "OCTX shadow installation"
             else:
@@ -483,7 +503,22 @@ async def import_structured_plan(
                 )
             await session.flush()
 
-            for document in plan.iter_records("document"):
+            completed = sum(counts.values())
+
+            async def remaining(key: str):
+                nonlocal completed
+                kind, _ = models[key]
+                iterator = plan.iter_relations if key == "event_entities" else plan.iter_records
+                for record in iterator(kind, offset=counts[key]):
+                    yield record
+                    counts[key] += 1
+                    completed += 1
+                    if completed < total and completed in boundaries:
+                        await session.commit()
+                        if on_commit:
+                            await on_commit(completed, total)
+
+            async for document in remaining("documents"):
                 document_id = str(document["id"])
                 local_article_id = plan.local_id("document", document_id)
                 metadata = document.get("metadata")
@@ -510,10 +545,9 @@ async def import_structured_plan(
                         },
                     )
                 )
-                counts["documents"] += 1
             await session.flush()
 
-            for chunk in plan.iter_records("chunk"):
+            async for chunk in remaining("chunks"):
                 chunk_id = str(chunk["id"])
                 document_id = str(chunk["document_id"])
                 local_chunk_id = plan.local_id("chunk", chunk_id)
@@ -552,10 +586,10 @@ async def import_structured_plan(
                         extra_data=_extra(chunk, record_id=chunk_id),
                     )
                 )
-                counts["chunks"] += 1
             await session.flush()
 
-            for type_key, local_type_id in plan.iter_entity_types():
+            type_ids = dict(plan.iter_entity_types())
+            for type_key, local_type_id in (() if counts["entities"] else type_ids.items()):
                 session.add(
                     EntityType(
                         id=local_type_id,
@@ -574,8 +608,7 @@ async def import_structured_plan(
                 )
             await session.flush()
 
-            type_ids = dict(plan.iter_entity_types())
-            for entity in plan.iter_records("entity"):
+            async for entity in remaining("entities"):
                 entity_id = str(entity["id"])
                 type_key = str(entity["type"]).strip().casefold()
                 name = str(entity["name"])
@@ -591,11 +624,9 @@ async def import_structured_plan(
                         extra_data=_extra(entity, record_id=entity_id),
                     )
                 )
-                counts["entities"] += 1
             await session.flush()
 
-            imported_events: dict[str, SourceEvent] = {}
-            for event in plan.iter_records("event"):
+            async for event in remaining("events"):
                 event_id = str(event["id"])
                 title = str(event["title"])
                 chunk_ids = plan.chunk_ids_for_event(event_id)
@@ -631,17 +662,9 @@ async def import_structured_plan(
                     ),
                 )
                 session.add(model)
-                imported_events[event_id] = model
-                counts["events"] += 1
             await session.flush()
 
-            for event in plan.iter_records("event"):
-                parent_id = event.get("parent_id")
-                if isinstance(parent_id, str):
-                    imported_events[str(event["id"])].parent_id = plan.local_id("event", parent_id)
-            await session.flush()
-
-            for relation in plan.iter_relations("event_entity"):
+            async for relation in remaining("event_entities"):
                 event_id = str(relation["event_id"])
                 entity_id = str(relation["entity_id"])
                 session.add(
@@ -654,7 +677,19 @@ async def import_structured_plan(
                         extra_data=_extra(relation, event_id=event_id, entity_id=entity_id),
                     )
                 )
-                counts["event_entities"] += 1
+            # Parents can occur in a later segment. Link by stable ID only once
+            # every event exists, inside the final transaction.
+            parents = (
+                {
+                    "id": plan.local_id("event", str(event["id"])),
+                    "parent_id": plan.local_id("event", event["parent_id"]),
+                }
+                for event in plan.iter_records("event") if isinstance(event.get("parent_id"), str)
+            )
+            for links in _row_batches(parents):
+                await session.execute(update(SourceEvent), links)
             await session.commit()
+            if on_commit:
+                await on_commit(completed, total)
 
     return ImportStats(counts=counts)

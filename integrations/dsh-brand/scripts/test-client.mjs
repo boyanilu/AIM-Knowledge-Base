@@ -13,18 +13,24 @@ const check = (condition, message) => {
 };
 
 let captured = null;
-const selector = "[data-conversation-content] .WOwLGG_root .WOwLGG_headline > .WOwLGG_titleGroup > span:first-child";
-const headline = { childElementCount: 0, textContent: "  探索未至之境  " };
-const elsewhere = { childElementCount: 0, textContent: "探索未至之境" };
-let currentHeadline = null;
-const frames = new Map();
 const observers = [];
-let nextFrameId = 0;
+const title = { childElementCount: 0, textContent: "  探索未至之境  " };
+const badge = { childElementCount: 0, textContent: "预览版" };
+const group = { firstElementChild: title, lastElementChild: badge };
 
-function flushFrames() {
-  const pending = [...frames.values()];
-  frames.clear();
-  for (const callback of pending) callback();
+function heroAnchor(main) {
+  return {
+    closest(selector) {
+      assert.equal(selector, '[data-slot="conversation.hero.brand.mark"]');
+      return {
+        closest(variant) {
+          assert.equal(variant, '[data-conversation-variant="main"]');
+          return main ? {} : null;
+        },
+        parentElement: { nextElementSibling: group },
+      };
+    },
+  };
 }
 
 const context = {
@@ -36,14 +42,6 @@ const context = {
       },
     },
   },
-  document: {
-    body: {},
-    querySelector(value) {
-      assert.equal(value, selector, "the lookup must be scoped to the 0.2.2-rc.5 homepage");
-      return currentHeadline;
-    },
-    querySelectorAll: () => [headline, elsewhere],
-  },
   MutationObserver: class {
     constructor(callback) {
       this.callback = callback;
@@ -51,18 +49,10 @@ const context = {
       observers.push(this);
     }
     observe(target, options) {
-      assert.equal(target, context.document.body);
+      assert.equal(target, group, "only observe the mounted hero title group");
       assert.ok(options.childList && options.characterData && options.subtree);
     }
     disconnect() { this.disconnects += 1; }
-  },
-  requestAnimationFrame(callback) {
-    const id = nextFrameId++;
-    frames.set(id, callback);
-    return id;
-  },
-  cancelAnimationFrame(id) {
-    assert.ok(frames.delete(id), "disposal must cancel the queued RAF");
   },
   require: (name) => {
     if (name !== "react") throw new Error(`unexpected require: ${name}`);
@@ -90,11 +80,10 @@ const slots = {
     registrations.push({ definition, component });
   },
 };
-const effects = [];
 
 const module = captured.factory(context.require);
 check(Array.isArray(module.inject) && module.inject.includes("slots"), "factory must inject 'slots'");
-module.apply({ slots, effect: (callback, label) => effects.push({ callback, label }) });
+module.apply({ slots });
 
 const names = registrations.map((entry) => entry.definition.name).sort();
 check(
@@ -121,55 +110,34 @@ check(
 check(image.props.width === 24, `sidebar emblem should render at slot size, got ${image.props.width}`);
 
 const hero = registrations.find((entry) => entry.definition.name === "conversation.hero.brand.mark");
-check(hero.component() === null, "home mark must render nothing");
+const marker = hero.component();
+assert.equal(marker.props.hidden, true, "home mark must be hidden");
+const mount = marker.props.ref;
+assert.equal(mount(heroAnchor(false)), undefined, "embedded conversations keep their own title");
+assert.equal(mount(null), undefined, "React may clear a ref that returned no cleanup");
+assert.equal(observers.length, 0);
 
-check(effects.length === 1, "the headline swap must be registered as one effect");
-const install = effects[0].callback;
-const dispose = install();
+const dispose = mount(heroAnchor(true));
+assert.equal(title.textContent, "开始本次结构设计任务");
 const [observer] = observers;
-observer.callback();
-assert.equal(frames.size, 1, "several mutations should share the initial frame");
-flushFrames();
-assert.equal(elsewhere.textContent, "探索未至之境", "outside text must survive when the homepage is absent");
-
-currentHeadline = headline;
-observer.callback();
-flushFrames();
-assert.equal(headline.textContent, "开始本次结构设计任务");
-assert.equal(elsewhere.textContent, "探索未至之境", "outside text must survive when the homepage is present");
-
 const replacement = { childElementCount: 0, textContent: "Into the Unknown" };
-currentHeadline = replacement;
+group.firstElementChild = replacement;
 observer.callback();
-flushFrames();
-assert.equal(headline.textContent, "  探索未至之境  ", "the previous node must recover its exact text");
+assert.equal(title.textContent, "  探索未至之境  ", "the previous node must recover its exact text");
 assert.equal(replacement.textContent, "开始本次结构设计任务", "a rerendered headline must be updated");
-
 observer.callback();
-const [lateFrame] = frames.values();
-dispose();
 dispose();
 assert.equal(observer.disconnects, 1);
-assert.equal(frames.size, 0);
-assert.equal(replacement.textContent, "Into the Unknown", "hot unload must restore the latest original text");
-observer.callback();
-assert.equal(frames.size, 0, "a late observer callback must not schedule work");
-lateFrame();
-assert.equal(replacement.textContent, "Into the Unknown", "a late frame must not write after hot unload");
+assert.equal(replacement.textContent, "Into the Unknown", "unmount must restore the latest original text");
 
-const disposeAgain = install();
-flushFrames();
-assert.equal(replacement.textContent, "开始本次结构设计任务", "re-enabling must start a fresh effect");
+const disposeAgain = mount(heroAnchor(true));
+assert.equal(replacement.textContent, "开始本次结构设计任务");
 replacement.textContent = "宿主更新后的标语";
+observers[1].callback();
 disposeAgain();
 assert.equal(observers[1].disconnects, 1);
 assert.equal(replacement.textContent, "宿主更新后的标语", "cleanup must preserve newer host text");
-assert.equal(elsewhere.textContent, "探索未至之境");
-
-const disposeBeforeFirstFrame = install();
-assert.equal(frames.size, 1);
-disposeBeforeFirstFrame();
-assert.equal(frames.size, 0, "disposal before the initial frame must cancel that frame too");
+assert.equal(badge.textContent, "预览版");
 
 if (failures.length > 0) {
   console.error("dsh-brand client test failed:");

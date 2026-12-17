@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+from sag_api.services.octx_checkpoint import has_import_progress
 
 # 只有需要人工决策或已完成时，客户端才真正消费信源下的文档明细。
 # 其余状态下轮询频率高（600ms），只返回信源摘要，避免响应体随文档数量膨胀。
@@ -41,6 +42,7 @@ class KnowledgeBundleImportDecision(BaseModel):
     action: Literal["new", "update", "cancel"]
     decision_token: str = Field(min_length=1)
     reset_vectors: bool = False
+    resume: bool = True
 
 
 class KnowledgeBundleTransferOut(BaseModel):
@@ -71,6 +73,11 @@ class KnowledgeBundleTransferOut(BaseModel):
     @classmethod
     def from_transfer(cls, transfer) -> KnowledgeBundleTransferOut:
         checkpoint = dict(transfer.checkpoint or {})
+        progress_detail = dict(checkpoint.get("progress_detail") or {})
+        if transfer.status == OctxTransferStatus.FAILED and checkpoint.get("restore_state"):
+            progress_detail["can_resume"] = not transfer.cancellation_requested and has_import_progress(
+                checkpoint, staged=bool(transfer.staging_key),
+            )
         raw_sources = list(
             checkpoint.get("bundle_metadata", {}).get("sources")
             or checkpoint.get("sources")
@@ -137,7 +144,7 @@ class KnowledgeBundleTransferOut(BaseModel):
             decision_token=checkpoint.get("decision_token"),
             conflicts=list(checkpoint.get("conflicts") or []),
             record_counts=dict(checkpoint.get("record_counts") or {}),
-            progress_detail=dict(checkpoint.get("progress_detail") or {}),
+            progress_detail=progress_detail,
             validation_report=transfer.validation_report,
             package_digest=transfer.package_digest,
             artifact_name=(f"knowledge-bundle-{transfer.id}.zip" if transfer.artifact_key else None),

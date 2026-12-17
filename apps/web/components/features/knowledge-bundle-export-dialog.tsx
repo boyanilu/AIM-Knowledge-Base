@@ -65,17 +65,23 @@ export function KnowledgeBundleExportDialog({
   const [includeVectors, setIncludeVectors] = React.useState(true);
   const [transfer, setTransfer] = React.useState<KnowledgeBundleTransfer | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
+  const [cancelling, setCancelling] = React.useState(false);
+  const [cancelFailed, setCancelFailed] = React.useState(false);
   const [downloading, setDownloading] = React.useState(false);
   const [downloaded, setDownloaded] = React.useState(false);
   const [error, setError] = React.useState<unknown | null>(null);
   const autoDownloadAttempt = React.useRef<string | null>(null);
+  const download = React.useRef<AbortController | null>(null);
+  const submission = React.useRef<Promise<KnowledgeBundleTransfer> | null>(null);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (open) return () => download.current?.abort();
     setIncludeOriginals(true);
     setIncludeVectors(true);
     setTransfer(null);
     setSubmitting(false);
+    setCancelling(false);
+    setCancelFailed(false);
     setDownloading(false);
     setDownloaded(false);
     setError(null);
@@ -86,7 +92,7 @@ export function KnowledgeBundleExportDialog({
     setError(reason);
   }, []);
   useKnowledgeBundleTransferPolling({
-    open,
+    open: open && !cancelling,
     transfer,
     onTransfer: setTransfer,
     onError: reportPollingError,
@@ -215,48 +221,79 @@ export function KnowledgeBundleExportDialog({
   }, [includeOriginals, sources.length, t, transfer]);
 
   const startExport = async () => {
-    if (submitting || pending || sources.length === 0) return;
+    if (submission.current || cancelling || pending || sources.length === 0) return;
     setSubmitting(true);
+    setCancelFailed(false);
     setError(null);
     setDownloaded(false);
     autoDownloadAttempt.current = null;
     try {
-      const next = await api.exportKnowledgeBundle({
+      submission.current = api.exportKnowledgeBundle({
         ...(allSources ? { all_sources: true } : { source_ids: sources.map((source) => source.id) }),
         include_originals: includeOriginals,
         include_vectors: includeVectors,
       });
-      setTransfer(next);
+      setTransfer(await submission.current);
     } catch (reason) {
       setError(reason);
     } finally {
+      submission.current = null;
       setSubmitting(false);
     }
   };
 
+  const closeDialog = async () => {
+    if (cancelling) return;
+    download.current?.abort();
+    if (submission.current || pending) {
+      setCancelling(true);
+      setCancelFailed(false);
+      setError(null);
+      try {
+        // The server can already have accepted the POST before its ID reaches us.
+        const current = submission.current ? await submission.current : transfer;
+        if (current && isKnowledgeBundleTransferPending(current.status)) {
+          autoDownloadAttempt.current = current.id;
+          await api.cancelKnowledgeBundleExport(current.id);
+        }
+      } catch {
+        setCancelFailed(true);
+        setCancelling(false);
+        return;
+      }
+    }
+    onOpenChange(false);
+  };
+
   const downloadArtifact = React.useCallback(async () => {
     if (!transfer || normalizedKnowledgeBundleStatus(transfer.status) !== "READY") return;
+    const controller = new AbortController();
+    download.current = controller;
     setDownloading(true);
     setError(null);
     try {
-      const blob = await api.downloadKnowledgeBundleArtifact(transfer.id);
+      const blob = await api.downloadKnowledgeBundleArtifact(transfer.id, controller.signal);
+      if (controller.signal.aborted) return;
       triggerBrowserDownload(blob, knowledgeBundleArtifactFilename(transfer));
       setDownloaded(true);
     } catch (reason) {
-      setError(reason);
+      if (!controller.signal.aborted) setError(reason);
     } finally {
-      setDownloading(false);
+      if (download.current === controller) {
+        download.current = null;
+        setDownloading(false);
+      }
     }
   }, [transfer]);
 
   React.useEffect(() => {
-    if (!open || !transfer || !ready || autoDownloadAttempt.current === transfer.id) return;
+    if (!open || cancelling || !transfer || !ready || autoDownloadAttempt.current === transfer.id) return;
     autoDownloadAttempt.current = transfer.id;
     void downloadArtifact();
-  }, [downloadArtifact, open, ready, transfer]);
+  }, [cancelling, downloadArtifact, open, ready, transfer]);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => next ? onOpenChange(true) : void closeDialog()}>
       <DialogContent className="flex max-h-[calc(100svh-2rem)] max-w-xl flex-col gap-0 overflow-hidden p-0">
         <DialogHeader className="shrink-0 border-b px-6 pb-5 pr-12 pt-6">
           <div className="mb-2 grid size-10 place-items-center rounded-lg border bg-muted/50">
@@ -418,14 +455,19 @@ export function KnowledgeBundleExportDialog({
               {errorMessage(error, pending ? t("pollingFailed") : t("exportFailed"))}
             </p>
           )}
+          {(submitting || pending) && !cancelling && (
+            <p role={cancelFailed ? "alert" : "status"} className={cancelFailed ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
+              {cancelFailed ? t("cancelFailed") : t("cancelHint")}
+            </p>
+          )}
         </div>
 
         <DialogFooter className="shrink-0 border-t bg-muted/15 px-6 py-4">
-          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-            {t("close")}
+          <Button type="button" variant="ghost" disabled={cancelling} onClick={() => void closeDialog()}>
+            {cancelling ? t("cancelling") : submitting || pending ? t("cancelExport") : t("close")}
           </Button>
           {ready ? (
-            <Button type="button" onClick={() => void downloadArtifact()} disabled={downloading}>
+            <Button type="button" onClick={() => void downloadArtifact()} disabled={downloading || cancelling}>
               {downloading ? <Spinner /> : <Download />}
               {downloading ? t("downloading") : t("downloadAgain")}
             </Button>
@@ -433,7 +475,7 @@ export function KnowledgeBundleExportDialog({
             <Button
               type="button"
               onClick={() => void startExport()}
-              disabled={submitting || pending || sources.length === 0}
+              disabled={submitting || cancelling || pending || sources.length === 0}
             >
               {(submitting || pending) && <Spinner />}
               {submitting || pending ? t("exporting") : t("startExport")}

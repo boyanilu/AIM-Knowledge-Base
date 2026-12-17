@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -289,8 +289,10 @@ async def _wait_for_source_processors(
     source_ids: Sequence[str],
     *,
     timeout_seconds: float,
+    check_active: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     deadline = time.monotonic() + timeout_seconds
+    next_check = 0.0
     while True:
         now = _now()
         async with session_factory() as session:
@@ -309,6 +311,9 @@ async def _wait_for_source_processors(
             )
         if active is None:
             return
+        if check_active and time.monotonic() >= next_check:
+            await check_active()
+            next_check = time.monotonic() + 0.5
         if time.monotonic() >= deadline:
             raise ConflictError(
                 f"source processors did not drain before timeout: {active}",
@@ -376,6 +381,7 @@ async def acquire_transfer_operation_lease(
     *,
     drain_source_ids: Sequence[str] = (),
     drain_timeout_seconds: float = 1800,
+    check_active: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncIterator[None]:
     """Close source admission, drain registered processors, then run exclusively."""
     async with acquire_operation_lease(session_factory, resource_keys, owner=owner):
@@ -384,6 +390,7 @@ async def acquire_transfer_operation_lease(
                 session_factory,
                 tuple(sorted(set(drain_source_ids))),
                 timeout_seconds=drain_timeout_seconds,
+                check_active=check_active,
             )
         yield
 

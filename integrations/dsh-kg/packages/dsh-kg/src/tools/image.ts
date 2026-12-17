@@ -39,8 +39,8 @@ export function createImageTool(
     name: 'kg_read_image',
     description: 'Download one image asset returned by kg_search or kg_read through the authenticated KG connection and return a durable DSH image attachment. Only KG source asset addresses are accepted.',
     parameters: {
-      image_url: { type: 'string', required: true, description: 'Absolute or origin-relative KG source image asset URL returned by search or read.' },
-      caption: { type: 'string', description: 'Figure caption or other short display label from the source.' },
+      image_url: { type: 'string', required: true, description: 'Copy the exact KG imageUrl or KG asset link, including its query string. Absolute or origin-relative.' },
+      caption: { type: 'string', description: 'Short source caption. Defaults to the downloaded filename.' },
     },
     output: {
       schema: IMAGE_OUTPUT_SCHEMA,

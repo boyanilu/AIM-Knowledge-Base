@@ -3,6 +3,7 @@ import type { MinerUProvider } from "./types";
 const PROVIDER_DEFAULTS: Record<MinerUProvider, string> = {
   "302": "https://api.302ai.cn",
   official: "https://mineru.net/api/v4",
+  self_hosted: "",
 };
 
 export function mineruProviderBaseUrl(

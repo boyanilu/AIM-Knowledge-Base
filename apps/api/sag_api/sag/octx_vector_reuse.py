@@ -5,15 +5,17 @@ import os
 import shutil
 import sqlite3
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from octx import open_octx, validate_octx
+from octx import open_octx, validate_octx, vector_profile_fingerprint
 
 from sag_api.sag.octx_vector_protocol import (
     ROLE_TARGETS,
     input_sha256,
+    normalize_embedding_model_name,
     render_recipe_input,
     vector_profile,
     vector_profile_from_identity,
@@ -154,6 +156,20 @@ class VectorRoleCompatibility:
     compatible_roles: frozenset[str]
 
 
+def _compatibility_key(profile: dict[str, Any]) -> str:
+    canonical = {
+        "role": str(profile["role"]),
+        "model": normalize_embedding_model_name(profile["model"]),
+        "dimensions": int(profile["dimensions"]),
+        "dtype": str(profile["dtype"]),
+        "normalized": bool(profile["normalized"]),
+        "recipe_id": profile["recipe_id"],
+        "recipe": profile["recipe"],
+        "input_hash_algorithm": profile["input_hash_algorithm"],
+    }
+    return vector_profile_fingerprint(canonical)
+
+
 def _profile_matches_local(
     profile: Any,
     *,
@@ -161,6 +177,8 @@ def _profile_matches_local(
     embedding_client: Any,
 ) -> bool:
     if not isinstance(profile, dict) or profile.get("reuse_policy", "compatible") != "compatible":
+        return False
+    if not profile.get("fingerprint"):
         return False
     try:
         role = str(profile["role"])
@@ -173,10 +191,11 @@ def _profile_matches_local(
             local_profile = vector_profile(role, embedding_client, local_dimensions)
         if profile_dimensions != local_dimensions:
             return False
+        if local_profile.get("reuse_policy", "compatible") != "compatible" or not local_profile.get("fingerprint"):
+            return False
+        return _compatibility_key(profile) == _compatibility_key(local_profile)
     except (KeyError, TypeError, ValueError):
         return False
-    local_fingerprint = local_profile.get("fingerprint")
-    return bool(local_fingerprint and local_fingerprint == profile.get("fingerprint"))
 
 
 def assess_vector_profiles(
@@ -256,7 +275,7 @@ def prepare_vector_reuse(
     reusable: set[str] = set()
     plan = Path(plan_path)
     reuse_root = plan.parent / "vector-reuse"
-    with open_octx(package_path, validate=False) as package, sqlite3.connect(plan) as connection:
+    with open_octx(package_path, validate=False) as package, closing(sqlite3.connect(plan)) as connection:
         declaration = package.manifest.get("capabilities", {}).get("vectors")
         version = declaration.get("version") if isinstance(declaration, dict) else declaration
         if version != "0.1":
@@ -319,7 +338,7 @@ class ArrowVectorReuseReader:
 
     def __init__(self, plan_path: str | Path) -> None:
         self._plan_path = Path(plan_path)
-        with sqlite3.connect(self._plan_path) as connection:
+        with closing(sqlite3.connect(self._plan_path)) as connection:
             _create_cache(connection)
 
     def __enter__(self) -> ArrowVectorReuseReader:
@@ -332,7 +351,7 @@ class ArrowVectorReuseReader:
         if not record_ids:
             return {}
         locations: list[tuple[str, int, int]] = []
-        with sqlite3.connect(self._plan_path) as connection:
+        with closing(sqlite3.connect(self._plan_path)) as connection:
             source_row = connection.execute(
                 "SELECT arrow_path FROM vector_reuse_sources WHERE role = ?", (role,)
             ).fetchone()
@@ -365,8 +384,12 @@ class ArrowVectorReuseReader:
             for batch_index, rows in grouped.items():
                 batch = reader.get_batch(batch_index)
                 vector_column = batch.column(batch.schema.get_field_index("vector"))
+                # _index_role validated fixed-size float32 vectors. View the mapped
+                # batch once, then materialize only the rows requested by this page.
+                values = vector_column.flatten().to_numpy(zero_copy_only=True)
+                matrix = values.reshape(len(vector_column), vector_column.type.list_size)
                 for record_id, row_index in rows:
-                    vectors[record_id] = [float(value) for value in vector_column[row_index].as_py()]
+                    vectors[record_id] = matrix[row_index].tolist()
         return vectors
 
     def close(self) -> None:
@@ -379,7 +402,7 @@ def get_reused_vector(plan_path: str | Path, role: str, record_id: str) -> list[
 
 
 def reusable_roles(plan_path: str | Path) -> set[str]:
-    with sqlite3.connect(plan_path) as connection:
+    with closing(sqlite3.connect(plan_path)) as connection:
         _create_cache(connection)
         rows = connection.execute("SELECT role FROM vector_reuse_sources")
         return {str(row[0]) for row in rows}

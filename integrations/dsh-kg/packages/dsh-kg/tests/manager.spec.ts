@@ -4,6 +4,7 @@ import {
   inspectKgConnection,
   KgConnectionManager,
   type ConnectionInspection,
+  type KgConnectionManagerDeps,
 } from '../src/connection/manager.ts'
 import { McpProbeIncompatibleError, McpProbeUnreachableError } from '../src/local/mcp-probe.ts'
 
@@ -18,9 +19,9 @@ const healthy: ConnectionInspection = {
   }, sourceCount: 1, mcp: { tools: ['list_sources', 'read', 'search'], readTool: 'read' },
 }
 
-function manager(overrides: Partial<ConstructorParameters<typeof KgConnectionManager>[0]> = {}) {
-  const store = { load: vi.fn(async () => undefined), save: vi.fn(async () => undefined) }
-  const discover = vi.fn(async () => ({ source: 'loopback' as const, descriptor, diagnostics: [] }))
+function manager(overrides: Partial<KgConnectionManagerDeps> = {}) {
+  const store = { load: vi.fn<KgConnectionManagerDeps['store']['load']>(async () => undefined), save: vi.fn() }
+  const discover = vi.fn<KgConnectionManagerDeps['discover']>(async () => ({ source: 'loopback', descriptor, diagnostics: [] }))
   const inspect = vi.fn(async () => healthy)
   return {
     instance: new KgConnectionManager({ store, discover, inspect, ...overrides }),
@@ -309,7 +310,7 @@ describe('KgConnectionManager', () => {
     const firstGateway = { close: vi.fn(async () => undefined) }
     const secondGateway = { close: vi.fn(async () => undefined) }
     const gateway = vi.fn(candidate => candidate.accessToken === descriptor.accessToken ? firstGateway : secondGateway)
-    const setup = manager({ store: { load: vi.fn(async () => saved), save: vi.fn(async () => undefined) }, gateway: gateway as never })
+    const setup = manager({ store: { load: vi.fn(async () => saved) }, gateway: gateway as never })
     const first = await setup.instance.ensureConnected(new AbortController().signal)
     const reused = await setup.instance.ensureConnected(new AbortController().signal)
     saved = rotated
@@ -326,7 +327,7 @@ describe('KgConnectionManager', () => {
     vi.useFakeTimers()
     try {
       const setup = manager({
-        store: { load: vi.fn(async () => descriptor), save: vi.fn(async () => undefined) },
+        store: { load: vi.fn(async () => descriptor) },
         readyCacheTtlMs: 100,
       })
       const first = await setup.instance.ensureConnected(new AbortController().signal)
@@ -370,7 +371,7 @@ describe('KgConnectionManager', () => {
         .mockRejectedValueOnce(new Error('handshake failed'))
         .mockResolvedValueOnce(healthy)
       const setup = manager({
-        store: { load: vi.fn(async () => descriptor), save: vi.fn(async () => undefined) },
+        store: { load: vi.fn(async () => descriptor) },
         inspect: inspection,
         gateway: gateway as never,
         requestTimeoutMs: 40,
@@ -390,7 +391,7 @@ describe('KgConnectionManager', () => {
     vi.useFakeTimers()
     try {
       const setup = manager({
-        store: { load: vi.fn(() => new Promise(() => undefined)), save: vi.fn(async () => undefined) },
+        store: { load: () => new Promise(() => undefined) },
         requestTimeoutMs: 25,
       })
       const running = setup.instance.ensureConnected(new AbortController().signal)
@@ -410,7 +411,7 @@ describe('KgConnectionManager', () => {
       const firstGateway = { close: vi.fn(() => new Promise<void>(() => undefined)) }
       const secondGateway = { close: vi.fn(async () => undefined) }
       const setup = manager({
-        store: { load: vi.fn(async () => saved), save: vi.fn(async () => undefined) },
+        store: { load: vi.fn(async () => saved) },
         gateway: vi.fn(candidate => candidate.accessToken === descriptor.accessToken ? firstGateway : secondGateway) as never,
         requestTimeoutMs: 25,
       })
@@ -440,7 +441,7 @@ describe('KgConnectionManager', () => {
       const inspect = vi.fn(candidate => candidate.accessToken === stale.accessToken ? staleInspection.promise : Promise.resolve(healthy))
       const setup = manager({
         store,
-        discover: vi.fn(async () => ({ source: 'loopback', descriptor: stale, diagnostics: [] })),
+        discover: vi.fn(async () => ({ source: 'loopback' as const, descriptor: stale, diagnostics: [] })),
         inspect,
         gateway: vi.fn(candidate => candidate.accessToken === stale.accessToken ? staleGateway : currentGateway) as never,
         requestTimeoutMs: 20,

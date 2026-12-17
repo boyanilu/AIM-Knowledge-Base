@@ -3,21 +3,19 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { boot, readProfilePatches, type ProfileContext } from '@deepseek-ai/dsh-app-boot'
+import { boot, getDshRuntimeVersion, readProfilePatches, type ProfileContext } from '@deepseek-ai/dsh-app-boot'
 import ConfigEditor from '@deepseek-ai/dsh-config-editor'
 import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local'
 import SettingsForms from '@deepseek-ai/dsh-settings'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 import * as DshKg from '../src/index.ts'
 import { withCliProfileLock } from '../src/cli/profile-lock.ts'
 import { resolveCliHostInstallation } from '../src/cli/host-profile.ts'
 import { createCliRuntime } from '../src/cli/runtime.ts'
 import { registerKgSettings, KG_CREDENTIAL_KEY, KgConnectionStore } from '../src/connection/store.ts'
+import { toolHost } from './tool-host.ts'
 
 const directories: string[] = []
 const descriptor = {
@@ -27,6 +25,8 @@ const descriptor = {
 }
 
 async function profile(name = 'chosen') {
+  // Use the fixture's host even when the developer has selected a real CLI for check:pack.
+  vi.stubEnv('DSH_BIN', undefined)
   const home = await mkdtemp(join(tmpdir(), 'dsh-kg-selected-'))
   directories.push(home)
   const dir = join(home, 'profiles', name)
@@ -34,9 +34,10 @@ async function profile(name = 'chosen') {
   await mkdir(bundle, { recursive: true })
   const hostPackage = join(dir, 'node_modules', '@deepseek-ai', 'dsh')
   await mkdir(hostPackage, { recursive: true })
-  await writeFile(join(hostPackage, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.2-rc.5' }))
+  const version = getDshRuntimeVersion()
+  await writeFile(join(hostPackage, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version }))
   await writeFile(join(dir, 'package.json'), JSON.stringify({ dsh: { profile: { bundles: ['fixture-bundle'] } } }))
-  await writeFile(join(bundle, 'package.json'), JSON.stringify({ name: 'fixture-bundle', version: '1.0.0', peerDependencies: { '@deepseek-ai/dsh-settings': '0.2.2-rc.5' }, dsh: { bundle: { patch: 'cordis.patch.yml' } } }))
+  await writeFile(join(bundle, 'package.json'), JSON.stringify({ name: 'fixture-bundle', version: '1.0.0', peerDependencies: { '@deepseek-ai/dsh-settings': version }, dsh: { bundle: { patch: 'cordis.patch.yml' } } }))
   await writeFile(join(bundle, 'cordis.patch.yml'), `- insert:
     - id: config-editor
       name: cordis:config-editor
@@ -57,13 +58,11 @@ async function host(home: string, dir: string) {
   const profileContext = {
     name: 'chosen', home, dir, patchPath: join(dir, 'cordis.patch.yml'),
     cwd: dir, installAnchor: join(dir, 'package.json'), startedBundles: ['fixture-bundle'],
-    overlays: [], telemetryDisabledEnv: undefined,
+    overlayPaths: [], telemetryDisabledEnv: undefined,
   } satisfies ProfileContext
   const ctx = await boot('dsh-kg-test', join(dir, 'cordis.yml'), await readProfilePatches('dsh', profileContext), async child => {
     child.provide('profileContext', profileContext)
-    await child.plugin(SystemPrompt)
-    await child.plugin(ToolRuntime)
-    await child.plugin(NativeToolExecutor)
+    await child.plugin(toolHost)
     await child.plugin(LocalCredentialProvider, { dshHome: home, watch: false })
     child.loader.builtins['config-editor'] = ConfigEditor
     child.loader.builtins.settings = SettingsForms
@@ -77,9 +76,12 @@ async function host(home: string, dir: string) {
   return { ctx, dispose: () => ctx.fiber.dispose() }
 }
 
-afterEach(async () => { for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }) })
+afterEach(async () => {
+  vi.unstubAllEnvs()
+  for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true })
+})
 
-describe('0.2 selected-profile connection persistence', () => {
+describe('selected-profile connection persistence', () => {
   it('reads CLI setup from real SettingsForms after restart and preserves ordinary config', async () => {
     const { home, dir } = await profile()
     const cli = await createCliRuntime({ dshHome: home, profileDir: dir })
@@ -111,12 +113,12 @@ describe('0.2 selected-profile connection persistence', () => {
     try { await cli.store.save(descriptor) } finally { await cli.dispose() }
     const bundleRoot = join(home, 'standalone-plugin')
     await mkdir(join(bundleRoot, 'lib'), { recursive: true })
-    await writeFile(join(bundleRoot, 'package.json'), JSON.stringify({ type: 'module', version: '0.0.2' }))
+    await writeFile(join(bundleRoot, 'package.json'), JSON.stringify({ type: 'module', version: '1.2.3' }))
     const { build } = await import('esbuild')
     const output = join(bundleRoot, 'lib', 'dsh-kg-cli.js')
     await build({
       entryPoints: [fileURLToPath(new URL('../src/cli.ts', import.meta.url))], outfile: output,
-      bundle: true, platform: 'node', format: 'esm', target: 'node22',
+      bundle: true, platform: 'node', format: 'esm', target: 'node24',
       banner: { js: "import { createRequire as dshKgCreateRequire } from 'node:module'; const require = dshKgCreateRequire(import.meta.url);" },
     })
     const connectionFile = join(home, 'connection.json')
@@ -154,10 +156,10 @@ describe('0.2 selected-profile connection persistence', () => {
   it('refuses bundle peers that reject the installed host before touching profile or credential', async () => {
     const { home, dir } = await profile()
     const original = await readFile(join(dir, 'cordis.patch.yml'), 'utf8')
-    await writeFile(join(dir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.1.5-rc.2' }))
+    await writeFile(join(dir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.2-rc.5' }))
     const cli = await createCliRuntime({ dshHome: home, profileDir: dir })
     try {
-      await expect(cli.store.save(descriptor)).rejects.toThrow(/incompatible with dsh 0.1.5-rc.2/)
+      await expect(cli.store.save(descriptor)).rejects.toThrow(/incompatible with dsh 0\.2\.2-rc\.5/)
       expect(await readFile(join(dir, 'cordis.patch.yml'), 'utf8')).toBe(original)
       await expect(cli.store.load()).resolves.toBeUndefined()
     } finally { await cli.dispose() }
@@ -237,7 +239,7 @@ describe('0.2 selected-profile connection persistence', () => {
     try {
       await expect(hosted.ctx.credentials.readRecord(KG_CREDENTIAL_KEY)).resolves.toMatchObject({ payload: { accessToken: descriptor.accessToken } })
       const batch = await hosted.ctx.tools.execute({
-        calls: [{ type: 'tool/call', id: ToolCallId('saved-only'), name: 'kg_status', arguments: '{}' }],
+        calls: [{ type: 'tool-call', id: ToolCallId('saved-only'), name: 'kg_status', arguments: '{}' }],
         signal: new AbortController().signal,
       })
       expect(batch.results[0]!.result.isError).toBe(true)

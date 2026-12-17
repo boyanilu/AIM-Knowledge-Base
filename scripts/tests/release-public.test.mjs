@@ -14,9 +14,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const sourceScript = fileURLToPath(new URL("../release-public.mjs", import.meta.url));
+const releaseRepository = "boyanilu/AIM-Knowledge-Base";
 const releaseTagger = Object.freeze({
-  name: "Zleap-AI Release",
-  email: "Zleap-Admin@users.noreply.github.com",
+  name: "AIM Knowledge Base Release",
+  email: "boyanilu@users.noreply.github.com",
 });
 const releaseTestEnvironment = Object.freeze({
   SAG_RELEASE_TEST_MODE: "1",
@@ -83,7 +84,7 @@ function runReleaseWithEnvironment(repository, args, env = {}) {
 }
 
 function createReleaseTag(repository, tag, commit) {
-  execute("git", ["tag", "-a", tag, commit, "-m", `SAG ${tag}`], {
+  execute("git", ["tag", "-a", tag, commit, "-m", `AIM Knowledge Base ${tag}`], {
     cwd: repository,
     env: {
       GIT_AUTHOR_NAME: releaseTagger.name,
@@ -155,11 +156,15 @@ async function writeJson(filename, value) {
   await writeFile(filename, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+function versionBadge(version) {
+  return `<a href="https://github.com/${releaseRepository}/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v${version}-18181b" /></a>\n`;
+}
+
 async function createFixture(t) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "sag-release-public-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "aim-release-public-"));
   t.after(async () => rm(root, { recursive: true, force: true }));
 
-  const remote = path.join(root, "Zleap-AI", "SAG.git");
+  const remote = path.join(root, `${releaseRepository}.git`);
   const repository = path.join(root, "public-clone");
   await mkdir(path.dirname(remote), { recursive: true });
   execute("git", ["init", "--bare", remote]);
@@ -171,10 +176,11 @@ async function createFixture(t) {
   await copyFile(sourceScript, path.join(repository, "scripts", "release-public.mjs"));
   await writeFile(
     path.join(repository, "CHANGELOG.md"),
-    "# Changelog\n\n## Unreleased\n\n- next public change\n\n## v1.2.2 · 2026-01-01\n\n- previous release\n",
+    "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- next public change\n\n## [1.2.2] - 2026-01-01\n\n- previous release\n",
   );
-  await writeFile(path.join(repository, "README.md"), "SAG-v1.2.2-18181b\n");
-  await writeFile(path.join(repository, "README-CN.md"), "SAG-v1.2.2-18181b\n");
+  await writeFile(path.join(repository, "README.md"), versionBadge("1.2.2"));
+  await writeFile(path.join(repository, "README-CN.md"), versionBadge("1.2.2"));
+  await writeJson(path.join(repository, "apps/desktop/release-policy.json"), { repository: releaseRepository });
   await mkdir(path.join(repository, "apps", "api", "sag_api"), { recursive: true });
   await writeFile(
     path.join(repository, "apps", "api", "sag_api", "__init__.py"),
@@ -202,7 +208,7 @@ async function createFixture(t) {
 
   git(repository, "add", ".");
   git(repository, "commit", "-m", "feat: public baseline");
-  git(repository, "tag", "-a", "v1.2.2", "-m", "SAG v1.2.2");
+  git(repository, "tag", "-a", "v1.2.2", "-m", "AIM Knowledge Base v1.2.2");
   git(repository, "remote", "add", "origin", remote);
   git(repository, "push", "--atomic", "-u", "origin", "main", "refs/tags/v1.2.2");
   bareGit(remote, "symbolic-ref", "HEAD", "refs/heads/main");
@@ -227,6 +233,13 @@ test("--prepare only edits local release metadata on a dirty feature branch", as
   const remoteMainBefore = bareGit(fixture.remote, "rev-parse", "refs/heads/main");
   git(fixture.repository, "remote", "set-url", "origin", path.join(fixture.root, "unreachable.git"));
 
+  const current = runRelease(fixture.repository, "--verify", "v1.2.2");
+  assert.equal(current.status, 0, current.stderr);
+  assert.equal(runRelease(fixture.repository, "--notes", "1.2.2").stdout, "- previous release\n");
+  const preflight = runRelease(fixture.repository, "--prepare", "1.3.0", "--dry-run");
+  assert.equal(preflight.status, 0, preflight.stderr);
+  assert.equal(git(fixture.repository, "diff", "HEAD"), "");
+
   const result = runRelease(fixture.repository, "--prepare", "1.3.0");
 
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
@@ -239,7 +252,55 @@ test("--prepare only edits local release metadata on a dirty feature branch", as
     JSON.parse(await readFile(path.join(fixture.repository, "apps", "desktop", "package.json"), "utf8")).version,
     "1.3.0",
   );
-  assert.match(await readFile(path.join(fixture.repository, "CHANGELOG.md"), "utf8"), /^## v1\.3\.0 · \d{4}-\d{2}-\d{2}$/m);
+  for (const readme of ["README.md", "README-CN.md"]) {
+    assert.equal(await readFile(path.join(fixture.repository, readme), "utf8"), versionBadge("1.3.0"));
+  }
+  const changelog = await readFile(path.join(fixture.repository, "CHANGELOG.md"), "utf8");
+  assert.match(changelog, /^## \[Unreleased\]\n\n## \[1\.3\.0\] - \d{4}-\d{2}-\d{2}$/m);
+  const verified = runRelease(fixture.repository, "--verify", "v1.3.0");
+  assert.equal(verified.status, 0, verified.stderr);
+  assert.equal(runRelease(fixture.repository, "--notes", "v1.3.0").stdout, "### Added\n\n- next public change\n");
+  assert.equal(runRelease(fixture.repository, "--notes", "v1.2.2").stdout, "- previous release\n");
+});
+
+test("--prepare validates both badges and pending notes before making any edits", async (t) => {
+  const { repository } = await createFixture(t);
+  const readme = path.join(repository, "README-CN.md");
+  await writeFile(readme, "SAG-v1.2.2-18181b\n");
+  const badBadge = runRelease(repository, "--prepare", "1.3.0", "--dry-run");
+  assert.notEqual(badBadge.status, 0);
+  assert.match(badBadge.stderr, /README-CN\.md/);
+  await writeFile(readme, versionBadge("1.2.2"));
+
+  const changelog = path.join(repository, "CHANGELOG.md");
+  const contents = await readFile(changelog, "utf8");
+  await writeFile(changelog, contents.replace("### Added\n\n- next public change\n\n", ""));
+  const before = git(repository, "diff", "HEAD");
+  for (const flags of [["--dry-run"], []]) {
+    const result = runRelease(repository, "--prepare", "1.3.0", ...flags);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Unreleased/);
+    assert.equal(git(repository, "diff", "HEAD"), before);
+  }
+});
+
+test("--verify and --notes reject malformed or ambiguous release sections", async (t) => {
+  const { repository } = await createFixture(t);
+  const changelog = path.join(repository, "CHANGELOG.md");
+  const heading = "## [1.2.2] - 2026-01-01";
+  for (const contents of [
+    "## v1.2.2 · 2026-01-01\n\n- legacy heading",
+    "## [1.2.2] - missing-date\n\n- undated",
+    `${heading}\n\n## [1.2.1] - 2025-12-01\n\n- earlier change`,
+    `${heading}\n\n- one\n\n${heading}\n\n- two`,
+  ]) {
+    await writeFile(changelog, contents);
+    for (const mode of ["--verify", "--notes"]) {
+      const result = runRelease(repository, mode, "v1.2.2");
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /CHANGELOG\.md/);
+    }
+  }
 });
 
 test("local release remotes require explicit SAG_RELEASE_TEST_MODE", async (t) => {
@@ -253,8 +314,16 @@ test("local release remotes require explicit SAG_RELEASE_TEST_MODE", async (t) =
   );
 
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /expected Zleap-AI\/SAG/);
+  assert.match(result.stderr, /expected boyanilu\/AIM-Knowledge-Base/);
   assert.equal(bareRefExists(fixture.remote, "refs/tags/v1.3.0"), false);
+});
+
+test("--tag-only rejects a push URL pointing at the historical SAG repository", async (t) => {
+  const { repository } = await createFixture(t);
+  git(repository, "remote", "set-url", "--push", "origin", "https://github.com/Zleap-AI/SAG.git");
+  const result = runRelease(repository, "--tag-only", "1.3.0", "--dry-run");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /origin push URL .*expected boyanilu\/AIM-Knowledge-Base/);
 });
 
 test("release target environment overrides are rejected", async (t) => {
@@ -267,7 +336,7 @@ test("release target environment overrides are rejected", async (t) => {
   );
 
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /release target is fixed at origin Zleap-AI\/SAG main/);
+  assert.match(result.stderr, /release target is fixed at origin boyanilu\/AIM-Knowledge-Base main/);
   assert.match(result.stderr, /SAG_RELEASE_BRANCH/);
 });
 
@@ -302,8 +371,16 @@ test("--tag-only rejects multiple push URLs before any destination changes", asy
 
 test("--tag-only publishes an annotated tag at exact remote main without changing main", async (t) => {
   const fixture = await createFixture(t);
+  // Historical SAG tags can coexist locally with the independent AIM version line.
+  git(fixture.repository, "tag", "v1.9.2", "HEAD");
   const preparedCommit = await prepareAndPushReleaseCommit(fixture);
   const remoteMainBefore = bareGit(fixture.remote, "rev-parse", "refs/heads/main");
+
+  const preflight = runRelease(fixture.repository, "--tag-only", "v1.3.0", "--dry-run");
+  assert.equal(preflight.status, 0, preflight.stderr);
+  assert.equal(git(fixture.repository, "tag", "--list", "v1.3.0"), "");
+  assert.equal(bareRefExists(fixture.remote, "refs/tags/v1.3.0"), false);
+  assert.equal(bareGit(fixture.remote, "rev-parse", "refs/heads/main"), remoteMainBefore);
 
   const result = runRelease(fixture.repository, "--tag-only", "1.3.0", "--yes");
 
@@ -319,10 +396,10 @@ test("--tag-only publishes an annotated tag at exact remote main without changin
     bareGit(
       fixture.remote,
       "for-each-ref",
-      "--format=%(taggername)|%(taggeremail)",
+      "--format=%(taggername)|%(taggeremail)|%(subject)",
       "refs/tags/v1.3.0",
     ),
-    `${releaseTagger.name}|<${releaseTagger.email}>`,
+    `${releaseTagger.name}|<${releaseTagger.email}>|AIM Knowledge Base v1.3.0`,
   );
 });
 
@@ -363,7 +440,7 @@ test("--tag-only rejects an unpublished local tag with an arbitrary tagger", asy
   const result = runRelease(fixture.repository, "--tag-only", "1.3.0", "--yes");
 
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /tagger must be Zleap-AI Release <Zleap-Admin@users\.noreply\.github\.com>/);
+  assert.match(result.stderr, /tagger must be AIM Knowledge Base Release <boyanilu@users\.noreply\.github\.com>/);
   assert.equal(bareRefExists(fixture.remote, "refs/tags/v1.3.0"), false);
 });
 

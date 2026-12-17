@@ -14,6 +14,7 @@ from sag_api.octx.runner import OctxRunner
 from sag_api.services.knowledge_bundle_export import is_knowledge_bundle_transfer
 from sag_api.services.octx_diagnostics_service import append_octx_trace
 from sag_api.services.octx_gc_service import gc_expired_transfers, gc_installation
+from sag_api.services.octx_transfer_common import _ensure_transfer_active
 from sag_api.services.octx_transfer_service import (
     default_octx_storage,
     execute_export,
@@ -32,13 +33,14 @@ async def _record_transfer_error(
     *,
     retry_status: OctxTransferStatus,
     job_id: str | None = None,
+    exhausted: bool = False,
 ) -> None:
     await session.rollback()
     transfer = await session.get(OctxTransfer, transfer_id)
     if transfer is None:
         return
     cancelled = transfer.cancellation_requested or transfer.status is OctxTransferStatus.CANCELLED
-    retryable = not cancelled and bool(getattr(error, "retryable", False))
+    retryable = not cancelled and not exhausted and bool(getattr(error, "retryable", False))
     if cancelled:
         transfer.status = OctxTransferStatus.CANCELLED
     elif retryable:
@@ -114,31 +116,38 @@ async def _export_knowledge_bundle(session: AsyncSession, job: Job, transfer: Oc
         execute_export,
     )
 
+    # Rollback expires ORM attributes, including identifiers needed by the error handler.
+    transfer_id, job_id, attempt = transfer.id, job.id, max(1, job.attempts)
     source_ids = [str(item["source_id"]) for item in (transfer.checkpoint or {}).get("sources") or []]
     try:
-        async with acquire_transfer_operation_lease(
+        source_lease = acquire_transfer_operation_lease(
             SessionLocal,
             [f"source:{source_id}" for source_id in source_ids],
-            owner=f"{transfer.id}:{job.id}",
+            owner=f"{transfer_id}:{job_id}",
             drain_source_ids=source_ids,
-        ):
-            await execute_export(
-                session,
-                transfer,
-                storage=default_knowledge_bundle_storage(),
-                runner=OctxRunner(settings),
-                engine_manager=engine_manager,
-                attempt=max(1, job.attempts),
-            )
+            check_active=lambda: _ensure_transfer_active(session, transfer, stage="waiting_for_sources"),
+        )
+        await execute_export(
+            session,
+            transfer,
+            storage=default_knowledge_bundle_storage(),
+            runner=OctxRunner(settings),
+            engine_manager=engine_manager,
+            source_lease=source_lease,
+            attempt=attempt,
+        )
     except Exception as error:
         await _record_transfer_error(
             session,
-            transfer.id,
+            transfer_id,
             error,
             retry_status=OctxTransferStatus.QUEUED,
-            job_id=job.id,
+            job_id=job_id,
+            exhausted=attempt >= settings.job_max_attempts,
         )
-        log.exception("knowledge bundle export failed transfer=%s job=%s", transfer.id, job.id)
+        if transfer.status is OctxTransferStatus.CANCELLED:
+            return
+        log.exception("knowledge bundle export failed transfer=%s job=%s", transfer_id, job_id)
         raise
     job.progress = 1.0
 
@@ -147,6 +156,7 @@ async def _import_knowledge_bundle(session: AsyncSession, job: Job, transfer: Oc
     from sag_api.services.knowledge_bundle_export import default_knowledge_bundle_storage
     from sag_api.services.knowledge_bundle_import import execute_import
 
+    transfer_id, job_id, attempt = transfer.id, job.id, max(1, job.attempts)
     target_ids = [str(item["target_source_id"]) for item in (transfer.checkpoint or {}).get("restore_targets") or []]
     try:
         async with acquire_transfer_operation_lease(
@@ -160,17 +170,18 @@ async def _import_knowledge_bundle(session: AsyncSession, job: Job, transfer: Oc
                 transfer,
                 storage=default_knowledge_bundle_storage(),
                 engine_manager=engine_manager,
-                attempt=max(1, job.attempts),
+                attempt=attempt,
             )
     except Exception as error:
         await _record_transfer_error(
             session,
-            transfer.id,
+            transfer_id,
             error,
             retry_status=OctxTransferStatus.QUEUED,
-            job_id=job.id,
+            job_id=job_id,
+            exhausted=attempt >= settings.job_max_attempts,
         )
-        log.exception("knowledge bundle import failed transfer=%s job=%s", transfer.id, job.id)
+        log.exception("knowledge bundle import failed transfer=%s job=%s", transfer_id, job_id)
         raise
     job.progress = 1.0
 

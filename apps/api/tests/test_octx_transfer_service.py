@@ -900,6 +900,9 @@ async def test_startup_recovery_requeues_transfer_and_removes_expired_lease(
         transfer = OctxTransfer(
             direction=OctxTransferDirection.IMPORT,
             status=OctxTransferStatus.IMPORTING,
+            staging_key="staging/interrupted/bundle.zip",
+            expires_at=datetime.now(UTC) - timedelta(days=4),
+            checkpoint={"restore_state": {"0": {"restoring_structure": {"completed": 2000}}}},
         )
         session.add(transfer)
         expired_terminal = OctxTransfer(
@@ -936,6 +939,8 @@ async def test_startup_recovery_requeues_transfer_and_removes_expired_lease(
         stats = await recover_octx_state(session)
         await session.refresh(transfer)
         assert transfer.status is OctxTransferStatus.QUEUED
+        assert transfer.staging_key == "staging/interrupted/bundle.zip"
+        assert transfer.checkpoint["restore_state"]["0"]["restoring_structure"]["completed"] == 2000
         assert stats == {
             "requeued": 1,
             "expired": 0,
@@ -952,8 +957,9 @@ async def test_startup_recovery_requeues_transfer_and_removes_expired_lease(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("importing", [True, False], ids=["import", "export"])
 async def test_startup_recovery_fails_exhausted_octx_job_instead_of_requeueing(
-    transfer_sessions,
+    transfer_sessions, importing,
 ):
     from sag_api.core.config import settings
     from sag_api.db.models import Job, OctxTransfer
@@ -962,13 +968,13 @@ async def test_startup_recovery_fails_exhausted_octx_job_instead_of_requeueing(
 
     async with transfer_sessions() as session:
         transfer = OctxTransfer(
-            direction=OctxTransferDirection.EXPORT,
-            status=OctxTransferStatus.EXPORTING,
+            direction=OctxTransferDirection.IMPORT if importing else OctxTransferDirection.EXPORT,
+            status=OctxTransferStatus.INDEXING if importing else OctxTransferStatus.EXPORTING,
         )
         session.add(transfer)
         await session.flush()
         job = Job(
-            type=JobType.OCTX_EXPORT,
+            type=JobType.OCTX_IMPORT if importing else JobType.OCTX_EXPORT,
             status=JobStatus.RUNNING,
             attempts=settings.job_max_attempts,
             payload={"transfer_id": transfer.id},
@@ -983,6 +989,7 @@ async def test_startup_recovery_fails_exhausted_octx_job_instead_of_requeueing(
         assert stats["requeued"] == 0
         assert transfer.status is OctxTransferStatus.FAILED
         assert transfer.error["code"] == "octx_recovery_attempts_exhausted"
+        assert ("重新上传原文件" if importing else "重试导出") in transfer.error["message"]
         assert job.status is JobStatus.FAILED
 
 

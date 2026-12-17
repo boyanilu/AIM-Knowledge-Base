@@ -1,4 +1,4 @@
-const OFFICIAL_RELEASE_URL = "https://github.com/Zleap-AI/SAG/releases";
+const OFFICIAL_RELEASE_URL = "https://github.com/boyanilu/AIM-Knowledge-Base/releases";
 
 export interface UpdaterErrorPresentation {
   kind: "signature-mismatch" | "generic";

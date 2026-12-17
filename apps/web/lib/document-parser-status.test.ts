@@ -23,6 +23,11 @@ describe("documentParserStatus", () => {
     expect(documentParserStatus({ ...base, mineru_provider: "302", mineru_model: "2.5" })).toEqual({ methodKey: "ai302Mineru", progressKey: null });
   });
 
+  it("identifies self-hosted MinerU when the model is a parsing tier", () => {
+    expect(documentParserStatus({ ...base, mineru_provider: "self_hosted", mineru_model: "standard" }))
+      .toEqual({ methodKey: "selfHostedMineru", progressKey: null });
+  });
+
   it("maps direct MarkItDown", () => {
     expect(documentParserStatus({ ...base, parser_provider: "markitdown" })).toEqual({ methodKey: "markitdown", progressKey: null });
   });

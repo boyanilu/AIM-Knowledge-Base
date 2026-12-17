@@ -5,6 +5,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.4-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -137,9 +138,9 @@ The UI and services still start without model credentials. Embeddings are requir
 
 `SAG_LLM_*` values in Docker Compose or `.env` provide the initial model configuration. After an administrator saves model settings in the web UI, the persisted Settings value is used for subsequent extraction and generation jobs without a restart.
 
-New model setup suggests `qwen3.8-flash` for generation and `Qwen/Qwen3-Embedding-4B` for embeddings. Upgrades preserve saved model settings and explicit environment values; deployments without an explicit generation model retain the existing runtime default `qwen3.6-flash`. When upgrading an existing BGE index, retain `SAG_EMBEDDING_MODEL=bge-large-en-v1.5`. To switch models, wait for existing indexed documents to finish deleting, change the model, then import them again.
+Quick setup suggests `qwen3.8-flash` for generation. Deployments without an explicit generation model retain `qwen3.6-flash`. Docker Compose defaults to DashScope's `qwen3-vl-embedding` with 2560 dimensions for text and images. Set `SAG_EMBEDDING_API_KEY` in the root `.env` to your DashScope key or configure the [embedding connection](docs/chatbot-connections.md#configuration) in Settings. Quick setup applies the selected provider's embedding preset.
 
-`qwen3-vl-embedding` is also supported for pure-text embeddings; image, video, and other media embedding are not currently included. See [embedding connection requirements](docs/chatbot-connections.md#configuration) for setup.
+**Before upgrading an existing knowledge base**, retain its embedding model, endpoint, API key and dimensions. If you relied on the previous Compose defaults, first set `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`, `SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` and `SAG_EMBEDDING_DIMENSIONS=1024` in the root `.env`. To switch models or dimensions, test the new connection in **Settings → Models → Embedding** and select **Reset all knowledge-base vectors**.
 
 To make the deployment configuration mandatory, set `SAG_LOCK_LLM_CONFIG=true`. SAG then shows the generation fields as locked in Settings and continues to use the `SAG_LLM_*` values. Change Docker Compose or `.env` and recreate the API container to update a locked configuration. API keys remain deployment-managed and are never returned by the Settings API.
 
@@ -155,13 +156,19 @@ Create a source and add Markdown, text, PDF, Office, or other supported document
 
 File uploads show actual transfer progress. The document list and details show the current processing stage and available chunk counts (for example, “Processed 810 / 2,033 chunks”), without an overall processing percentage. A document is ready to search when its status becomes **Ready**.
 
+When you use **Import bundle** to restore a source ZIP, the dialog shows overall progress and the segments saved in the current stage. Each source has 1 to 10 segments per stage for the import plan, knowledge graph, and vector index, based on record count. The original sources remain available during an update. The new data goes live once all sources pass validation.
+
+After a restart, the backend automatically resumes interrupted imports with retries left. If an import failed, upload the same ZIP under the same account, choose the previous import and vector settings, and confirm **Resume import**. Clear the checkbox to start over. By default, completed or failed tasks become eligible for staging cleanup 24 hours after upload, including time offline. A fresh upload can rebuild the temporary plan and reuse valid graph and vector checkpoints.
+
+If an older import awaiting confirmation has no recorded uploader, upload the ZIP again. The new import starts from the beginning because the previous progress cannot be attributed to your account.
+
 PDF files use MinerU when it is configured and fall back to local MarkItDown when it is unavailable or fails. Other Office and text formats use MarkItDown by default.
 
 You can also switch the parsing method to **AnyDoc** in settings (or set `SAG_DOCUMENT_PARSER=anydoc`): docx/pptx/epub/pdf/csv are converted on this machine by [AnyDoc](https://github.com/firecrawl/anydoc), nothing is uploaded, and no hosted OCR runs. XLS/XLSX retain local MarkItDown conversion to preserve Excel record groups and searchable chunks; the actual parser is recorded. Only files explicitly rejected as unsupported fall back to MarkItDown; other conversion errors are reported as failures. CSV is first decoded with SAG's encoding detection and normalized to UTF-8 before AnyDoc sees it, so non-UTF-8 Chinese CSV does not turn into mojibake. A scanned or image-only PDF is reported as needing OCR for the whole file (with page numbers) — switch to a configured MinerU and reprocess it; no partial text is cached. The default `auto` behaviour is unchanged.
 
 #### Parse PDFs with a local MinerU service
 
-SAG supports a self-hosted MinerU 4.2.3 Tasks API for PDF parsing. See the [MinerU setup guide](docs/mineru-setup.md) for installation, model preparation, service startup, host and Docker configuration, proxy settings, verification, and troubleshooting.
+SAG supports a self-hosted MinerU 4.4.6 Tasks API for PDF parsing. See the [MinerU setup guide](docs/mineru-setup.md) for installation, model preparation, service startup, host and Docker configuration, proxy settings, verification, and troubleshooting.
 
 ### Search and verify the source
 
@@ -237,17 +244,19 @@ If you can't install the CLI, open **Settings → Integrations → Knowledge MCP
 
 ### Use KG in DeepSeek Harness
 
-Connect your KG knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `dsh-kg`. The current plugin, **dsh-kg 0.0.2**, supports **DeepSeek Harness 0.2.2-rc.5**.
+Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aim-lab/dsh-kg`. The plugin has its own version. Plugin **0.0.4** was tested with **DeepSeek Harness 0.3.0-rc.2**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
 
-Start KG, build or download the local `@aim-lab/dsh-kg` package archive (`aim-lab-dsh-kg-0.0.2.tgz`), and install the plugin:
+Start KG and [build the plugin](integrations/dsh-kg/docs/releasing.md). Run these commands from the directory containing the archive.
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.2.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.4.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 Ask dsh: “Search KG for the upload limit and cite the original text.” See the [plugin usage guide](integrations/dsh-kg/docs/usage.md) for connection options and supported capabilities.
+
+The [Web branding plugin](integrations/dsh-brand/README.md) and [no-web-search preset](integrations/dsh-no-web-search-preset/README.md) are optional. The preset disables the built-in `web_search` and `web_fetch` tools and leaves the default preset unchanged.
 
 ### Use SAG as a model (OpenAI-compatible)
 
@@ -334,7 +343,7 @@ apps/
     │   └── tools/          Built-in and remote MCP Agent tools
     └── sag_agent/          Framework-independent Agent runtime core
 deploy/                     Deployment initialization assets
-integrations/dsh-kg/        Local DeepSeek Harness plugin and embedded runtime
+integrations/               DeepSeek Harness KG plugin, embedded runtime, branding and preset
 docs/assets/readme/         README screenshots and diagrams
 ```
 
@@ -484,7 +493,7 @@ These are the application/API strategy names; the application maps `multi` to th
 
 Configure 302.AI, TypeSafe, or a custom JEV service in **Settings → Knowledge → Retrieval** (default model: `jev-latest`, separate API key), then select **JEV reranking**. Saving the service alone does not enable it. The default deadline is 30 seconds; failures return an error unless coarse fallback is enabled.
 
-Supported on LanceDB and Elasticsearch; pgvector is currently unsupported. PostgreSQL relational storage can use JEV with a supported vector backend. Existing retrieval settings remain until JEV is selected; documents do not need reindexing. See the [benchmark results and cost estimates](CHANGELOG.md#jev-reranking).
+JEV supports LanceDB and Elasticsearch. Support for pgvector is currently unavailable. PostgreSQL relational storage can use JEV with a supported vector backend. Existing retrieval settings remain until JEV is selected. Documents do not need reindexing. See the [historical SAG benchmark results and cost estimates](https://github.com/boyanilu/AIM-Knowledge-Base/blob/cc784f54203b6b2e169cf4c3100a4f158712a888/CHANGELOG.md#jev-reranking).
 
 #### Storage backends
 

@@ -7,11 +7,9 @@ import type { CredentialKey, CredentialRecord } from '@deepseek-ai/dsh-credentia
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as DshKg from '../src/index.ts'
+import { toolHost } from './tool-host.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const fakeRoot = resolve(root, 'examples/local/fake-runtime')
@@ -98,7 +96,7 @@ function value<T>(result: { readonly value?: unknown }): T {
 
 async function executeTool(ctx: Context, call: { callId: ToolCallId; name: string; arguments: Record<string, unknown>; signal: AbortSignal }) {
   const batch = await ctx.tools.execute({
-    calls: [{ type: 'tool/call', id: call.callId, name: call.name, arguments: JSON.stringify(call.arguments) }],
+    calls: [{ type: 'tool-call', id: call.callId, name: call.name, arguments: JSON.stringify(call.arguments) }],
     signal: call.signal,
   })
   return batch.results[0]!.result
@@ -173,13 +171,11 @@ describe('assembled keyless plugin', () => {
         const uploadPath = '/workspace/uploaded.md'
         const bytes = new TextEncoder().encode('# Uploaded\n\nhello KG')
         const ctx = new Context()
-        const system = ctx.plugin(SystemPrompt)
-        const tools = ctx.plugin(ToolRuntime)
-        const executor = ctx.plugin(NativeToolExecutor)
+        const host = ctx.plugin(toolHost)
         const settings = ctx.plugin(MemorySettingsProvider)
-        resources.push(system, tools, executor, settings)
+        resources.push(host, settings)
         provideLocalServices(ctx, uploadPath, bytes)
-        await Promise.all([system, tools, executor, settings])
+        await Promise.all([host, settings])
         const plugin = ctx.plugin(DshKg, { discoveryUrls: [server.origin] })
         resources.push(plugin)
         await plugin
@@ -211,7 +207,7 @@ describe('assembled keyless plugin', () => {
         })
 
         expect({
-          tools: ctx.tools.schemas().map(schema => schema.name),
+          tools: ctx.tools.getAll().map(tool => tool.name),
           sources: sources.value,
           status: status.value,
           upload: upload.value,
@@ -250,13 +246,11 @@ describe('assembled keyless plugin', () => {
     const resources: Disposable[] = []
     try {
       const ctx = new Context()
-      const system = ctx.plugin(SystemPrompt)
-      const tools = ctx.plugin(ToolRuntime)
-      const executor = ctx.plugin(NativeToolExecutor)
+      const host = ctx.plugin(toolHost)
       const settings = ctx.plugin(MemorySettingsProvider)
-      resources.push(system, tools, executor, settings)
+      resources.push(host, settings)
       provideLocalServices(ctx, '/unused.md', new Uint8Array())
-      await Promise.all([system, tools, executor, settings])
+      await Promise.all([host, settings])
       const plugin = ctx.plugin(DshKg, { discoveryUrls: [server.origin] })
       resources.push(plugin)
       await plugin
@@ -287,11 +281,9 @@ describe('assembled keyless plugin', () => {
     process.env.PYTHONPATH = fakeRoot
     const expected = JSON.parse(await readFile(resolve(root, 'examples/local/expected/search-read.json'), 'utf8'))
     const ctx = new Context()
-    const system = ctx.plugin(SystemPrompt)
-    const tools = ctx.plugin(ToolRuntime)
-    const executor = ctx.plugin(NativeToolExecutor)
+    const host = ctx.plugin(toolHost)
     const subprocess = ctx.plugin(LocalSubprocessRuntime)
-    await Promise.all([system, tools, executor, subprocess])
+    await Promise.all([host, subprocess])
     const plugin = ctx.plugin(DshKg, {
       mode: 'embedded',
       pythonCommand: process.platform === 'win32' ? 'python' : 'python3', envFile: '/unused/fake.env', cwd: fakeRoot,
@@ -310,7 +302,7 @@ describe('assembled keyless plugin', () => {
         arguments: { evidence_ref: evidenceRef },
       })
       expect({
-        tools: ctx.tools.schemas().map(schema => schema.name),
+        tools: ctx.tools.getAll().map(tool => tool.name),
         search: search.value,
         read: read.value,
       }).toEqual(expected)
@@ -328,9 +320,7 @@ describe('assembled keyless plugin', () => {
     } finally {
       await plugin.dispose()
       await subprocess.dispose()
-      await executor.dispose()
-      await tools.dispose()
-      await system.dispose()
+      await host.dispose()
     }
   })
 })

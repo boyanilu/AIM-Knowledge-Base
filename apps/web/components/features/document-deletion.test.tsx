@@ -90,3 +90,18 @@ it.each(["normal", "compact"] as const)("discovers paused cleanup and continues 
   await act(async () => vi.advanceTimersByTimeAsync(4100));
   expect(container.textContent).not.toContain("report.pdf");
 });
+
+it("shows the five deletion stages while a document deletion job is running", async () => {
+  current = {
+    ...documentRecord,
+    status: "deleting",
+    deletion_job: { ...cleanup, status: "running", progress: 0.75, stage: "files", error: null },
+  };
+  await act(async () => root.render(<NextIntlClientProvider locale="zh-CN" timeZone="UTC" messages={messages}>
+    <OctxExportProvider><Controls variant="normal" /></OctxExportProvider>
+  </NextIntlClientProvider>));
+  expect(container.querySelectorAll('ol[aria-label="文档删除进度"] li')).toHaveLength(5);
+  expect(container.textContent).toContain("正在清理本地文件");
+  expect(container.querySelector('[aria-current="step"]')?.textContent).toContain("正在清理本地文件");
+  expect(container.querySelector('[role="progressbar"]')).toBeNull();
+});

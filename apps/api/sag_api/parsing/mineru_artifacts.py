@@ -83,7 +83,15 @@ def result_from_zip(content: bytes, size_limit: int) -> MinerUResult:
             root = posixpath.dirname(chosen.filename)
             budget = size_limit - chosen.file_size
             files: dict[str, bytes] = {}
+            plan_path = posixpath.join(root, "pagination/plan.json")
+            plan_info = None
             for info in entries:
+                # Windows 上 zipfile 会把 filename 中的反斜杠改成正斜杠，校验原始路径。
+                if info.orig_filename != info.filename:
+                    continue
+                if info.filename == plan_path:
+                    plan_info = info
+                    continue
                 target = _sidecar_name(info.filename, root)
                 if target is None or target in files:
                     continue
@@ -92,9 +100,13 @@ def result_from_zip(content: bytes, size_limit: int) -> MinerUResult:
                     continue
                 files[target] = archive.read(info)
                 budget -= info.file_size
+            # 4.4+ 长页映射只用于标题。优先保留常规附件，不解压 pagination/source.pdf。
+            plan = None
+            if plan_info is not None and plan_info.file_size <= budget and MIDDLE_JSON_FILE in files:
+                plan = _load_json(archive.read(plan_info))
     except zipfile.BadZipFile as exc:
         raise UpstreamError("MinerU 返回的结果压缩包已损坏") from exc
-    headings = extract_headings(files)
+    headings = extract_headings(files, plan)
     if headings:
         files[HEADINGS_FILE] = json.dumps(headings, ensure_ascii=False, indent=2).encode()
     return MinerUResult(markdown=markdown, files=files)
@@ -127,7 +139,7 @@ def _sidecar_name(name: str, root: str) -> str | None:
     return None
 
 
-def extract_headings(files: dict[str, bytes]) -> list[dict[str, Any]]:
+def extract_headings(files: dict[str, bytes], plan: Any = None) -> list[dict[str, Any]]:
     """按阅读顺序提取 ``{"title", "level", "page_idx"}``；优先 content_list，其次 middle_json。"""
     content_list = _load_json(files.get(CONTENT_LIST_FILE))
     if isinstance(content_list, list):
@@ -136,7 +148,7 @@ def extract_headings(files: dict[str, bytes]) -> list[dict[str, Any]]:
             return headings
     middle = _load_json(files.get(MIDDLE_JSON_FILE))
     if isinstance(middle, dict):
-        return _headings_from_middle_json(middle)
+        return _headings_from_middle_json(middle, plan)
     return []
 
 
@@ -153,15 +165,42 @@ def _headings_from_content_list(items: list[Any]) -> list[dict[str, Any]]:
     return headings
 
 
-def _headings_from_middle_json(middle: dict[str, Any]) -> list[dict[str, Any]]:
+def _pdf_source_pages(plan: Any, page_count: int) -> list[int]:
+    """MinerU 4.4+ 全文 PDF 的拆分页和原页均从 0 开始，映射不完整时沿用解析页码。"""
+    if not isinstance(plan, dict):
+        return []
+    count = plan.get("source_page_count")
+    output_count = plan.get("output_page_count")
+    mappings = plan.get("page_mappings")
+    if type(count) is not int or count < 1 or not isinstance(mappings, list):
+        return []
+    if type(output_count) is not int or len(mappings) != output_count or output_count != page_count:
+        return []
+    pages: list[int] = []
+    for index, item in enumerate(mappings):
+        if not isinstance(item, dict) or type(item.get("output_page_index")) is not int:
+            return []
+        source = item.get("source_page_index")
+        if item["output_page_index"] != index or type(source) is not int or not 0 <= source < count:
+            return []
+        if pages and source not in (pages[-1], pages[-1] + 1):
+            return []
+        pages.append(source)
+    return pages if pages and pages[0] == 0 and pages[-1] == count - 1 else []
+
+
+def _headings_from_middle_json(middle: dict[str, Any], plan: Any) -> list[dict[str, Any]]:
     pages = middle.get("pages") if isinstance(middle.get("pages"), list) else middle.get("pdf_info")
     if not isinstance(pages, list):
         return []
+    source_pages = _pdf_source_pages(plan, len(pages))
     headings: list[dict[str, Any]] = []
     for page in pages:
         if not isinstance(page, dict):
             continue
         page_idx = page.get("page_idx")
+        if type(page_idx) is int and 0 <= page_idx < len(source_pages):
+            page_idx = source_pages[page_idx]
         blocks = page.get("blocks") if "blocks" in page else page.get("para_blocks")
         for block in blocks if isinstance(blocks, list) else []:
             if not isinstance(block, dict) or block.get("type") not in _TITLE_BLOCK_TYPES:
@@ -213,7 +252,7 @@ def _load_json(content: bytes | None) -> Any:
         return None
     try:
         return json.loads(content.decode("utf-8", errors="replace"))
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return None
 
 

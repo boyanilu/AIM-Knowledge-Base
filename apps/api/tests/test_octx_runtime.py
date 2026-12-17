@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import importlib.util
+import os
+import stat
 from io import BytesIO
 
 import pytest
@@ -110,6 +113,38 @@ async def test_runner_maps_worker_memory_limit_to_non_retryable_resource_error(m
     }
 
 
+@pytest.mark.asyncio
+async def test_cancelled_build_waits_for_worker_exit(monkeypatch):
+    from unittest.mock import Mock
+
+    from sag_api.core.config import Settings
+    from sag_api.octx import runner
+
+    context = Mock()
+    parent = Mock()
+    context.Pipe.return_value = (parent, Mock())
+    process = context.Process.return_value
+    process.is_alive.return_value = False
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def poll(timeout):
+        loop.call_soon_threadsafe(started.set)
+        return False
+
+    parent.poll.side_effect = poll
+    monkeypatch.setattr(runner.multiprocessing, "get_context", lambda *_: context)
+    worker = runner.OctxRunner(Settings(_env_file=None, octx_worker_timeout_seconds=5))
+    task = asyncio.create_task(worker._execute("build", {}))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    process.terminate.assert_called_once()
+    process.join.assert_called()
+    parent.close.assert_called_once()
+
+
 def test_octx_runtime_modules_are_present():
     """Missing an adapter module would push unsafe file handling into API handlers."""
     for name in ("limits", "storage", "errors", "runner"):
@@ -157,7 +192,10 @@ async def test_stream_upload_is_bounded_read_only_and_content_addressed(tmp_path
     assert stored.size_bytes == 8
     assert stored.sha256 == "ef797c8118f02dfb649607dd5d3f8c7623048c9c063d532cc95c5ed7a898a64f"
     assert stored.path.read_bytes() == b"12345678"
-    assert stored.path.stat().st_mode & 0o777 == 0o400
+    if os.name == "nt":
+        assert stored.path.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+    else:
+        assert stored.path.stat().st_mode & 0o777 == 0o400
     assert stored.key == "staging/transfer-a/input.octx"
 
     too_large = UploadFile(filename="large.octx", file=BytesIO(b"123456789"))

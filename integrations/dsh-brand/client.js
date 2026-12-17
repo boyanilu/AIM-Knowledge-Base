@@ -6,8 +6,7 @@
  * README: "replacing the brand means composing another package that occupies
  * the same slots").
  *
- * DSH 0.2.2-rc.5 renders the headline directly in HeroShell.
- * Its selector is version-specific so a changed shell keeps its own headline.
+ * DSH renders the headline beside the hero brand slot in HeroShell.
  */
 window.__ModuleLoader__.load({
   id: '@aim-lab/dsh-brand',
@@ -23,14 +22,7 @@ window.__ModuleLoader__.load({
     /** 官方首页标语（中文 / 英文），命中即替换。 */
     const ORIGINAL_HEADLINES = ['探索未至之境', 'Into the Unknown'];
 
-    /** 标识放大倍数：侧边栏（小尺寸）与首页（大尺寸）分开调。 */
-    const EMBLEM_SCALE_SIDEBAR = 1.0;
-    const EMBLEM_SCALE_HERO = 1.9;
-
-    function Emblem(props) {
-      const base = props && props.size ? props.size : 24;
-      const isHero = base >= 30;
-      const size = Math.round(base * (isHero ? EMBLEM_SCALE_HERO : EMBLEM_SCALE_SIDEBAR));
+    function Emblem({ size = 24 }) {
       return h('img', {
         src: EMBLEM,
         width: size,
@@ -64,11 +56,13 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function installSlogan() {
-      // DSH 0.2.2-rc.5 HeroShell: title text is the first child, before the preview badge.
-      const selector = '[data-conversation-content] .WOwLGG_root .WOwLGG_headline > .WOwLGG_titleGroup > span:first-child';
-      let frameId = null;
-      let disposed = false;
+    // React 19 calls the ref's disposer when this particular hero unmounts.
+    function installSlogan(anchor) {
+      const slot = anchor?.closest('[data-slot="conversation.hero.brand.mark"]');
+      if (!slot?.closest('[data-conversation-variant="main"]')) return;
+      // HeroShell keeps the title and preview badge in the group after the mark.
+      const group = slot.parentElement?.nextElementSibling;
+      if (!group) return;
       let changed = null;
 
       const restore = () => {
@@ -79,10 +73,7 @@ window.__ModuleLoader__.load({
       };
 
       const swap = () => {
-        frameId = null;
-        if (disposed) return;
-
-        const node = document.querySelector(selector);
+        const node = group.firstElementChild;
         if (changed && changed.node !== node) restore();
         if (!node || node.childElementCount !== 0) return;
 
@@ -92,31 +83,19 @@ window.__ModuleLoader__.load({
         node.textContent = SLOGAN;
       };
 
-      const schedule = () => {
-        if (disposed || frameId !== null) return;
-        frameId = requestAnimationFrame(swap);
-      };
-
-      // The shell can mount after the plugin or be replaced on navigation.
-      const observer = new MutationObserver(schedule);
-      observer.observe(document.body, { childList: true, characterData: true, subtree: true });
-      schedule();
+      const observer = new MutationObserver(swap);
+      observer.observe(group, { childList: true, characterData: true, subtree: true });
+      swap();
 
       return () => {
-        if (disposed) return;
-        disposed = true;
         observer.disconnect();
-        if (frameId !== null) {
-          cancelAnimationFrame(frameId);
-          frameId = null;
-        }
         restore();
       };
     }
 
     /** 首页大标题旁不展示标识：占住槽位但渲染空，避免回落到官方鲸鱼标。 */
-    function HeroNone() {
-      return null;
+    function HeroSlogan() {
+      return h('span', { hidden: true, ref: installSlogan });
     }
 
     return {
@@ -132,10 +111,9 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.hero.brand.mark', () =>
           ctx.slots.register(
             { name: 'conversation.hero.brand.mark', id: 'aim-lab-brand-hero' },
-            HeroNone,
+            HeroSlogan,
           ),
         );
-        ctx.effect(() => installSlogan(), 'aim-lab-brand: home slogan');
       },
     };
   },

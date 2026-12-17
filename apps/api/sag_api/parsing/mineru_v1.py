@@ -44,6 +44,10 @@ class _ResourceLost(Exception):
     """服务重启后进程内的 task/file 记录失效（V1 API 不持久化任务）。"""
 
 
+class _ProtocolMismatch(UpstreamError):
+    """任务创建路由已失效，需要在下一次解析之前重新识别协议。"""
+
+
 class _UploadRecoveryRequired(ServiceUnavailableError):
     """PUT 需要查询任务快照，以决定下载、补传或停止。"""
 
@@ -306,6 +310,11 @@ class SelfHostedMinerUClient(MinerU302Client):
         return result_from_zip(content, self._result_limit)
 
     async def _v1_json(
+        self, method: str, path: str, action: str, **kwargs: Any
+    ) -> dict[str, Any]:
+        return await self._task_json(method, f"v1/{path.lstrip('/')}", action, **kwargs)
+
+    async def _task_json(
         self,
         method: str,
         path: str,
@@ -315,7 +324,7 @@ class SelfHostedMinerUClient(MinerU302Client):
         **kwargs: Any,
     ) -> dict[str, Any]:
         await self._check_base_host()
-        url = f"{self._api_root}/v1/{path.lstrip('/')}"
+        url = f"{self._api_root}/{path.lstrip('/')}"
         try:
             async with httpx.AsyncClient(timeout=self._request_timeout) as client:
                 response = await client.request(method, url, headers=self._headers, **kwargs)
@@ -323,6 +332,8 @@ class SelfHostedMinerUClient(MinerU302Client):
             raise ServiceUnavailableError(f"MinerU {action}请求超时") from exc
         except httpx.RequestError as exc:
             raise ServiceUnavailableError(f"无法连接 MinerU 自部署服务：{exc}") from exc
+        if method == "POST" and response.status_code in {404, 405}:
+            raise _ProtocolMismatch(f"MinerU 自部署服务未提供 /{path}（{response.status_code}）")
         if lost_on_404 and response.status_code == 404:
             raise _ResourceLost(mineru_core._error_message(response))
         payload = mineru_core._response_payload(self._checked(response, f"MinerU {action}"))
