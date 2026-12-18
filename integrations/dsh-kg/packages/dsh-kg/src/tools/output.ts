@@ -2,11 +2,16 @@ import type { ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 import type { ReadResult, SearchResult } from '../runtime/protocol.js'
 import type { CitationFields } from '../local/citations.js'
 
-export const CITATION_PROPERTIES = { filename: { type: 'string' }, citationHref: { type: 'string' } } as const
+export const CITATION_PROPERTIES = {
+  filename: { type: 'string' }, citationHref: { type: 'string' },
+  figureMarkdown: { type: 'array', items: { type: 'string' } },
+} as const
 
 export function renderCitation(item: CitationFields): string {
   const name = item.filename ? `\n   filename: ${JSON.stringify(item.filename)}` : ''
-  return name + (item.citationHref ? `\n   citation_href: ${item.citationHref}` : '')
+  const link = item.citationHref ? `\n   citation_href: ${item.citationHref}` : ''
+  const figures = item.figureMarkdown?.map(markdown => `\n   figure_markdown: ${markdown}`).join('') ?? ''
+  return name + link + figures
 }
 
 export const SEARCH_OUTPUT_SCHEMA = {

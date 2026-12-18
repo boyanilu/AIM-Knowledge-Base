@@ -52,6 +52,16 @@ describe('KG citation links in a settled answer', () => {
     expect(await settle(result)).toBe(result)
   })
 
+  it('loads just the panel the model copies from a group, using its cited source', async () => {
+    const { figures, readImage, remember } = illustrated()
+    const panel = '![](' + image('b') + ')'
+    remember(first, { content: ['![](' + image('a') + ')', '(a)', panel, '图 3-1 剖视图'].join('\n\n') })
+    remember(second, { imageUrl: image('b'), caption: '重复命中' })
+    const answer = await settle(inline + '\n\n' + panel, request(), figures)
+    expect(readImage.mock.calls.map(([arg]) => arg.imageUrl)).toEqual(['http://localhost' + image('b')])
+    expect(answer).toContain('[[1] 图 3-1 剖视图](' + first + ')')
+  })
+
   it('binds adjacent and repeated numbers independently, even when the source list comes last', async () => {
     const sources = `\n\n### 出处\n\n- ${source}\n- [[2] 同书第二章](${second})`
     const result = await settle('要点。[1][2]\n\n补充。[2][1]' + sources, request('kg_search', [second, first]))
@@ -104,77 +114,103 @@ function illustrated(maxImagesPerMessage = 8) {
 
 const image = (name: string) => '/api/v1/sources/kb/assets/book.assets/images/' + name + '.png?publication=pub'
 
-describe('illustrations from cited KG results', () => {
-  it('keeps subfigures and their shared title before the repaired sources without fetching uncited hits', async () => {
+function asked(question: string, tool = 'kg_search') {
+  const options = request(tool)
+  options.messages.unshift({ role: 'user', content: [{ type: 'text', text: question }] })
+  return options
+}
+
+describe('illustrations chosen by the model', () => {
+  it('leaves a text answer alone even when cited chunks contain figures with matching words or numbers', async () => {
     const { figures, readImage, remember } = illustrated()
-    remember(first, { content: [
+    remember(first, { content: '![](' + image('flow') + ')\n\n图2.2-4 装配流程图\n\n## 2.2.4 弹簧运动方程' })
+    remember(second, { content: '弹簧运动方程\n\n## 2.3 曲柄设计\n\n![](' + image('shape') + ')\n\n图 2.3-1 曲柄运动方程' })
+    const answer = '## 出处\n\n引言' + inline + '\n\n## 运动方程（式 2.2-4）\n\n说明[[2]](' + second + ')\n\n## 出处\n\n- ' + source
+    expect(await settle(answer, asked('查找弹簧运动方程'), figures)).toBe(answer)
+    expect(readImage).not.toHaveBeenCalled()
+  })
+
+  it('uses the selected image at its original position even without a keyword match', async () => {
+    const { figures, readImage, remember } = illustrated()
+    const choices = remember(first, { content: '![展馆入口](' + image('wrong') + ')\n\n![底层平面图](' + image('right') + ')' })
+    const offered = renderCitation({ citationHref: first, figureMarkdown: choices })
+    expect(offered).toContain('figure_markdown: ![底层平面图](aim-figure:')
+    const input = ['从南门进入 [1]', choices[1], '再向左转。', '## 出处', '- ' + source].join('\n\n')
+    const result = await settle(input, asked('从展馆入口怎么走？'), figures)
+    expect(readImage.mock.calls.map(([arg]) => arg.imageUrl)).toEqual(['http://localhost' + image('right')])
+    expect(result).toBe(['从南门进入 ' + inline, '![底层平面图](<C:/My Files/right.png>)',
+      '[[1] 底层平面图](' + first + ')', '再向左转。', '## 出处', '- ' + source].join('\n\n'))
+  })
+
+  it('keeps panels together with one clickable caption and deduplicates repeated selections', async () => {
+    const { figures, readImage, remember } = illustrated()
+    const choices = remember(first, { content: [
       '![](' + image('a') + ')', '(a)', '![图片][b]', '图 3-1 剖视图', '[b]: ' + image('b'),
     ].join('\n\n') })
-    remember(second, { content: '![无关](' + image('other') + ')' })
+    expect(choices).toHaveLength(1)
     expect(readImage).not.toHaveBeenCalled()
-    const answer = await settle('结论 [1]\n\n**出处**\n\n- ' + source, request(), figures)
+    const answer = await settle([inline, choices[0], choices[0]].join('\n\n'), request('kg_read'), figures)
     expect(readImage.mock.calls.map(([arg]) => arg.imageUrl)).toEqual(['a', 'b'].map(name => 'http://localhost' + image(name)))
-    expect(answer).toBe([
-      '结论 ' + inline, '![图 3-1 剖视图](<C:/My Files/a.png>)',
-      '![图 3-1 剖视图](<C:/My Files/b.png>)', '[[1] 图 3-1 剖视图](' + first + ')', '**出处**', '- ' + source,
-    ].join('\n\n'))
+    expect(answer.trim()).toBe([inline, '![图 3-1 剖视图](<C:/My Files/a.png>)',
+      '![图 3-1 剖视图](<C:/My Files/b.png>)', '[[1] 图 3-1 剖视图](' + first + ')'].join('\n\n'))
     expect(await settle(answer, request(), figures)).toBe(answer)
     expect(readImage).toHaveBeenCalledTimes(2)
   })
 
-  it('prefers the complete matching figure over earlier panels when the cited hits exceed the budget', async () => {
+  it('allows the original image Markdown alongside unrelated local images and follows model order', async () => {
     const { figures, readImage, remember } = illustrated()
-    const panel = (name: string) => '![](' + image(name) + ')'
-    remember(first, { content: [panel('a'), panel('b'), panel('c'), '图 1-1 展馆楼层导览', panel('overview'), '图 1-3 展馆位置'].join('\n\n') })
-    remember(second, { content: [panel('d'), '(a)', panel('e'), '图 1-2 展馆的楼层分布'].join('\n\n') })
-    const options = request()
-    options.messages.unshift({ role: 'user', content: [{ type: 'text', text: '请介绍展馆各楼层分布。' }] })
-    const result = await settle(inline + '[[2]](' + second + ')', options, figures)
-    expect(readImage.mock.calls.map(([arg]) => arg.imageUrl)).toEqual(['d', 'e'].map(name => 'http://localhost' + image(name)))
-    expect(result).toContain('[[2] 图 1-2 展馆的楼层分布](' + second + ')')
-    expect(result).not.toContain('图 1-1')
+    const original = '![导览](' + image('map') + ')'
+    remember(first, { content: original })
+    const [choice] = remember(second, { imageUrl: image('door'), caption: '入口' })
+    const local = '![已有](<C:/existing.png>)'
+    const answer = await settle([choice, local, original].join('\n\n'), request(), figures)
+    expect(readImage.mock.calls.map(([arg]) => arg.imageUrl)).toEqual(['door', 'map'].map(name => 'http://localhost' + image(name)))
+    expect(answer).toBe(['![入口](<C:/My Files/door.png>)', '[入口](' + second + ')', local,
+      '![导览](<C:/My Files/map.png>)', '[导览](' + first + ')'].join('\n\n'))
   })
 
-  it('deduplicates cited image hits, ignores foreign links and code, and tolerates missing images', async () => {
+  it('ignores forged references, code and untrusted URLs and falls back to a caption for missing assets', async () => {
     const { figures, readImage, remember } = illustrated()
     const bad = [image('outside').replace('/kb/', '/other/'), 'https://example.org' + image('remote'),
       image('duplicate') + '&publication=two', image('unpublished').split('?')[0], 'file:///tmp/a.png']
-    remember(first, { content: [
-      '见图 1', '`![示例](' + image('code') + ')`', ...bad.map(url => '![](' + url + ')'),
-      '![](' + image('missing') + ')', '![](' + image('same') + ')',
+    const choices = remember(first, { content: [
+      '见图 1', '`![楼层分布](' + image('code') + ')`', ...bad.map(url => '![楼层分布](' + url + ')'),
+      '![楼层分布](' + image('missing') + ')',
     ].join('\n\n') })
-    remember(second, { imageUrl: 'http://localhost' + image('same') })
-    remember(second, { imageUrl: image('new'), caption: '图 2](/bad)\n![标签' })
+    expect(choices).toHaveLength(1)
+    const [item] = remember(second, { imageUrl: image('new'), caption: '图 2 楼层分布](/bad)\n![标签' })
     readImage.mockRejectedValueOnce(new Error('gone'))
-    const result = await settle(inline + '[[2]](' + second + ')', request(), figures)
-    expect(readImage.mock.calls.map(([arg]) => arg.imageUrl)).toEqual(['missing', 'same', 'new'].map(name => 'http://localhost' + image(name)))
-    expect(result.match(/<C:\/My Files\/\w+\.png>/gu)).toEqual(['<C:/My Files/same.png>', '<C:/My Files/new.png>'])
+    const example = '`' + item + '`'
+    const result = await settle([inline, example, '![伪造](aim-figure:fake)', choices[0], item].join('\n\n'), request(), figures)
+    expect(readImage.mock.calls.map(([arg]) => arg.imageUrl)).toEqual(['missing', 'new'].map(name => 'http://localhost' + image(name)))
+    expect(result).toContain(example)
+    expect(result).toContain('[[1] 楼层分布](' + first + ')')
+    expect(result).toContain('<C:/My Files/new.png>')
+    expect(result).not.toContain('aim-figure:fake')
     expect(result).not.toContain('\n![标签')
     expect(result).not.toContain('http://')
   })
 
   it('honors the host image count and byte limits before requesting assets', async () => {
     const { figures, readImage, remember } = illustrated(1)
-    remember(first, { content: '![](' + image('a') + ')\n\n![](' + image('b') + ')' })
-    const answer = await settle(inline, request('kg_read'), figures)
+    const choices = remember(first, { content: '![Floor plan](' + image('a') + ')\n\n![Floor plan](' + image('b') + ')' })
+    const answer = await settle([inline, ...choices].join('\n\n'), request('kg_read'), figures)
     expect(readImage).toHaveBeenCalledTimes(1)
     expect(readImage.mock.calls[0]?.[0]).toEqual({ imageUrl: 'http://localhost' + image('a'), maxBytes: 1024 })
     expect(answer).toContain('a.png')
+    expect(answer).not.toContain('aim-figure:')
   })
 
-  it('does not load images for another session, a follow-up, a text-only request or an illustrated answer', async () => {
+  it('does not load a selected image from another session, a previous turn or an unrelated tool', async () => {
     const { figures, readImage, remember } = illustrated()
-    remember(first, { imageUrl: image('a') })
-    const options = request()
-    const user = (text: string): GenerateOptions['messages'][number] => ({ role: 'user', content: [{ type: 'text', text }] })
+    const [choice] = remember(first, { imageUrl: image('a'), caption: '展厅平面图' })
+    const options = asked('展厅平面图')
+    const followUp: GenerateOptions['messages'][number] = { role: 'user', content: [{ type: 'text', text: '继续' }] }
     for (const context of [
       { ...options, sessionId: SessionId('other') },
-      { ...options, messages: [...options.messages, user('继续')] },
-      { ...options, messages: [user('请只要文字，不要配图。'), ...options.messages] },
-      request('other'),
-    ]) expect(await settle(inline, context, figures)).toBe(inline)
-    const existing = inline + '\n\n![已有](<C:/existing.png>)'
-    expect(await settle(existing, options, figures)).toBe(existing)
+      { ...options, messages: [...options.messages, followUp] },
+      request('kg_search', [second]), request('other'),
+    ]) expect(await settle(inline + choice, context, figures)).toBe(inline)
     expect(readImage).not.toHaveBeenCalled()
   })
 })

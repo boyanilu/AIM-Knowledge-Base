@@ -1,13 +1,14 @@
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { randomBytes } from 'node:crypto'
 import { imageAssetTarget } from './api-client.js'
 import type { KgGateway } from './gateway.js'
 import { markdownImages } from './preview.js'
 
-const MAX_IMAGES = 4
 type Store = Pick<AttachmentStore, 'imageLimits' | 'saveImage' | 'imageHostPath'>
 type Figure = { urls: string[]; caption: string }
-type CitedFigure = Figure & { link: string }
+type StoredFigure = Figure & { ref: string }
+type SelectedFigure = Figure & { link: string }
 type ActiveReader = { owner: string; gateway: Pick<KgGateway, 'readImage'> }
 
 export interface FigureHit {
@@ -48,45 +49,17 @@ function label(caption: string) {
   return plain.replace(/([\\[\]!*<>_~$`|&])/gu, '\\$1')
 }
 
-// Rank only when the answer would overflow. Match adjacent Chinese characters,
-// words and figure numbers against the question, without another model or KG call.
-function selectFigures(figures: CitedFigure[], question: string, limit: number) {
-  let ordered = figures
-  if (question && new Set(figures.flatMap(figure => figure.urls)).size > limit) {
-    const ranked = figures.map(figure => {
-      const matches = new Set<string>()
-      for (const [word, pair] of figure.caption.toLowerCase().matchAll(/(?=(\p{Script=Han}{2}))|[a-z]{3,}|\d+(?:[.-]\d+)+/gu)) {
-        const term = pair ?? word
-        if (question.includes(term)) matches.add(term)
-      }
-      return { figure, score: matches.size }
-    }).filter(item => item.score > 0)
-    if (ranked.length) ordered = ranked.sort((a, b) => b.score - a.score).map(item => item.figure)
-  }
-  const seen = new Set<string>()
-  const selected: CitedFigure[] = []
-  for (const figure of ordered) {
-    const urls = figure.urls.filter(url => !seen.has(url))
-    if (!urls.length || urls.length > limit) continue
-    // Don't displace the next complete figure with a lower-ranked, smaller one.
-    if (seen.size + urls.length > limit) break
-    for (const url of urls) seen.add(url)
-    selected.push({ ...figure, urls })
-    if (seen.size === limit) break
-  }
-  return selected
-}
-
-/** Keep only the returned image addresses, scoped to one tool result. The
- * connection manager owns the transport. Never reconnect to illustrate an answer. */
+/** Only tool results can register image addresses. The model chooses which of
+ * their Markdown images to use and where they belong in the answer. */
 export class AnswerFigures {
-  private readonly hits = new Map<string, Figure[]>()
+  private readonly hits = new Map<string, StoredFigure[]>()
 
   constructor(private readonly store: Store, private readonly current: (sessionId: string) => ActiveReader | undefined) {}
 
-  remember(apiUrl: string, owner: string, callId: string, href: string, hit: FigureHit): void {
+  remember(apiUrl: string, owner: string, callId: string, href: string, hit: FigureHit): string[] {
     const key = JSON.stringify([owner, callId, href])
     const figures = this.hits.get(key) ?? []
+    const markdown: string[] = []
     for (const candidate of candidates(hit)) {
       if (figures.length >= 48) break
       const urls = new Set<string>()
@@ -100,36 +73,74 @@ export class AnswerFigures {
           // Raw Markdown can contain unrelated or malformed external images.
         }
       }
-      if (urls.size && urls.size <= MAX_IMAGES) figures.push({ urls: [...urls], caption: label(candidate.caption) })
+      if (!urls.size || urls.size > this.store.imageLimits.maxImagesPerMessage) continue
+      const ref = 'aim-figure:' + randomBytes(9).toString('base64url')
+      const caption = label(candidate.caption)
+      figures.push({ urls: [...urls], caption, ref })
+      markdown.push('![' + caption + '](' + ref + ')')
     }
-    if (!figures.length) return
-    this.hits.set(key, figures)
-    if (this.hits.size > 256) this.hits.delete(this.hits.keys().next().value!)
+    if (figures.length) {
+      this.hits.set(key, figures)
+      if (this.hits.size > 256) this.hits.delete(this.hits.keys().next().value!)
+    }
+    return markdown
   }
 
-  async render(
-    options: GenerateOptions, targets: ReadonlyMap<string, string | null>, calls: ReadonlyMap<string, string[]>, question: string,
-  ): Promise<string> {
-    if (!options.sessionId || !this.hits.size || options.signal?.aborted) return ''
-    const reader = this.current(options.sessionId)
-    if (!reader) return ''
-    const { maxImageBytes, maxImagesPerMessage, maxMessageImageBytes } = this.store.imageLimits
-    const cited: CitedFigure[] = []
-    for (const [number, href] of targets) {
-      if (!href) continue
-      for (const callId of calls.get(href) ?? []) {
-        for (const figure of this.hits.get(JSON.stringify([reader.owner, callId, href])) ?? []) {
-          cited.push({ ...figure, link: '[[' + number + '] ' + figure.caption + '](' + href + ')' })
+  private index(owner: string, targets: ReadonlyMap<string, string | null>, calls: ReadonlyMap<string, string[]>) {
+    const available = new Map<string, SelectedFigure>()
+    const numbers = new Map([...targets].map(([number, href]) => [href, number]))
+    for (const [href, ids] of calls) {
+      const number = numbers.get(href)
+      for (const callId of ids) {
+        for (const figure of this.hits.get(JSON.stringify([owner, callId, href])) ?? []) {
+          const title = (number ? '[' + number + '] ' : '') + figure.caption
+          const selected = { ...figure, link: '[' + title + '](' + href + ')' }
+          available.set(figure.ref, selected)
+          // The short reference selects the full figure. A copied source URL
+          // selects just that panel, even when several panels share a title.
+          for (const url of figure.urls) {
+            if (available.has(url) && !number) continue
+            const asset = new URL(url)
+            const panel = { ...selected, urls: [url] }
+            available.set(url, panel)
+            available.set(asset.pathname + asset.search, panel)
+          }
         }
       }
     }
-    const selected = selectFigures(cited, question.toLowerCase(), Math.min(MAX_IMAGES, maxImagesPerMessage))
-    if (!selected.length) return ''
+    return available
+  }
+
+  async render(
+    text: string, options: GenerateOptions, targets: ReadonlyMap<string, string | null>, calls: ReadonlyMap<string, string[]>,
+  ): Promise<string> {
+    const reader = options.sessionId && !options.signal?.aborted ? this.current(options.sessionId) : undefined
+    const { maxImageBytes, maxImagesPerMessage, maxMessageImageBytes } = this.store.imageLimits
+    const available = reader && this.index(reader.owner, targets, calls)
+    const seen = new Set<string>()
+    const edits: { start: number; end: number; figure?: SelectedFigure }[] = []
+    for (const { start, end, url } of markdownImages(text)) {
+      if (!url) continue
+      const figure = available?.get(url)
+      if (!figure) {
+        if (url.startsWith('aim-figure:')) edits.push({ start, end })
+        continue
+      }
+      const urls = figure.urls.filter(asset => !seen.has(asset))
+      if (!urls.length || seen.size + urls.length > maxImagesPerMessage) {
+        edits.push({ start, end })
+        continue
+      }
+      for (const asset of urls) seen.add(asset)
+      edits.push({ start, end, figure: { ...figure, urls } })
+    }
+    if (!edits.length) return text
     const deadline = AbortSignal.timeout(5000)
     const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline
     const maxBytes = Math.min(maxImageBytes, maxMessageImageBytes, 6 * 1024 * 1024)
     const load = async (imageUrl: string) => {
       try {
+        if (!reader) return
         const data = await reader.gateway.readImage({ imageUrl, maxBytes }, signal)
         signal.throwIfAborted()
         const image = await this.store.saveImage({ data: data.data, name: data.name, mediaType: data.mediaType })
@@ -139,21 +150,25 @@ export class AnswerFigures {
         // A missing, oversized or unavailable asset must not break the answer.
       }
     }
-    const files = await Promise.all(selected.map(figure => Promise.all(figure.urls.map(load))))
+    const files = await Promise.all(edits.map(({ figure }) => Promise.all(figure?.urls.map(load) ?? [])))
     const shown = new Set<string>()
-    const parts: string[] = []
     let remaining = maxMessageImageBytes
-    for (const [i, panels] of files.entries()) {
-      const figure = selected[i]!
-      const start = parts.length
-      for (const file of panels) {
+    let result = ''
+    let cursor = 0
+    for (const [i, { start, end, figure }] of edits.entries()) {
+      result += text.slice(cursor, start)
+      cursor = end
+      if (!figure) continue
+      const parts: string[] = []
+      for (const file of files[i]!) {
         if (!file || file.bytes > remaining || shown.has(file.path)) continue
         shown.add(file.path)
         remaining -= file.bytes
         parts.push('![' + figure.caption + '](<' + file.path + '>)')
       }
-      if (parts.length > start) parts.push(figure.link)
+      // If a file is unavailable the source still opens at the cited passage.
+      result += [...parts, figure.link].join('\n\n')
     }
-    return parts.join('\n\n')
+    return result + text.slice(cursor)
   }
 }

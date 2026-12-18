@@ -29,6 +29,7 @@ interface Hit extends FigureHit {
 export interface CitationFields {
   filename?: string
   citationHref?: string
+  figureMarkdown?: string[]
 }
 
 export type LinkCitation = (connection: LocalConnection, sessionId: string | undefined, hit: Hit, callId?: string) => Promise<CitationFields>
@@ -131,7 +132,8 @@ export function registerCitations(ctx: Context, manager: KgConnectionManager): L
     if (sessionId && callId && fields.citationHref) {
       try {
         const owner = sign(connection.descriptor, sessionId, 'figures')
-        figures.remember(connection.descriptor.apiUrl, owner, callId, fields.citationHref, hit)
+        const markdown = figures.remember(connection.descriptor.apiUrl, owner, callId, fields.citationHref, hit)
+        if (markdown.length) return { ...fields, figureMarkdown: markdown }
       } catch {
         // Malformed Markdown must not prevent the user from opening the citation.
       }

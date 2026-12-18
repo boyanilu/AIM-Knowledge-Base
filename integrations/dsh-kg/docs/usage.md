@@ -76,9 +76,9 @@ For uploads, text ingestion and document operations, specify the target knowledg
 
 Answers can cite the text returned by `kg_search` directly. Local keyword hits may be excerpts. `kg_read` can recover omitted text or links within the same chunk. If the user requests a read, the tool truncates the output, or an excerpt lacks a specific detail needed for the answer, pass the exact `evidence_ref` and use the returned offset only as needed. For a missing passage elsewhere, search for that specific detail. A `hasMore` flag means more results matched. Stop once the evidence answers the question. Deployments with image embeddings also return image hits, each carrying its caption, heading, source name, and original image URL.
 
-In DSH Desktop and Web, an answer that cites local hits can include up to four images before the sources. The plugin uses only the Markdown images in cited excerpts or read pages and directly cited image hits from this turn. When there are more images than will fit, it favors captions matching the question and keeps panels with a shared title together. Click the caption to open the source.
+In DSH Desktop and Web, `kg_search` and `kg_read` include a ready-to-copy `figure_markdown` for available illustrations. The model chooses which images help explain the answer and where to place them. Citing a passage alone displays no images.
 
-The plugin fetches the returned KG assets through the existing connector and saves them as DSH attachments. It issues no additional search, chunk read, document preview or model request. A figure number alone does not trigger a lookup. Ask for text only to omit automatic figures.
+The plugin resolves selected images from this turn's results through the existing connector and saves them as DSH attachments. Panels with a shared title stay together. Click the caption to open the source. No extra search, chunk read, document preview or model request is needed.
 
 To inspect a particular image, call `kg_read_image` with the exact `imageUrl` from an image hit or a KG asset link verified beside its caption in source text. The plugin accepts only image asset addresses on the connected KG origin and enforces the DSH attachment size limit. The browser loads the attachment without exposing the connector token or requiring a public image URL.
 
