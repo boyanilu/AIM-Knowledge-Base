@@ -8,7 +8,7 @@
 
 ## 兼容版本
 
-插件 **0.0.5** 已在 DeepSeek Harness **0.3.0-rc.2** 上验证。安装本版后，DSH 在 `>=0.3.0-rc.1 <1.0.0-0` 范围内升级（含预发布版）时，无需同步升级插件。
+插件 **0.0.5** 已在 DeepSeek Harness **0.3.0-rc.4** 上验证。安装本版后，DSH 在 `>=0.3.0-rc.1 <1.0.0-0` 范围内升级（含预发布版）时，无需同步升级插件。
 
 准备 Node.js 24.22.3 和 pnpm 11.7.0，确保 `dsh` 与 `pnpm` 在 PATH 中。KG 需要包含 **设置 → 集成 → 连接 dsh** 和本地连接器 API。
 
@@ -17,7 +17,7 @@
 先启动 KG。如果尚未安装 dsh，执行以下命令。
 
 ```sh
-npm install --global @deepseek-ai/dsh@0.3.0-rc.2
+npm install --global @deepseek-ai/dsh@0.3.0-rc.4
 ```
 
 在安装包所在目录执行以下命令。

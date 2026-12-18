@@ -6,14 +6,14 @@ In local mode, connect to a KG server advertising `knowledge.citation_preview`. 
 
 ## Compatibility
 
-- Plugin `0.0.5` was tested with DeepSeek Harness `0.3.0-rc.2`. It accepts `>=0.3.0-rc.1 <1.0.0-0`, including prereleases.
+- Plugin `0.0.5` was tested with DeepSeek Harness `0.3.0-rc.4`. It accepts `>=0.3.0-rc.1 <1.0.0-0`, including prereleases.
 - Use Node.js `^24.22.3` or `>=26.13.1`. This build was tested with Node.js 24.22.3 and pnpm 11.7.0. Keep both `dsh` and `pnpm` on PATH.
 - KG must include the Connect dsh setting and local connector API.
 - Embedded engine: `zleap-sag==0.15.0`. See [advanced configuration](docs/embedded.md).
 
 ## Quick start
 
-Start KG. For a fresh dsh installation, run `npm install --global @deepseek-ai/dsh@0.3.0-rc.2`.
+Start KG. For a fresh dsh installation, run `npm install --global @deepseek-ai/dsh@0.3.0-rc.4`.
 
 ### Install the local archive
 

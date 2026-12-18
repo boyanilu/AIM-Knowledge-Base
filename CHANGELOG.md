@@ -15,6 +15,7 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 - Back up the application database, uploads and engine data together. The API adds snapshot tables and columns on startup. For Docker Compose, keep the existing volumes and rebuild both the API and Web images (#53).
 - Save any changes you want to keep before switching snapshots. Switching replaces the current documents, graph and index. If AIM cannot reuse a verified index or compatible saved vectors, it rebuilds the index with the current embedding model, which may incur charges (#53).
 - To enable citation previews, upgrade the API, install `aim-lab-dsh-kg-0.0.5.tgz` in your existing DeepSeek Harness (DSH) profile and restart DSH. Keep the new filename so DSH loads the updated plugin. Older servers and embedded mode still provide text citations (#55).
+- The KG plugin 0.0.5, Web branding plugin 0.1.3 and no-web-search preset 1.0.2 work together on [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4). You can keep your existing rc.4 installation.
 
 ### Added
 
