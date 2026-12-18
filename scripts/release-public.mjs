@@ -74,7 +74,7 @@ const stableVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 function normalizeVersion(value) {
   const version = String(value || "").replace(/^v/, "");
   if (!stableVersion.test(version)) {
-    fail(`expected a stable semantic version such as 0.0.4, received ${value || "nothing"}`);
+    fail(`expected a stable semantic version (X.Y.Z), received ${value || "nothing"}`);
   }
   return version;
 }

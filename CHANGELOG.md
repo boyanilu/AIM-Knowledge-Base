@@ -8,9 +8,27 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-12-18
+
+### Upgrade notes
+
+- Back up the application database, uploads and engine data together. The API adds snapshot tables and columns on startup. For Docker Compose, keep the existing volumes and rebuild both the API and Web images (#53).
+- Save any changes you want to keep before switching snapshots. Switching replaces the current documents, graph and index. If AIM cannot reuse a verified index or compatible saved vectors, it rebuilds the index with the current embedding model, which may incur charges (#53).
+- To enable citation previews, upgrade the API and reinstall `aim-lab-dsh-kg-0.0.4.tgz` **from this release** in your DeepSeek Harness (DSH) profile, then restart DSH. The plugin version is unchanged. Older servers and embedded mode still provide text citations (#55).
+
+### Added
+
+- Save a source’s ready, published documents as a snapshot and compare added, changed and removed documents before restoring it. AIM verifies the new data before switching, preserving the source ID and settings (#53).
+- Open a citation in the DSH sidebar to read the published Markdown with the matching passage highlighted, or view the original PDF or Markdown when available. Answers can include selected illustrations with linked captions and keep related panels together (#55).
+
 ### Changed
 
-- Version tags now publish source archives, release notes and three installable DSH packages on GitHub. The knowledge base plugin, branding plugin and no-web-search preset each keep their own version. Maintainers run desktop builds, installer publication and dependency cache warming manually.
+- The KG Q&A skill checks for missing list items and table rows across passages before giving a total. It follows up within the requested scope and identifies gaps when the evidence is incomplete (#52).
+- Stable version tags now publish source archives, release notes and three installable DSH packages on GitHub. The knowledge base plugin, branding plugin and no-web-search preset each keep their own version. Maintainers run desktop builds, installer publication and dependency cache warming manually (#51).
+
+### Maintenance
+
+- Added a Chinese PowerShell startup guide in `docs/startup.md`, simplified contributor instructions and removed inherited SAG code ownership rules (#54).
 
 ## [0.0.4] - 2026-12-14
 
