@@ -1,5 +1,11 @@
 # Changelog
 
+## @aim-lab/dsh-kg 0.0.5
+
+- Open cited passages in the DSH sidebar and inspect the original PDF or Markdown when the connected server supports citation previews (#55).
+- Show selected illustrations with linked captions and check for missing evidence across split lists and tables (#52, #55).
+- Install the new archive under its versioned filename in the existing profile. Replacing an older archive at the same path can leave the old plugin installed.
+
 ## @aim-lab/dsh-kg 0.0.4
 
 - Build and test against DeepSeek Harness [0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2). The runtime accepts `>=0.3.0-rc.1 <1.0.0-0`, including later prereleases.

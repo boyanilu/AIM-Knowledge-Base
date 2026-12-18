@@ -8,7 +8,7 @@ The default `local` mode connects to a running KG application. It uses KG REST o
 
 ## Compatibility
 
-Plugin **0.0.4** was tested with DeepSeek Harness **0.3.0-rc.2**. The host range is `>=0.3.0-rc.1 <1.0.0-0`. Once you install this plugin, a later DSH 0.x release or prerelease alone does not require reinstallation.
+Plugin **0.0.5** was tested with DeepSeek Harness **0.3.0-rc.2**. The host range is `>=0.3.0-rc.1 <1.0.0-0`. Once you install this plugin, a later DSH 0.x release or prerelease alone does not require reinstallation.
 
 Prepare Node.js 24.22.3 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must include **Settings → Integrations → Connect dsh** and the local connector API.
 
@@ -23,14 +23,14 @@ npm install --global @deepseek-ai/dsh@0.3.0-rc.2
 Run these commands from the directory containing the local package archive.
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 Once `doctor` reports `KG 已连接`, use KG in the dsh conversation. Local discovery usually connects automatically without manual credentials.
 
-For DSH Desktop, open the app once to initialize its profile, then quit it completely, including the tray process. Use the CLI bundled with the app to run `dsh plugin --profile desktop add ./aim-lab-dsh-kg-0.0.4.tgz` and reopen the app. Keep the archive in a stable location. The Web and Desktop profiles have separate plugin lists.
+For DSH Desktop, open the app once to initialize its profile, then quit it completely, including the tray process. Use the CLI bundled with the app to run `dsh plugin --profile desktop add ./aim-lab-dsh-kg-0.0.5.tgz` and reopen the app. Keep the archive in a stable location. The Web and Desktop profiles have separate plugin lists.
 
 ## Save a connection
 
@@ -191,7 +191,7 @@ To develop or debug plugin changes, build a local package from the plugin worksp
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
 ```
 
 Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that profile.

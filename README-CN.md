@@ -246,12 +246,12 @@ cp -r "$SKILL_SRC/skill" ~/.codex/skills/sag-knowledge
 
 ### 在 DeepSeek Harness 中使用 KG
 
-通过 `@aim-lab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.4** 已在 **DeepSeek Harness 0.3.0-rc.2** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
+通过 `@aim-lab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.5** 已在 **DeepSeek Harness 0.3.0-rc.2** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
 
-启动知识库，按[打包说明](integrations/dsh-kg/docs/releasing.md)构建插件，然后在压缩包所在目录执行以下命令。
+启动知识库，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载插件，或按[打包说明](integrations/dsh-kg/docs/releasing.md)自行构建。保留带版本号的文件名，在安装包所在目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```

@@ -1,7 +1,7 @@
 {
   "name": "@aim-lab/dsh-kg",
   "description": "Local KG personal knowledge base plugin for DeepSeek Harness",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "keywords": [
     "deepseek-harness",
     "dsh",
