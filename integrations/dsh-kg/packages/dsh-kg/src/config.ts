@@ -59,7 +59,7 @@ const connectionSchema = z.object({
   apiUrl: z.string().default(''),
   mcpUrl: z.string().default(''),
   defaultSourceId: z.union([z.string(), z.const(null)]).default(null as never),
-  credentialId: z.const('local').default('local'),
+  credentialId: z.union(['local', 'profile']).default('local'),
 }).default(DEFAULT_CONNECTION_SETTINGS).volatile()
 
 // SettingsForms projects volatile fields from an object Config schema. Mode-specific

@@ -4,6 +4,7 @@ import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { mathFromMarkdown } from 'mdast-util-math'
 import { gfm } from 'micromark-extension-gfm'
 import { math } from 'micromark-extension-math'
+export { registerConnectionSettings } from './client-settings.js'
 
 // Bundled into the browser entry. React and DSH components stay owned by the host.
 export const AIMPreview = {

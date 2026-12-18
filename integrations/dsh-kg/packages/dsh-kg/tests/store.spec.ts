@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { credentialKey, type CredentialKey, type CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import type { KgConnectionDescriptor } from '../src/connection/types.js'
 import type { KgLocalSettings } from '../src/connection/types.js'
@@ -25,14 +25,7 @@ const DEFAULT_SETTINGS: KgLocalSettings = {
   credentialId: 'local',
 }
 
-function memoryStore(): {
-  store: KgConnectionStore
-  settings: { get(): KgLocalSettings; replace(next: object): Promise<void> }
-  credentials: {
-    replace(key: CredentialKey, record: unknown): void
-    readRecord(key: CredentialKey): Promise<CredentialRecord | undefined>
-  }
-} {
+function memoryStore() {
   let settings: Record<string, unknown> = {}
   const records = new Map<CredentialKey, unknown>()
   const credentials = {
@@ -65,7 +58,7 @@ function memoryStore(): {
       settings = { ...next }
     },
   } satisfies KgConnectionSettings
-  const deps = { credentials, settings: scope } satisfies KgConnectionStoreDeps
+  const deps = { credentials, settings: scope, profile: 'web' } satisfies KgConnectionStoreDeps
   return { store: new KgConnectionStore(deps), settings: scope, credentials }
 }
 
@@ -98,6 +91,30 @@ describe('KgConnectionStore', () => {
     })
 
     await expect(store.load()).resolves.toEqual({ ...descriptor, accessToken: 'rotated-token' })
+  })
+
+  it('keeps editor credentials scoped to the profile and the verified endpoint pair', async () => {
+    const { store, credentials, settings } = memoryStore()
+    await store.save(descriptor)
+    await store.save({ ...descriptor, accessToken: 'web-token' }, 'profile')
+    await expect(store.load()).resolves.toMatchObject({ accessToken: 'web-token' })
+    const other = new KgConnectionStore({ profile: 'desktop', credentials, settings })
+    await expect(other.load()).rejects.toThrow(/is missing/)
+    await expect(credentials.readRecord(credentialKey('dsh-kg', 'local'))).resolves.toMatchObject({
+      payload: { accessToken: descriptor.accessToken },
+    })
+    await settings.replace({ ...settings.get(), mcpUrl: 'https://other.test/mcp/' })
+    await expect(store.load()).rejects.toThrow(/does not match/)
+  })
+
+  it('restores a working connection if the credential provider rejects the new credential', async () => {
+    const { store, credentials, settings } = memoryStore()
+    await store.save(descriptor)
+    const before = settings.get()
+    vi.spyOn(credentials, 'modifyRecord').mockRejectedValueOnce(new Error('credential write denied'))
+    await expect(store.save({ ...descriptor, apiUrl: 'https://new.test/api' }, 'profile')).rejects.toThrow(/denied/)
+    expect(settings.get()).toEqual(before)
+    await expect(store.load()).resolves.toEqual(descriptor)
   })
 
   it('rejects a malformed stored grant with a structured configuration error', async () => {

@@ -8,7 +8,7 @@ In local mode, connect to a KG server advertising `knowledge.citation_preview`. 
 
 - Plugin `0.0.5` was tested with DeepSeek Harness `0.3.0-rc.4`. It accepts `>=0.3.0-rc.1 <1.0.0-0`, including prereleases.
 - Use Node.js `^24.22.3` or `>=26.13.1`. This build was tested with Node.js 24.22.3 and pnpm 11.7.0. Keep both `dsh` and `pnpm` on PATH.
-- KG must include the Connect dsh setting and local connector API.
+- KG must support the Agent plugin settings and connector API.
 - Embedded engine: `zleap-sag==0.15.0`. See [advanced configuration](docs/embedded.md).
 
 ## Quick start
@@ -29,20 +29,24 @@ When `doctor` reports that KG is connected, start or restart Web. Local discover
 
 ## Connect KG
 
-If discovery fails, save a connection using one of these routes:
+In DSH Desktop or Web, open **Plugins → Installed plugins → AIM Knowledge Base → Knowledge base connection**. Select **Auto-detect** or enter a backend address and port, such as `http://127.0.0.1` and `18000`. For a new remote server, download `agent-connection.json` from **Settings → Integrations → Agent plugin → Download configuration** in AIM, then select **Import file**. Keep this file private because it contains an access token.
+
+**Test connection** leaves your configuration unchanged. **Save** verifies REST and MCP before applying the connection to the current profile. If only the remote port changes, confirm the new port belongs to the same service. Import a new file when changing the host, protocol or path.
+
+The command line also supports these setup options.
 
 ```sh
 # Discover a running local KG automatically
 dsh plugin --profile web exec dsh-kg setup
 
-# Use a connection file exported from KG's Connect dsh settings
-dsh plugin --profile web exec dsh-kg setup ./kg-dsh.json
+# Use a connection file exported from the Agent plugin settings
+dsh plugin --profile web exec dsh-kg setup ./agent-connection.json
 
 # Specify the local KG address
 dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 ```
 
-For the exported-file option, run the command in that file's directory or replace `./kg-dsh.json` with its actual path. Run `dsh plugin --profile web exec dsh-kg doctor`, then restart dsh. Use the same profile and `DSH_HOME` for every command. Replace `web` consistently for a custom profile.
+For the exported-file option, run the command in that file's directory or replace `./agent-connection.json` with its actual path. Run `dsh plugin --profile web exec dsh-kg doctor`, then restart dsh. Use the same profile and `DSH_HOME` for every command. Replace `web` consistently for a custom profile.
 
 ## Ask dsh naturally
 

@@ -110,7 +110,10 @@ function connectionEndpoint(url: string): string {
   if (parsed.username || parsed.password) {
     throw new Error('discovery URL must not include a username or password')
   }
-  return new URL(LOOPBACK_CONNECTION_PATH, parsed).toString()
+  parsed.pathname = parsed.pathname.replace(/\/+$/u, '').replace(/\/api\/v1$/u, '') + LOOPBACK_CONNECTION_PATH
+  parsed.search = ''
+  parsed.hash = ''
+  return parsed.toString()
 }
 
 async function fetchWithTimeout(fetch: DiscoveryFetch, url: string, signal: AbortSignal): Promise<DiscoveryHttpResponse> {

@@ -396,6 +396,7 @@ export class KgApiClient {
     try {
       response = await this.fetch(`${this.descriptor.apiUrl}${path}`, {
         ...init,
+        redirect: 'error',
         headers,
         signal: requestSignal(init, signal),
       })

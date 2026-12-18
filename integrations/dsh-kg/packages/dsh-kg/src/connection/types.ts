@@ -16,7 +16,7 @@ export interface KgLocalSettings {
   readonly apiUrl: string
   readonly mcpUrl: string
   readonly defaultSourceId?: string | null
-  readonly credentialId: 'local'
+  readonly credentialId: 'local' | 'profile'
 }
 
 /** The credential payload kept separately from local settings. */
