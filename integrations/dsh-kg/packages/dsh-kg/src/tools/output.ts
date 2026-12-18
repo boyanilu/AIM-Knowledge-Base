@@ -1,5 +1,13 @@
 import type { ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 import type { ReadResult, SearchResult } from '../runtime/protocol.js'
+import type { CitationFields } from '../local/citations.js'
+
+export const CITATION_PROPERTIES = { filename: { type: 'string' }, citationHref: { type: 'string' } } as const
+
+export function renderCitation(item: CitationFields): string {
+  const name = item.filename ? `\n   filename: ${JSON.stringify(item.filename)}` : ''
+  return name + (item.citationHref ? `\n   citation_href: ${item.citationHref}` : '')
+}
 
 export const SEARCH_OUTPUT_SCHEMA = {
   type: 'object',
@@ -60,12 +68,12 @@ export function renderSearch(result: SearchResult, labels: ReadonlyMap<string, s
   }).join('\n\n')
 }
 
-export function renderRead(result: ReadResult): string {
+export function renderRead(result: ReadResult & CitationFields): string {
   const events = result.events?.length
     ? `\n\nRelated events:\n${result.events.map(event => `- ${event.title ?? event.id ?? 'event'}${event.summary ? `: ${event.summary}` : ''}`).join('\n')}`
     : ''
   const continuation = result.nextOffset === undefined
     ? '\n\nEnd of this chunk. If the passage is incomplete, use kg_search to find the continuation.'
     : `\n\nIf more text is needed, use kg_read with the same evidence_ref and offset=${result.nextOffset}.`
-  return `# ${result.title}\n\n${result.content}${events}${continuation}`
+  return `# ${result.title}${renderCitation(result)}\n\n${result.content}${events}${continuation}`
 }

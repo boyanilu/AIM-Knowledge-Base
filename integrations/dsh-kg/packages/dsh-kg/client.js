@@ -46,9 +46,323 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    const NS = 'aimCitation'
+    const CITATION = '@aim-lab/dsh-kg/citation'
+    const MARKDOWN = '@aim-lab/dsh-kg/markdown'
+    const messages = {
+      zh: {
+        title: '知识库原文', readOnly: '只读', loading: '正在读取原文…', failed: '原文暂时无法打开，请检查知识库连接。', retry: '重试',
+        source: '源码', pdf: '原始 PDF', original: '原始 Markdown', section: '章节', document: '全文',
+        line: '第 {range} 行', lines: '第 {range} 行', locate: '回到引用', copy: '复制', copied: '已复制', footnotes: '脚注',
+      },
+      en: {
+        title: 'Knowledge base', readOnly: 'Read-only', loading: 'Opening document…', failed: 'Could not open the document. Check the knowledge base connection.', retry: 'Retry',
+        source: 'Source', pdf: 'Original PDF', original: 'Original Markdown', section: 'Section', document: 'Full text',
+        line: 'Line {range}', lines: 'Lines {range}', locate: 'Go to citation', copy: 'Copy', copied: 'Copied', footnotes: 'Footnotes',
+      },
+    }
+
+    // A chat file link is resolved against the viewed session's working
+    // directory. Only the opaque identifier ever goes to the host.
+    function citationOf(address) {
+      const file = AIMPreview.parseFileAddress(address)
+      if (file?.scope !== 'session' || /[?#]/.test(address)) return
+      const match = /(?:^|\/)\.aim-citations\/(c_[\w-]{22})\.aimref$/.exec(file.path)
+      if (match) return { sessionId: file.sessionId, ref: match[1] }
+    }
+
+    async function openCitation(tab, sessionId, ref, view, signal, t) {
+      const url = new URL('api/aim-kg/citation', document.baseURI)
+      url.search = new URLSearchParams({ sessionId, ref, view }).toString()
+      const response = await fetch(url, { signal, redirect: 'error', cache: 'no-store', headers: { accept: 'application/json' } })
+        .catch(() => null)
+      const result = await response?.json().catch(() => null)
+      if (signal.aborted || tab.signal.aborted) return
+      if (!response?.ok || !result?.path) throw new Error(result?.message || t('failed'))
+
+      const { path, filename, location, hasOriginalMarkdown, hasPdf } = result
+      const address = AIMPreview.fileAddressFor(sessionId, undefined, path)
+      const markdown = view === 'markdown'
+      const line = view === 'pdf' ? undefined : location?.startLine
+      const params = {}
+      if (Number.isSafeInteger(line) && line > 0) params.line = line
+      // Keep the file address stable across citations. The navigation payload
+      // belongs to this opening only, and carries the whole range for markup.
+      if (markdown) params.aimCitation = { ref, filename, location, hasOriginalMarkdown, hasPdf }
+      tab.actions.openResource(address, { replaceTab: markdown, params })
+      // A reveal reuses the document tab without replacing the interim tab.
+      if (markdown && !tab.signal.aborted) tab.actions.close()
+    }
+
+    function CitationTab({ sessionId, useTabInfo, t }) {
+      const { tab } = useTabInfo()
+      const [attempt, retry] = React.useReducer(value => value + 1, 0)
+      const [error, setError] = React.useState('')
+      React.useEffect(() => {
+        if (!tab.visible) return
+        const citation = citationOf(tab.contentId)
+        if (!citation || citation.sessionId !== sessionId) {
+          setError(t('failed'))
+          return
+        }
+        const controller = new AbortController()
+        setError('')
+        openCitation(tab, sessionId, citation.ref, 'markdown', controller.signal, t).catch(reason => {
+          if (!controller.signal.aborted) setError(reason.message || t('failed'))
+        })
+        return () => controller.abort()
+      }, [sessionId, tab.contentId, tab.visible, tab.navigation.revision, attempt])
+      return h('div', {
+        role: error ? 'alert' : 'status',
+        style: { display: 'grid', justifyItems: 'center', alignContent: 'center', padding: 24, gap: 12,
+          flex: 1, fontSize: 14, color: 'var(--dsw-alias-label-secondary)' },
+      }, error || t('loading'), error && h('button', {
+        type: 'button', onClick: retry, style: { cursor: 'pointer', color: 'var(--dsw-alias-link)' },
+      }, t('retry')))
+    }
+
+    // Split only between top-level blocks. Tables, lists, fenced code and math
+    // can span many source lines, including the boundary between text pages.
+    function excerpt(text, line, endLine) {
+      if (!line) return { before: text }
+      const { children } = AIMPreview.fromMarkdown(text)
+      const selected = children.filter(node => node.position.end.line >= line && node.position.start.line <= (endLine || line))
+      if (!selected.length) return { before: text }
+      const first = selected[0]
+      const start = text.lastIndexOf('\n', first.position.start.offset - 1) + 1
+      const end = selected.at(-1).position.end.offset
+      // DOM list items and table rows follow the corresponding nodes in
+      // pre-order, even when the cited item lives inside a nested list.
+      const rows = []
+      function collect(node) {
+        if (node.type === 'tableRow' || node.type === 'listItem') rows.push(node)
+        node.children?.forEach(collect)
+      }
+      if (first.type === 'table' || first.type === 'list') collect(first)
+      const row = rows.findLastIndex(item => item.position.start.line <= line)
+      const references = children.filter(node => node.type === 'definition' || node.type === 'footnoteDefinition')
+        .map(node => text.slice(node.position.start.offset, node.position.end.offset))
+      return {
+        before: text.slice(0, start), selected: text.slice(start, end), after: text.slice(end), row,
+        definitions: references.length ? '\n\n' + references.join('\n\n') : '',
+      }
+    }
+
+    function reveal(scrollport, animate) {
+      const match = scrollport?.querySelector('[data-aim-match]')
+      if (!match) return
+      const row = match.querySelectorAll('tr,li')[Number(match.dataset.aimMatch)]
+      const target = row || match
+      const offset = target.getBoundingClientRect().top - scrollport.getBoundingClientRect().top
+      scrollport.scrollTop += offset - Math.min(scrollport.clientHeight * 0.18, 108)
+      if (animate) target.animate?.(
+        [{ backgroundColor: 'color-mix(in srgb, var(--dsw-alias-link) 18%, transparent)' }, { backgroundColor: 'transparent' }],
+        { duration: 1400, easing: 'ease-out' },
+      )
+    }
+
+    function citationImages(address) {
+      const file = AIMPreview.parseFileAddress(address)
+      if (file?.scope !== 'session') return
+      const directory = file.path.slice(0, file.path.lastIndexOf('/') + 1)
+      return {
+        resolve: value => /^\.\/images\/[a-f0-9]{64}\.(?:png|jpg|webp|gif)$/.test(value)
+          ? AIMPreview.fileMediaUrl(document.baseURI, directory + value.slice(2)) : undefined,
+      }
+    }
+
+    // MarkdownText accepts remote images before consulting pathImages. Only
+    // pass through the exact inline form emitted by the host, even if our
+    // Markdown grammars disagree about references, GFM tables or math.
+    function safeImages(text) {
+      const unsafe = /!\[(?!(?:[^\\[\]\r\n]|\\.)*\]\(\.\/images\/[a-f0-9]{64}\.(?:png|jpg|webp|gif)\))/gu
+      if (!unsafe.test(text)) return text
+      // Keep literal code examples intact. DSH's custom TeX grammar can
+      // consume a code delimiter that ordinary GFM treats as an opener. A
+      // span after a possible TeX opener is therefore not a safe exemption.
+      const math = text.search(/\$|\\(?:\(|\[)/u)
+      const code = []
+      function collect(node) {
+        if (math >= 0 && node.position.start.offset >= math) return
+        if (node.type === 'code' || node.type === 'inlineCode') code.push(node.position)
+        else node.children?.forEach(collect)
+      }
+      collect(AIMPreview.fromMarkdown(text))
+      let i = 0
+      return text.replace(unsafe, (prefix, offset) => {
+        while (i < code.length && code[i].end.offset <= offset) i++
+        return i < code.length && code[i].start.offset <= offset ? prefix : '!\\['
+      })
+    }
+
+    const styles = `
+      .aim-kg-document {
+        display:flex; flex-direction:column; height:100%; min-height:0; min-width:0;
+        font-family:var(--dsw-font,system-ui); white-space:normal;
+      }
+      .aim-kg-header {
+        display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; padding:10px 16px;
+        border-bottom:1px solid var(--dsw-alias-border-l3); color:var(--dsw-alias-label-secondary);
+        font-size:13px; line-height:1.5;
+      }
+      .aim-kg-title {display:flex; align-items:center; flex:1 0 100%; gap:5px; min-width:0; font-size:12px}
+      .aim-kg-file {flex:1; font-size:14px; font-weight:600; color:var(--dsw-alias-label-primary)}
+      .aim-kg-file,.aim-kg-heading {white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+      .aim-kg-heading {flex:1 0 24px}
+      .aim-kg-header button {
+        display:inline-flex; align-items:center; gap:5px; border:0; background:none; color:inherit;
+        border-radius:var(--dsw-radius-sm,6px); padding:4px 7px; cursor:pointer; font:inherit; white-space:nowrap;
+      }
+      .aim-kg-header button[data-aim-locate] {
+        color:var(--dsw-alias-link); font-weight:500; background:color-mix(in srgb,currentColor 8%,transparent);
+      }
+      .aim-kg-header button:enabled:hover {background:var(--dsw-alias-bg-layer-2)}
+      .aim-kg-header button:disabled {opacity:.65; cursor:wait}
+      .aim-kg-text {
+        flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; overflow-anchor:none;
+        padding:16px 22px; overflow-wrap:anywhere;
+      }
+      .aim-kg-match {
+        margin:16px -10px; padding:9px 10px; border-radius:3px 8px 8px 3px;
+        box-shadow:inset 3px 0 var(--dsw-alias-link);
+        background:color-mix(in srgb,var(--dsw-alias-link) 7%,transparent);
+      }
+      .aim-kg-match > div > :first-child,.aim-kg-text > :first-child > div > :first-child {margin-top:0}
+      .aim-kg-match > div > :last-child {margin-bottom:0}
+    `
+
+    function CitationHeader({ citation, tab, sessionId, locate, t }) {
+      const { IconQuoteOutlineRegular, IconCodeOutlineRegular, FileTypeIcon, PermissionIconReadOnlyRegular } =
+        require('@deepseek-ai/dsh-client-ui-primitives/client')
+      const [error, setError] = React.useState('')
+      const [pending, setPending] = React.useState('')
+      const request = React.useRef()
+      React.useEffect(() => () => request.current?.abort(), [])
+      const { location, filename, ref, hasOriginalMarkdown, hasPdf } = citation
+      const { startLine, endLine, heading, match } = location
+      const range = endLine > startLine ? startLine + '–' + endLine : String(startLine)
+      const position = match === 'heading' ? t('section') : t(endLine > startLine ? 'lines' : 'line', { range })
+      const action = (view, icon) => h('button', {
+        type: 'button', disabled: !!pending, 'aria-busy': pending === view,
+        onClick: async () => {
+          const controller = new AbortController()
+          request.current = controller
+          setPending(view)
+          setError('')
+          try {
+            await openCitation(tab, sessionId, ref, view, controller.signal, t)
+          } catch (reason) {
+            if (!controller.signal.aborted) setError(reason.message || t('failed'))
+          } finally {
+            if (!controller.signal.aborted) setPending('')
+          }
+        },
+      }, icon, pending === view ? t('loading') : t(view))
+      return h('header', { className: 'aim-kg-header' },
+        h('div', { className: 'aim-kg-title' },
+          h('div', { className: 'aim-kg-file', title: filename }, filename),
+          h(PermissionIconReadOnlyRegular, { size: 14 }), t('readOnly')),
+        startLine ? h('button', {
+          type: 'button', 'data-aim-locate': '', title: t('locate'),
+          onClick: locate,
+        }, h(IconQuoteOutlineRegular, { size: 14 }), position)
+          : h('span', null, t('document')),
+        h('span', { className: 'aim-kg-heading', title: heading }, heading),
+        action('source', h(IconCodeOutlineRegular, { size: 15 })),
+        hasOriginalMarkdown && action('original', h(FileTypeIcon, { kind: 'markdown', size: 15 })),
+        hasPdf && action('pdf', h(FileTypeIcon, { kind: 'pdf', size: 15 })),
+        error && h('div', { role: 'alert' }, error),
+      )
+    }
+
+    function CitationMarkdown({ sessionId, content, resourceAddress, useTabInfo, scrollportRef, t }) {
+      const { MarkdownText } = require('@deepseek-ai/dsh-client-ui-primitives/client')
+      const { tab } = useTabInfo()
+      const { params, revision } = tab.navigation
+      const citation = params?.aimCitation
+      const text = content.kind === 'text' ? content.text : ''
+      const last = content.kind === 'text' ? content.pages.at(-1) : undefined
+      const waiting = last && params?.line >= last.offset + last.lines && !content.eof
+      const sections = React.useMemo(() => {
+        const split = waiting ? { before: text } : excerpt(text, params?.line, citation?.location.endLine)
+        for (const part of ['before', 'selected', 'after']) {
+          if (split[part]) split[part] = safeImages(split[part] + (split.definitions ?? ''))
+        }
+        return split
+      }, [text, params, waiting])
+      const pathImages = React.useMemo(() => citationImages(resourceAddress), [resourceAddress])
+      const labels = React.useMemo(() => ({
+        code: { copyLabel: t('copy'), copiedLabel: t('copied') }, footnotes: t('footnotes'),
+      }), [t])
+      const scroller = React.useRef(null)
+      const jump = React.useRef(null)
+      const cancel = React.useCallback(() => { jump.current = null }, [])
+      React.useEffect(() => cancel, [revision, cancel])
+      // DSH restores its saved scroll position before the first frame. An
+      // undecoded image can still push the cited block down after that frame.
+      // Follow only this navigation, and stop as soon as the reader moves.
+      const align = React.useCallback(first => {
+        const node = scroller.current
+        if (first) jump.current = {}
+        const pending = jump.current
+        if (!node || !pending) return
+        requestAnimationFrame(() => {
+          if (pending !== jump.current || !node.isConnected) return
+          if (pending.top !== undefined && Math.abs(node.scrollTop - pending.top) > 1) return cancel()
+          reveal(node, first)
+          pending.top = node.scrollTop
+          if (![...node.querySelectorAll('img')].some(image => !image.complete)) cancel()
+        })
+      }, [cancel])
+      const locate = React.useCallback(() => align(true), [align])
+      const imageSettled = event => { if (event.target.tagName === 'IMG') align(false) }
+      const attach = React.useCallback(node => {
+        scroller.current = node
+        if (!node) return scrollportRef(null)
+        scrollportRef(node, {
+          restoreScroll: top => { node.scrollTop = top },
+          revealLine: locate,
+        })
+      }, [scrollportRef, locate])
+      const body = (value, marked) => value && h('div', marked
+        ? { className: 'aim-kg-match', 'data-aim-match': sections.row } : null,
+      h(MarkdownText, { text: value, labels, pathImages, streaming: waiting }))
+      return h('section', { className: 'aim-kg-document' },
+        h('style', null, styles),
+        citation && h(CitationHeader, { key: revision, tab, sessionId, citation, locate, t }),
+        h('article', {
+          className: 'aim-kg-text', ref: attach, onLoadCapture: imageSettled, onErrorCapture: imageSettled,
+          onWheel: cancel, onPointerDown: cancel, onTouchStart: cancel, onKeyDown: cancel,
+        },
+          body(sections.before), body(sections.selected, true), body(sections.after),
+        ),
+      )
+    }
+
+    function registerPreview(ctx) {
+      ctx.effect(() => ctx.locale.register(NS, messages))
+      const t = ctx.locale.bind(NS)
+      const title = () => t('title')
+      ctx.effect(() => ctx.sidebarRightTabs.register({
+        id: CITATION, kind: 'aim-citation', patterns: ['*.aimref'], priority: 'extension',
+        canOpen: address => !!citationOf(address), title,
+      }))
+      ctx.effect(() => ctx.documentPreviews.register({
+        id: MARKDOWN, extensions: ['aim.md'], priority: 'extension',
+        loading: 'text-pages', sourceLines: true, title,
+      }))
+      for (const [name, key, component] of [
+        ['sidebar.right.pane.tab', CITATION, CitationTab],
+        ['sidebar.right.tab.document', MARKDOWN, CitationMarkdown],
+      ]) {
+        ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, key, locale: NS }, component)))
+      }
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
+        ctx.inject?.(['locale', 'sidebarRightTabs', 'documentPreviews'], registerPreview)
         ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
           name: 'tool.call.toolview', key: 'kg_read_image', id: 'dsh-kg-image',
         }, ImageToolView))

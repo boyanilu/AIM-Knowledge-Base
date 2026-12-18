@@ -3,11 +3,12 @@ import { kgEvidenceRef } from '../brand.js'
 import type { KgConnectionManager } from '../connection/manager.js'
 import type { ResolvedConfig, ResolvedEmbeddedConfig, ResolvedLocalConfig } from '../config.js'
 import { decodeLocalEvidenceRef } from '../local/api-client.js'
+import type { LinkCitation } from '../local/citations.js'
 import { presentReadCall } from '../presentation.js'
 import type { KgRuntimeClient } from '../runtime/client.js'
 import type { ReadResult } from '../runtime/protocol.js'
 import { localInputError, localOperation, requireToolCapability } from './local.js'
-import { READ_OUTPUT_SCHEMA, renderRead } from './output.js'
+import { CITATION_PROPERTIES, READ_OUTPUT_SCHEMA, renderRead } from './output.js'
 
 interface ReadOutput {
   title: string
@@ -54,11 +55,14 @@ function createEmbeddedReadTool(client: KgRuntimeClient, config: ResolvedEmbedde
   })
 }
 
-function createLocalReadTool(manager: Pick<KgConnectionManager, 'ensureConnected'>, config: ResolvedLocalConfig) {
+function createLocalReadTool(manager: Pick<KgConnectionManager, 'ensureConnected'>, config: ResolvedLocalConfig, cite?: LinkCitation) {
   return defineTool({
     name: 'kg_read', description: 'Read a requested page of the same chunk returned by kg_search. No access to adjacent chunks.',
     parameters: pageParameters(config.maxReadChars),
-    output: { schema: READ_OUTPUT_SCHEMA, render: (_args, value) => [{ type: 'text', text: renderRead(value as ReadResult) }] },
+    output: {
+      schema: { ...READ_OUTPUT_SCHEMA, properties: { ...READ_OUTPUT_SCHEMA.properties, ...CITATION_PROPERTIES } },
+      render: (_args, value) => [{ type: 'text', text: renderRead(value as ReadResult) }],
+    },
     timeoutMs: config.requestTimeoutMs, isConcurrencySafe: () => true,
     execute(args, exec) {
       return localOperation(manager, exec.signal, async connection => {
@@ -84,6 +88,7 @@ function createLocalReadTool(manager: Pick<KgConnectionManager, 'ensureConnected
         const sourceName = typeof chunk.sourceName === 'string' ? chunk.sourceName.trim() : ''
         const label = heading || sourceName
         return { title: label ? `${label} (${chunk.chunkId})` : `${chunk.sourceId}/${chunk.chunkId}`, content, offset,
+          ...await cite?.(connection, exec.agent?.id, chunk),
           ...(nextOffset < characters.length && consumed > 0 ? { nextOffset } : {}), totalChars: characters.length }
       })
     },
@@ -92,8 +97,8 @@ function createLocalReadTool(manager: Pick<KgConnectionManager, 'ensureConnected
 }
 
 /** Build the mode-specific bounded evidence reader. */
-export function createReadTool(client: KgRuntimeClient | Pick<KgConnectionManager, 'ensureConnected'>, config: ResolvedConfig) {
+export function createReadTool(client: KgRuntimeClient | Pick<KgConnectionManager, 'ensureConnected'>, config: ResolvedConfig, cite?: LinkCitation) {
   return config.mode === 'embedded'
     ? createEmbeddedReadTool(client as KgRuntimeClient, config)
-    : createLocalReadTool(client as Pick<KgConnectionManager, 'ensureConnected'>, config)
+    : createLocalReadTool(client as Pick<KgConnectionManager, 'ensureConnected'>, config, cite)
 }

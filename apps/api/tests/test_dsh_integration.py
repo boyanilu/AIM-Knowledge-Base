@@ -829,6 +829,103 @@ async def test_connector_token_calls_approved_knowledge_apis(
     assert deleted.json()["status"] == "succeeded"  # This input had never started processing.
 
 
+
+@pytest.mark.asyncio
+async def test_connector_citation_preview_is_bound_to_the_published_document(monkeypatch):
+    from hashlib import sha256
+
+    from sag_api.enums import JobType
+    from sag_api.sag.dto import ChunkInfo
+
+    async with _connector_api_resource() as (client, app, jwt, headers, sid, _ids):
+        directory = Path(settings.upload_dir) / sid
+        directory.mkdir(parents=True, exist_ok=True)
+        doc_id, pdf_id, publication = uuid4().hex, uuid4().hex, uuid4().hex
+        operation = uuid4().hex
+        original = directory / f"{doc_id}_manual.md"
+        link = "![fig](manual.parsed.md.assets/images/a.png)"
+        original.write_text(f"# Original\n\n## Install\n\nPrepare\nRun\n{link}", encoding="utf-8")
+        pdf = directory / f"{pdf_id}_manual.pdf"
+        pdf.write_bytes(b"%PDF-1.7\nexample\n%%EOF")
+        async with SessionLocal() as session:
+            session.add_all([
+                Document(id=doc_id, source_id=sid, filename="manual.md", storage_path=str(original),
+                         status=DocumentStatus.PAUSED, sag_source_id=publication, published_operation_id=operation),
+                Document(id=pdf_id, source_id=sid, filename="manual.pdf", storage_path=str(pdf),
+                         status=DocumentStatus.READY, sag_source_id="pdf-input"),
+                Document(source_id=sid, filename="manual.md", storage_path="",
+                         status=DocumentStatus.READY, sag_source_id="same-name"),
+            ])
+            await session.flush()
+            session.add(Job(
+                source_id=sid, document_id=doc_id, status=JobStatus.SUCCEEDED, type=JobType.PROCESS_DOCUMENT,
+                payload={"process_request": {
+                    "context": {"operation_id": operation},
+                    "source": {"original_sha256": sha256(original.read_bytes()).hexdigest()},
+                }},
+            ))
+            await session.commit()
+
+        async def get_chunk(_partition, chunk_id, **kwargs):
+            return ChunkInfo(
+                chunk_id=chunk_id, publication_id="pdf-input" if chunk_id == "pdf" else publication,
+                heading="Install", content="Prepare\nRun", raw_content="Prepare\r\nRun",
+            )
+
+        async def markdown(_partition, article_id, **kwargs):
+            assert article_id in {publication, "pdf-input"}
+            return f"# Install\r\nPrepare\r\nRun\r\n{link}"
+
+        monkeypatch.setattr(app.state.engine_manager, "get_chunk", get_chunk)
+        monkeypatch.setattr(app.state.engine_manager, "get_document_markdown", markdown)
+        root = f"/api/v1/sources/{sid}"
+        chunk = f"{root}/chunks/markdown"
+        document = f"{root}/documents/{doc_id}"
+        response = (await client.get(chunk, headers=headers)).json()
+        assert "raw_content" not in response and "publication_id" not in response
+        citation = response["citation"]
+        assert citation["document_id"] == doc_id and citation["filename"] == "manual.md"
+        params = {"revision": citation["revision"]}
+        preview = await client.get(f"{chunk}/preview", headers=headers, params=params)
+        assert preview.status_code == 200
+        assert "no-store" in preview.headers["cache-control"]
+        data = preview.json()
+        assert data["location"] == {"match": "exact", "start_line": 2, "end_line": 3, "heading": "Install"}
+        assert data["has_original_markdown"] and not data["has_pdf"]
+        assert data["image_publication"] == publication
+        assert f"{root}/assets/manual.parsed.md.assets/images/a.png?publication={publication}" in data["markdown"]
+        uploaded = await client.get(f"{chunk}/preview", headers=headers, params={**params, "view": "original"})
+        assert uploaded.json()["location"]["start_line"] == 5
+        assert uploaded.json()["markdown"] == original.read_text(encoding="utf-8")
+        original.write_text("unpublished replacement", encoding="utf-8")
+        changed = await client.get(f"{chunk}/preview", headers=headers, params={**params, "view": "original"})
+        assert changed.status_code == 409
+        assert "citation" not in (await client.get(chunk, headers=jwt)).json()
+        assert (await client.get(f"{chunk}/preview", headers=jwt, params=params)).status_code == 403
+        for route in ("parsed", "preview", "file"):
+            assert (await client.get(f"{document}/{route}", headers=headers)).status_code == 401
+
+        image = f"{root}/documents/{pdf_id}/citation-preview"
+        assert (await client.get(image, headers=headers, params=params)).status_code == 409
+        pdf_citation = (await client.get(f"{root}/chunks/pdf", headers=headers)).json()["citation"]
+        pdf_params = {"revision": pdf_citation["revision"]}
+        details = (await client.get(image, headers=headers, params=pdf_params)).json()
+        assert details["location"]["match"] == "none"
+        assert details["has_pdf"] and not details["has_original_markdown"]
+        stream = await client.get(image, headers=headers, params={**pdf_params, "view": "pdf"})
+        assert stream.headers["content-type"] == "application/pdf" and stream.content == pdf.read_bytes()
+        pdf.unlink()
+        unavailable = await client.get(image, headers=headers, params={**pdf_params, "view": "pdf"})
+        assert unavailable.status_code == 404
+
+        async with SessionLocal() as session:
+            current = await session.get(Document, doc_id)
+            current.published_operation_id = uuid4().hex
+            await session.commit()
+        stale = await client.get(f"{chunk}/preview", headers=headers, params=params)
+        assert stale.status_code == 409
+
+
 @pytest.mark.asyncio
 async def test_connector_token_cannot_call_sag_control_plane_apis():
     async with _connector_api_resource() as (
@@ -875,6 +972,7 @@ async def test_connector_token_cannot_call_sag_control_plane_apis():
                 "sources.create",
                 "knowledge.search",
                 "knowledge.read",
+                "knowledge.citation_preview",
                 "documents.list",
                 "documents.get",
                 "documents.upload",
@@ -947,7 +1045,7 @@ async def test_connector_global_search_is_structured_only(
 ):
     from sag_api.api.v1 import search as search_module
     from sag_api.sag import RetrievedSection, SearchOutcome
-    from sag_api.schemas.search import SearchResponse, SectionOut
+    from sag_api.schemas.search import ImageHitOut, SearchResponse, SectionOut
     from sag_api.services import universe_service
 
     class SpyLLM:
@@ -961,6 +1059,7 @@ async def test_connector_global_search_is_structured_only(
             return "JWT summary [1]"
 
     save_calls = 0
+    document_id = uuid4().hex
 
     async def fake_prepare(session, _engine_manager, body):
         source = await session.get(Source, body.source_ids[0])
@@ -990,6 +1089,10 @@ async def test_connector_global_search_is_structured_only(
                         source_name=source.name,
                     )
                 ],
+                images=[
+                    ImageHitOut(id="fig", source_id=source.id, document_id=document_id,
+                                publication_id=section.source_id, image_url="img.png"),
+                ],
                 stats={"sources": 1},
             ),
         )
@@ -1012,6 +1115,12 @@ async def test_connector_global_search_is_structured_only(
         _source_ids,
     ):
         app.state.llm = spy_llm
+        async with SessionLocal() as session:
+            session.add(Document(
+                id=document_id, source_id=source_id, filename="structured.md", storage_path="",
+                status=DocumentStatus.READY, sag_source_id="document-structured",
+            ))
+            await session.commit()
         request = {
             "query": "structured search",
             "source_ids": [source_id],
@@ -1022,6 +1131,10 @@ async def test_connector_global_search_is_structured_only(
         assert connector_response.status_code == 200
         connector_body = connector_response.json()
         assert connector_body["sections"][0]["chunk_id"] == "structured-chunk"
+        citation = connector_body["sections"][0]["citation"]
+        assert citation["document_id"] == document_id and len(citation["revision"]) == 64
+        assert connector_body["images"][0]["citation"] == citation
+        assert "publication_id" not in connector_body["images"][0]
         assert connector_body["summary"] == ""
         assert connector_body["exploration_id"] is None
         assert spy_llm.complete_calls == 0
@@ -1030,6 +1143,7 @@ async def test_connector_global_search_is_structured_only(
         jwt_response = await client.post("/api/v1/search", headers=jwt_headers, json=request)
 
     assert jwt_response.status_code == 200
+    assert "citation" not in jwt_response.json()["sections"][0]
     assert jwt_response.json()["summary"] == "JWT summary [1]"
     assert jwt_response.json()["exploration_id"] == "jwt-exploration"
     assert spy_llm.complete_calls == 1

@@ -79,6 +79,9 @@ class ChunkInfo(BaseModel):
 
     chunk_id: str
     publication_id: str | None = Field(default=None, exclude=True)
+    raw_content: str = Field(default="", exclude=True)
+    # Optional offsets are hints into the published body, verified before navigation.
+    source_span: tuple[int, int] | None = Field(default=None, exclude=True)
     heading: str = ""
     content: str = ""
     rank: int = 0

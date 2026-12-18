@@ -24,6 +24,7 @@ const destination = output ? resolve(output) : await mkdtemp(join(tmpdir(), 'dsh
 if (output) await mkdir(destination)
 runPnpm(['run', 'build'], { stdio: 'inherit' })
 execFileSync(process.execPath, ['--check', 'packages/dsh-kg/lib/dsh-kg-cli.js'], { stdio: 'inherit' })
+execFileSync(process.execPath, ['--check', 'packages/dsh-kg/lib/client.js'], { stdio: 'inherit' })
 runPnpm(['--filter', '@aim-lab/dsh-kg', 'pack', '--pack-destination', destination], { stdio: 'inherit' })
 const archive = (await readdir(destination)).find(file => file.endsWith('.tgz'))
 if (!archive) throw new Error('package archive was not created')
@@ -33,7 +34,8 @@ const listing = execFileSync('tar', ['-tzf', archive], tarOptions)
 const entries = listing.split(/\r?\n/u).filter(Boolean)
 const required = [
   'package/package.json', 'package/lib/index.js', 'package/lib/index.d.ts', 'package/lib/cli.js',
-  'package/lib/dsh-kg-cli.js', 'package/cordis.patch.yml', 'package/client.js',
+  'package/lib/dsh-kg-cli.js', 'package/cordis.patch.yml', 'package/lib/client.js',
+  'package/lib/local/citations.js', 'package/lib/local/preview.js',
   'package/runtime/pyproject.toml', 'package/runtime/uv.lock',
   'package/runtime/src/dsh_kg_runtime/__main__.py', 'package/scripts/setup-runtime.mjs',
   'package/docs/embedded.md', 'package/THIRD_PARTY_NOTICES',
@@ -60,6 +62,7 @@ if (manifest.bin?.['dsh-kg'] !== './lib/dsh-kg-cli.js') {
 const duplicatedPeers = Object.keys(manifest.dependencies ?? {}).filter(name => name in (manifest.peerDependencies ?? {}))
 if (duplicatedPeers.length > 0) throw new Error(`package dependencies duplicate host peers: ${duplicatedPeers.join(', ')}`)
 const packedCli = readPackedFile('lib/dsh-kg-cli.js', { maxBuffer: 8 * 1024 * 1024 })
+const packedClient = readPackedFile('lib/client.js', { maxBuffer: 8 * 1024 * 1024 })
 if (/(?:from\s+|import\()["']@deepseek-ai\//u.test(packedCli)) {
   throw new Error('standalone CLI bundle still imports a host service package')
 }
@@ -67,7 +70,7 @@ if (!packedCli.includes('/*! Bundled license information:')) {
   throw new Error('standalone CLI bundle does not preserve esbuild legal comments')
 }
 const packedNotices = readPackedFile('THIRD_PARTY_NOTICES', { maxBuffer: 8 * 1024 * 1024 })
-for (const packageName of ['@deepseek-ai/cordis', '@deepseek-ai/schemastery', '@modelcontextprotocol/sdk', 'ajv']) {
+for (const packageName of ['@deepseek-ai/cordis', '@deepseek-ai/schemastery', '@modelcontextprotocol/sdk', 'ajv', 'mdast-util-from-markdown']) {
   if (!new RegExp(`^## ${packageName.replaceAll('/', '\\/')}@[^\\n]+$`, 'mu').test(packedNotices)) {
     throw new Error(`THIRD_PARTY_NOTICES does not cover ${packageName}`)
   }
@@ -79,6 +82,9 @@ if (!/^Source: .+$/mu.test(packedNotices) || !/^License: .+$/mu.test(packedNotic
 runPnpm(['run', 'build'], { stdio: 'inherit' })
 if (packedCli !== await readFile('packages/dsh-kg/lib/dsh-kg-cli.js', 'utf8')) {
   throw new Error('standalone CLI build is not reproducible')
+}
+if (packedClient !== await readFile('packages/dsh-kg/lib/client.js', 'utf8')) {
+  throw new Error('browser client build is not reproducible')
 }
 if (packedNotices !== await readFile('packages/dsh-kg/THIRD_PARTY_NOTICES', 'utf8')) {
   throw new Error('generated THIRD_PARTY_NOTICES is not reproducible')

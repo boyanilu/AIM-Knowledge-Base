@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import BaseModel, Field, model_validator
 
 from sag_api.enums import SearchStrategy
+from sag_api.schemas.chunk import CitationDocument
 from sag_api.schemas.insight import EntityOut, GraphRelationOut
 
 
@@ -52,6 +53,8 @@ class ImageHitOut(BaseModel):
     caption: str = ""
     heading: str = ""
     score: float = 0.0
+    publication_id: str | None = Field(default=None, exclude=True)
+    citation: CitationDocument | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SectionOut(BaseModel):
@@ -63,6 +66,7 @@ class SectionOut(BaseModel):
     source_id: str | None
     source_name: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    citation: CitationDocument | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SearchEventOut(BaseModel):

@@ -487,18 +487,24 @@ async def test_upload_to_deleting_source_is_rejected_before_writing_files(deleti
 @pytest.mark.parametrize("state", ["active", "deleting", "delete_failed", "deleting_during_read"])
 async def test_retained_chunk_respects_source_deletion_before_and_after_read(deleting_source, state):
     from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
 
     from sag_api.api.v1.sources import get_chunk
     from sag_api.core.errors import NotFoundError
     from sag_api.db.models import OctxAsset, OctxInstallation, OctxRelease
     from sag_api.enums import OctxAssetOwnership, OctxInstallationStatus, OctxReleaseOrigin
     from sag_api.sag.dto import ChunkInfo
+    from sag_api.services.citation_preview import citation_preview
 
     source_id, _document_id, _processing_id, range_id, *_ = deleting_source
     retained_range = uuid4().hex
     calls = []
 
     class Reader:
+        async def get_document_markdown(self, config_id, article_id, *, source=None):
+            assert config_id == retained_range and article_id == "imported-input"
+            return "# Old\nretained original"
+
         async def get_chunk(self, config_id, chunk_id, *, source=None, source_ids=None):
             calls.append(config_id)
             if config_id == range_id:
@@ -541,11 +547,21 @@ async def test_retained_chunk_respects_source_deletion_before_and_after_read(del
         await session.commit()
         try:
             if state == "active":
-                chunk = await get_chunk(source_id, "old-chunk", session=session, engine_manager=Reader())
+                request = SimpleNamespace(state=SimpleNamespace(auth_kind="connector"))
+                chunk = await get_chunk(
+                    source_id, "old-chunk", session=session, engine_manager=Reader(), request=request,
+                )
                 assert chunk["content"] == "retained original" and chunk["source_id"] == source_id
                 assert calls == [range_id, retained_range]
                 with pytest.raises(NotFoundError):
                     await get_chunk(source_id, "removed-local", session=session, engine_manager=Reader())
+                params = {"chunk_id": "old-chunk", "revision": chunk["citation"]["revision"], "view": "markdown"}
+                preview = await citation_preview(session, source, Reader(), **params)
+                assert preview.location.start_line == 2 and not preview.has_original_markdown
+                installation.retain_until = datetime.now(UTC) - timedelta(seconds=1)
+                await session.commit()
+                with pytest.raises(NotFoundError):
+                    await citation_preview(session, source, Reader(), **params)
             else:
                 with pytest.raises(NotFoundError):
                     await get_chunk(source_id, "old-chunk", session=session, engine_manager=Reader())

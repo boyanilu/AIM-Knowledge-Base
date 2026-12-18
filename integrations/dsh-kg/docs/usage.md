@@ -105,7 +105,15 @@ The Web agent can select a strategy through a persona or global JEV settings. As
 
 For lists, comparisons or passages spanning chunks, consider a larger `limit` from the start. If results repeat, drift off topic or leave gaps, adjust the query, result count or retrieval strategy. The numbers in the examples below are illustrative.
 
-The skill numbers sources used in the answer and reuses a number for repeated citations. When a usable link to the original is available, the answer can link to it. Otherwise, the citation includes a number, the book or document title and the most specific known location, such as `[1] Exhibition Guide · Section 2.3 · Figure 2-3 Floor plan`. An `evidence_ref` is a tool argument and cannot be opened in a browser.
+### Open a citation
+
+Click `[1]` in a dsh answer to open the complete read-only Markdown in the right sidebar. The viewer highlights the cited passage. Click the line range to return to it or **Source** to jump to its first line in the native text viewer. If only a unique heading matches, the viewer jumps to that heading. Otherwise it opens the document without guessing a location. When available, **Original PDF** opens the uploaded file in the native reader and **Original Markdown** opens the uploaded text. PDFs open at the beginning because a chunk has no reliable page mapping.
+
+In local mode, a KG server advertising `knowledge.citation_preview` lets `kg_search` and `kg_read` return `citation_href` for eligible hits. Use the exact path in both inline citations and source lists. Reuse a number for the same passage. Reserve `evidence_ref` for tool calls. When no link is available, including in embedded mode or on older servers, give the number, document title and known location.
+
+Links belong to the original session and connection. Each click checks access and the publication version. Search again if a document was deleted or replaced. Before opening a citation the plugin stores only a locator under `$DSH_HOME/state/dsh-kg/citations/`. The native viewer shows the path of a read-only local copy under `$DSH_HOME/cache/dsh-kg/previews/`. The default `DSH_HOME` is `~/.dsh`. Nothing is written back to KG.
+
+Preview responses are limited to 32 MiB. When opening previews, the plugin checks the cache at most once an hour. It removes copies unused for 24 hours and retains the most recently used copies within a 512 MiB budget. Clearing this cache leaves the citation locators available for the next authorized click.
 
 When asked to show a figure, the skill directs the model to embed the image path supplied by DSH in the answer. It can also show an original figure that clarifies a structure, process or comparison. On Windows, start with the drive letter, as in `![Floor plan](<C:/My Files/plan.png>)`. If the host supplies no usable path, expand the `kg_read_image` tool result to view the returned attachment.
 

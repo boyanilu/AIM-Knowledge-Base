@@ -1,11 +1,12 @@
 import { defineTool, type ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 import type { KgConnectionManager } from '../connection/manager.js'
 import type { ResolvedConfig, ResolvedEmbeddedConfig } from '../config.js'
+import type { CitationFields, LinkCitation } from '../local/citations.js'
 import { presentSearchCall } from '../presentation.js'
 import type { KgRuntimeClient } from '../runtime/client.js'
 import type { SearchResult } from '../runtime/protocol.js'
 import { localInputError, localOperation, requireToolCapability } from './local.js'
-import { SEARCH_OUTPUT_SCHEMA, renderSearch } from './output.js'
+import { CITATION_PROPERTIES, SEARCH_OUTPUT_SCHEMA, renderCitation, renderSearch } from './output.js'
 
 interface SearchOutput {
   query: string
@@ -23,6 +24,7 @@ const LOCAL_SEARCH_OUTPUT_SCHEMA = {
     evidences: { type: 'array', required: true, items: {
       type: 'object', additionalProperties: false, properties: {
         evidenceRef: { type: 'string', required: true }, sourceId: { type: 'string', required: true },
+        ...CITATION_PROPERTIES,
         sourceName: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
         chunkId: { type: 'string', required: true }, title: { type: 'string', required: true },
         excerpt: { type: 'string', required: true }, score: { type: 'number', required: true }, rank: { type: 'integer', required: true },
@@ -31,6 +33,7 @@ const LOCAL_SEARCH_OUTPUT_SCHEMA = {
     images: { type: 'array', required: true, items: {
       type: 'object', additionalProperties: false, properties: {
         id: { type: 'string', required: true }, sourceId: { type: 'string', required: true },
+        ...CITATION_PROPERTIES,
         sourceName: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
         documentId: { type: 'string', required: true }, imageUrl: { type: 'string', required: true },
         caption: { type: 'string', required: true }, heading: { type: 'string', required: true },
@@ -43,15 +46,15 @@ const LOCAL_SEARCH_OUTPUT_SCHEMA = {
 interface LocalSearchValue {
   retrieval?: { requestedStrategy: string; effectiveStrategy: string; fallbackUsed: boolean }
   hasMore?: boolean
-  evidences: Array<{ sourceName: string | null; sourceId: string; title: string; excerpt: string; score: number; evidenceRef: string }>
-  images: Array<{ sourceName: string | null; sourceId: string; documentId: string; caption: string; heading: string; imageUrl: string }>
+  evidences: Array<CitationFields & { sourceName: string | null; sourceId: string; title: string; excerpt: string; score: number; evidenceRef: string }>
+  images: Array<CitationFields & { sourceName: string | null; sourceId: string; documentId: string; caption: string; heading: string; imageUrl: string }>
 }
 
 function renderImage(image: LocalSearchValue['images'][number]): string {
   const label = image.caption || image.heading || 'Knowledge base image'
   const title = image.caption && image.heading ? `${label} — ${image.heading}` : label
   const provenance = [image.sourceName, image.documentId ? `document ${image.documentId}` : ''].filter(Boolean).join(', ')
-  return `- ${title}${provenance ? ` (${provenance})` : ''}: ${image.imageUrl}`
+  return `- ${title}${provenance ? ` (${provenance})` : ''}: ${image.imageUrl}${renderCitation(image)}`
 }
 
 function renderLocalSearch(value: unknown): string {
@@ -61,7 +64,7 @@ function renderLocalSearch(value: unknown): string {
   const evidence = result.evidences.length === 0
     ? 'No KG evidence matched the query.'
     : result.evidences.map((item, index) =>
-      `${index + 1}. [${item.sourceName ?? item.sourceId}] ${item.title} (score ${item.score.toFixed(3)})\n   ${item.excerpt}\n   evidence_ref: ${item.evidenceRef}`,
+      `${index + 1}. [${item.sourceName ?? item.sourceId}] ${item.title} (score ${item.score.toFixed(3)})\n   ${item.excerpt}\n   evidence_ref: ${item.evidenceRef}${renderCitation(item)}`,
     ).join('\n\n')
   const more = result.hasMore ? '\n\nMore matches exist.' : ''
   const images = result.images.length === 0 ? '' : '\n\nImages:\n' + result.images.map(renderImage).join('\n')
@@ -104,10 +107,10 @@ function createEmbeddedSearchTool(client: KgRuntimeClient, config: ResolvedEmbed
   })
 }
 
-function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnected'>) {
+function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnected'>, cite?: LinkCitation) {
   return defineTool({
     name: 'kg_search',
-    description: 'Search local KG knowledge bases for citable passages, their opaque evidence_ref values and images.',
+    description: 'Search local KG knowledge bases for passages, opaque evidence_ref values and images. Copy returned citation_href paths into Markdown citations.',
     parameters: {
       query: { type: 'string', required: true, description: 'Nonblank question or terms, up to 4,000 characters. Include document titles here.' },
       source_ids: { type: 'array', items: { type: 'string' }, description: '1–256 known KB IDs from kg_list_sources (sources[].id). Omit for unrestricted scope. Never pass names or titles.' },
@@ -132,17 +135,25 @@ function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnect
           ...(args.limit === undefined ? {} : { topK: args.limit }),
           ...(args.strategy === undefined ? {} : { strategy: args.strategy }),
         }, exec.signal)
-        return { query: result.query, ...(result.stats.requested_strategy === 'multi_jev' ? { retrieval: {
-          requestedStrategy: 'multi_jev',
-          effectiveStrategy: typeof result.stats.effective_strategy === 'string' ? result.stats.effective_strategy : 'multi_jev',
-          fallbackUsed: result.stats.fallback_used === true,
-        } } : {}), ...(result.stats.has_more === true ? { hasMore: true } : {}), evidences: result.evidences.map(evidence => ({
-          evidenceRef: evidence.evidenceRef, sourceId: evidence.sourceId, sourceName: evidence.sourceName, chunkId: evidence.chunkId,
-          title: evidence.heading || evidence.sourceName || evidence.chunkId, excerpt: evidence.content, score: evidence.score, rank: evidence.rank,
-        })), images: result.images.map(image => ({
-          id: image.id, sourceId: image.sourceId, sourceName: image.sourceName, documentId: image.documentId,
-          imageUrl: image.imageUrl, caption: image.caption, heading: image.heading, score: image.score,
-        })) }
+        return {
+          query: result.query,
+          ...(result.stats.requested_strategy === 'multi_jev' ? { retrieval: {
+            requestedStrategy: 'multi_jev',
+            effectiveStrategy: typeof result.stats.effective_strategy === 'string' ? result.stats.effective_strategy : 'multi_jev',
+            fallbackUsed: result.stats.fallback_used === true,
+          } } : {}),
+          ...(result.stats.has_more === true ? { hasMore: true } : {}),
+          evidences: await Promise.all(result.evidences.map(async evidence => ({
+            ...await cite?.(connection, exec.agent?.id, evidence),
+            evidenceRef: evidence.evidenceRef, sourceId: evidence.sourceId, sourceName: evidence.sourceName, chunkId: evidence.chunkId,
+            title: evidence.heading || evidence.sourceName || evidence.chunkId, excerpt: evidence.content, score: evidence.score, rank: evidence.rank,
+          }))),
+          images: await Promise.all(result.images.map(async image => ({
+            ...await cite?.(connection, exec.agent?.id, image),
+            id: image.id, sourceId: image.sourceId, sourceName: image.sourceName, documentId: image.documentId,
+            imageUrl: image.imageUrl, caption: image.caption, heading: image.heading, score: image.score,
+          }))),
+        }
       })
     },
     presentCall: args => presentSearchCall(args),
@@ -150,8 +161,8 @@ function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnect
 }
 
 /** Build the mode-specific model-facing KG search tool. */
-export function createSearchTool(client: KgRuntimeClient | Pick<KgConnectionManager, 'ensureConnected'>, config: ResolvedConfig) {
+export function createSearchTool(client: KgRuntimeClient | Pick<KgConnectionManager, 'ensureConnected'>, config: ResolvedConfig, cite?: LinkCitation) {
   return config.mode === 'embedded'
     ? createEmbeddedSearchTool(client as KgRuntimeClient, config)
-    : createLocalSearchTool(client as Pick<KgConnectionManager, 'ensureConnected'>)
+    : createLocalSearchTool(client as Pick<KgConnectionManager, 'ensureConnected'>, cite)
 }

@@ -27,8 +27,24 @@ export interface KgSearchRequest {
   readonly strategy?: string
 }
 
+/** Public identity of the exact publication searched. Optional on older KG servers. */
+export interface KgCitation {
+  readonly documentId: string
+  readonly filename: string
+  readonly revision: string
+}
+
+function citationFields(value: unknown): { citation?: KgCitation } {
+  if (!value || typeof value !== 'object') return {}
+  const { document_id, filename, revision } = value as Record<string, unknown>
+  if (typeof document_id !== 'string' || !document_id || typeof filename !== 'string' || !filename
+    || typeof revision !== 'string' || !/^[a-f0-9]{64}$/u.test(revision)) return {}
+  return { citation: { documentId: document_id, filename, revision } }
+}
+
 /** One structured evidence section returned by KG. */
 export interface KgSearchSection {
+  readonly citation?: KgCitation
   readonly sourceId: string
   readonly sourceName: string | null
   readonly chunkId: string
@@ -40,6 +56,7 @@ export interface KgSearchSection {
 
 /** One image hit returned by KG's multimodal channel. */
 export interface KgImageHit {
+  readonly citation?: KgCitation
   readonly id: string
   readonly sourceId: string
   readonly sourceName: string | null
@@ -121,6 +138,7 @@ export interface KgDeleteJob extends KgJob {
 
 /** Full content for one source chunk. */
 export interface KgChunk {
+  readonly citation?: KgCitation
   readonly sourceId: string
   readonly chunkId: string
   readonly content: string
@@ -272,6 +290,7 @@ function parseSearchImages(value: unknown): readonly KgImageHit[] {
     if (typeof image.id !== 'string' || typeof image.image_url !== 'string' || !image.image_url) return []
     return [{
       id: image.id,
+      ...citationFields(image.citation),
       sourceId: typeof image.source_id === 'string' ? image.source_id : '',
       sourceName: typeof image.source_name === 'string' ? image.source_name : null,
       documentId: typeof image.document_id === 'string' ? image.document_id : '',
@@ -316,11 +335,30 @@ function requestSignal(init: RequestInit, signal: AbortSignal): AbortSignal {
 
 const DOWNLOAD_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
+/** Bound the decoded stream too, including chunked and compressed responses. */
+export async function readBounded(response: Response, maxBytes: number): Promise<Buffer> {
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error('dsh-kg: empty response')
+  const chunks: Uint8Array[] = []
+  let size = 0
+  if (Number(response.headers.get('content-length')) <= maxBytes) {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) return Buffer.concat(chunks, size)
+      size += chunk.value.byteLength
+      if (size > maxBytes) break
+      chunks.push(chunk.value)
+    }
+  }
+  await reader.cancel()
+  throw new KgApiError(413, 'too_large', 'KG asset exceeds the size limit', undefined, undefined, undefined, undefined)
+}
+
 function invalidImageUrl(): never {
   throw new KgApiError(400, 'invalid_image_url', 'Expected a KG source image asset URL on the connected origin', undefined, undefined, undefined, undefined)
 }
 
-function imageAssetTarget(apiUrl: string, value: string) {
+export function imageAssetTarget(apiUrl: string, value: string) {
   const base = new URL(apiUrl)
   let url: URL
   try { url = new URL(value, base) } catch { return invalidImageUrl() }
@@ -461,6 +499,7 @@ export class KgApiClient {
         sourceId: string(section.source_id, `search section ${index} source_id`),
         sourceName: section.source_name === null || section.source_name === undefined ? null : string(section.source_name, `search section ${index} source_name`),
         chunkId: string(section.chunk_id, `search section ${index} chunk_id`),
+        ...citationFields(section.citation),
         heading: typeof section.heading === 'string' ? section.heading : '',
         content: string(section.content, `search section ${index} content`),
         score: number(section.score, `search section ${index} score`),
@@ -482,6 +521,7 @@ export class KgApiClient {
     try {
       response = await this.fetch(target.url.href, {
         headers: { Authorization: `Bearer ${this.descriptor.accessToken}` },
+        redirect: 'error',
         signal,
       })
     } catch (error) {
@@ -496,26 +536,27 @@ export class KgApiClient {
     if (!DOWNLOAD_IMAGE_TYPES.has(mediaType)) {
       throw new KgApiError(415, 'invalid_image_type', `KG image asset returned unsupported media type ${mediaType || 'unknown'}`, undefined, undefined, undefined, undefined)
     }
-    const declaredLength = Number(response.headers.get('content-length'))
-    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-      throw new KgApiError(413, 'image_too_large', `KG image exceeds the ${maxBytes}-byte attachment limit`, undefined, undefined, undefined, undefined)
-    }
-    const data = new Uint8Array(await response.arrayBuffer())
-    if (data.length > maxBytes) {
-      throw new KgApiError(413, 'image_too_large', `KG image exceeds the ${maxBytes}-byte attachment limit`, undefined, undefined, undefined, undefined)
-    }
+    const data = await readBounded(response, maxBytes).catch(error => {
+      if (error instanceof KgApiError && error.status === 413) {
+        throw new KgApiError(413, 'image_too_large', `KG image exceeds the ${maxBytes}-byte attachment limit`, undefined, undefined, undefined, undefined)
+      }
+      throw error
+    })
     return {
       imageUrl: target.url.href, sourceId: target.sourceId, name: target.name,
-      mediaType: mediaType as KgDownloadedImage['mediaType'], data,
+      mediaType: mediaType as KgDownloadedImage['mediaType'],
+      data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
     }
   }
 
   /** Read one complete chunk by its source-local identifiers. */
   async readChunk(sourceId: string, chunkId: string, signal: AbortSignal): Promise<KgChunk> {
     const value = recordWithCamelIds(await this.requestJson(`/sources/${encodePath(sourceId)}/chunks/${encodePath(chunkId)}`, {}, signal), 'chunk')
+    const { citation, ...fields } = value
     const content = typeof value.content === 'string' ? value.content : typeof value.text === 'string' ? value.text : undefined
     return {
-      ...value,
+      ...fields,
+      ...citationFields(citation),
       sourceId: typeof value.sourceId === 'string' ? value.sourceId : sourceId,
       chunkId: string(value.chunkId, 'chunk.chunk_id'),
       content: string(content, 'chunk content'),
