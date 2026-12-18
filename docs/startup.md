@@ -1,0 +1,70 @@
+# 本地启动命令速查
+
+以下命令都在**仓库根目录**执行。用两个 PowerShell 窗口分别启动 API 和 Web，按 `Ctrl+C` 停止对应服务。
+
+<details>
+<summary>首次运行时安装依赖（Python 3.12、uv、Node.js 24 和 npm）</summary>
+
+执行一次即可，已有的 `apps/api/.env` 会保留。
+
+```powershell
+if (-not (Test-Path apps/api/.env)) { Copy-Item apps/api/.env.example apps/api/.env }
+uv --directory apps/api sync --frozen --extra dev --python 3.12
+npm --prefix apps/web ci
+```
+
+</details>
+
+## API 后端（8000）
+
+```powershell
+uv --directory apps/api run uvicorn sag_api.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+打开[就绪检查](http://127.0.0.1:8000/api/v1/system/ready)，`status` 为 `ready` 即可使用。仅限本机访问时，将 `0.0.0.0` 换成 `127.0.0.1`。
+
+## Web 前端（任选一个端口）
+
+默认使用 [http://localhost:3000](http://localhost:3000)。
+
+```powershell
+npm --prefix apps/web run dev
+```
+
+如果 3000 端口已占用，改用 [http://127.0.0.1:3200](http://127.0.0.1:3200)。
+
+```powershell
+npm --prefix apps/web run dev -- --hostname 127.0.0.1 --port 3200
+```
+
+## MinerU（可选，8001）
+
+需要本地解析 PDF 时，另开一个 PowerShell 窗口，确保能直接运行 `mineru-kit`。
+
+```powershell
+$env:MINERU_MODEL_SMALL_BACKEND = "torch"
+$env:MINERU_MODEL_VLM_ENGINE = "llama-cpp"
+mineru-kit api-server --host 127.0.0.1 --port 8001 --tier standard
+```
+
+启动后可查看[服务状态](http://127.0.0.1:8001/v1/health)。安装、模型下载和 API 接入见 [MinerU 部署指南](mineru-setup.md)。
+
+## 端口被占用时
+
+把启动命令中的 `--port` 换成空闲端口，访问和检查地址也用新端口。根目录 `.env` 中的 `WEB_PORT` 和 `API_PORT` 用于 Docker Compose，对上面的命令无效。
+
+| 服务与示例 | 同步修改的配置 | 重启 |
+| --- | --- | --- |
+| Web `3000 → 3200` | `SAG_ENVIRONMENT=dev` 时，本机用 `localhost` 或 `127.0.0.1` 访问无需改配置。其他环境在 `apps/api/.env` 中追加实际前端地址，例如 `SAG_CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3200`。 | Web，改过 `.env` 时也重启 API |
+| API `8000 → 18000` | 在 `apps/web/.env.local`（没有就新建）中设置 `NEXT_PUBLIC_API_BASE=http://127.0.0.1:18000`，不加 `/api/v1`。 | API 和 Web |
+| MinerU `8001 → 18001` | 在 `apps/api/.env` 中设置 `SAG_MINERU_BASE_URL=http://127.0.0.1:18001`。若在 Web 设置页保存过自托管地址，也要在那里更新，页面配置优先。 | MinerU 和 API |
+
+**从局域网访问 Web 时**，若 API 换了端口，`NEXT_PUBLIC_API_BASE` 要用服务器的实际地址，如 `http://192.168.1.10:18000`。留空或填写 `localhost`、`127.0.0.1` 时，前端会回退到服务器的 `8000` 端口。
+
+<details>
+<summary>使用 DSH 或其他客户端时，还要检查 apps/api/.env</summary>
+
+- 若 API 改用 `18000` 且 DSH 读取本地连接文件，设置 `SAG_DSH_PUBLIC_URL=http://127.0.0.1:18000`，重启 API 后连接文件会自动刷新。
+- 若 `SAG_CLIENT_PUBLIC_URL` 或 `SAG_CLIENT_WEB_URL` 指向旧端口，分别更新为新的 API 或 Web 地址，再重启 API。
+
+</details>

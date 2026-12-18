@@ -4,6 +4,7 @@ import {
   type CreateSourceRequest,
   type KgApiClient,
   type KgChunk,
+  type KgCitation,
   type KgDeleteJob,
   type KgDocument,
   type KgFileUpload,
@@ -18,6 +19,7 @@ import type { KgCapabilityDescriptor } from '../connection/types.js'
 
 /** One search section with an opaque read reference for the model-facing tool. */
 export interface KgEvidence {
+  readonly citation?: KgCitation
   readonly evidenceRef: string
   readonly sourceId: string
   readonly sourceName: string | null

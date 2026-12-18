@@ -67,6 +67,8 @@ from sag_api.services.knowledge_bundle_resume import (
 from sag_api.services.octx_checkpoint import merge_checkpoint
 from sag_api.services.octx_gc_service import delete_source_partition
 from sag_api.services.octx_transfer_common import _claim_pending_decision, _create_job, _ensure_transfer_active
+from sag_api.services.octx_transfer_service import deactivate_import_target
+from sag_api.services.source_operation_service import touch_source_revision
 
 if TYPE_CHECKING:
     from sag_api.jobs import JobQueue
@@ -279,6 +281,8 @@ def _source_revision(source: Source) -> int:
                 "document_count": source.document_count,
                 "chunk_count": source.chunk_count,
                 "event_count": source.event_count,
+                "snapshot_revision": source.snapshot_revision,
+                "partition": source.sag_source_config_id,
                 "updated_at": value.isoformat(),
             },
             ensure_ascii=False,
@@ -709,6 +713,18 @@ async def _stage_plan(
     await asyncio.to_thread(build)
 
 
+async def _retire_knowledge_target(session: AsyncSession, source: Source) -> tuple[bool, list[dict]]:
+    """An external bundle counts as a local change to an existing OCTX binding."""
+    from sag_api.services.document_service import _document_cleanup_targets
+
+    await touch_source_revision(session, source.id)
+    installation, documents = await deactivate_import_target(session, source)
+    targets = [await _document_cleanup_targets(session, document) for document in documents]
+    for document in documents:
+        await session.delete(document)
+    return installation is not None, targets
+
+
 async def execute_import(
     session: AsyncSession,
     transfer: OctxTransfer,
@@ -851,6 +867,7 @@ async def execute_import(
             raise ConflictError("a target source changed during import; restart the import")
     imported_sources = []
     old_partition_ids = []
+    retained_partition_ids = []
     old_cleanup_targets: list[dict] = []
     for item in staged:
         target = item["target"]
@@ -874,14 +891,12 @@ async def execute_import(
             session.add(source)
             await session.flush()
         else:
-            from sag_api.services.document_service import _document_cleanup_targets
-
-            old_partition_ids.append(source.sag_source_config_id)
-            replaced_documents = list(
-                (await session.scalars(select(Document).where(Document.source_id == source.id))).all()
-            )
-            for document in replaced_documents:
-                old_cleanup_targets.append(await _document_cleanup_targets(session, document))
+            retained, cleanup_targets = await _retire_knowledge_target(session, source)
+            if retained:
+                retained_partition_ids.append(source.sag_source_config_id)
+            else:
+                old_partition_ids.append(source.sag_source_config_id)
+            old_cleanup_targets.extend(cleanup_targets)
             portable = sanitize_config(source_metadata.get("config") or {})
             source.config = {**dict(source.config or {}), **portable}
             source.name = str(source_metadata.get("name") or source.name)[:200]
@@ -892,8 +907,6 @@ async def execute_import(
             )
             source.sag_source_config_id = target["source_config_id"]
             source.status = SourceStatus.ACTIVE
-            for document in replaced_documents:
-                await session.delete(document)
             await session.flush()
         source.config = {
             **dict(source.config or {}),
@@ -985,6 +998,7 @@ async def execute_import(
     await _collect_replaced_sources(
         old_partition_ids,
         old_cleanup_targets,
+        retained_partition_ids=retained_partition_ids,
         engine_manager=engine_manager,
     )
     return transfer
@@ -994,6 +1008,7 @@ async def _collect_replaced_sources(
     partition_ids: list[str],
     cleanup_targets: list[dict],
     *,
+    retained_partition_ids: list[str],
     engine_manager: Any,
 ) -> None:
     """Best-effort removal of the partition, documents, and files an update replaced."""
@@ -1010,6 +1025,7 @@ async def _collect_replaced_sources(
             logger.warning(
                 "failed to delete replaced knowledge bundle partition=%s", partition_id, exc_info=True
             )
+    for partition_id in (*partition_ids, *retained_partition_ids):
         try:
             await engine_manager.release(partition_id)
         except Exception:

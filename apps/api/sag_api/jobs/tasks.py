@@ -41,7 +41,7 @@ from sag_api.core.errors import (
 )
 from sag_api.core.logging import get_logger
 from sag_api.db.base import new_id
-from sag_api.db.models import AgentBinding, Document, Job, OctxInstallation, OctxTransfer, Source
+from sag_api.db.models import AgentBinding, Document, Job, OctxInstallation, OctxTransfer, SnapshotResource, Source
 from sag_api.db.models.job import job_payload_matches
 from sag_api.enums import BindingTargetType, DocumentStatus, JobStatus, JobType
 from sag_api.jobs.control import JobPaused, JobYielded
@@ -53,6 +53,7 @@ from sag_api.jobs.octx_tasks import (
     preflight_octx,
 )
 from sag_api.jobs.scheduling import SOURCE_BUSY, SOURCE_MAINTENANCE
+from sag_api.jobs.source_versions import run_snapshot
 from sag_api.parsing import ParsePaused, prepare_document
 from sag_api.sag import EngineManager
 from sag_api.sag.document_identity import (
@@ -69,6 +70,7 @@ from sag_api.services.source_operation_service import (
     acquire_source_exclusive_lease,
     acquire_source_processing_lease,
 )
+from sag_api.services.source_version_cleanup import run_snapshot_cleanup
 
 log = get_logger("jobs")
 
@@ -894,7 +896,14 @@ async def _delete_document_task_unlocked(
     for historical in histories:
         payload = historical.payload or {}
         process = payload.get("process_request")
-        if process:
+        # Imported bundles and local versions bind a parsed artifact to an
+        # operation ID. That binding is not a native engine request or a fence.
+        artifact_only = (
+            historical.status == JobStatus.SUCCEEDED and payload.get("parsed_artifact")
+            and isinstance(process, dict) and process.keys() == {"context"}
+            and isinstance(process["context"], dict) and process["context"].keys() == {"operation_id"}
+        )
+        if process and not artifact_only:
             request = ProcessSourceRequest.model_validate(process)
             input_id = request.source.descriptor.source_id
             if request.source.descriptor.data_source_id == source.sag_source_config_id:
@@ -1121,6 +1130,15 @@ async def _delete_source_task_unlocked(
     ranges = set(await session.scalars(select(OctxInstallation.sag_source_config_id).where(
         OctxInstallation.source_id == source_id,
     )))
+    # Parked and staged versions belong to the source's configured engine store.
+    # Preserve the owner information when replaying a partially completed delete.
+    source_ranges = set(payload.get("source_ranges") or [])
+    if source is not None:
+        source_ranges.add(source.sag_source_config_id)
+    source_ranges.update(await session.scalars(select(SnapshotResource.partition_id).where(
+        SnapshotResource.source_id == source_id, SnapshotResource.partition_id.is_not(None),
+    )))
+    ranges.update(source_ranges)
     transfers = (await session.scalars(select(OctxTransfer).where(OctxTransfer.target_source_id == source_id))).all()
     cleanup_transfer_ids = set(payload.get("cleanup_transfer_ids") or [])
     terminal_cleanup_states = {
@@ -1144,6 +1162,7 @@ async def _delete_source_task_unlocked(
         "document_ids": sorted(document_ids),
         "cleanup_transfer_ids": sorted(cleanup_transfer_ids),
         "delete_requests": bound,
+        "source_ranges": sorted(source_ranges),
         "delete_stage": "preparing",
     }
     job.progress = max(float(job.progress or 0.0), 0.1)
@@ -1162,7 +1181,7 @@ async def _delete_source_task_unlocked(
             raise ConflictError("信源删除请求与目标不匹配")
         summary["partition"] = idx
         await set_delete_progress(0.2, "engine_data")
-        runtime_source = source if source is not None and range_id == source.sag_source_config_id else None
+        runtime_source = source if range_id in source_ranges else None
         result = await engine_manager.delete_data(
             request, source=runtime_source, on_vector_progress=record_vector_table,
         )
@@ -1235,11 +1254,13 @@ async def _delete_source_task_unlocked(
 async def sync_source(session: AsyncSession, job: Job, *, engine_manager=None, job_queue=None) -> None:
     if not job.source_id:
         raise NotFoundError("信源不存在")
-    async with acquire_operation_lease(
-        SessionLocal,
-        [f"source:{job.source_id}"],
-        owner=f"source-sync:{job.id}",
-    ):
+    async with AsyncExitStack() as admission:
+        try:
+            await admission.enter_async_context(acquire_operation_lease(
+                SessionLocal, [f"source:{job.source_id}"], owner=f"source-sync:{job.id}",
+            ))
+        except ConflictError as error:
+            raise JobYielded(SOURCE_BUSY) from error
         await _sync_source_unlocked(session, job, job_queue=job_queue)
 
 
@@ -1303,6 +1324,8 @@ async def index_universe(session: AsyncSession, job: Job, *, engine_manager: Eng
 
 
 TASK_HANDLERS: dict[JobType, TaskHandler] = {
+    JobType.SOURCE_SNAPSHOT: run_snapshot,
+    JobType.SNAPSHOT_CLEANUP: run_snapshot_cleanup,
     JobType.RESET_EMBEDDINGS: run_reset,
     JobType.PROCESS_DOCUMENT: process_document,
     JobType.DELETE_DOCUMENT: delete_document_task,

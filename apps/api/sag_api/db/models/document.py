@@ -18,6 +18,8 @@ class Document(IDMixin, TimestampMixin, Base):
 
     source_id: Mapped[str] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"), index=True)
     filename: Mapped[str] = mapped_column(String(512))
+    # Stable across restores, unlike the local row id and engine publication.
+    snapshot_origin_id: Mapped[str | None] = mapped_column(String(32))
     content_type: Mapped[str] = mapped_column(String(128), default="application/octet-stream")
     size_bytes: Mapped[int] = mapped_column(Integer, default=0)
     storage_path: Mapped[str] = mapped_column(String(1024))

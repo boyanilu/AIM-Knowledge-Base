@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
-from sqlalchemy import select
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import FileResponse
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.connectors import registry
@@ -12,18 +15,20 @@ from sag_api.core.deps import (
     get_engine_manager,
     get_job_queue,
 )
-from sag_api.db.models import Document, Job, Source, User
-from sag_api.enums import JobType
+from sag_api.core.errors import ForbiddenError, NotFoundError
+from sag_api.db.models import Document, Job, Source, SourceSnapshot, User
+from sag_api.enums import JobStatus, JobType
 from sag_api.jobs import JobQueue
 from sag_api.mcp.server import MCP_TOOL_DETAILS, MCP_TOOL_NAMES
 from sag_api.sag import EngineManager
+from sag_api.schemas.chunk import CitationPreview
 from sag_api.schemas.job import JobOut
 from sag_api.schemas.source import ConnectorOut, SourceCreate, SourceEmbeddingOut, SourceOut, SourceUpdate
+from sag_api.services.citation_preview import PreviewView, citation_chunk, citation_preview
 from sag_api.services.source_service import (
     create_source,
     delete_source,
     get_source,
-    list_sources,
     sync_source,
     update_source,
 )
@@ -31,10 +36,23 @@ from sag_api.services.source_service import (
 router = APIRouter(prefix="/sources", tags=["sources"])
 
 
-async def _source_outputs(session: AsyncSession, sources: list[Source]) -> list[SourceOut]:
-    if not sources:
+async def _source_outputs(session: AsyncSession, source_id: str | None = None) -> list[SourceOut]:
+    # A refresh racing publication should either keep polling or observe the new
+    # version. Read the source, count and live job together, preserving list order.
+    count = select(func.count()).select_from(SourceSnapshot).where(
+        SourceSnapshot.source_id == Source.id,
+    ).scalar_subquery()
+    query = select(Source, count, Job.id).outerjoin(
+        Job, (Job.id == Source.snapshot_job_id) & Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+    ).order_by(Source.created_at.desc()).execution_options(populate_existing=True)
+    if source_id is not None:
+        query = query.where(Source.id == source_id)
+    rows = (await session.execute(query)).all()
+    if not rows:
+        if source_id is not None:
+            raise NotFoundError("信源不存在")
         return []
-    source_ids = [source.id for source in sources]
+    source_ids = [source.id for source, _, _ in rows]
     jobs = await session.scalars(select(Job).where(
         Job.type == JobType.DELETE_SOURCE, Job.source_id.in_(source_ids),
     ).order_by(Job.created_at, Job.id))
@@ -56,6 +74,8 @@ async def _source_outputs(session: AsyncSession, sources: list[Source]) -> list[
             dims = dimensions if type(dimensions) is int and dimensions > 0 else None
             embedding_models[source_id].add((embedding, dims))
     return [SourceOut.model_validate(source).model_copy(update={
+        "snapshot_count": total,
+        "snapshot_operation_id": pending_id,
         "deletion_job": JobOut.model_validate(by_source[source.id]) if source.id in by_source else None,
         "extraction_models": sorted(extraction_models[source.id]),
         "embedding_models": [
@@ -64,7 +84,7 @@ async def _source_outputs(session: AsyncSession, sources: list[Source]) -> list[
                 embedding_models[source.id], key=lambda item: (item[0], item[1] is not None, item[1] or 0),
             )
         ],
-    }) for source in sources]
+    }) for source, total, pending_id in rows]
 
 
 # 注意：静态路由须在 /{source_id} 之前声明
@@ -78,7 +98,7 @@ async def list_(
     _user: User = Depends(get_current_user_or_connector),
     session: AsyncSession = Depends(get_session),
 ) -> list[SourceOut]:
-    return await _source_outputs(session, await list_sources(session))
+    return await _source_outputs(session)
 
 
 @router.post("", response_model=SourceOut, status_code=201)
@@ -98,7 +118,7 @@ async def get_(
     _user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> SourceOut:
-    return (await _source_outputs(session, [await get_source(session, source_id)]))[0]
+    return (await _source_outputs(session, source_id))[0]
 
 
 @router.patch("/{source_id}", response_model=SourceOut)
@@ -110,7 +130,7 @@ async def update_(
     job_queue: JobQueue = Depends(get_job_queue),
 ) -> SourceOut:
     source = await update_source(session, source_id, body, job_queue=job_queue)
-    return (await _source_outputs(session, [source]))[0]
+    return (await _source_outputs(session, source.id))[0]
 
 
 @router.delete("/{source_id}", response_model=JobOut, status_code=202)
@@ -133,49 +153,75 @@ async def get_chunk(
     _user: User = Depends(get_current_user_or_connector),
     session: AsyncSession = Depends(get_session),
     engine_manager: EngineManager = Depends(get_engine_manager),
+    request: Request = None,
 ) -> dict:
     """引用溯源：读取某分块的完整原文。"""
-    from sag_api.core.errors import NotFoundError
-
     source = await get_source(session, source_id)
-    if await session.scalar(select(Source.is_deleting).where(Source.id == source.id)) is not False:
-        raise NotFoundError("原文分块不存在")
-    from sag_api.services.retrieval_service import get_published_chunk
-
-    chunk = await get_published_chunk(engine_manager, source, chunk_id)
-    if chunk is None:
-        from datetime import UTC, datetime
-
-        from sag_api.db.models import OctxInstallation
-        from sag_api.enums import OctxInstallationStatus
-
-        retained = (
-            (
-                await session.execute(
-                    select(OctxInstallation)
-                    .where(
-                        OctxInstallation.source_id == source.id,
-                        OctxInstallation.status == OctxInstallationStatus.RETAINED,
-                        OctxInstallation.retain_until > datetime.now(UTC),
-                    )
-                    .order_by(OctxInstallation.activated_at.desc())
-                )
-            )
-            .scalars()
-            .all()
-        )
-        for installation in retained:
-            chunk = await engine_manager.get_chunk(installation.sag_source_config_id, chunk_id, source=None)
-            if chunk is not None:
-                break
-    if chunk is None or await session.scalar(select(Source.is_deleting).where(Source.id == source.id)) is not False:
-        raise NotFoundError("原文分块不存在")
+    chunk, target = await citation_chunk(
+        session, source, chunk_id, engine_manager,
+        include_citation=request is not None and request.state.auth_kind == "connector",
+    )
     from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
 
     payload = chunk.model_dump()
+    if target:
+        payload["citation"] = target.descriptor().model_dump()
     if isinstance(payload.get("content"), str):
         payload["content"] = rewrite_api_image_links(payload["content"], source.id, chunk.publication_id)
     return {**payload, "source_id": source.id, "source_name": source.name}
+
+
+async def _connector_only(request: Request, _user: User = Depends(get_current_user_or_connector)) -> None:
+    if request.state.auth_kind != "connector":
+        raise ForbiddenError("仅 DSH 连接器可访问引用预览")
+
+
+async def _preview(
+    session: AsyncSession, source_id: str, engine: EngineManager, response: Response,
+    revision: str, view: PreviewView, *, chunk_id: str | None = None, document_id: str | None = None,
+):
+    result = await citation_preview(
+        session, await get_source(session, source_id), engine, revision=revision, view=view,
+        chunk_id=chunk_id, document_id=document_id,
+    )
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if isinstance(result, Path):
+        return FileResponse(result, media_type="application/pdf", headers=headers)
+    response.headers.update(headers)
+    return result
+
+
+_PREVIEW_RESPONSES = {200: {"content": {"application/pdf": {"schema": {"type": "string", "format": "binary"}}}}}
+
+
+@router.get(
+    "/{source_id}/chunks/{chunk_id}/preview", response_model=CitationPreview, responses=_PREVIEW_RESPONSES,
+    dependencies=[Depends(_connector_only)],
+)
+async def preview_chunk(
+    source_id: str, chunk_id: str, response: Response,
+    revision: str = Query(pattern=r"^[a-f0-9]{64}$"),
+    view: PreviewView = "markdown",
+    session: AsyncSession = Depends(get_session),
+    engine_manager: EngineManager = Depends(get_engine_manager),
+):
+    """读取引用分块所属版本的全文和位置，或按需查看原始 PDF。"""
+    return await _preview(session, source_id, engine_manager, response, revision, view, chunk_id=chunk_id)
+
+
+@router.get(
+    "/{source_id}/documents/{document_id}/citation-preview", response_model=CitationPreview,
+    responses=_PREVIEW_RESPONSES, dependencies=[Depends(_connector_only)],
+)
+async def preview_document_citation(
+    source_id: str, document_id: str, response: Response,
+    revision: str = Query(pattern=r"^[a-f0-9]{64}$"),
+    view: PreviewView = "markdown",
+    session: AsyncSession = Depends(get_session),
+    engine_manager: EngineManager = Depends(get_engine_manager),
+):
+    """仅命中图片时使用同一发布版本的文档级预览。"""
+    return await _preview(session, source_id, engine_manager, response, revision, view, document_id=document_id)
 
 
 @router.get("/{source_id}/assets/{assets_dir}/images/{image_path:path}")
@@ -194,7 +240,6 @@ async def get_source_asset_image(
     from fastapi.responses import FileResponse
 
     from sag_api.core.config import settings
-    from sag_api.core.errors import NotFoundError
     from sag_api.services.document_service import published_asset_image
 
     source = await get_source(session, source_id)

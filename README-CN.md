@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.4-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.5-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="许可" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -156,6 +156,8 @@ Docker Compose 或 `.env` 中的 `SAG_LLM_*` 用于提供首次启动时的模�
 
 上传时显示真实传输进度。后台处理时，文档列表和详情显示当前阶段与可用的分块计数（例如“已处理 810 / 2,033 个分块”），不显示整体百分比。文档变为**就绪**后即可检索。
 
+在信源详情页点击 **快照**，可以保存已就绪的文档、图谱和索引，查看各版本与当前内容的差异，再切换到选定版本。切换前请先保存需要保留的改动。详见[信源版本快照](docs/source-versions.md)。
+
 通过**导入数据包**恢复信源 ZIP 时，弹窗会分别显示总进度和当前阶段已保存的段数。每个信源的导入计划、知识图谱和向量索引各按记录数分为 1 至 10 段。全部信源检查通过后才会发布，覆盖更新期间仍可使用原信源。
 
 后端重启后会自动恢复还有重试次数的导入任务。如果任务已失败，请用同一账号重新上传原 ZIP，选择上次的导入方式和向量设置，确认**继续导入**。取消勾选可从头导入。服务器默认在上传 24 小时后清理已结束任务的暂存文件，停机时间也计入。重新上传可重建临时计划，继续使用仍然有效的图谱和向量进度。
@@ -244,12 +246,12 @@ cp -r "$SKILL_SRC/skill" ~/.codex/skills/sag-knowledge
 
 ### 在 DeepSeek Harness 中使用 KG
 
-通过 `@aim-lab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.4** 已在 **DeepSeek Harness 0.3.0-rc.2** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
+通过 `@aim-lab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.5** 已在 **DeepSeek Harness 0.3.0-rc.4** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
 
-启动知识库，按[打包说明](integrations/dsh-kg/docs/releasing.md)构建插件，然后在压缩包所在目录执行以下命令。
+启动知识库，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载插件，或按[打包说明](integrations/dsh-kg/docs/releasing.md)自行构建。保留带版本号的文件名，在安装包所在目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -353,7 +355,9 @@ docs/assets/readme/         README 配图与示意图
 
 ### 本地开发
 
-从仓库根目录分别启动后端和前端。
+Windows 用户可直接查看 [PowerShell 启动命令速查](docs/startup.md)，其中包含 API、Web 和可选的 MinerU 服务。
+
+使用 Bash 时，从仓库根目录分别启动后端和前端。
 
 ```bash
 # 终端 1：API，地址 http://localhost:8000

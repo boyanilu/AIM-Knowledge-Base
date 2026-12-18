@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 
 import { useApp } from "@/components/features/app-shell";
+import { useDetailPanel } from "@/components/features/detail-panel";
 import { DocumentList } from "@/components/features/document-list";
 import { EmptyState } from "@/components/features/empty-state";
 import { SourceModelNames } from "@/components/features/model-names";
@@ -28,6 +29,7 @@ import {
 } from "@/components/features/folder-import-dialog";
 import { RetrievalTestDialog } from "@/components/features/retrieval-test-dialog";
 import { SourceIdCopy } from "@/components/features/source-id-copy";
+import { SourceSnapshotsButton } from "@/components/features/source-snapshots";
 import { SourceGraph } from "@/components/features/source-graph";
 import { SyncPanel } from "@/components/features/sync-panel";
 import { UploadZone } from "@/components/features/upload-zone";
@@ -56,7 +58,8 @@ export default function SourceDetailPage() {
   const t = useTranslations("Knowledge");
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
-  const { capabilities } = useApp();
+  const { capabilities, timezone } = useApp();
+  const { target, close } = useDetailPanel();
   const {
     source,
     documents,
@@ -91,6 +94,9 @@ export default function SourceDetailPage() {
   const folderImportDialogRef = React.useRef<FolderImportDialogHandle>(null);
   const [retrievalOpen, setRetrievalOpen] = React.useState(false);
   const isFileSource = !source || source.connector_kind === "file_upload";
+  const onRestored = React.useCallback(() => {
+    if (target?.sourceId === id) close();
+  }, [target?.sourceId, id, close]);
 
   return (
     <div
@@ -131,7 +137,7 @@ export default function SourceDetailPage() {
             <Skeleton className="h-8 w-48" />
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -153,6 +159,15 @@ export default function SourceDetailPage() {
               {isFileSource ? t("addDocument") : t("syncSource")}
             </TooltipContent>
           </Tooltip>
+          {source?.id === id && (
+            <SourceSnapshotsButton
+              key={id}
+              source={source}
+              timezone={timezone}
+              refresh={refresh}
+              onRestored={onRestored}
+            />
+          )}
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -275,6 +290,7 @@ export default function SourceDetailPage() {
           ) : graphViewActive ? (
             <div className="min-h-0 flex-1">
               <SourceGraph
+                key={source.active_snapshot_id ?? source.id}
                 source={source}
                 documents={documents}
                 mode={contentView === "graph3d" ? "3d" : "2d"}

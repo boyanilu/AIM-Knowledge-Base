@@ -1,10 +1,13 @@
 name: Desktop Release
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
   workflow_dispatch:
+    inputs:
+      publish_tag:
+        description: 'Leave blank to test on main. To publish installers and the update channel, enter the exact vX.Y.Z tag for this commit.'
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   group: desktop-release-${{ github.repository }}
@@ -32,28 +35,23 @@ jobs:
       - name: Verify release or signing-check metadata
         id: version
         shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.publish_tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            test "$(git cat-file -t "$GITHUB_REF_NAME")" = "tag" || {
-              echo "::error::Release tags must be annotated and immutable."
-              exit 1
-            }
-            git fetch origin "+refs/heads/main:refs/remotes/origin/main"
-            git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
-              echo "::error::Release tag must point to a commit contained in origin/main."
-              exit 1
-            }
-            node scripts/release-public.mjs --verify "$GITHUB_REF_NAME"
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          else
-            test "$GITHUB_REF" = "refs/heads/main" || {
-              echo "::error::Manual signing checks must run from main."
-              exit 1
-            }
-            version=$(node -p "require('./apps/desktop/package.json').version")
-            node scripts/release-public.mjs --verify "v$version"
-            echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" != refs/heads/main && "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
+            echo "::error::Run on main or the exact release tag being published."
+            exit 1
           fi
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          node scripts/release-public.mjs --verify "v$version"
+          if [[ -n "$RELEASE_TAG" ]]; then
+            [[ "$RELEASE_TAG" == "v$version" ]] || { echo "::error::Version and requested tag differ"; exit 1; }
+            node scripts/release-public.mjs --verify-latest "$RELEASE_TAG" "$GITHUB_SHA"
+            state=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')
+            [[ "$state" == false ]] || { echo "::error::Publish the stable GitHub release first"; exit 1; }
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   macos:
     name: macOS 15 · Apple Silicon · signed + notarized
@@ -211,10 +209,13 @@ jobs:
           compression-level: 0
 
   publish:
-    name: Publish immutable GitHub Release
-    if: github.repository == 'boyanilu/AIM-Knowledge-Base' && github.event_name == 'push'
+    name: Publish desktop installers and update channel
+    if: github.repository == 'boyanilu/AIM-Knowledge-Base' && github.event_name == 'workflow_dispatch' && inputs.publish_tag != ''
     needs: [quality, metadata, macos, windows]
     runs-on: ubuntu-24.04
+    concurrency: publish-${{ github.repository }}
+    env:
+      RELEASE_TAG: ${{ inputs.publish_tag }}
     permissions:
       contents: write
     steps:
@@ -223,7 +224,7 @@ jobs:
           fetch-depth: 0
       - name: Revalidate immutable newest release tag
         shell: bash
-        run: node scripts/release-public.mjs --verify-latest "$GITHUB_REF_NAME" "$GITHUB_SHA"
+        run: node scripts/release-public.mjs --verify-latest "$RELEASE_TAG" "$GITHUB_SHA"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
@@ -258,21 +259,9 @@ jobs:
               | sort -z \
               | xargs -0 sha256sum
           ) > release-assets/SHA256SUMS.txt
-      - name: Build release notes
-        shell: bash
-        run: |
-          printf '%s\n\n' \
-            '## Downloads' \
-            '- **macOS Apple Silicon:** download the `.dmg` installer.' \
-            '- **Windows x64:** download the `Setup.exe` installer. It is currently unsigned, so Windows may show an unknown-publisher warning.' \
-            '- To update the desktop app, choose Download, then Restart and install.' \
-            '' \
-            '## Changes' > release-notes.md
-          node scripts/release-public.mjs --notes "$GITHUB_REF_NAME" >> release-notes.md
-          printf '\nChecksums are provided in `SHA256SUMS.txt`.\n' >> release-notes.md
-      - name: Create GitHub Release
+      - name: Attach installers to the existing release and publish the update channel
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          node scripts/desktop-update-feed.mjs "$GITHUB_REF_NAME" release-assets release-notes.md
+          node scripts/desktop-update-feed.mjs "$RELEASE_TAG" release-assets

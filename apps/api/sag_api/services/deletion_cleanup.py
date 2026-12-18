@@ -136,7 +136,13 @@ def remove_parsed_sidecars_strict(path: str) -> None:
 
 def remove_document_upload_prefix_files(upload_dir: str, source_id: str, document_id: str) -> None:
     """Remove orphaned direct children matching `<document_id>_*` under `uploads/<source_id>/`."""
-    if not _SAFE_ID.fullmatch(source_id) or not _SAFE_ID.fullmatch(document_id):
+    remove_documents_upload_prefix_files(upload_dir, source_id, [document_id])
+
+
+def remove_documents_upload_prefix_files(upload_dir: str, source_id: str, document_ids: list[str]) -> None:
+    """Scan the source directory just once, even when retiring an entire partition."""
+    prefixes = tuple(f"{value}_" for value in document_ids if _SAFE_ID.fullmatch(value))
+    if not _SAFE_ID.fullmatch(source_id) or not prefixes:
         return
     upload_root = Path(upload_dir).resolve()
     source_dir = upload_root / source_id
@@ -146,9 +152,8 @@ def remove_document_upload_prefix_files(upload_dir: str, source_id: str, documen
     if resolved_source.parent != upload_root:
         return
 
-    prefix = f"{document_id}_"
     for entry in sorted(resolved_source.iterdir(), key=lambda p: p.name):
-        if not entry.name.startswith(prefix):
+        if not entry.name.startswith(prefixes):
             continue
         if _is_reparse_or_symlink(entry):
             continue

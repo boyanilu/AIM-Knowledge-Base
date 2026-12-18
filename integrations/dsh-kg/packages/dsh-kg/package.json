@@ -1,7 +1,7 @@
 {
   "name": "@aim-lab/dsh-kg",
   "description": "Local KG personal knowledge base plugin for DeepSeek Harness",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "keywords": [
     "deepseek-harness",
     "dsh",
@@ -21,12 +21,11 @@
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
-    "./client": "./client.js",
+    "./client": "./lib/client.js",
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml"
   },
   "files": [
-    "client.js",
     "lib/**/*.js",
     "lib/**/*.d.ts",
     "cordis.patch.yml",
@@ -47,7 +46,10 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-tool"
+        "@deepseek-ai/dsh-client-ui-tool",
+        "@deepseek-ai/dsh-client-ui-primitives",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-sidebar-documentpreview"
       ]
     }
   },
@@ -62,6 +64,7 @@
   "dependencies": {
     "@deepseek-ai/schemastery": "~3.20.0",
     "@modelcontextprotocol/sdk": "^1.12.0",
+    "mdast-util-from-markdown": "^2.1.0",
     "yaml": "^2.8.1"
   },
   "peerDependencies": {
@@ -91,6 +94,7 @@
     "@deepseek-ai/dsh-app-boot": "0.3.0-rc.2",
     "@deepseek-ai/dsh-atomic-write": "0.3.0-rc.2",
     "@deepseek-ai/dsh-attachment": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.2",
     "@deepseek-ai/dsh-config-editor": "0.3.0-rc.2",
     "@deepseek-ai/dsh-credentials": "0.3.0-rc.2",
     "@deepseek-ai/dsh-credentials-local": "0.3.0-rc.2",
@@ -112,7 +116,12 @@
     "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.2",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.2",
     "@deepseek-ai/dsh-user-approval": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-util-workspace-path": "0.3.0-rc.2",
     "@types/node": "^24.3.0",
+    "mdast-util-gfm": "^3.1.0",
+    "mdast-util-math": "^3.0.0",
+    "micromark-extension-gfm": "^3.0.0",
+    "micromark-extension-math": "^3.1.0",
     "typescript": "^5.9.2"
   },
   "license": "MIT",

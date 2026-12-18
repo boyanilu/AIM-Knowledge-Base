@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.4-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.5-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -156,6 +156,8 @@ Create a source and add Markdown, text, PDF, Office, or other supported document
 
 File uploads show actual transfer progress. The document list and details show the current processing stage and available chunk counts (for example, “Processed 810 / 2,033 chunks”), without an overall processing percentage. A document is ready to search when its status becomes **Ready**.
 
+Open **Snapshots** on a source's detail page to save its ready documents, graph and index. Review the document changes before switching versions. Save any current changes you want to keep first. See the [source snapshots guide (Chinese)](docs/source-versions.md).
+
 When you use **Import bundle** to restore a source ZIP, the dialog shows overall progress and the segments saved in the current stage. Each source has 1 to 10 segments per stage for the import plan, knowledge graph, and vector index, based on record count. The original sources remain available during an update. The new data goes live once all sources pass validation.
 
 After a restart, the backend automatically resumes interrupted imports with retries left. If an import failed, upload the same ZIP under the same account, choose the previous import and vector settings, and confirm **Resume import**. Clear the checkbox to start over. By default, completed or failed tasks become eligible for staging cleanup 24 hours after upload, including time offline. A fresh upload can rebuild the temporary plan and reuse valid graph and vector checkpoints.
@@ -244,12 +246,12 @@ If you can't install the CLI, open **Settings → Integrations → Knowledge MCP
 
 ### Use KG in DeepSeek Harness
 
-Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aim-lab/dsh-kg`. The plugin has its own version. Plugin **0.0.4** was tested with **DeepSeek Harness 0.3.0-rc.2**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
+Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aim-lab/dsh-kg`. The plugin has its own version. Plugin **0.0.5** was tested with **DeepSeek Harness 0.3.0-rc.4**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
 
-Start KG and [build the plugin](integrations/dsh-kg/docs/releasing.md). Run these commands from the directory containing the archive.
+Start KG. Download the plugin from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it locally](integrations/dsh-kg/docs/releasing.md). Keep the versioned filename and run these commands from the download directory.
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -351,7 +353,9 @@ The central dependency rule is simple: application code reaches the engine throu
 
 ### Local development
 
-Start the backend and frontend in separate terminals from the repository root.
+On Windows, see the [PowerShell startup commands (in Chinese)](docs/startup.md) for the API, Web app and optional MinerU service.
+
+In Bash, start the backend and frontend in separate terminals from the repository root.
 
 ```bash
 # Terminal 1: API at http://localhost:8000

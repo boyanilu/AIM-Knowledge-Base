@@ -39,7 +39,7 @@ npm run dev
 
 ## 用户下载与更新
 
-请从 [AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载正式安装包。安装包文件名和本机数据目录沿用 `SAG` 名称。
+[AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 的每个版本都提供源码。需要桌面客户端时，请选择附件中包含对应平台安装包的版本。标记为 Latest 的源码版本可能尚未发布桌面版。安装包文件名和本机数据目录沿用 `SAG` 名称。
 
 - macOS Apple Silicon：DMG 用于安装，ZIP 与 `latest-mac.yml` 用于应用内更新；
 - Windows x64：暂不签名的 NSIS EXE 用于安装，`latest.yml` 与 blockmap 用于应用内更新；Windows 可能显示“未知发布者”提示；
@@ -49,11 +49,24 @@ npm run dev
 
 ## 发布耗时与缓存
 
-`.github/workflows/desktop-dependency-cache.yml` 在 `main` 上的依赖或发布配置变化后，使用与正式构建相同的 macOS/Windows runner 预热 npm 与 uv 下载缓存。两条流水线共用 `.github/actions/setup-desktop-build/action.yml`，保持工具链和缓存键一致。预热不构建安装包、不使用签名凭据，也不发布版本。
+需要预热时，在 **Actions → Desktop Dependency Cache → Run workflow** 选择 `main`。[预热工作流](../../.github/workflows/desktop-dependency-cache.yml) 仅手动运行，与桌面构建共用[依赖安装步骤](../../.github/actions/setup-desktop-build/action.yml)，在 macOS 和 Windows 上分别缓存 npm 与 uv 下载内容。预热不使用签名凭据，也不发布版本。
 
-GitHub 不允许不同标签相互读取缓存，但标签可以读取默认分支的缓存；因此只在版本标签中保存缓存，不能让下一次版本发布命中它。版本 PR 合入后，让对应的 Desktop Dependency Cache 完成再推标签，可提高命中率；缓存过期时也可在 `main` 手动运行预热。预热失败、尚未完成或缓存缺失都不阻止发布，正式构建仍执行 `npm ci` 和 `uv sync --frozen --extra desktop`，只会回到下载依赖的路径。预热会额外使用两台 runner，目标是缩短发布等待，不保证减少总 runner 用量。
+标签可以读取默认分支的缓存。桌面构建始终执行 `npm ci` 和 `uv sync --frozen --extra desktop`，缓存缺失时会重新下载依赖。发布源码和 DSH 包无需预热桌面缓存。
 
 Actions 将 Electron 编译、Next.js 构建、Python 冻结、资源组装分别列为步骤，便于比较耗时。macOS 的签名和公证仍由 electron-builder 管理，不跳过签名、公证、更新元数据或安装包校验。首轮优化的测量基线与验收方法见 [桌面发布性能记录](../../docs/desktop-release-performance.md)。
+
+## GitHub 发布流程
+
+推送项目发布脚本创建的 `vX.Y.Z` 注解标签时，[Release](../../.github/workflows/release.yml) 校验版本、标签和 `main` 历史，在干净的 DSH 配置中安装并验证[知识库插件、品牌插件和无联网搜索预设](../../integrations/dsh-kg/docs/releasing.md)。三个 `.tgz` 包都通过验证后，流程提取 [CHANGELOG.md](../../CHANGELOG.md) 对应章节，附上三个包并创建标为 Latest 的 GitHub 正式版。GitHub 自动提供 ZIP 和 tar.gz 源码包。此流程不会发布到 npm、构建桌面安装包或修改应用内更新渠道。
+
+[Desktop Release](../../.github/workflows/desktop-release.yml) 仅手动触发。配置下方凭据后，在 **Actions → Desktop Release → Run workflow** 选择 `main`。
+
+| `publish_tag` | 操作 |
+| --- | --- |
+| 留空（默认） | 验收质量检查、macOS 签名与公证及 Windows 构建。构建产物保留 7 天，不对外发布。 |
+| 填写完整标签 `vX.Y.Z` | 当前提交必须与最新稳定标签一致，且已发布对应的 GitHub 正式版。所有检查通过后，上传桌面附件并更新应用内渠道。 |
+
+如果 `main` 已前进，可使用 GitHub CLI 从包含此工作流的最新稳定标签运行。将 `TAG` 设置为实际标签后执行 `gh workflow run desktop-release.yml --repo boyanilu/AIM-Knowledge-Base --ref "$TAG" -f publish_tag="$TAG"`。仅在确定发布桌面版时执行此操作。
 
 ## GitHub 发布环境
 
@@ -87,9 +100,7 @@ openssl base64 -A -in DeveloperIDApplication.p12 | pbcopy
 
 如果这些 Secrets 已经配置在仓库级的 **Settings → Secrets and variables → Actions**，引用仍然有效，无需重复创建。需要更严格隔离时，再把上表 5 个复制到 `desktop-release` Environment secrets；该 Environment 只开放给 macOS 发布 job。
 
-Windows 暂不配置证书 Secret，流水线会关闭证书自动发现并校验安装器保持无签名。Environment 可配置 required reviewer 作为人工发布闸门。Workflow 只申请 `contents: write` 来创建 Release，macOS 签名凭据不会传给普通 CI、PR、fork 或 Windows 构建任务。
-
-Secrets 配置完成后，可在 public 仓库的 **Actions → Desktop Release → Run workflow** 中选择 `main` 做一次手动验收。它会运行完整质量门禁、macOS 签名与公证、Windows 无签名构建，并保留 7 天临时 Artifacts；手动运行不会创建 GitHub Release。只有推送注解标签 `vX.Y.Z` 才进入公开发布步骤。
+Windows 暂不配置证书 Secret，流水线会关闭证书自动发现并校验安装器保持无签名。macOS 签名凭据不会传给普通 CI、PR、fork 或 Windows 构建任务。
 
 ## 本地构建与排查
 
@@ -177,9 +188,9 @@ macOS 签名凭据只注入 electron-builder 的最终签名与公证步骤，�
 
 ### 发布更新通道
 
-每次正式发布都会将新的稳定版设为 GitHub Latest。首次发布时，[发布脚本](../../scripts/desktop-update-feed.mjs) 同时创建 `desktop-manual-updates` 预发布，后续仅替换其中的两份更新元数据。该通道始终保持预发布状态，客户端从这里检查更新。AIM 使用独立的通道，无需 SAG 的过渡版本。
+手动发布桌面版时，[发布脚本](../../scripts/desktop-update-feed.mjs) 将桌面附件添加到已有的 GitHub 正式版，保留原有标题、更新日志和 DSH 包。附件上传完成后，首次发布会创建 `desktop-manual-updates` 预发布，后续仅替换其中的两份更新元数据。该通道始终保持预发布状态，客户端从这里检查更新。
 
-脚本在替换元数据前备份旧文件，上传失败时重试并尝试恢复。中断期间检查更新可能暂时不可用，已安装应用不受影响。若版本发布成功但元数据上传失败，使用原构建资产重试。脚本会比对已发布的 `SHA256SUMS.txt`，一致才恢复元数据发布。请勿删除或重建版本标签。如果 GitHub 留下了未完成的草稿，先检查并补齐草稿资产与校验文件，再恢复发布。
+当版本没有附件，或仅有与该标签下三个 DSH 清单匹配的完整包时，脚本先上传桌面文件的 `SHA256SUMS.txt`。上传中断时，用原构建产物重跑发布任务。校验清单一致时只补传缺失的文件，已有附件不会被覆盖。若还有其他附件却缺少清单，或清单与本次构建不符，发布会停止。更新渠道替换元数据前会备份旧文件，上传失败时重试并尝试恢复。请勿删除或重建版本标签。
 
 ### 更新验收
 

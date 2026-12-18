@@ -19,6 +19,7 @@ import posixpath
 import re
 import struct
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -33,6 +34,7 @@ log = get_logger("sag.image_vectors")
 IMAGE_TABLE_NAME = "document_images"
 DEFAULT_IMAGE_TOP_K = 3
 _EMBED_BATCH_SIZE = 4
+_DELETE_BATCH_SIZE = 256
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10MB
 _RASTER_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
 _SKIP_FILENAME_TOKENS = ("equation", "formula")
@@ -348,15 +350,13 @@ def _all_lancedb_generations(data_dir: str, active_generation: str | None = None
     return ordered
 
 
-def _delete_rows_sync(data_dir: str, predicate: str, generation: str | None = None) -> None:
-    db_path = _lancedb_dir(data_dir, generation)
-    if not db_path.exists():
-        return
+def _open_image_table(data_dir: str, generation: str | None = None):
+    if not _lancedb_dir(data_dir, generation).exists():
+        return None
     db = _open_lancedb(data_dir, generation)
     if IMAGE_TABLE_NAME not in _table_names(db):
-        return
-    table = db.open_table(IMAGE_TABLE_NAME)
-    table.delete(predicate)
+        return None
+    return db.open_table(IMAGE_TABLE_NAME)
 
 
 def delete_by_document(
@@ -368,17 +368,36 @@ def delete_by_document(
     strict: bool = False,
 ) -> None:
     """删除某文档对应的全部图片向量（用于删除文档或重处理前清理）。"""
-    if not document_id:
+    delete_by_documents(
+        data_dir, [document_id], generation=generation, all_generations=all_generations, strict=strict,
+    )
+
+
+def delete_by_documents(
+    data_dir: str,
+    document_ids: list[str],
+    *,
+    generation: str | None = None,
+    all_generations: bool = True,
+    strict: bool = True,
+) -> None:
+    """批量回收版本中的图片，每代索引只打开一次。"""
+    ids = list(dict.fromkeys(doc for doc in document_ids if doc))
+    if not ids:
         return
-    predicate = f"document_id = {_sql_literal(document_id)}"
     targets = _all_lancedb_generations(data_dir, generation) if all_generations else [generation]
     for target_gen in targets:
         try:
-            _delete_rows_sync(data_dir, predicate, target_gen)
+            table = _open_image_table(data_dir, target_gen)
+            if table is None:
+                continue
+            for group in batched(ids, _DELETE_BATCH_SIZE):
+                joined = ", ".join(_sql_literal(doc) for doc in group)
+                table.delete(f"document_id IN ({joined})")
         except Exception:  # noqa: BLE001 - 严格模式上抛供删除任务重试，非严格模式不阻断主流程
             if strict:
                 raise
-            log.warning("清理文档图片向量失败 doc=%s gen=%s", document_id, target_gen, exc_info=True)
+            log.warning("清理文档图片向量失败 doc=%s count=%d gen=%s", ids[0], len(ids), target_gen, exc_info=True)
 
 
 def delete_by_source(
@@ -396,7 +415,9 @@ def delete_by_source(
     targets = _all_lancedb_generations(data_dir, generation) if all_generations else [generation]
     for target_gen in targets:
         try:
-            _delete_rows_sync(data_dir, predicate, target_gen)
+            table = _open_image_table(data_dir, target_gen)
+            if table is not None:
+                table.delete(predicate)
         except Exception:  # noqa: BLE001 - 严格模式上抛供删除任务重试，非严格模式不阻断主流程
             if strict:
                 raise
@@ -426,26 +447,40 @@ def _search_rows_sync(
     query_vector: list[float],
     *,
     source_ids: list[str] | None = None,
+    publications_by_source: dict[str, tuple[str, ...]] | None = None,
     top_k: int = DEFAULT_IMAGE_TOP_K,
     generation: str | None = None,
 ) -> list[ImageSearchHit]:
-    db_path = _lancedb_dir(data_dir, generation)
-    if not db_path.exists() or top_k < 1:
+    if top_k < 1:
         return []
-    db = _open_lancedb(data_dir, generation)
-    if IMAGE_TABLE_NAME not in _table_names(db):
-        return []
-    table = db.open_table(IMAGE_TABLE_NAME)
-    if table.count_rows() == 0:
+    table = _open_image_table(data_dir, generation)
+    if table is None or table.count_rows() == 0:
         return []
 
     query = table.search(query_vector, vector_column_name="vector").metric("cosine")
+    filters = []
     if source_ids is not None:
         valid_ids = [sid for sid in source_ids if sid]
         if not valid_ids:
             return []
         joined = ", ".join(_sql_literal(sid) for sid in valid_ids)
-        query = query.where(f"source_id IN ({joined})", prefilter=True)
+        filters.append(f"source_id IN ({joined})")
+    if publications_by_source is not None:
+        # Parked snapshots share the image table. Filter before top-k or a
+        # closer, inactive image can crowd out every visible result. The URL
+        # already carries the publication, including in pre-snapshot stores.
+        scopes = []
+        for source, publications in publications_by_source.items():
+            ids = ", ".join(_sql_literal(quote(pub, safe="")) for pub in publications if pub)
+            if ids:
+                scopes.append(
+                    f"(source_id = {_sql_literal(source)} AND split_part(image_url, '?publication=', 2) IN ({ids}))"
+                )
+        if not scopes:
+            return []
+        filters.append("(" + " OR ".join(scopes) + ")")
+    if filters:
+        query = query.where(" AND ".join(filters), prefilter=True)
     raw_rows = query.limit(top_k).to_list()
     hits: list[ImageSearchHit] = []
     for row in raw_rows:
@@ -500,6 +535,7 @@ async def index_document_images(
     generation: str | None = None,
     published_parent: os.PathLike[str] | None = None,
     batch_size: int = _EMBED_BATCH_SIZE,
+    cached_vectors: dict[tuple[str, str], list[float]] | None = None,
 ) -> int:
     """为单篇文档提取并写入图片向量；先清旧数据再写新数据（幂等）。"""
     candidates = await asyncio.to_thread(
@@ -516,18 +552,25 @@ async def index_document_images(
 
     rows: list[dict[str, Any]] = []
     dimensions: int | None = None
+    # Reuse only the vector. IDs and URLs must refer to the new publication.
+    by_asset = dict(cached_vectors or {})
     for start in range(0, len(candidates), max(1, batch_size)):
         batch = candidates[start : start + max(1, batch_size)]
+        pending = [item for item in batch if (item.assets_dir, item.image_path) not in by_asset]
         payloads: list[dict[str, str]] = []
-        for item in batch:
+        for item in pending:
             data_uri = await asyncio.to_thread(image_file_to_data_uri, item.file_path)
             entry: dict[str, str] = {"image": data_uri}
             text_hint = " ".join(part for part in (item.heading, item.caption) if part).strip()
             if text_hint:
                 entry["text"] = text_hint
             payloads.append(entry)
-        vectors = await adapter.batch_generate_multimodal(payloads)
-        for item, vector in zip(batch, vectors, strict=True):
+        if pending:
+            vectors = await adapter.batch_generate_multimodal(payloads)
+            for item, vector in zip(pending, vectors, strict=True):
+                by_asset[item.assets_dir, item.image_path] = vector
+        for item in batch:
+            vector = by_asset.pop((item.assets_dir, item.image_path))
             dimensions = len(vector)
             rows.append(
                 {
@@ -610,6 +653,7 @@ async def search_images(
     query_vector: list[float],
     *,
     source_ids: list[str] | None = None,
+    publications_by_source: dict[str, tuple[str, ...]] | None = None,
     top_k: int = DEFAULT_IMAGE_TOP_K,
     generation: str | None = None,
 ) -> list[ImageSearchHit]:
@@ -619,6 +663,7 @@ async def search_images(
         data_dir,
         query_vector,
         source_ids=source_ids,
+        publications_by_source=publications_by_source,
         top_k=top_k,
         generation=generation,
     )

@@ -1,6 +1,31 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
+
+
+class CitationDocument(BaseModel):
+    document_id: str
+    filename: str
+    revision: str
+
+
+class CitationLocation(BaseModel):
+    """Inclusive, one-based lines in the Markdown returned alongside this location."""
+
+    match: Literal["exact", "heading", "none"] = "none"
+    start_line: int | None = None
+    end_line: int | None = None
+    heading: str = ""
+
+
+class CitationPreview(CitationDocument):
+    markdown: str
+    image_publication: str
+    location: CitationLocation
+    has_pdf: bool
+    has_original_markdown: bool
 
 
 class ChunkOutlineOut(BaseModel):

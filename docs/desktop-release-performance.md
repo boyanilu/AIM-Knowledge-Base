@@ -41,8 +41,8 @@
 ## 验收
 
 - 本地运行 `node --test scripts/tests/*.test.mjs`，覆盖发布门禁、不可变标签、更新通道和发布重试；用 actionlint 检查工作流。
-- 合入 main 后检查 Desktop Dependency Cache 两平台均成功，并确认缓存来自 main。
-- 使用现有 Desktop Release 的 main 手动验收：确认质量检查与原生构建重叠、依赖缓存恢复、两平台产物校验通过；手动验收不会创建公开 Release。
-- 下一次正式版本发布记录相同 job/step 耗时，比较实际总耗时与缓存命中。runner 排队、环境审批和 Apple 公证波动应单独记录。
+- 按[桌面发布流程](../apps/desktop/README.md#github-发布流程)在 `main` 手动运行 Desktop Dependency Cache，检查两平台均成功。
+- 在 `main` 手动运行 Desktop Release 并留空 `publish_tag`，确认质量检查与原生构建重叠、依赖缓存恢复、两平台产物校验通过。
+- 下一次手动发布桌面版时记录相同 job/step 耗时，比较实际总耗时与缓存命中。runner 排队、环境审批和 Apple 公证波动应单独记录。
 
 本地脚本测试不能验证 GitHub 缓存实际命中、原生安装包、macOS 签名公证或优化后的真实耗时。这些需要合入后的受控流水线验收；本轮未触发生产发布。

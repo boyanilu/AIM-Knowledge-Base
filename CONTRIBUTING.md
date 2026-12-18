@@ -1,82 +1,52 @@
-# Contributing
-
-Thank you for your interest in AIM Knowledge Base.
+# Contributing to AIM Knowledge Base
 
 ## Environment
 
-- Backend: Python ≥ 3.11 (`apps/api`)
-- Frontend: Node ≥ 20 (`apps/web`, use `npm ci`)
+Local development uses Python 3.12 with uv and Node.js 24 with npm.
+
+- In `apps/api`, run `uv sync --frozen --extra dev --python 3.12`. If `.env` is missing, copy [`.env.example`](apps/api/.env.example) to `.env` before starting the server with `uv run --no-sync uvicorn sag_api.main:app --reload --host 0.0.0.0 --port 8000`.
+- In `apps/web`, run `npm ci` and `npm run dev`. For [desktop development](apps/desktop/README.md), also run `npm ci` in `apps/desktop`.
+- For DSH, see the [plugin toolchain and build instructions](integrations/dsh-kg/docs/releasing.md#verify-and-pack).
 
 ## Checks
 
-```bash
-cd apps/api && ruff check sag_api/ sag_agent/ tests/ && python -m pytest -q
-cd apps/web && npm run typecheck && npm run lint && npm run test:unit && npm run build
-```
+Before submitting a PR, run the relevant checks in each affected directory.
 
-## Create a Pull Request
+| Area | Checks |
+| --- | --- |
+| API (`apps/api`) | Run `uv run --no-sync ruff check sag_api/ sag_agent/ tests/` and the affected tests, for example `uv run --no-sync python -m pytest -q tests/test_document_publication_reads.py`. |
+| Web (`apps/web`) | Run `npm run typecheck`, `npm run lint`, `npm run test:unit` and `npm run build`. Add `npm run i18n:check` for translations. Cover loading, empty and error states for UI changes. |
+| Desktop (`apps/desktop`) | Run `npm run typecheck`, `npm test` and `npm run build`. |
+| DSH plugin (`integrations/dsh-kg`) | Select the relevant [plugin checks](integrations/dsh-kg/README.md#开发验证). For packaging changes, run `pnpm run pack` and `pnpm run check:pack`. |
+| Documentation (repository root) | Verify links and commands, then run `git diff --check`. |
 
-All changes must be submitted through a feature branch on your fork. Feature pull requests must target the main project's `dev` branch. **Do not push directly to the main project's `main` or `dev` branches.** Only maintainers may open `dev` → `main` release pull requests.
+## Pull requests
 
-### 1. Fork and clone
+- Branch from the latest `dev` of [boyanilu/AIM-Knowledge-Base](https://github.com/boyanilu/AIM-Knowledge-Base) and target `dev` for feature PRs. Only maintainers may open release PRs from `dev` to `main`.
+- Keep changes focused. Exclude secrets, local configuration, local data and unrelated generated files.
+- Verify the repository and branch before pushing or opening a PR. Never push directly to `dev` or `main`.
+- Describe the purpose, changes, related issues and test results. Rerun affected checks after resolving conflicts.
+- Merge only after CI passes and a maintainer approves.
 
-Fork `boyanilu/AIM-Knowledge-Base`, then replace `YOUR_GITHUB_USERNAME` with your GitHub account:
+### External contributors
+
+Fork the repository and push feature branches only to your fork (`origin`). Use the main repository as `upstream`. Replace `YOUR_GITHUB_USERNAME` with your account.
 
 ```bash
 git clone git@github.com:YOUR_GITHUB_USERNAME/AIM-Knowledge-Base.git
 cd AIM-Knowledge-Base
 git remote add upstream git@github.com:boyanilu/AIM-Knowledge-Base.git
+git fetch upstream
+git switch --no-track -c feat/short-description upstream/dev
 ```
 
-Your fork is `origin`; the main project is `upstream`.
-
-### 2. Create a local branch from dev
+After committing your changes, push the branch and open the PR.
 
 ```bash
-git fetch upstream
-git switch -c feat/short-description upstream/dev
-```
-
-### 3. Make changes and run checks
-
-Keep each branch focused on one purpose. Run the relevant commands from **Checks** before committing. UI changes should cover loading, empty, and error states. Documentation changes should check links, commands, and `git diff --check`.
-
-Do not include secrets, local configuration, or unrelated generated files.
-
-### 4. Commit and push
-
-```bash
-git add PATH_TO_FILE
-git commit -m "feat: describe the change"
-git fetch upstream
-git merge upstream/dev
 git push -u origin feat/short-description
-```
-
-Resolve any conflicts and rerun the relevant checks before pushing.
-
-### 5. Create the pull request
-
-The base repository must be `boyanilu/AIM-Knowledge-Base`, the base branch must be `dev`, and the head must be the feature branch on your fork.
-
-```bash
-gh pr create \
-  --repo boyanilu/AIM-Knowledge-Base \
-  --base dev \
-  --head YOUR_GITHUB_USERNAME:feat/short-description \
-  --fill
-```
-
-Describe the purpose, main changes, related issues, and test results in the PR. **Never use `main` as the base branch for a feature PR. Stop if the target repository or branch is incorrect.**
-
-### 6. Review and sync
-
-CI checks must pass and a project maintainer must approve the PR before merging. After merging, update the remote-tracking references:
-
-```bash
-git fetch upstream --prune
+gh pr create --repo boyanilu/AIM-Knowledge-Base --base dev --head YOUR_GITHUB_USERNAME:feat/short-description --fill
 ```
 
 ## Issues
 
-Please include reproduction steps, expected behavior, actual behavior, and your environment (OS, Python, and Node versions).
+Include reproduction steps, expected and actual behavior, and your OS, Python and Node.js versions.

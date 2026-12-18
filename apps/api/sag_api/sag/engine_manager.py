@@ -114,6 +114,26 @@ class _Slot:
         self.idle.set()
         self.concurrent_allowed.set()
 
+    @asynccontextmanager
+    async def try_concurrent(self):
+        """Caller holds a lifecycle read lease. Never wait for maintenance here."""
+        async with self.state_lock:
+            admitted = not self.closing and self.concurrent_allowed.is_set()
+            if admitted:
+                self.concurrent_users += 1
+                self.idle.clear()
+                self.last_used = time.monotonic()
+        if not admitted:
+            yield None
+            return
+        try:
+            yield self.engine
+        finally:
+            async with self.state_lock:
+                self.concurrent_users -= 1
+                if self.concurrent_users == 0:
+                    self.idle.set()
+
 
 class _EngineLifecycleGate:
     """Writer-preferring async gate around zleap-sag's shared runtime reset."""
@@ -713,21 +733,38 @@ class EngineManager:
                     await asyncio.wait_for(slot.concurrent_allowed.wait(), timeout=0.1)
                 except TimeoutError:
                     continue
-            async with self._lifecycle_gate.read():
-                async with slot.state_lock:
-                    if slot.closing or not slot.concurrent_allowed.is_set():
-                        continue
-                    slot.concurrent_users += 1
-                    slot.idle.clear()
-                    slot.last_used = time.monotonic()
-                try:
-                    yield slot.engine
-                finally:
-                    async with slot.state_lock:
-                        slot.concurrent_users -= 1
-                        if slot.concurrent_users == 0:
-                            slot.idle.set()
+            async with self._lifecycle_gate.read(), slot.try_concurrent() as engine:
+                if engine is None:
+                    continue
+                yield engine
                 return
+
+    @asynccontextmanager
+    async def version_resources(self, source: Source):
+        """Lease storage for an explicitly scoped, non-live version partition.
+
+        No slot is aliased to the partition. A matching initialized runtime
+        already owns the same schema, clients and limits. Keep it alive while
+        the adapter queries by partition ID, including across settings changes.
+        """
+        async with self._lifecycle_gate.read():
+            wanted = self._config_for(source)
+            for slot in self._slots.values():
+                if slot.config != wanted:
+                    continue
+                async with slot.try_concurrent() as engine:
+                    if engine is None:
+                        continue
+                    yield engine.resources
+                    return
+        # A delete coordinator can close document admission before its worker
+        # acquires the source lease we already own. Waiting for it would deadlock.
+        # Serialize with mutations on the live slot and never provision the target.
+        active = source.sag_source_config_id
+        async with self.use(active, source=source) as engine:
+            if self._slots[active].config != self._config_for(source):
+                raise ConfigurationError("信源引擎配置已变化，请刷新后重试")
+            yield engine.resources
 
     async def provision(self, source_config_id: str, source: Source | None = None) -> None:
         """确保该源的引擎 schema 与父记录就绪（幂等）。"""

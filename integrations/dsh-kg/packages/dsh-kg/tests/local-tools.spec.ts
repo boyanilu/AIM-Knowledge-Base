@@ -483,8 +483,6 @@ describe('local KG tools', () => {
     const rendered = tool.output.render({ query: '平面图' }, result as JsonValue)[0]!
     assert(rendered.type === 'text')
     expect(rendered.text).toContain('More matches exist')
-    expect(rendered.text).toContain('directly citable')
-    expect(rendered.text).not.toMatch(/refine the query|raise limit/i)
     expect(rendered.text).toContain('展厅平面图')
     expect(rendered.text).toContain(imageUrl)
     expect(rendered.text).not.toContain('![')
@@ -543,12 +541,21 @@ describe('local KG tools', () => {
     const api = gateway()
     api.read.mockResolvedValue({ sourceId: 'default', chunkId: 'chunk-1', content: '甲😀乙丙丁戊己庚辛壬' })
     const read = createReadTool(managerWith(api), config)
-    await expect(read.execute({ evidence_ref: localRef, max_chars: 100 }, exec)).resolves.toEqual({
+    const first = await read.execute({ evidence_ref: localRef, max_chars: 100 }, exec)
+    expect(first).toEqual({
       title: 'default/chunk-1', content: '甲😀乙丙丁戊己', offset: 0, nextOffset: 7, totalChars: 10,
     })
-    await expect(read.execute({ evidence_ref: localRef, offset: 7, max_chars: 100 }, exec)).resolves.toEqual({
+    const last = await read.execute({ evidence_ref: localRef, offset: 7, max_chars: 100 }, exec)
+    expect(last).toEqual({
       title: 'default/chunk-1', content: '庚辛壬', offset: 7, totalChars: 10,
     })
+    const firstPage = read.output.render({}, first as JsonValue)[0]!
+    const lastPage = read.output.render({}, last as JsonValue)[0]!
+    assert(firstPage.type === 'text' && lastPage.type === 'text')
+    expect(firstPage.text).toContain('offset=7')
+    expect(firstPage.text).not.toContain('kg_search')
+    expect(lastPage.text).not.toContain('offset=')
+    expect(lastPage.text).toContain('kg_search')
   })
 
   it('uses the fixed actionable message and never leaks a connection token', async () => {

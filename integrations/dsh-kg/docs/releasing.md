@@ -1,6 +1,20 @@
-# Build a local KG archive
+# DSH packages for AIM releases
 
-`@aim-lab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.4` uses [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) for development and zleap-sag `0.15.0` in embedded mode. The application and plugins have independent versions.
+The [release workflow](../../../.github/workflows/release.yml) attaches three installable archives to each new stable AIM [GitHub Release](https://github.com/boyanilu/AIM-Knowledge-Base/releases). Each filename uses the version in its own package manifest. The workflow leaves existing releases unchanged and does not publish to npm.
+
+| Package | Release asset |
+| --- | --- |
+| [Knowledge base](../README.md) | `aim-lab-dsh-kg-<version>.tgz` |
+| [Branding](../../dsh-brand/README.md) | `aim-lab-dsh-brand-<version>.tgz` |
+| [No-web-search preset](../../dsh-no-web-search-preset/README.md) | `local-dsh-no-web-search-preset-<version>.tgz` |
+
+Download the packages you want. Run `dsh plugin --profile web add ./<filename>.tgz` for each archive in your download directory, then restart the Web profile. The preset is optional and leaves the standard preset selected.
+
+## Compatibility
+
+`@aim-lab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.5` uses [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) for development and CI. Embedded mode uses zleap-sag `0.15.0`. The application and plugins have independent versions.
+
+All three archives were tested together in clean Web profiles on DSH `0.3.0-rc.3` and [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4). On both hosts, the KG plugin upgraded from `0.0.4` to `0.0.5` and all 12 tools worked after installation.
 
 KG, Web branding and the no-web-search preset declare `engines.dsh` as `>=0.3.0-rc.1 <1.0.0-0`. [DSH includes prereleases in range checks](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/boot/app-boot/src/plugin-compatibility.ts#L51-L61), so the upper bound also excludes 1.0 prereleases. KG mirrors the range in its DSH peers. The exact development dependencies in the [manifest](../packages/dsh-kg/package.json) and lockfile keep builds reproducible. CI takes its test host version from `@deepseek-ai/dsh-app-boot` in `devDependencies`.
 
@@ -24,14 +38,16 @@ pnpm run check:pack
 pnpm run pack
 ```
 
-`pack` builds the standalone CLI, regenerates notices, synchronizes the Python runtime and writes `artifacts/aim-lab-dsh-kg-0.0.4.tgz`. `check:pack` installs the actual tarball into a clean profile and verifies CLI behavior, Web startup/shutdown, invalid configuration rejection and shared Cordis identity. Set `DSH_BIN` to select a host outside PATH. These checks do not by themselves validate a real KG deployment or external model quality.
+`pack` builds the standalone CLI, regenerates notices, synchronizes the Python runtime and writes `artifacts/aim-lab-dsh-kg-0.0.5.tgz`. `check:pack` installs the actual tarball into a clean profile and verifies CLI behavior, Web startup/shutdown, invalid configuration rejection and shared Cordis identity. Set `DSH_BIN` to select a host outside PATH. These checks do not by themselves validate a real KG deployment or external model quality.
 
-In the full repository, run the combined Web check from `integrations/dsh-kg` to install the [brand archive](../../dsh-brand/README.md) and [no-web-search preset](../../dsh-no-web-search-preset/README.md) alongside KG. It checks that the default remains standard and compares the preset plugins against the installed host, allowing only the two Web tool switches and the extra persona instructions to differ.
+In the full repository, run the combined Web check from `integrations/dsh-kg`. It installs the three archives into a clean profile, checks that the default remains standard and compares the preset plugins against the installed host, allowing only the two Web tool switches and the extra persona instructions to differ.
 
 ```sh
 npm --prefix ../dsh-brand run pack
 pnpm run check:pack --with-web-integrations
 ```
+
+The release workflow adds `--pack-destination "$RUNNER_TEMP/dsh-packages"` to keep the exact archives it tested. For a local run, supply a new directory path under an existing parent. A failed check stops publication. The publish job rechecks the tag, filenames and packed manifests before creating the release.
 
 The live acceptance script can exercise the real KG API and published engine with temporary storage, dynamic loopback ports and deterministic local model responses:
 

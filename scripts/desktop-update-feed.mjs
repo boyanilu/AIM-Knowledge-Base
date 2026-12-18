@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { dshPackages } from './dsh-release-assets.mjs';
 
 export const MANUAL_CHANNEL = 'desktop-manual-updates';
 const stableTag = /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
@@ -51,7 +52,37 @@ function gh(args) {
   }
 }
 
-export async function publishDesktopRelease({ repository, tag, assetsDir, notesFile, commit = tag, run = gh }) {
+async function attachDesktopAssets({ repository, tag, assetsDir, temporary, run }) {
+  const published = await run(['api', `repos/${repository}/releases/tags/${tag}`]);
+  const release = published && JSON.parse(published);
+  if (release?.draft !== false || release?.prerelease !== false || !Array.isArray(release.assets)) {
+    throw new Error('Desktop uploads require a published stable release');
+  }
+  if (release.assets.some((asset) => asset.state !== 'uploaded')) {
+    throw new Error('Incomplete release asset found; verify the upload before updating the channel');
+  }
+
+  const manifest = 'SHA256SUMS.txt';
+  const existing = new Set(release.assets.map((asset) => asset.name));
+  const upload = (names) => run(['release', 'upload', tag,
+    ...names.map((name) => path.join(assetsDir, name)), '--repo', repository]);
+  // DSH packages ship with the tag and are outside the desktop checksum manifest.
+  const onlyDsh = existing.size === dshPackages.length && dshPackages.every(({ filename }) => existing.has(filename));
+  if (existing.size === 0 || onlyDsh) {
+    // Record the build first. A retry may only fill gaps from the same build.
+    await upload([manifest]);
+  } else {
+    if (!existing.has(manifest)) throw new Error('Existing release assets have no checksum manifest');
+    await run(['release', 'download', tag, '--repo', repository, '--pattern', manifest, '--dir', temporary]);
+    const remote = await readFile(path.join(temporary, manifest), 'utf8');
+    const local = await readFile(path.join(assetsDir, manifest), 'utf8');
+    if (remote !== local) throw new Error('Published release checksums differ; version assets must not be overwritten');
+  }
+  const missing = (await readdir(assetsDir)).filter((name) => name !== manifest && !existing.has(name));
+  if (missing.length) await upload(missing.sort());
+}
+
+export async function publishDesktopRelease({ repository, tag, assetsDir, commit = tag, run = gh }) {
   if (typeof repository !== 'string' || repository.toLowerCase() !== publicRepository.toLowerCase()) {
     throw new Error(`Desktop releases must target ${publicRepository}`);
   }
@@ -63,22 +94,7 @@ export async function publishDesktopRelease({ repository, tag, assetsDir, notesF
   }
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'aim-publish-feed-'));
   try {
-    const published = await run(['api', `repos/${repository}/releases/tags/${tag}`]);
-    if (published === null) {
-      const assets = (await readdir(assetsDir)).sort().map((name) => path.join(assetsDir, name));
-      await run(['release', 'create', tag, ...assets, '--repo', repository, '--verify-tag',
-        '--latest=true', '--title', `AIM Knowledge Base ${tag}`, '--notes-file', notesFile]);
-    } else {
-      const release = JSON.parse(published);
-      if (release?.draft !== false || release?.prerelease !== false) {
-        throw new Error('Existing version release is not a published stable release');
-      }
-      // Recover an interrupted index publication without mutating version assets.
-      await run(['release', 'download', tag, '--repo', repository, '--pattern', 'SHA256SUMS.txt', '--dir', temporary]);
-      const remote = await readFile(path.join(temporary, 'SHA256SUMS.txt'), 'utf8');
-      const local = await readFile(path.join(assetsDir, 'SHA256SUMS.txt'), 'utf8');
-      if (remote !== local) throw new Error('Published release checksums differ; version assets must not be overwritten');
-    }
+    await attachDesktopAssets({ repository, tag, assetsDir, temporary, run });
     const feedDir = path.join(temporary, 'feed');
     await mkdir(feedDir);
     for (const [name, content] of Object.entries(feed)) await writeFile(path.join(feedDir, name), content);
@@ -126,7 +142,7 @@ export async function publishDesktopRelease({ repository, tag, assetsDir, notesF
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [tag, assetsDir = 'release-assets', notesFile = 'release-notes.md'] = process.argv.slice(2);
+  const [tag, assetsDir = 'release-assets'] = process.argv.slice(2);
   const commit = execFileSync('git', ['rev-parse', `${tag}^{commit}`], { encoding: 'utf8' }).trim();
-  await publishDesktopRelease({ repository: process.env.GITHUB_REPOSITORY, tag, assetsDir, notesFile, commit });
+  await publishDesktopRelease({ repository: process.env.GITHUB_REPOSITORY, tag, assetsDir, commit });
 }

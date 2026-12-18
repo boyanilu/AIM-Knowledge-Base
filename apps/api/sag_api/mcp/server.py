@@ -175,7 +175,7 @@ async def _document_in_scope(scope: MCPScope, document_id: str) -> tuple[Documen
 
     async with SessionLocal() as session:
         document = await session.get(Document, (document_id or "").strip())
-    if document is None:
+    if document is None or not document.is_active:
         return None
     source = next((item for item in scope.sources if item.id == document.source_id), None)
     return (document, source) if source is not None else None
@@ -257,7 +257,7 @@ def build_source_mcp(
                         image_hits = await search_images(
                             runtime_settings.effective_data_dir,
                             img_vector,
-                            source_ids=[source.id for source in selected],
+                            publications_by_source={s.id: published.get(s.sag_source_config_id, ()) for s in selected},
                             top_k=DEFAULT_IMAGE_TOP_K,
                             generation=getattr(runtime_settings, "active_vector_generation", None),
                         )
@@ -341,7 +341,7 @@ def build_source_mcp(
                 (
                     await session.execute(
                         select(Document)
-                        .where(Document.source_id.in_(source_ids))
+                        .where(Document.source_id.in_(source_ids), Document.is_active.is_(True))
                         .order_by(Document.created_at, Document.id)
                     )
                 )

@@ -179,6 +179,12 @@ class OriginalEmbeddingDraft(EmbeddingModelDraft):
 class QuerySettings(Settings):
     chatbot_route: str = ""
 
+    def __init__(self, **resolved):
+        # Environment.resolve supplies the complete per-request configuration.
+        # Keep the field and model validators without asking BaseSettings to
+        # parse .env and merge process settings on every HTTP request.
+        BaseModel.__init__(self, **resolved)
+
     @property
     def llm_configured(self):
         return bool(self.chatbot_route) or super().llm_configured

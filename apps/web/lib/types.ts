@@ -74,11 +74,70 @@ export interface Source {
   extraction_models?: string[];
   embedding_models?: { model: string; dimensions?: number | null }[];
   deletion_job?: BackgroundJob | null;
+  snapshot_count?: number;
+  snapshot_revision?: number;
+  active_snapshot_id?: string | null;
+  snapshot_operation_id?: string | null;
   document_count: number;
   chunk_count: number;
   event_count: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface SourceSnapshot {
+  id: string;
+  name: string;
+  note: string;
+  created_at: string;
+  updated_at: string;
+  size_bytes: number;
+  document_count: number;
+  chunk_count: number;
+  event_count: number;
+  excluded_count: number;
+  extraction_models: string[];
+  embedding_model: string | null;
+  embedding_dimensions: number | null;
+  includes_vectors: boolean;
+  requires_rebuild: boolean;
+}
+
+export interface SnapshotOperation {
+  id: string;
+  kind: "create" | "restore";
+  snapshot_id: string;
+  status: BackgroundJob["status"];
+  progress: number;
+  elapsed_ms: number | null;
+  error: string | null;
+}
+
+export interface SourceSnapshots {
+  source_id: string;
+  revision: number;
+  active_snapshot_id: string | null;
+  ready_count: number;
+  excluded_count: number;
+  busy_count: number;
+  total_bytes: number;
+  snapshots: SourceSnapshot[];
+  /** Most recent operation, including operations that already finished. */
+  operation: SnapshotOperation | null;
+}
+
+export interface SnapshotDetail {
+  snapshot: SourceSnapshot;
+  revision: number;
+  documents: Array<{
+    id: string;
+    filename: string;
+    size_bytes: number;
+    chunk_count: number;
+    event_count: number;
+    /** Changes that applying this snapshot would make to the live source. */
+    change: "unchanged" | "added" | "changed" | "removed";
+  }>;
 }
 
 export interface Connector {

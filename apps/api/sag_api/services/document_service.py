@@ -587,12 +587,16 @@ def _job_input_id(payload: dict | None) -> str | None:
 
 async def _document_cleanup_targets(session: AsyncSession, document: Document) -> dict:
     """Persist the input and artifact closure before document Jobs are removed."""
+    jobs = list(await session.scalars(select(Job).where(Job.document_id == document.id)))
+    return document_cleanup_targets(document, jobs)
+
+
+def document_cleanup_targets(document: Document, jobs: list[Job]) -> dict:
     inputs = {document.sag_source_id} if document.sag_source_id else set()
     paths = {document.storage_path} if document.storage_path else set()
     # A killed snapshot may precede its Job commit. The document owns this
     # complete subtree, including attempts whose bindings never reached SQL.
     directories = {str(_document_candidate_root(document))}
-    jobs = (await session.scalars(select(Job).where(Job.document_id == document.id))).all()
     for candidate in jobs:
         payload = candidate.payload or {}
         input_id = _job_input_id(payload)
@@ -785,6 +789,7 @@ async def publish_document_result(
         update(Document)
         .where(
             Document.id == document.id,
+            Document.is_active.is_(True),
             Document.control_revision == revision,
             Document.processing_run_id == expected_run_id,
             Document.status.not_in([DocumentStatus.DELETING, DocumentStatus.DELETE_FAILED, DocumentStatus.READY]),
@@ -851,6 +856,7 @@ async def _commit_document_job_transition(
         update(Document)
         .where(
             Document.id == document.id,
+            Document.is_active.is_(True),
             Document.control_revision == document.control_revision,
             Document.status == expected_document_status,
         )
@@ -1264,6 +1270,7 @@ async def delete_document(
             update(Document)
             .where(
                 Document.id == target_document_id,
+                Document.is_active.is_(True),
                 Document.status == DocumentStatus.PENDING,
                 Document.sag_source_id.is_(None),
             )
@@ -1333,7 +1340,7 @@ async def delete_document(
         claimed = await session.execute(
             update(Document)
             .where(
-                Document.id == document.id, Document.status == original_status,
+                Document.id == document.id, Document.is_active.is_(True), Document.status == original_status,
                 Document.control_revision == document.control_revision,
             )
             .values(status=DocumentStatus.DELETING, error=None, control_revision=document.control_revision + 1)

@@ -183,6 +183,7 @@ async def _reject_incompatible_embedding_change(
 
 # These jobs can change the published corpus, vector collections, or their exports.
 EMBEDDING_WRITER_JOBS = frozenset({
+    JobType.SOURCE_SNAPSHOT, JobType.SNAPSHOT_CLEANUP,
     JobType.PROCESS_DOCUMENT, JobType.SYNC_SOURCE, JobType.DELETE_DOCUMENT, JobType.DELETE_SOURCE,
     JobType.OCTX_IMPORT, JobType.OCTX_EXPORT, JobType.OCTX_GC_INSTALLATION,
 })

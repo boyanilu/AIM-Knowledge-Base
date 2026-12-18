@@ -6,6 +6,7 @@ on:
       - integrations/dsh-brand/**
       - integrations/dsh-kg/**
       - integrations/dsh-no-web-search-preset/**
+      - scripts/dsh-release-assets.mjs
       - apps/api/**
       - .github/workflows/dsh-kg-*.yml
   push:
@@ -14,6 +15,7 @@ on:
       - integrations/dsh-brand/**
       - integrations/dsh-kg/**
       - integrations/dsh-no-web-search-preset/**
+      - scripts/dsh-release-assets.mjs
       - apps/api/**
       - .github/workflows/dsh-kg-*.yml
   workflow_call:
@@ -64,10 +66,11 @@ jobs:
           dsh_version=$(node -p "require('./packages/dsh-kg/package.json').devDependencies['@deepseek-ai/dsh-app-boot']")
           npm install --prefix "$RUNNER_TEMP/dsh-host" --no-audit --no-fund "@deepseek-ai/dsh@$dsh_version"
           echo "DSH_BIN=$RUNNER_TEMP/dsh-host/node_modules/.bin/dsh" >> "$GITHUB_ENV"
-      - name: Verify the KG and brand packages with the no-web-search preset
+      - name: Verify all three DSH release archives
         run: |
           npm --prefix ../dsh-brand run pack
-          pnpm run check:pack --with-web-integrations
+          pnpm run check:pack --with-web-integrations --pack-destination "$RUNNER_TEMP/dsh-packages"
+          node ../../scripts/dsh-release-assets.mjs "$RUNNER_TEMP/dsh-packages"
       - name: Verify real KG upload, processing, retrieval and restart
         run: |
           uv sync --project ../../apps/api --frozen --extra dev

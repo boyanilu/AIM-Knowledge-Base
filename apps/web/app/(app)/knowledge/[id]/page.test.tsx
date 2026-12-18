@@ -16,6 +16,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/components/ui/dialog", () => ({
   Dialog: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  DialogTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   DialogContent: ({
     children,
     className,
@@ -81,6 +82,7 @@ describe("source detail page", () => {
       'title="3fe9533639544615bc732d8d7a8f648e"',
     );
     expect(html).toContain('aria-label="复制信源 ID"');
+    expect(html).toContain('aria-label="管理快照"');
   });
 
   it("keeps single-file upload and adds the guided folder workflow", () => {

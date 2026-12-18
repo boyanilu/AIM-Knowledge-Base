@@ -1,4 +1,4 @@
-"""Remove a whole LanceDB source partition inside SAG's guarded vector write."""
+"""Guarded LanceDB writes for whole source partitions and local version batches."""
 
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
@@ -7,10 +7,12 @@ from time import perf_counter
 
 from zleap.sag import DataEngine
 from zleap.sag.core.adapters import defaults, registry
-from zleap.sag.core.adapters.models import BulkResult
+from zleap.sag.core.adapters.models import BulkResult, VectorRecord
 from zleap.sag.core.storage.index_schemas import MODE_INDEX_NAMES
 from zleap.sag.exceptions import StateError, VectorSyncError
 from zleap.sag.operations import DeleteDataSourceRequest, OperationResult
+
+from sag_api.sag.source_version_vectors import SnapshotVectorBatch
 
 _TABLE_KINDS = {
     "entity_vectors": "entities",
@@ -66,6 +68,13 @@ async def delete_data_source(
 
 
 class _BatchLanceDBVectorStore(defaults.LanceDBVectorStore):
+    async def upsert(self, collection: str, records: Sequence[VectorRecord]) -> BulkResult:
+        if isinstance(records, SnapshotVectorBatch):
+            result = await records.insert_lance(self._raw(), collection)
+            if result is not None:
+                return result
+        return await super().upsert(collection, records)
+
     async def delete(self, collection: str, ids: Sequence[str]) -> BulkResult:
         deletion = _deletion.get()
         if deletion is None:

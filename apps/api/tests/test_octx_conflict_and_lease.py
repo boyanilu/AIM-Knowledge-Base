@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -201,6 +201,85 @@ async def test_document_mutations_bypass_document_delete_lease(octx_sessions):
         async with source_document_mutation(octx_sessions, "source-a", "document-upload"):
             async with source_document_mutation(octx_sessions, "source-a", "document-delete"):
                 pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup", ["document-delete:job-a", "version-cleanup"])
+async def test_exclusive_operation_drains_mutation_that_outlives_cleanup(octx_sessions, cleanup):
+    """A bypassing request may still be updating the old documents after cleanup ends."""
+    from sag_api.core.errors import ConflictError
+    from sag_api.services.source_operation_service import (
+        acquire_operation_lease,
+        acquire_source_exclusive_lease,
+        source_document_mutation,
+    )
+
+    def snapshot():
+        return acquire_source_exclusive_lease(octx_sessions, "source-a", "snapshot", drain_timeout_seconds=0)
+
+    async with AsyncExitStack() as request:
+        async with acquire_operation_lease(octx_sessions, ["source:source-a"], owner=cleanup):
+            await request.enter_async_context(source_document_mutation(octx_sessions, "source-a", "document-resume"))
+        with pytest.raises(ConflictError, match="did not drain"):
+            async with snapshot():
+                pytest.fail("version switch overtook an admitted mutation")
+    async with snapshot():
+        pass
+
+
+@pytest.mark.asyncio
+async def test_mutation_rechecks_delete_owner_after_registering(octx_sessions, monkeypatch):
+    """A snapshot could acquire and drain the source between observation and registration."""
+    from sag_api.core.errors import ConflictError
+    from sag_api.services import source_operation_service as operations
+
+    owner = operations._active_lease_owner
+    stale = True
+
+    async def read_owner(*args):
+        nonlocal stale
+        if stale:
+            stale = False
+            return "document-delete:old"
+        return await owner(*args)
+
+    monkeypatch.setattr(operations, "_active_lease_owner", read_owner)
+    async with operations.acquire_source_exclusive_lease(octx_sessions, "source-a", "snapshot"):
+        with pytest.raises(ConflictError):
+            async with operations.source_document_mutation(
+                octx_sessions, "source-a", "document-upload", admission_timeout_seconds=0,
+            ):
+                pytest.fail("the observed deletion no longer owns the gate")
+
+
+@pytest.mark.asyncio
+async def test_stale_document_instance_cannot_delete_a_parked_version(octx_sessions):
+    from sqlalchemy import update
+
+    from sag_api.core.errors import ConflictError
+    from sag_api.db.models import Document, Job, Source
+    from sag_api.enums import DocumentStatus
+    from sag_api.services.document_service import delete_document
+
+    async with octx_sessions() as request:
+        source = Source(name="Source", sag_source_config_id="old-partition")
+        request.add(source)
+        await request.flush()
+        old = Document(
+            source_id=source.id, filename="old.md", storage_path="old.md", status=DocumentStatus.READY,
+        )
+        request.add(old)
+        await request.commit()
+        old_id = old.id
+        async with octx_sessions() as switch:
+            await switch.execute(update(Document).where(Document.id == old_id).values(is_active=False))
+            await switch.commit()
+        assert old.is_active
+        with pytest.raises(ConflictError):
+            await delete_document(request, source, old_id, job_queue=None)
+        await request.refresh(old)
+        assert not old.is_active and old.status == DocumentStatus.READY
+        assert await request.scalar(select(Job.id).where(Job.document_id == old_id)) is None
 
 
 @pytest.mark.asyncio

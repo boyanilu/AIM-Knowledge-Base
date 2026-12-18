@@ -53,7 +53,7 @@ export function useSourceContent(sourceId: string, active = true) {
   }, [mutations]);
 
   const refresh = React.useCallback(async (options: RefreshOptions = {}) => {
-    if (!sourceId || !isCurrentDocumentSource(sourceId, sourceIdRef.current)) return;
+    if (!sourceId || !isCurrentDocumentSource(sourceId, sourceIdRef.current)) return false;
     const requestId = ++refreshRequestRef.current;
     if (!options.background) setRefreshing(true);
     try {
@@ -64,7 +64,7 @@ export function useSourceContent(sourceId: string, active = true) {
       if (
         !isCurrentDocumentSource(sourceId, sourceIdRef.current)
         || !isLatestDocumentRefresh(requestId, refreshRequestRef.current)
-      ) return;
+      ) return false;
 
       const previousDocuments = documentsRef.current ?? [];
       const previousById = new Map(
@@ -122,11 +122,12 @@ export function useSourceContent(sourceId: string, active = true) {
       setDocuments(nextDocuments);
       setError("");
       setNotFound(false);
+      return true;
     } catch (reason) {
       if (
         !isCurrentDocumentSource(sourceId, sourceIdRef.current)
         || !isLatestDocumentRefresh(requestId, refreshRequestRef.current)
-      ) return;
+      ) return false;
       const missing = reason instanceof ApiError && reason.status === 404;
       setNotFound(missing);
       setError(
@@ -136,6 +137,7 @@ export function useSourceContent(sourceId: string, active = true) {
             ? reason.message
             : t("sourceContentFailed"),
       );
+      return false;
     } finally {
       if (
         isCurrentDocumentSource(sourceId, sourceIdRef.current)

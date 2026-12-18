@@ -249,6 +249,11 @@ export class KgConnectionManager {
     return matches ? this.connected : undefined
   }
 
+  /** Use an existing transport for assets from a completed search, without discovery or network probes. */
+  get current(): KgConnectionReport | undefined {
+    return this.connected
+  }
+
   /** Load the caller's latest saved descriptor, then share only a matching connection flight. */
   async ensureConnected(signal: AbortSignal): Promise<KgConnectionReport> {
     if (signal.aborted) return Promise.reject(signal.reason)

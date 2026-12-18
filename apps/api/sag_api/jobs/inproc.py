@@ -667,17 +667,21 @@ class InProcessAsyncQueue(JobQueue):
 
     async def _schedule_transfer_gc(self) -> None:
         from sag_api.services.octx_gc_service import schedule_transfer_gc
+        from sag_api.services.source_version_cleanup import schedule_snapshot_cleanup
 
         while True:
             await asyncio.sleep(_TRANSFER_GC_INTERVAL_SECONDS)
             try:
                 async with self._session_factory() as session:
                     job = await schedule_transfer_gc(session)
+                    snapshot_jobs = await schedule_snapshot_cleanup(session)
                     job_id = job.id if job is not None else None
                     # Persist expired decisions even when a sweep is already queued.
                     await session.commit()
                 if job_id is not None:
                     await self.enqueue_durably(job_id)
+                for snapshot_job in snapshot_jobs:
+                    await self.enqueue_durably(snapshot_job)
             except Exception:
                 log.exception("定期调度过期导入导出文件清理失败")
 
@@ -758,6 +762,7 @@ class InProcessAsyncQueue(JobQueue):
         """Read receipts and gate unfinished document work until a manual action."""
         from sag_api.db.models import Job, Source
         from sag_api.services.document_service import qualify_historical_publications, reconcile_document_receipt
+        from sag_api.services.source_version_cleanup import schedule_snapshot_cleanup
 
         manual_types = {
             JobType.PROCESS_DOCUMENT, JobType.REPROCESS_DOCUMENT, JobType.DELETE_DOCUMENT, JobType.DELETE_SOURCE,
@@ -767,6 +772,7 @@ class InProcessAsyncQueue(JobQueue):
             try:
                 async with self._session_factory() as session:
                     await qualify_historical_publications(session)
+                    await schedule_snapshot_cleanup(session)
                     await session.commit()
                     rows = list(
                         (

@@ -44,6 +44,7 @@ DSH_CAPABILITIES = (
     "sources.create",
     "knowledge.search",
     "knowledge.read",
+    "knowledge.citation_preview",
     "documents.list",
     "documents.get",
     "documents.upload",

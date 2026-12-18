@@ -76,6 +76,7 @@ from sag_api.services.octx_conflict_service import (
     resolve_import_conflict,
 )
 from sag_api.services.octx_diagnostics_service import append_octx_trace
+from sag_api.services.source_operation_service import invalidate_snapshot
 
 if TYPE_CHECKING:
     from sag_api.jobs import JobQueue
@@ -328,6 +329,47 @@ async def submit_import_decision(
     if job is not None:
         await job_queue.enqueue(job.id)
     return transfer
+
+
+async def retire_active_installation(session: AsyncSession, source: Source) -> OctxInstallation | None:
+    """Transfer ownership of the outgoing OCTX partition to its retention policy."""
+    installation = await session.scalar(
+        select(OctxInstallation).where(
+            OctxInstallation.source_id == source.id,
+            OctxInstallation.sag_source_config_id == source.sag_source_config_id,
+            OctxInstallation.status == OctxInstallationStatus.ACTIVE,
+        )
+    )
+    if installation is not None:
+        transition_installation(installation, OctxInstallationStatus.RETAINED)
+        installation.retain_until = datetime.now(UTC) + timedelta(days=settings.octx_rollback_retention_days)
+    return installation
+
+
+async def deactivate_import_target(
+    session: AsyncSession, source: Source,
+) -> tuple[OctxInstallation | None, list[Document]]:
+    """Detach only the live publication. Parked versions keep their documents and files."""
+    installation = await retire_active_installation(session, source)
+    # The OCTX collector owns installation files. Locally added documents
+    # in the same partition have their own cleanup obligations.
+    live = (Document.source_id == source.id, Document.is_active.is_(True))
+    local = list(await session.scalars(select(Document).where(*live, Document.octx_installation_id.is_(None))))
+    await session.execute(update(Document).where(*live).values(is_active=False))
+    return installation, local
+
+
+async def _replace_import_partition(session: AsyncSession, source: Source, source_config_id: str) -> None:
+    from sag_api.services.source_version_cleanup import retire_partition
+
+    # OCTX updates its own binding once the new release is installed.
+    await invalidate_snapshot(session, source.id)
+    installation, documents = await deactivate_import_target(session, source)
+    partition_id = None if installation is not None else source.sag_source_config_id
+    if partition_id or documents:
+        retire_partition(session, source.id, partition_id, documents)
+    source.sag_source_config_id = source_config_id
+    source.status = SourceStatus.ACTIVE
 
 
 async def execute_structured_import(
@@ -611,22 +653,7 @@ async def execute_structured_import(
         session.add(source)
         await session.flush()
     else:
-        await session.execute(
-            update(Document)
-            .where(Document.source_id == source.id, Document.is_active.is_(True))
-            .values(is_active=False)
-        )
-        old_installation = await session.scalar(
-            select(OctxInstallation).where(
-                OctxInstallation.source_id == source.id,
-                OctxInstallation.status == OctxInstallationStatus.ACTIVE,
-            )
-        )
-        if old_installation is not None:
-            transition_installation(old_installation, OctxInstallationStatus.RETAINED)
-            old_installation.retain_until = datetime.now(UTC) + timedelta(days=settings.octx_rollback_retention_days)
-        source.sag_source_config_id = source_config_id
-        source.status = SourceStatus.ACTIVE
+        await _replace_import_partition(session, source, source_config_id)
 
     source.document_count = imported.counts["documents"]
     source.chunk_count = imported.counts["chunks"]
@@ -822,22 +849,7 @@ async def execute_knowledge_import(
         session.add(source)
         await session.flush()
     else:
-        await session.execute(
-            update(Document)
-            .where(Document.source_id == source.id, Document.is_active.is_(True))
-            .values(is_active=False)
-        )
-        old_installation = await session.scalar(
-            select(OctxInstallation).where(
-                OctxInstallation.source_id == source.id,
-                OctxInstallation.status == OctxInstallationStatus.ACTIVE,
-            )
-        )
-        if old_installation is not None:
-            transition_installation(old_installation, OctxInstallationStatus.RETAINED)
-            old_installation.retain_until = datetime.now(UTC) + timedelta(days=settings.octx_rollback_retention_days)
-        source.sag_source_config_id = source_config_id
-        source.status = SourceStatus.ACTIVE
+        await _replace_import_partition(session, source, source_config_id)
     source.document_count = imported.counts["documents"]
     source.chunk_count = imported.counts["chunks"]
     source.event_count = imported.counts["events"]
@@ -930,12 +942,14 @@ __all__ = [
     "create_document_export_transfer",
     "create_export_transfer",
     "create_import_transfer",
+    "deactivate_import_target",
     "default_octx_storage",
     "execute_export",
     "execute_import",
     "execute_knowledge_import",
     "execute_structured_import",
     "preflight_import",
+    "retire_active_installation",
     "submit_export_decision",
     "submit_import_decision",
 ]

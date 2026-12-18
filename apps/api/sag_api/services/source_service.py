@@ -16,7 +16,7 @@ from sag_api.core.error_taxonomy import ErrorCode
 from sag_api.core.errors import ApiError, ConflictError, NotFoundError, ValidationError
 from sag_api.core.logging import get_logger
 from sag_api.db.base import new_id
-from sag_api.db.models import Document, Job, OctxInstallation, OctxTransfer, Source
+from sag_api.db.models import Document, Job, OctxInstallation, OctxTransfer, SnapshotResource, Source
 from sag_api.enums import (
     CONNECTOR_SOURCE_TYPE,
     DocumentStatus,
@@ -253,7 +253,11 @@ async def delete_source(
     range_ids = set(await session.scalars(
         select(OctxInstallation.sag_source_config_id).where(OctxInstallation.source_id == source_id)
     ))
-    range_ids.add(source.sag_source_config_id)
+    source_ranges = set(await session.scalars(select(SnapshotResource.partition_id).where(
+        SnapshotResource.source_id == source_id, SnapshotResource.partition_id.is_not(None),
+    )))
+    source_ranges.add(source.sag_source_config_id)
+    range_ids.update(source_ranges)
     transfers = list(await session.scalars(select(OctxTransfer).where(OctxTransfer.target_source_id == source_id)))
     for transfer in transfers:
         if transfer.status not in {OctxTransferStatus.READY, OctxTransferStatus.CANCELLED, OctxTransferStatus.EXPIRED}:
@@ -269,6 +273,7 @@ async def delete_source(
         requests[range_id] = _range_delete_request(range_id, job.id).model_dump(mode="json")
     job.payload = set_scheduler({
         "target_source_id": source_id, "delete_requests": requests,
+        "source_ranges": sorted(source_ranges),
         "artifact_paths": sorted(paths), "candidate_directories": sorted(directories),
     }, priority=DELETE_PRIORITY)
     await touch_source_revision(session, source_id)

@@ -18,6 +18,21 @@ def enabled_env(**fields):
     }
 
 
+def test_request_config_validates_resolved_values_without_reloading_dotenv(isolate, monkeypatch):
+    from pydantic_settings import DotEnvSettingsSource
+
+    def unexpected_read(self):
+        pytest.fail("request settings read .env again")
+
+    monkeypatch.setattr(DotEnvSettingsSource, "__call__", unexpected_read)
+    assert isolate.snapshot().settings.llm_model == "stock-model"
+    isolate.stock.llm_model = "updated"
+    assert isolate.snapshot().settings.llm_model == "updated"
+    isolate.stock.embedding_concurrency = 0
+    with pytest.raises(ConfigurationError):
+        isolate.snapshot()
+
+
 def test_defaults_and_independent_switches(isolate):
     assert not isolate.public()["llm"]["enabled"]
     assert not isolate.public()["embedding"]["enabled"]

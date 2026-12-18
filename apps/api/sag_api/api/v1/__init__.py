@@ -16,6 +16,7 @@ from sag_api.api.v1 import (
     octx,
     openai,
     search,
+    source_snapshots,
     sources,
     storage_bootstrap,  # [storage-bootstrap]
     system,
@@ -27,6 +28,7 @@ for _module in (
     auth,
     dify,
     sources,
+    source_snapshots,
     documents,
     embedding_reset,
     insights,

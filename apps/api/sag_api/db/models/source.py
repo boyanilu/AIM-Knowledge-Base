@@ -31,6 +31,9 @@ class Source(IDMixin, TimestampMixin, Base):
         SAEnum(SourceStatus, native_enum=False, length=16), default=SourceStatus.ACTIVE
     )
     hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+    snapshot_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    active_snapshot_id: Mapped[str | None] = mapped_column(String(32))
+    snapshot_job_id: Mapped[str | None] = mapped_column(String(32))
     document_count: Mapped[int] = mapped_column(Integer, default=0)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
     event_count: Mapped[int] = mapped_column(Integer, default=0)

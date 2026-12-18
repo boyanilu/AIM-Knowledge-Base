@@ -271,6 +271,7 @@ class SearchContextTool(Tool):
         source_refs = {s.sag_source_config_id: {"id": s.id, "name": s.name} for s in ctx.sources}
         sources_by_config = {source.sag_source_config_id: source for source in ctx.sources}
         published = await published_document_inputs(ctx.sources)
+        image_publications = {s.id: published.get(s.sag_source_config_id, ()) for s in ctx.sources}
 
         image_hits = []
         mm_vector: list[float] | None = None
@@ -293,7 +294,7 @@ class SearchContextTool(Tool):
                         image_hits = await search_images(
                             runtime_settings.effective_data_dir,
                             mm_vector,
-                            source_ids=[source.id for source in ctx.sources],
+                            publications_by_source=image_publications,
                             top_k=DEFAULT_IMAGE_TOP_K,
                             generation=getattr(runtime_settings, "active_vector_generation", None),
                         )
@@ -437,7 +438,7 @@ class SearchContextTool(Tool):
                         image_hits = await search_images(
                             runtime_settings.effective_data_dir,
                             img_vector,
-                            source_ids=[source.id for source in ctx.sources],
+                            publications_by_source=image_publications,
                             top_k=DEFAULT_IMAGE_TOP_K,
                             generation=getattr(runtime_settings, "active_vector_generation", None),
                         )

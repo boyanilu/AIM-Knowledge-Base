@@ -32,11 +32,11 @@ setup-dify: ## 生成并保存可选的 Dify 外部知识库 API Key
 	python3 scripts/setup_dify.py
 
 release: ## 为已审核的 origin/main 创建并推送 AIM 稳定版 tag
-	@test -n "$(VERSION)" || (echo "VERSION 必填，例如：make release VERSION=0.0.4" && exit 1)
+	@test -n "$(VERSION)" || (echo "VERSION 必填，用法：make release VERSION=X.Y.Z" && exit 1)
 	node scripts/release-public.mjs --tag-only "$(VERSION)"
 
 release-dry-run: ## 校验 tag-only 发布条件，不创建或推送 tag
-	@test -n "$(VERSION)" || (echo "VERSION 必填，例如：make release-dry-run VERSION=0.0.4" && exit 1)
+	@test -n "$(VERSION)" || (echo "VERSION 必填，用法：make release-dry-run VERSION=X.Y.Z" && exit 1)
 	node scripts/release-public.mjs --tag-only "$(VERSION)" --dry-run
 
 compose-config: ## 校验默认 Docker 配置（SQLite + LanceDB）

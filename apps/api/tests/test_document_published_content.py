@@ -714,6 +714,70 @@ async def test_citation_entries_require_current_publication(publication_evidence
     assert "published-original-chunk" in text
 
 
+@pytest.mark.parametrize(
+    "markdown, heading, expected",
+    [
+        ("# A\ntext\n# B\ntext", "B", ("exact", 4, 4)),
+        ("# A\ntext\n# A\ntext", "A", ("none", None, None)),
+        ("~~~\n# A\n~~~\n# [A](url)\nother", "A", ("heading", 4, None)),
+        ("# A\ntext\ntext", "A", ("heading", 1, None)),
+    ],
+)
+def test_citation_line_lookup_does_not_guess_from_rank(markdown, heading, expected):
+    from sag_api.sag import ChunkInfo
+    from sag_api.services.citation_preview import locate_chunk
+
+    chunk = ChunkInfo(chunk_id="c", heading=heading, content="text", raw_content="**text**", rank=42)
+    location = locate_chunk(markdown, chunk)
+    assert (location.match, location.start_line, location.end_line) == expected
+
+
+@pytest.mark.asyncio
+async def test_citation_preview_uses_published_table_offsets_and_rechecks_version(publication_body, monkeypatch):
+    from zleap.sag.db.models import ArticleSection, SourceChunk
+
+    from sag_api.services.citation_preview import citation_chunk, citation_preview
+
+    manager, source, document = publication_body
+    row, header = "| 同行 |\n", "| 说明 |\n| --- |\n"
+    body = "# 章节\n" + header + row * 2
+    chunk_id, section_id = uuid4().hex, uuid4().hex
+    factory = await manager.get_sag_session_factory(source.sag_source_config_id)
+    async with factory() as store:
+        article = await store.get(Article, document.sag_source_id)
+        article.content = body
+        store.add(ArticleSection(
+            id=section_id, article_id=article.id, rank=2, heading="章节", content=row, raw_content=row,
+            extra_data={"section_metadata": {
+                "role": "table_row", "start_index": body.rindex(row), "end_index": len(body),
+            }},
+        ))
+        store.add(SourceChunk(
+            id=chunk_id, data_source_id=source.sag_source_config_id, source_type="ARTICLE",
+            source_id=article.id, content=header + row, heading="章节", raw_content=header + row,
+            references=[section_id], extra_data={"header_repeated": True},
+        ))
+        await store.commit()
+
+    async with SessionLocal() as session:
+        _, target = await citation_chunk(session, source, chunk_id, manager)
+        params = {"chunk_id": chunk_id, "revision": target.descriptor().revision, "view": "markdown"}
+        preview = await citation_preview(session, source, manager, **params)
+        assert preview.markdown == body and not preview.has_original_markdown
+        assert preview.location.match == "exact" and preview.location.start_line == 5
+
+        async def switched(*args, **kwargs):
+            async with SessionLocal() as writer:
+                saved = await writer.get(Document, document.id)
+                saved.sag_source_id = uuid4().hex
+                await writer.commit()
+            return body
+
+        monkeypatch.setattr(manager, "get_document_markdown", switched)
+        with pytest.raises(ConflictError):
+            await citation_preview(session, source, manager, **params)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entry", ["rest", "mcp"])
 @pytest.mark.parametrize("publication", ["published", "none", "switch_during_read"])

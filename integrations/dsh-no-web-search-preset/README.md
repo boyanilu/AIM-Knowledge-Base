@@ -4,7 +4,9 @@
 
 ## 安装与选择
 
-预设 `1.0.2` 基于 DeepSeek Harness `0.3.0-rc.2` 的[标准预设](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/bundle/web-app/presets/standard.patch.yml)，无需构建。通过命令行安装时可使用 Node.js 24.22.3。
+预设 `1.0.2` 基于 DeepSeek Harness `0.3.0-rc.2` 的[标准预设](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/bundle/web-app/presets/standard.patch.yml)，已在 `0.3.0-rc.4` Web 上验证。无需构建。通过命令行安装时可使用 Node.js 24.22.3。
+
+从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `local-dsh-no-web-search-preset-*.tgz`，在下载目录执行 `dsh plugin --profile web add ./local-dsh-no-web-search-preset-1.0.2.tgz`。请按实际文件名调整版本号。也可直接从源码目录安装。
 
 - **桌面版**：在「插件」页点击「添加插件」，输入本目录的绝对路径。如果已从其他目录安装同名包，请先切回「标准」，再从插件页移除旧包并重新安装。
 - **Web 版**：在仓库根目录执行 `dsh plugin --profile web add ./integrations/dsh-no-web-search-preset`。

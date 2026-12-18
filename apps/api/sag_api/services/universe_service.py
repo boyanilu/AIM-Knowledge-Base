@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -450,14 +451,14 @@ async def enqueue_universe_rebuild(
     return job
 
 
-async def schedule_universe_refresh(
+@asynccontextmanager
+async def universe_refresh_transaction(
     session: AsyncSession,
-    job_queue: JobQueue | None,
     *,
     source_id: str | None,
     reason: str,
-) -> list[Job]:
-    """Mark data dirty and coalesce one queued follow-up rebuild per local user."""
+):
+    """Commit a change and its queued refreshes together, taking the schedule lock before writing."""
     created_jobs: list[Job] = []
     scheduled_jobs: list[Job] = []
     async with _universe_schedule_lock():
@@ -474,13 +475,26 @@ async def schedule_universe_refresh(
                 scheduled_jobs.append(job)
                 if created:
                     created_jobs.append(job)
+            yield scheduled_jobs, created_jobs
             await session.commit()
-            for job in created_jobs:
-                await session.refresh(job)
         except (Exception, asyncio.CancelledError):
             # 删除任务用另一条连接释放租约，取消时也要先释放本事务的写锁。
             await session.rollback()
             raise
+
+
+async def schedule_universe_refresh(
+    session: AsyncSession,
+    job_queue: JobQueue | None,
+    *,
+    source_id: str | None,
+    reason: str,
+) -> list[Job]:
+    """Mark data dirty and coalesce one queued follow-up rebuild per local user."""
+    async with universe_refresh_transaction(session, source_id=source_id, reason=reason) as jobs:
+        scheduled_jobs, created_jobs = jobs
+    for job in created_jobs:
+        await session.refresh(job)
     if job_queue is not None:
         for job in created_jobs:
             await job_queue.enqueue(job.id)

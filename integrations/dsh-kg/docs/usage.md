@@ -8,7 +8,7 @@ The default `local` mode connects to a running KG application. It uses KG REST o
 
 ## Compatibility
 
-Plugin **0.0.4** was tested with DeepSeek Harness **0.3.0-rc.2**. The host range is `>=0.3.0-rc.1 <1.0.0-0`. Once you install this plugin, a later DSH 0.x release or prerelease alone does not require reinstallation.
+Plugin **0.0.5** was tested with DeepSeek Harness **0.3.0-rc.4**. The host range is `>=0.3.0-rc.1 <1.0.0-0`. Once you install this plugin, a later DSH 0.x release or prerelease alone does not require reinstallation.
 
 Prepare Node.js 24.22.3 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must include **Settings → Integrations → Connect dsh** and the local connector API.
 
@@ -17,20 +17,20 @@ Prepare Node.js 24.22.3 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must 
 Start KG first. If you need to install dsh, run the following command.
 
 ```sh
-npm install --global @deepseek-ai/dsh@0.3.0-rc.2
+npm install --global @deepseek-ai/dsh@0.3.0-rc.4
 ```
 
 Run these commands from the directory containing the local package archive.
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 Once `doctor` reports `KG 已连接`, use KG in the dsh conversation. Local discovery usually connects automatically without manual credentials.
 
-For DSH Desktop, open the app once to initialize its profile, then quit it completely, including the tray process. Use the CLI bundled with the app to run `dsh plugin --profile desktop add ./aim-lab-dsh-kg-0.0.4.tgz` and reopen the app. Keep the archive in a stable location. The Web and Desktop profiles have separate plugin lists.
+For DSH Desktop, open the app once to initialize its profile, then quit it completely, including the tray process. Use the CLI bundled with the app to run `dsh plugin --profile desktop add ./aim-lab-dsh-kg-0.0.5.tgz` and reopen the app. Keep the archive in a stable location. The Web and Desktop profiles have separate plugin lists.
 
 ## Save a connection
 
@@ -76,19 +76,23 @@ For uploads, text ingestion and document operations, specify the target knowledg
 
 Answers can cite the text returned by `kg_search` directly. Local keyword hits may be excerpts. `kg_read` can recover omitted text or links within the same chunk. If the user requests a read, the tool truncates the output, or an excerpt lacks a specific detail needed for the answer, pass the exact `evidence_ref` and use the returned offset only as needed. For a missing passage elsewhere, search for that specific detail. A `hasMore` flag means more results matched. Stop once the evidence answers the question. Deployments with image embeddings also return image hits, each carrying its caption, heading, source name, and original image URL.
 
-To display an image, call `kg_read_image` with the exact `imageUrl` from an image hit, or an explicit KG asset image link verified beside its caption in source text. The plugin accepts only image asset addresses on the connected KG origin, enforces the DSH attachment size limit, and saves the bytes through the DSH attachment service. The browser view loads that attachment through the session-authorized image loader; it does not expose the connector token or require a public image URL.
+In DSH Desktop and Web, `kg_search` and `kg_read` include a ready-to-copy `figure_markdown` for available illustrations. The model chooses which images help explain the answer and where to place them. Citing a passage alone displays no images.
+
+The plugin resolves selected images from this turn's results through the existing connector and saves them as DSH attachments. Panels with a shared title stay together. Click the caption to open the source. No extra search, chunk read, document preview or model request is needed.
+
+To inspect a particular image, call `kg_read_image` with the exact `imageUrl` from an image hit or a KG asset link verified beside its caption in source text. The plugin accepts only image asset addresses on the connected KG origin and enforces the DSH attachment size limit. The browser loads the attachment without exposing the connector token or requiring a public image URL.
 
 ## Question-answering skill
 
-The companion [kg-knowledge-qa skill](../../../skills/kg-knowledge-qa/SKILL.md) prefers `vector` for ordinary local Q&A, matching the Web agent's usual strategy. Reuse the previous answer's citations when applying the same rule. Search afresh for a new question or scope.
+The [kg-knowledge-qa skill](../../../skills/kg-knowledge-qa/SKILL.md) adapts retrieval to the question and the available evidence. It respects the user's scope, depth and call limits. Otherwise the skill sets no fixed number of rounds or calls. It can answer from sufficient evidence or follow promising leads to resolve gaps.
 
 | Request | When to continue or answer |
 | --- | --- |
-| Ordinary question or simple comparison | Search once. Allow at most one follow-up to fill a specific gap or, if nothing relevant matched, to focus the query on an exact identifier from the question or a known alias. Keep the same scope and strategy. |
-| Cross-chapter reasoning, checking a calculation or resolving a conflict | Search two independent topics together. Follow dependent leads in order, normally within three searches total. Stop when supported. Cite both sides of unresolved conflicts. |
-| “Find as much evidence as possible” or “broaden the search” | Start another round for independent support or a counterexample within scope. Follow only leads that add evidence, normally up to five searches total. Keep the same sources and strategy. Avoid automatic limit increases. |
+| List categories, steps or table entries | Check the introduction, numbering, last item and following text in the same source. If the list breaks at a chunk boundary, search for the continuation using distinctive wording, known items or the section heading. |
+| Compare sources, check a calculation or resolve a conflict | Independent searches can run in parallel. Check applicable conditions, distinguish quotations from deductions and cite both sides of unresolved conflicts. |
+| Broaden the search | Look for missing passages, independent support or counterexamples. Retain the existing KB and document restrictions unless the user changes them. |
 
-Two parallel searches count as one round and two calls. A pair followed by one search, or a single search followed by a pair, uses two rounds and three calls. For a typical cross-chapter question, answer at that point and identify any remaining gap. These counts guide the model. Explicit limits and scope take precedence. A request to avoid broadening stays on the ordinary path. Once a formula and its conditions are supported, cite the formula and label the derived result. There is no need to find a worked example with identical inputs.
+For example, a textbook introduces a list of categories and the chunk ends with a semicolon after item 2. Increasing the `kg_read` offset cannot reach the next chunk. Use `kg_search` in the relevant KB with the original wording and known items, then check the other hits from that section. If the ending remains unavailable, report the verified items and leave the total open.
 
 ### Choosing search parameters
 
@@ -96,18 +100,28 @@ The Web agent can select a strategy through a persona or global JEV settings. As
 
 | `kg_search` argument | Selection |
 | --- | --- |
-| `query` | Required, nonblank. The local API accepts up to 4,000 characters. Include the subject, conditions, proper names and exact identifiers. After a relevant hit, target only missing relations on follow-up. |
+| `query` | Required, nonblank. The local API accepts up to 4,000 characters. Include the subject, conditions, proper names and exact identifiers. Distinctive wording from a hit can guide follow-up searches. |
 | `source_ids` (local) | Supply up to 256 selected KB IDs in a nonempty array. Use `kg_list_sources` to resolve a named KB before searching. Put book titles in `query`. Omit this array only for unrestricted KB scope. |
 | `strategy` (local) | Prefer `vector` for semantic Q&A. Use `multi_es_fast` for lexical entity matching and multi-hop events without LLM reranking, `multi` for relationship expansion with LLM reranking, or `multi_jev` for configured JEV scoring. Both `multi_es_fast` and `multi_jev` require lexical search support. |
 | `namespaces` (embedded) | Array of configured namespace IDs. Omit to search all configured namespaces. |
 | `mode` (embedded) | Omit to use `defaultMode`, normally `fast` for vector search. Choose `precise` for full expansion. |
 | `limit` | Maximum evidence items per request. Local accepts integers 1 through 50 and defaults to the server's `top_k`. Embedded accepts positive integers, capped at `maxResults` (default 20). Omitting it uses that cap. |
 
-Omit `limit` for ordinary local Q&A. Use 8 per independent topic, focused follow-up or ordinary embedded query. Use 12 when several relations must share a single query. For example, search axial elongation and shaft twist in the same turn with 8 hits each. Skip the redundant overview query.
+For lists, comparisons or passages spanning chunks, consider a larger `limit` from the start. If results repeat, drift off topic or leave gaps, adjust the query, result count or retrieval strategy. The numbers in the examples below are illustrative.
 
-The skill numbers sources used in the answer and reuses a number for repeated citations. When a usable link to the original is available, the answer can link to it. Otherwise, the citation includes a number, the book or document title and the most specific known location, such as `[1] Exhibition Guide · Section 2.3 · Figure 2-3 Floor plan`. An `evidence_ref` is a tool argument and cannot be opened in a browser. For routine Q&A the skill requests at most 2,000 characters on a read. Explicit full-text requests can use larger pages within the configured limit.
+### Open a citation
 
-When asked to show a figure, the skill directs the model to embed the image path supplied by DSH in the answer. On Windows, start with the drive letter, as in `![Floor plan](<C:/My Files/plan.png>)`. If the host supplies no usable path, expand the `kg_read_image` tool result to view the returned attachment.
+Click `[1]` in a dsh answer to open the complete read-only Markdown in the right sidebar. The viewer highlights the cited passage. Click the line range to return to it or **Source** to jump to its first line in the native text viewer. If only a unique heading matches, the viewer jumps to that heading. Otherwise it opens the document without guessing a location. When available, **Original PDF** opens the uploaded file in the native reader and **Original Markdown** opens the uploaded text. PDFs open at the beginning because a chunk has no reliable page mapping.
+
+In local mode, a KG server advertising `knowledge.citation_preview` lets `kg_search` and `kg_read` return `citation_href` for eligible hits. Use the exact path in both inline citations and source lists. Reuse a number for the same passage. Reserve `evidence_ref` for tool calls. When no link is available, including in embedded mode or on older servers, give the number, document title and known location.
+
+Link each inline number separately, including adjacent references like `[1][2]`. In the source list, link the number and title together. When DSH finishes a text block, the plugin fills in missing links in either direction using the numbered links in that block. It leaves a number alone when its target is missing or ambiguous.
+
+Links belong to the original session and connection. Each click checks access and the publication version. Search again if a document was deleted or replaced. Before opening a citation the plugin stores only a locator under `$DSH_HOME/state/dsh-kg/citations/`. The native viewer shows the path of a read-only local copy under `$DSH_HOME/cache/dsh-kg/previews/`. The default `DSH_HOME` is `~/.dsh`. Nothing is written back to KG.
+
+Preview responses are limited to 32 MiB. When opening previews, the plugin checks the cache at most once an hour. It removes copies unused for 24 hours and retains the most recently used copies within a 512 MiB budget. Clearing this cache leaves the citation locators available for the next authorized click.
+
+For an explicitly requested figure, the model can embed the image path supplied by DSH in the answer. On Windows, start with the drive letter, as in `![Floor plan](<C:/My Files/plan.png>)`. If the host supplies no usable path, expand the `kg_read_image` tool result to view the returned attachment.
 
 ### Knowledge bases, documents and hits
 
@@ -177,7 +191,7 @@ To develop or debug plugin changes, build a local package from the plugin worksp
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
 ```
 
 Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that profile.

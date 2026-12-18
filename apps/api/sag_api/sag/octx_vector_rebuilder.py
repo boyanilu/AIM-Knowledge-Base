@@ -18,6 +18,7 @@ _VECTOR_COLLECTIONS = {
     "entities": "entity_vectors",
     "event_entities": "event_entity_vectors",
 }
+NativeVectorReader = Callable[[str, Sequence[Any]], Awaitable[list[list[float] | None]]]
 
 
 def _effective_reuse_batch_size(
@@ -63,7 +64,12 @@ async def _vectors_for_role(
     *,
     plan_path: str | Path | None = None,
     reuse_reader: Any = None,
-) -> list[list[float]]:
+    native_vectors: NativeVectorReader | None = None,
+) -> Sequence[list[float] | None]:
+    if native_vectors is not None:
+        # Local versions are already verified and keyed by relational IDs.
+        # Never mix a partial read with a new batch from the embedding provider.
+        return await native_vectors(role, records)
     record_ids = [_exchange_record_id(role, record) for record in records]
     if all(record_id is not None for record_id in record_ids):
         reused_by_id: dict[str, list[float]] = {}
@@ -108,16 +114,20 @@ async def _write(
     vector_store: Any,
     index: str,
     documents: list[dict[str, Any]],
+    *,
+    native: bool = False,
 ) -> int:
     from zleap.sag.core.adapters.models import VectorRecord
 
+    from sag_api.sag.source_version_vectors import SnapshotVectorBatch
+
     collection = "event_vectors_wide" if index == "event_vectors" else index
-    records: list[VectorRecord] = []
+    records: list[VectorRecord] = SnapshotVectorBatch() if native else []
     for document in documents:
         item = dict(document)
         record_id = str(item.pop("id"))
         vectors = {
-            key: [float(value) for value in item.pop(key)]
+            key: item.pop(key) if native else [float(value) for value in item.pop(key)]
             for key in tuple(item)
             if (key == "vector" or key.endswith("_vector")) and item[key] is not None
         }
@@ -159,6 +169,7 @@ async def rebuild_vectors(
     local_embedding_identity: dict[str, Any] | None = None,
     published_queries: dict[str, Any] | None = None,
     event_payload: Callable | None = None,
+    native_vectors: NativeVectorReader | None = None,
 ) -> dict[str, int]:
     """Rebuild all SAG vector kinds from one isolated relational partition."""
     if batch_size < 1:
@@ -230,7 +241,7 @@ async def rebuild_vectors(
         dimensions = int(getattr(embedding, "dimensions", 0) or 0)
 
     def kind_batch_size(roles: tuple[str, ...]) -> int:
-        if dimensions and all(role in reusable for role in roles):
+        if dimensions and (native_vectors is not None or all(role in reusable for role in roles)):
             checkpoint["current_mode"] = "reuse"
             return _effective_reuse_batch_size(
                 reuse_batch_size,
@@ -297,6 +308,7 @@ async def rebuild_vectors(
             embedding,
             plan_path=plan_path,
             reuse_reader=reuse_reader,
+            native_vectors=native_vectors,
         )
         heading_vectors = await _vectors_for_role(
             "chunk.heading",
@@ -305,6 +317,7 @@ async def rebuild_vectors(
             embedding,
             plan_path=plan_path,
             reuse_reader=reuse_reader,
+            native_vectors=native_vectors,
         )
         documents = [
             {
@@ -324,7 +337,7 @@ async def rebuild_vectors(
             }
             for record, heading_vector, content_vector in zip(records, heading_vectors, content_vectors, strict=True)
         ]
-        counts["chunks"] += await _write(vector_store, "source_chunks", documents)
+        counts["chunks"] += await _write(vector_store, "source_chunks", documents, native=native_vectors is not None)
 
     async for records in batches(
         SourceEvent,
@@ -338,6 +351,7 @@ async def rebuild_vectors(
             embedding,
             plan_path=plan_path,
             reuse_reader=reuse_reader,
+            native_vectors=native_vectors,
         )
         content_vectors = await _vectors_for_role(
             "event.content",
@@ -346,6 +360,7 @@ async def rebuild_vectors(
             embedding,
             plan_path=plan_path,
             reuse_reader=reuse_reader,
+            native_vectors=native_vectors,
         )
         documents = [
             event_payload(record, title_vector, content_vector) if event_payload else {
@@ -369,7 +384,7 @@ async def rebuild_vectors(
             }
             for record, title_vector, content_vector in zip(records, title_vectors, content_vectors, strict=True)
         ]
-        counts["events"] += await _write(vector_store, "event_vectors", documents)
+        counts["events"] += await _write(vector_store, "event_vectors", documents, native=native_vectors is not None)
 
     async for records in batches(
         Entity,
@@ -383,6 +398,7 @@ async def rebuild_vectors(
             embedding,
             plan_path=plan_path,
             reuse_reader=reuse_reader,
+            native_vectors=native_vectors,
         )
         documents = [
             {
@@ -398,7 +414,7 @@ async def rebuild_vectors(
             }
             for record, vector in zip(records, vectors, strict=True)
         ]
-        counts["entities"] += await _write(vector_store, "entity_vectors", documents)
+        counts["entities"] += await _write(vector_store, "entity_vectors", documents, native=native_vectors is not None)
 
     async for records in batches(
         EventEntity,
@@ -449,6 +465,7 @@ async def rebuild_vectors(
             embedding,
             plan_path=plan_path,
             reuse_reader=reuse_reader,
+            native_vectors=native_vectors,
         )
         documents = [
             {
@@ -471,7 +488,9 @@ async def rebuild_vectors(
             }
             for record, vector in zip(records, vectors, strict=True)
         ]
-        counts["event_entities"] += await _write(vector_store, "event_entity_vectors", documents)
+        counts["event_entities"] += await _write(
+            vector_store, "event_entity_vectors", documents, native=native_vectors is not None,
+        )
 
     collections = tuple(collection for kind, collection in _VECTOR_COLLECTIONS.items() if counts[kind])
     try:

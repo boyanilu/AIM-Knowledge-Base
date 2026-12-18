@@ -23,7 +23,9 @@ async def list_activity(
     normalized_source_ids = list(
         dict.fromkeys(source_id.strip() for source_id in source_ids or [] if source_id.strip())
     )
-    statement = select(Document, Source.name).join(Source, Source.id == Document.source_id)
+    statement = select(Document, Source.name).join(Source, Source.id == Document.source_id).where(
+        Document.is_active.is_(True), Source.is_deleting.is_(False),
+    )
     if source_ids is not None:
         statement = statement.where(
             Document.source_id.in_(normalized_source_ids)

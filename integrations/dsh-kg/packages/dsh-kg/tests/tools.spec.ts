@@ -82,16 +82,13 @@ describe('model tools', () => {
     })
   })
 
-  it('allows both modes to answer from search alone and scopes strategy guidance to local KG', () => {
+  it('distinguishes searching across chunks from reading one hit in both modes', () => {
     for (const prompt of [KG_SYSTEM_PROMPT, KG_LOCAL_SYSTEM_PROMPT]) {
-      expect(prompt).toContain('kg_search and answer directly from sufficient excerpts')
+      expect(prompt).toContain('kg_search')
+      expect(prompt).toContain('kg_read')
       expect(prompt).toContain('evidence_ref')
+      expect(prompt).toContain('cannot read adjacent chunks')
     }
-    expect(KG_SYSTEM_PROMPT).toContain('kg_read only for missing text')
-    expect(KG_LOCAL_SYSTEM_PROMPT).toContain('recover omitted text or links within the same chunk')
-    expect(KG_LOCAL_SYSTEM_PROMPT).toContain('cannot read adjacent chunks')
-    expect(KG_LOCAL_SYSTEM_PROMPT).toContain('no relevant hits, retry at most once')
-    expect(KG_LOCAL_SYSTEM_PROMPT).toContain('Keep the same scope and strategy')
     expect(KG_LOCAL_SYSTEM_PROMPT).toContain('strategy="vector"')
     expect(KG_SYSTEM_PROMPT).not.toContain('strategy=')
   })
