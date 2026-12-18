@@ -4,7 +4,7 @@
 
 ## 安装
 
-插件 `0.1.3` 已在 DeepSeek Harness `0.3.0-rc.2` Web 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。本地打包使用 Node.js 24.22.3。
+插件 `0.1.3` 已在 DeepSeek Harness `0.3.0-rc.4` Web 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。本地打包使用 Node.js 24.22.3。
 
 从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `aim-lab-dsh-brand-*.tgz`，在下载目录执行 `dsh plugin --profile web add ./aim-lab-dsh-brand-0.1.3.tgz`。请按实际文件名调整版本号。
 

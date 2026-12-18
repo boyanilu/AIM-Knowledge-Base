@@ -8,7 +8,7 @@ The default `local` mode connects to a running KG application. It uses KG REST o
 
 ## Compatibility
 
-Plugin **0.0.5** was tested with DeepSeek Harness **0.3.0-rc.2**. The host range is `>=0.3.0-rc.1 <1.0.0-0`. Once you install this plugin, a later DSH 0.x release or prerelease alone does not require reinstallation.
+Plugin **0.0.5** was tested with DeepSeek Harness **0.3.0-rc.4**. The host range is `>=0.3.0-rc.1 <1.0.0-0`. Once you install this plugin, a later DSH 0.x release or prerelease alone does not require reinstallation.
 
 Prepare Node.js 24.22.3 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must include **Settings → Integrations → Connect dsh** and the local connector API.
 
@@ -17,7 +17,7 @@ Prepare Node.js 24.22.3 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must 
 Start KG first. If you need to install dsh, run the following command.
 
 ```sh
-npm install --global @deepseek-ai/dsh@0.3.0-rc.2
+npm install --global @deepseek-ai/dsh@0.3.0-rc.4
 ```
 
 Run these commands from the directory containing the local package archive.

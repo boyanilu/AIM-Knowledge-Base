@@ -2,6 +2,7 @@
 
 ## @aim-lab/dsh-kg 0.0.5
 
+- Verified the upgrade from 0.0.4 and all 12 KG tools on DeepSeek Harness `0.3.0-rc.3` and `0.3.0-rc.4`. Development and CI still use `0.3.0-rc.2`.
 - Open cited passages in the DSH sidebar and inspect the original PDF or Markdown when the connected server supports citation previews (#55).
 - Show selected illustrations with linked captions and check for missing evidence across split lists and tables (#52, #55).
 - Install the new archive under its versioned filename in the existing profile. Replacing an older archive at the same path can leave the old plugin installed.
