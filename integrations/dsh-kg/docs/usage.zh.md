@@ -8,7 +8,7 @@
 
 ## 兼容版本
 
-插件 **0.0.4** 已在 DeepSeek Harness **0.3.0-rc.2** 上验证。安装本版后，DSH 在 `>=0.3.0-rc.1 <1.0.0-0` 范围内升级（含预发布版）时，无需同步升级插件。
+插件 **0.0.5** 已在 DeepSeek Harness **0.3.0-rc.2** 上验证。安装本版后，DSH 在 `>=0.3.0-rc.1 <1.0.0-0` 范围内升级（含预发布版）时，无需同步升级插件。
 
 准备 Node.js 24.22.3 和 pnpm 11.7.0，确保 `dsh` 与 `pnpm` 在 PATH 中。KG 需要包含 **设置 → 集成 → 连接 dsh** 和本地连接器 API。
 
@@ -23,14 +23,14 @@ npm install --global @deepseek-ai/dsh@0.3.0-rc.2
 在安装包所在目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 `doctor` 显示 `KG 已连接` 后，即可在 dsh 对话中使用 KG。本机通常会自动连接，无需手工填写密钥。
 
-使用 DSH 桌面应用时，先打开一次应用以初始化配置，再从托盘完全退出。用桌面应用自带的 CLI 执行 `dsh plugin --profile desktop add ./aim-lab-dsh-kg-0.0.4.tgz`，安装后重新打开应用。请保留安装包的存放位置。Web 和桌面应用各自管理插件列表。
+使用 DSH 桌面应用时，先打开一次应用以初始化配置，再从托盘完全退出。用桌面应用自带的 CLI 执行 `dsh plugin --profile desktop add ./aim-lab-dsh-kg-0.0.5.tgz`，安装后重新打开应用。请保留安装包的存放位置。Web 和桌面应用各自管理插件列表。
 
 ## 保存连接
 
@@ -185,7 +185,7 @@ dsh 会使用已注册的工具执行这些任务。删除文档时会请求用�
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。

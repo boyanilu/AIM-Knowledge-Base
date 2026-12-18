@@ -6,7 +6,7 @@ dsh-kg 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) �
 
 ## 安装和连接
 
-插件 `0.0.4` 已在 DeepSeek Harness `0.3.0-rc.2` 上验证。默认连接已运行的 KG，无需 Python。高级 embedded 模式使用 `zleap-sag==0.15.0`。
+插件 `0.0.5` 已在 DeepSeek Harness `0.3.0-rc.2` 上验证。默认连接已运行的 KG，无需 Python。高级 embedded 模式使用 `zleap-sag==0.15.0`。
 
 从旧版插件升级时，在原 profile 中用下面的 `add` 命令覆盖安装一次。此后，DSH 在 `>=0.3.0-rc.1 <1.0.0-0` 范围内升级（含预发布版）时，无需同步升级插件。
 
@@ -15,7 +15,7 @@ dsh-kg 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) �
 从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `aim-lab-dsh-kg-*.tgz`，在下载目录执行以下命令。请按实际文件名调整版本号。
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -62,7 +62,7 @@ cp -r skills/kg-knowledge-qa .dsh/skills/
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。

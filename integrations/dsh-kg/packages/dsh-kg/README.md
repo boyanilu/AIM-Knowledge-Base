@@ -6,7 +6,7 @@ In local mode, connect to a KG server advertising `knowledge.citation_preview`. 
 
 ## Compatibility
 
-- Plugin `0.0.4` was tested with DeepSeek Harness `0.3.0-rc.2`. It accepts `>=0.3.0-rc.1 <1.0.0-0`, including prereleases.
+- Plugin `0.0.5` was tested with DeepSeek Harness `0.3.0-rc.2`. It accepts `>=0.3.0-rc.1 <1.0.0-0`, including prereleases.
 - Use Node.js `^24.22.3` or `>=26.13.1`. This build was tested with Node.js 24.22.3 and pnpm 11.7.0. Keep both `dsh` and `pnpm` on PATH.
 - KG must include the Connect dsh setting and local connector API.
 - Embedded engine: `zleap-sag==0.15.0`. See [advanced configuration](docs/embedded.md).
@@ -20,7 +20,7 @@ Start KG. For a fresh dsh installation, run `npm install --global @deepseek-ai/d
 Run these commands from the directory containing the local package archive.
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -60,14 +60,14 @@ To develop or debug plugin changes, build a local package from the plugin worksp
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
 ```
 
 Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that profile.
 
 ## Upgrade and recovery
 
-If your previous plugin pinned an exact dsh version, run the [`add` command](#install-the-local-archive) once in the same profile to replace it. Keep the same `DSH_HOME` to reuse saved credentials. Subsequent DSH 0.x updates no longer require a matching plugin build. Run `doctor` to check the connection. If it cannot connect, check that KG is running and repeat `setup`.
+Keep the new archive’s versioned filename. Replacing an older archive at the same path can leave the old plugin installed. Run the [`add` command](#install-the-local-archive) in the existing profile with the same `DSH_HOME` to reuse saved credentials. Restart DSH and run `doctor` to check the connection. If it cannot connect, check that KG is running and repeat `setup`.
 
 If a plugin prevents Web startup, remove it first:
 

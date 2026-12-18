@@ -6,7 +6,7 @@ dsh-kg 让 DeepSeek Harness 使用 KG 个人知识库，包括检索、阅读、
 
 ## 兼容版本
 
-- 插件 `0.0.4` 已在 DeepSeek Harness `0.3.0-rc.2` 上验证。宿主版本范围为 `>=0.3.0-rc.1 <1.0.0-0`，包含预发布版。
+- 插件 `0.0.5` 已在 DeepSeek Harness `0.3.0-rc.2` 上验证。宿主版本范围为 `>=0.3.0-rc.1 <1.0.0-0`，包含预发布版。
 - 支持 Node.js `^24.22.3` 或 `>=26.13.1`。本次验证使用 Node.js 24.22.3 和 pnpm 11.7.0。请确保 `dsh` 和 `pnpm` 位于 PATH 中。
 - KG：包含“连接 dsh”设置和本地连接器 API。
 - embedded 引擎：`zleap-sag==0.15.0`，详见[高级配置](docs/embedded.md)。
@@ -20,7 +20,7 @@ dsh-kg 让 DeepSeek Harness 使用 KG 个人知识库，包括检索、阅读、
 在安装包所在目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -60,14 +60,14 @@ KG 会声明当前可用的操作；缺少的能力不会被调用。删除文�
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.4.tgz
+dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。
 
 ## 升级与恢复
 
-如果旧版插件锁定了 dsh 版本，请在原 profile 中用 [`add` 命令](#安装本地包)覆盖安装一次，保留原来的 `DSH_HOME` 即可复用已保存的凭据。后续升级 DSH 0.x 时，无需同步升级插件。运行 `doctor` 检查连接，若连接失败，先确认 KG 已启动，再重新执行 `setup`。
+保留新安装包带版本号的文件名。直接覆盖原路径下的旧包可能导致 DSH 继续使用旧代码。在原 profile 中运行 [`add` 命令](#安装本地包)，保留原来的 `DSH_HOME` 即可复用已保存的凭据。重启 DSH 后运行 `doctor` 检查连接。若连接失败，先确认 KG 已启动，再重新执行 `setup`。
 
 若插件阻止 Web 启动，可以先运行：
 

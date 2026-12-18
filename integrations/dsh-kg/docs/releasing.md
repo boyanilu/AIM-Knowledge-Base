@@ -12,7 +12,7 @@ Download the packages you want. Run `dsh plugin --profile web add ./<filename>.t
 
 ## Compatibility
 
-`@aim-lab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.4` uses [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) for development and zleap-sag `0.15.0` in embedded mode. The application and plugins have independent versions.
+`@aim-lab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.5` uses [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) for development and zleap-sag `0.15.0` in embedded mode. The application and plugins have independent versions.
 
 KG, Web branding and the no-web-search preset declare `engines.dsh` as `>=0.3.0-rc.1 <1.0.0-0`. [DSH includes prereleases in range checks](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/boot/app-boot/src/plugin-compatibility.ts#L51-L61), so the upper bound also excludes 1.0 prereleases. KG mirrors the range in its DSH peers. The exact development dependencies in the [manifest](../packages/dsh-kg/package.json) and lockfile keep builds reproducible. CI takes its test host version from `@deepseek-ai/dsh-app-boot` in `devDependencies`.
 
@@ -36,7 +36,7 @@ pnpm run check:pack
 pnpm run pack
 ```
 
-`pack` builds the standalone CLI, regenerates notices, synchronizes the Python runtime and writes `artifacts/aim-lab-dsh-kg-0.0.4.tgz`. `check:pack` installs the actual tarball into a clean profile and verifies CLI behavior, Web startup/shutdown, invalid configuration rejection and shared Cordis identity. Set `DSH_BIN` to select a host outside PATH. These checks do not by themselves validate a real KG deployment or external model quality.
+`pack` builds the standalone CLI, regenerates notices, synchronizes the Python runtime and writes `artifacts/aim-lab-dsh-kg-0.0.5.tgz`. `check:pack` installs the actual tarball into a clean profile and verifies CLI behavior, Web startup/shutdown, invalid configuration rejection and shared Cordis identity. Set `DSH_BIN` to select a host outside PATH. These checks do not by themselves validate a real KG deployment or external model quality.
 
 In the full repository, run the combined Web check from `integrations/dsh-kg`. It installs the three archives into a clean profile, checks that the default remains standard and compares the preset plugins against the installed host, allowing only the two Web tool switches and the extra persona instructions to differ.
 
