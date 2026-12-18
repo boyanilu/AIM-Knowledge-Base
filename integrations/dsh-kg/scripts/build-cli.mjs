@@ -45,7 +45,7 @@ async function generateNotices(inputs) {
   }
   packages.sort((left, right) => `${left.manifest.name}@${left.manifest.version}`.localeCompare(`${right.manifest.name}@${right.manifest.version}`, 'en'))
 
-  const sections = ['# Third-Party Notices', '', 'Generated from the package manifests and license files used by the standalone dsh-kg CLI build.', '']
+  const sections = ['# Third-Party Notices', '', 'Generated from the package manifests and license files used by the dsh-kg CLI and browser builds.', '']
   for (const item of packages) {
     sections.push(`## ${item.manifest.name}@${item.manifest.version}`)
     sections.push('')
@@ -76,5 +76,15 @@ const result = await build({
   },
 })
 
-if (result.metafile === undefined) throw new Error('esbuild returned no CLI dependency metadata')
-await generateNotices(Object.keys(result.metafile.inputs))
+const client = await build({
+  entryPoints: [join(packageDir, 'client.js')],
+  inject: [join(packageDir, 'client-helpers.js')],
+  outfile: join(packageDir, 'lib', 'client.js'),
+  platform: 'browser',
+  target: 'es2022',
+  format: 'iife',
+  bundle: true,
+  legalComments: 'eof',
+  metafile: true,
+})
+await generateNotices([...Object.keys(result.metafile.inputs), ...Object.keys(client.metafile.inputs)])

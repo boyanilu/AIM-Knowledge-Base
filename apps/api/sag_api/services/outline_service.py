@@ -12,6 +12,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from sag_api.parsing.text import normalize_newlines
+
 # 与引擎 Markdown 分块器的标题识别保持一致：行首 1–6 个 # 加空白。
 _HEADING = re.compile(r"^(#{1,6})\s+(.+)$")
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
@@ -34,11 +36,11 @@ def normalize_heading(text: str) -> str:
     return " ".join(normalized.split())
 
 
-def markdown_headings(markdown: str) -> list[tuple[int, str]]:
-    """按阅读顺序返回 ``(level, title)``；围栏代码块中的 ``#`` 行不算标题。"""
-    headings: list[tuple[int, str]] = []
+def markdown_heading_lines(markdown: str) -> list[tuple[int, int, str]]:
+    """按阅读顺序返回 (行号、层级、标题)，跳过围栏代码块。"""
+    headings: list[tuple[int, int, str]] = []
     fence: str | None = None
-    for line in markdown.splitlines():
+    for number, line in enumerate(normalize_newlines(markdown).split("\n"), 1):
         marker = _FENCE.match(line)
         if marker:
             token = marker.group(1)
@@ -54,8 +56,12 @@ def markdown_headings(markdown: str) -> list[tuple[int, str]]:
             continue
         title = normalize_heading(match.group(2))
         if title:
-            headings.append((len(match.group(1)), title))
+            headings.append((number, len(match.group(1)), title))
     return headings
+
+
+def markdown_headings(markdown: str) -> list[tuple[int, str]]:
+    return [(level, title) for _, level, title in markdown_heading_lines(markdown)]
 
 
 def build_outline(markdown: str | None, rows: list[dict[str, Any]]) -> list[OutlineNode]:

@@ -102,7 +102,7 @@ describe('KgApiClient', () => {
       data: bytes,
     })
     expect(fetch).toHaveBeenCalledWith(`http://127.0.0.1:8000${imageUrl}`, {
-      headers: { Authorization: 'Bearer kg_local_value' }, signal,
+      headers: { Authorization: 'Bearer kg_local_value' }, redirect: 'error', signal,
     })
   })
 

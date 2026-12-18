@@ -11,6 +11,7 @@ import { discoverConnection, platformConnectionPaths } from './connection/discov
 import { KgConnectionManager } from './connection/manager.js'
 import type { KgLocalSettings } from './connection/types.js'
 import { registerKgSettings, KgConnectionStore } from './connection/store.js'
+import { registerCitations } from './local/citations.js'
 import { KgRuntimeSupervisor } from './runtime/supervisor.js'
 import { createDocumentTools, kgDeleteApprovalGate } from './tools/documents.js'
 import { createImageTool } from './tools/image.js'
@@ -41,8 +42,9 @@ export const KG_LOCAL_SYSTEM_PROMPT = [
   'Respect user and workspace strategy choices. strategy="vector" suits semantic search. Omit strategy for the server default.',
   'Search connects automatically. Use the default scope unless restricted.',
   'Local keyword hits may be excerpts. kg_read can recover omitted text or links within the same chunk.',
+  'For each cited passage with citation_href, use the same number and exact path every time. Link every inline citation as [[1]](citation_href) and the entire entry in any source list as [[1] Title and location](citation_href). Replace citation_href with the returned path in both places. Link adjacent citations separately. Use filename for the document title. Never link evidence_ref.',
   'Use kg_status for diagnostics and kg_list_sources to resolve knowledge base IDs or list available sources.',
-  'Transform supplied text directly. To display a located KG image, call kg_read_image with its exact asset URL.',
+  'Transform supplied text directly. When a returned illustration helps explain the answer, copy its figure_markdown where it fits. Use the results already in hand for illustrations. Reserve kg_read_image for inspecting an image the user asks about.',
   'Only manage sources and documents on request. Document deletion requires user approval.',
 ].join(' ')
 
@@ -71,11 +73,12 @@ async function applyLocal(ctx: Context, config: ResolvedLocalConfig, connection:
         fetch: (url, init) => fetch(url, init),
       }, signal),
     })
+    const cite = registerCitations(ctx, manager)
     const tools = [
       createStatusTool(manager, config),
       ...createSourceTools(manager, config),
-      createSearchTool(manager, config),
-      createReadTool(manager, config),
+      createSearchTool(manager, config, cite),
+      createReadTool(manager, config, cite),
       createImageTool(manager, config, ctx.attachments),
       ...createDocumentTools(manager, config),
       createUploadTool(manager, config, ctx.fs),

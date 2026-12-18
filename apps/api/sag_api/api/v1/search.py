@@ -38,6 +38,7 @@ from sag_api.schemas.search import (
     SearchSourceHitOut,
     SectionOut,
 )
+from sag_api.services.citation_preview import attach_citations
 from sag_api.services.eval.llm_judge import judge_pairwise
 from sag_api.services.retrieval_service import (
     DocumentSourceScope,
@@ -228,6 +229,7 @@ async def _recall_images(
                 source_id=hit.source_id,
                 source_name=source_name_by_id.get(hit.source_id),
                 document_id=hit.document_id,
+                publication_id=hit.publication_id,
                 image_url=hit.image_url,
                 caption=hit.caption,
                 heading=hit.heading,
@@ -590,6 +592,7 @@ async def global_search(
     """全局搜索；connector 只返回结构化证据，JWT 可生成摘要并保存探索。"""
     prepared = await _prepare_global_search(session, engine_manager, body)
     if request.state.auth_kind == "connector":
+        await attach_citations(session, prepared.outcome.sections, prepared.response)
         return prepared.response.model_copy(
             update={"summary": "", "exploration_id": None},
         )

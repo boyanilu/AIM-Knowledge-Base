@@ -2,6 +2,8 @@
 
 dsh-kg 让 DeepSeek Harness 使用 KG 个人知识库，包括检索、阅读、图片展示、上传、文本写入和文档管理。
 
+本地模式连接支持 `knowledge.citation_preview` 的 KG 后，在 dsh 图形界面点击回答中的引用即可打开只读全文。右侧阅读器会标出对应的 Markdown 段落和行号，原件可用时还可查看原始 PDF 或 Markdown。
+
 ## 兼容版本
 
 - 插件 `0.0.4` 已在 DeepSeek Harness `0.3.0-rc.2` 上验证。宿主版本范围为 `>=0.3.0-rc.1 <1.0.0-0`，包含预发布版。

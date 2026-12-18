@@ -63,14 +63,17 @@ describe('package manifest', () => {
     }
   })
 
-  it('ships the KG image browser view', async () => {
+  it('ships the bundled KG image and citation views', async () => {
     const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as any
 
-    expect(manifest.exports['./client']).toBe('./client.js')
-    expect(manifest.files).toContain('client.js')
+    expect(manifest.exports['./client']).toBe('./lib/client.js')
+    expect(manifest.files).toContain('lib/**/*.js')
     expect(manifest.dsh.client).toMatchObject({
       platform: 'web', immediately: true,
-      inject: ['@deepseek-ai/dsh-client-ui-tool'],
+      inject: expect.arrayContaining([
+        '@deepseek-ai/dsh-client-ui-tool', '@deepseek-ai/dsh-client-ui-primitives',
+        '@deepseek-ai/dsh-client-ui-sidebar-right', '@deepseek-ai/dsh-client-ui-sidebar-documentpreview',
+      ]),
     })
   })
 

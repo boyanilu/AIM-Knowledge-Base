@@ -767,11 +767,39 @@ class ContentReader:
         sf = await self._access.relational_session_factory(source_config_id)
         async with sf() as s:
             row = (await s.execute(select(SourceChunk).where(*conditions))).scalar_one_or_none()
-        if row is None:
-            return None
+            if row is None:
+                return None
+            raw = row.raw_content or ""
+            span = None
+            # A split table repeats its header. Only the data rows are contiguous
+            # in the published Markdown. Keep the original offsets when available.
+            metadata = row.extra_data if isinstance(row.extra_data, dict) else {}
+            if (
+                metadata.get("header_repeated") and isinstance(row.references, list)
+                and all(isinstance(ref, str) for ref in row.references)
+            ):
+                from zleap.sag.db.models import ArticleSection
+
+                sections = await s.execute(
+                    select(ArticleSection.raw_content, ArticleSection.extra_data)
+                    .where(ArticleSection.article_id == row.source_id, ArticleSection.id.in_(row.references))
+                    .order_by(ArticleSection.order_index)
+                )
+                rows = []
+                for text, extra in sections:
+                    info = extra.get("section_metadata") if isinstance(extra, dict) else None
+                    if text and isinstance(info, dict) and info.get("role") == "table_row":
+                        rows.append((text, info))
+                if rows:
+                    raw = "".join(text for text, _ in rows)
+                    start, end = rows[0][1].get("start_index"), rows[-1][1].get("end_index")
+                    if type(start) is int and type(end) is int:
+                        span = (start, end)
         return ChunkInfo(
             chunk_id=row.id,
             publication_id=row.source_id,
+            raw_content=raw,
+            source_span=span,
             heading=(row.heading or "").strip(),
             content=(row.content or row.raw_content or "").strip(),
             rank=int(row.rank or 0),

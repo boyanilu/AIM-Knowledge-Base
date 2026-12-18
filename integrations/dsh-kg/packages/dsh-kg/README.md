@@ -2,6 +2,8 @@
 
 dsh-kg lets DeepSeek Harness use your KG knowledge base for search, reading, authenticated image display, upload, text ingestion, and document management.
 
+In local mode, connect to a KG server advertising `knowledge.citation_preview`. Click a citation in the dsh graphical client to open the read-only document in the sidebar, see the cited Markdown passage and line range, and open the original PDF or Markdown when available.
+
 ## Compatibility
 
 - Plugin `0.0.4` was tested with DeepSeek Harness `0.3.0-rc.2`. It accepts `>=0.3.0-rc.1 <1.0.0-0`, including prereleases.
