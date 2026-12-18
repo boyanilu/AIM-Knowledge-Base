@@ -80,12 +80,13 @@ function toolLinks(messages: GenerateOptions['messages']) {
   const links = new Set<string>()
   const current = new Map<string, string[]>()
   let textOnly = false
+  let question = ''
   for (const message of messages) {
     if (message.role === 'user' && (!message.source || message.source.kind === 'user')) {
       current.clear()
       calls.clear()
-      textOnly = message.content.some(block => block.type === 'text'
-        && /(?:只(?:要|用|需|给|输出)|纯)(?:文字|文本)|(?:不要|不用|无需|不必|别|不)(?:再|额外)?(?:显示|展示|附上|加入|提供|带上|加|配|带|附)?(?:插图|配图|图)|\b(?:text[- ]only|no (?:images|figures|illustrations|pictures))\b/iu.test(block.text))
+      question = message.content.map(block => block.type === 'text' ? block.text : '').join('\n')
+      textOnly = /(?:只(?:要|用|需|给|输出)|纯)(?:文字|文本)|(?:不要|不用|无需|不必|别|不)(?:再|额外)?(?:显示|展示|附上|加入|提供|带上|加|配|带|附)?(?:插图|配图|图)|\b(?:text[- ]only|no (?:images|figures|illustrations|pictures))\b/iu.test(question)
     } else if (message.role === 'assistant') {
       for (const block of message.content) {
         if (block.type === 'tool-call' && (block.name === 'kg_search' || block.name === 'kg_read')) calls.add(block.id)
@@ -105,7 +106,7 @@ function toolLinks(messages: GenerateOptions['messages']) {
       }
     }
   }
-  return { links, current }
+  return { links, current, question }
 }
 
 // DSH streams deltas live, then commits the assembled block from block-end.
@@ -127,7 +128,7 @@ export async function* linkCitations(
         const answer = completeLinks(text, available.links)
         text = answer.text
         if (figures && !answer.hasImage && available.current.size) {
-          const images = await figures.render(options, answer.targets, available.current)
+          const images = await figures.render(options, answer.targets, available.current, available.question)
           if (images) {
             const after = text.slice(answer.insert)
             text = text.slice(0, answer.insert).trimEnd() + '\n\n' + images + (after ? '\n\n' + after : '')

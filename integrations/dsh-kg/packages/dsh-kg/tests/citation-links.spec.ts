@@ -115,11 +115,24 @@ describe('illustrations from cited KG results', () => {
     const answer = await settle('结论 [1]\n\n**出处**\n\n- ' + source, request(), figures)
     expect(readImage.mock.calls.map(([arg]) => arg.imageUrl)).toEqual(['a', 'b'].map(name => 'http://localhost' + image(name)))
     expect(answer).toBe([
-      '结论 ' + inline, '![(a)](<C:/My Files/a.png>)', '[[1] (a)](' + first + ')',
+      '结论 ' + inline, '![图 3-1 剖视图](<C:/My Files/a.png>)',
       '![图 3-1 剖视图](<C:/My Files/b.png>)', '[[1] 图 3-1 剖视图](' + first + ')', '**出处**', '- ' + source,
     ].join('\n\n'))
     expect(await settle(answer, request(), figures)).toBe(answer)
     expect(readImage).toHaveBeenCalledTimes(2)
+  })
+
+  it('prefers the complete matching figure over earlier panels when the cited hits exceed the budget', async () => {
+    const { figures, readImage, remember } = illustrated()
+    const panel = (name: string) => '![](' + image(name) + ')'
+    remember(first, { content: [panel('a'), panel('b'), panel('c'), '图 1-1 展馆楼层导览', panel('overview'), '图 1-3 展馆位置'].join('\n\n') })
+    remember(second, { content: [panel('d'), '(a)', panel('e'), '图 1-2 展馆的楼层分布'].join('\n\n') })
+    const options = request()
+    options.messages.unshift({ role: 'user', content: [{ type: 'text', text: '请介绍展馆各楼层分布。' }] })
+    const result = await settle(inline + '[[2]](' + second + ')', options, figures)
+    expect(readImage.mock.calls.map(([arg]) => arg.imageUrl)).toEqual(['d', 'e'].map(name => 'http://localhost' + image(name)))
+    expect(result).toContain('[[2] 图 1-2 展馆的楼层分布](' + second + ')')
+    expect(result).not.toContain('图 1-1')
   })
 
   it('deduplicates cited image hits, ignores foreign links and code, and tolerates missing images', async () => {

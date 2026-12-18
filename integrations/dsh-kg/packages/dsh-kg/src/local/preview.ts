@@ -78,7 +78,7 @@ export function markdownImages(text: string) {
     if (start === undefined || end === undefined) return
     if (node.type === 'image' || node.type === 'imageReference') {
       const url = node.type === 'image' ? node.url : targets.get(node.identifier)
-      const caption = (node.alt || '图片').replace(/[\r\n]+/gu, ' ').replace(/([\\[\]!*<>])/gu, '\\$1')
+      const caption = (node.alt || '图片').replace(/[\r\n]+/gu, ' ')
       replacements.push({ start, end, caption, ...(url ? { url } : {}) })
     } else if (node.type === 'html' && /<img\b/iu.test(node.value)) {
       replacements.push({ start, end, caption: '图片' })
@@ -135,7 +135,8 @@ async function previewMarkdown(
   }
   let cursor = 0
   const parts: string[] = []
-  for (const { start, end, url, caption } of replacements) {
+  for (const { start, end, url, caption: alt } of replacements) {
+    const caption = alt.replace(/([\\[\]!*<>])/gu, '\\$1')
     const path = url ? await localImage(url).catch(() => '') : ''
     signal.throwIfAborted()
     const breaks = text.slice(start, end).match(/\n/gu)?.length ?? 0
