@@ -88,7 +88,7 @@ function createLocalReadTool(manager: Pick<KgConnectionManager, 'ensureConnected
         const sourceName = typeof chunk.sourceName === 'string' ? chunk.sourceName.trim() : ''
         const label = heading || sourceName
         return { title: label ? `${label} (${chunk.chunkId})` : `${chunk.sourceId}/${chunk.chunkId}`, content, offset,
-          ...await cite?.(connection, exec.agent?.id, chunk),
+          ...await cite?.(connection, exec.agent?.id, { ...chunk, content }, exec.callId),
           ...(nextOffset < characters.length && consumed > 0 ? { nextOffset } : {}), totalChars: characters.length }
       })
     },

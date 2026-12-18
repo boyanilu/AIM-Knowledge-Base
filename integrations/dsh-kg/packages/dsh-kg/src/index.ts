@@ -44,7 +44,7 @@ export const KG_LOCAL_SYSTEM_PROMPT = [
   'Local keyword hits may be excerpts. kg_read can recover omitted text or links within the same chunk.',
   'For each cited passage with citation_href, use the same number and exact path every time. Link every inline citation as [[1]](citation_href) and the entire entry in any source list as [[1] Title and location](citation_href). Replace citation_href with the returned path in both places. Link adjacent citations separately. Use filename for the document title. Never link evidence_ref.',
   'Use kg_status for diagnostics and kg_list_sources to resolve knowledge base IDs or list available sources.',
-  'Transform supplied text directly. To display a located KG image, call kg_read_image with its exact asset URL.',
+  'Transform supplied text directly. DSH automatically shows illustrations already present in cited hits with citation_href. Never search, read or call kg_read_image just to add supplementary illustrations. Use kg_read_image with the exact returned asset URL when the user asks to examine a specific figure.',
   'Only manage sources and documents on request. Document deletion requires user approval.',
 ].join(' ')
 

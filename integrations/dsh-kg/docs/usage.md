@@ -76,7 +76,9 @@ For uploads, text ingestion and document operations, specify the target knowledg
 
 Answers can cite the text returned by `kg_search` directly. Local keyword hits may be excerpts. `kg_read` can recover omitted text or links within the same chunk. If the user requests a read, the tool truncates the output, or an excerpt lacks a specific detail needed for the answer, pass the exact `evidence_ref` and use the returned offset only as needed. For a missing passage elsewhere, search for that specific detail. A `hasMore` flag means more results matched. Stop once the evidence answers the question. Deployments with image embeddings also return image hits, each carrying its caption, heading, source name, and original image URL.
 
-To display an image, call `kg_read_image` with the exact `imageUrl` from an image hit, or an explicit KG asset image link verified beside its caption in source text. The plugin accepts only image asset addresses on the connected KG origin, enforces the DSH attachment size limit, and saves the bytes through the DSH attachment service. The browser view loads that attachment through the session-authorized image loader; it does not expose the connector token or require a public image URL.
+In DSH Desktop and Web, an answer that cites local hits can include up to four distinct illustrations before the sources. The plugin uses only the Markdown images in cited excerpts or read pages and directly cited image hits from this turn. It fetches the returned KG assets through the existing connector and saves them as DSH attachments. It issues no additional search, chunk read, document preview or model request. A figure number alone does not trigger a lookup. Ask for text only to omit automatic figures.
+
+To inspect a particular image, call `kg_read_image` with the exact `imageUrl` from an image hit or a KG asset link verified beside its caption in source text. The plugin accepts only image asset addresses on the connected KG origin and enforces the DSH attachment size limit. The browser loads the attachment without exposing the connector token or requiring a public image URL.
 
 ## Question-answering skill
 
@@ -117,7 +119,7 @@ Links belong to the original session and connection. Each click checks access an
 
 Preview responses are limited to 32 MiB. When opening previews, the plugin checks the cache at most once an hour. It removes copies unused for 24 hours and retains the most recently used copies within a 512 MiB budget. Clearing this cache leaves the citation locators available for the next authorized click.
 
-When asked to show a figure, the skill directs the model to embed the image path supplied by DSH in the answer. It can also show an original figure that clarifies a structure, process or comparison. On Windows, start with the drive letter, as in `![Floor plan](<C:/My Files/plan.png>)`. If the host supplies no usable path, expand the `kg_read_image` tool result to view the returned attachment.
+For an explicitly requested figure, the model can embed the image path supplied by DSH in the answer. On Windows, start with the drive letter, as in `![Floor plan](<C:/My Files/plan.png>)`. If the host supplies no usable path, expand the `kg_read_image` tool result to view the returned attachment.
 
 ### Knowledge bases, documents and hits
 

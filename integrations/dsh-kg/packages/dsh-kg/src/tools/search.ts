@@ -144,12 +144,12 @@ function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnect
           } } : {}),
           ...(result.stats.has_more === true ? { hasMore: true } : {}),
           evidences: await Promise.all(result.evidences.map(async evidence => ({
-            ...await cite?.(connection, exec.agent?.id, evidence),
+            ...await cite?.(connection, exec.agent?.id, evidence, exec.callId),
             evidenceRef: evidence.evidenceRef, sourceId: evidence.sourceId, sourceName: evidence.sourceName, chunkId: evidence.chunkId,
             title: evidence.heading || evidence.sourceName || evidence.chunkId, excerpt: evidence.content, score: evidence.score, rank: evidence.rank,
           }))),
           images: await Promise.all(result.images.map(async image => ({
-            ...await cite?.(connection, exec.agent?.id, image),
+            ...await cite?.(connection, exec.agent?.id, image, exec.callId),
             id: image.id, sourceId: image.sourceId, sourceName: image.sourceName, documentId: image.documentId,
             imageUrl: image.imageUrl, caption: image.caption, heading: image.heading, score: image.score,
           }))),

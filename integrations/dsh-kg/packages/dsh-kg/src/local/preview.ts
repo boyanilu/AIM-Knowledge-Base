@@ -62,12 +62,9 @@ function safeName(name: string): string {
   return !stem || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/iu.test(stem) ? 'KG' : stem
 }
 
-/** Only fetch assets owned by this publication. Preserve line breaks and code examples. */
-async function previewMarkdown(
-  text: string, connection: LocalConnection, sourceId: string, publication: unknown, directory: string, signal: AbortSignal,
-  images: Map<string, string>,
-): Promise<string> {
-  if (!/!\[|<img\b/iu.test(text)) return text
+/** Resolve inline and reference-style Markdown images, excluding code examples. */
+export function markdownImages(text: string) {
+  if (!/!\[|<img\b/iu.test(text)) return []
   const tree = fromMarkdown(text)
   const targets = new Map<string, string>()
   const replacements: { start: number; end: number; url?: string; caption: string }[] = []
@@ -88,6 +85,16 @@ async function previewMarkdown(
     }
   }
   walk(tree)
+  return replacements
+}
+
+/** Only fetch assets owned by this publication. Preserve line breaks and code examples. */
+async function previewMarkdown(
+  text: string, connection: LocalConnection, sourceId: string, publication: unknown, directory: string, signal: AbortSignal,
+  images: Map<string, string>,
+): Promise<string> {
+  const replacements = markdownImages(text)
+  if (!replacements.length) return text
   const assets = new Map<string, string>()
   let remaining = 24 * MiB
   async function localImage(raw: string): Promise<string> {

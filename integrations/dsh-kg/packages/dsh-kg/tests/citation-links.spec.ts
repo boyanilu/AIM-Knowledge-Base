@@ -2,7 +2,9 @@ import {
   BlockAssembler, createAssistantMessage, createToolResultMessage, ToolCallId, type GenerateOptions, type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { AnswerFigures, type FigureHit } from '../src/local/answer-figures.ts'
+import type { KgGateway } from '../src/local/gateway.ts'
 import { linkCitations } from '../src/local/citation-links.ts'
 import { renderCitation } from '../src/tools/output.ts'
 
@@ -24,7 +26,7 @@ function request(name = 'kg_search', hrefs = [first, second]): GenerateOptions {
   }
 }
 
-async function settle(text: string, options = request()) {
+async function settle(text: string, options = request(), figures?: AnswerFigures) {
   const delta = { type: 'text-delta', index: 0, text } as const
   const end = { type: 'block-end', index: 0, block: { type: 'text', text } } as const
   async function* stream(): AsyncIterable<StreamChunk> {
@@ -32,7 +34,7 @@ async function settle(text: string, options = request()) {
     yield end
   }
   const assembler = new BlockAssembler()
-  for await (const chunk of linkCitations(options, stream)) {
+  for await (const chunk of linkCitations(options, stream, figures)) {
     if (chunk.type === 'text-delta') expect(chunk).toBe(delta)
     assembler.push(chunk)
   }
@@ -80,5 +82,86 @@ describe('KG citation links in a settled answer', () => {
     for (const text of [`结论 [1] [2]\n\n${inline} [[1]](${second})`, `${input}\n\n[1](https://example.org)`, '结论 [1][2]']) {
       expect(await settle(text)).toBe(text)
     }
+  })
+})
+
+function illustrated(maxImagesPerMessage = 8) {
+  const readImage = vi.fn<KgGateway['readImage']>(async ({ imageUrl }) => ({
+    imageUrl, sourceId: 'kb', name: new URL(imageUrl).pathname.split('/').pop()!, data: new Uint8Array(4), mediaType: 'image/png',
+  }))
+  const figures = new AnswerFigures({
+    imageLimits: {
+      maxImageBytes: 1024, maxMessageImageBytes: 2048, maxImagesPerMessage,
+      maxImageDimension: 1024, maxImagePixels: 1024, mediaTypes: ['image/png'],
+    },
+    saveImage: vi.fn().mockImplementation(async data => ({ ...data, bytes: 4 })),
+    imageHostPath: image => 'C:\\My Files\\' + image.name,
+  }, owner => ({ owner, gateway: { readImage } }))
+  const remember = (href: string, hit: Omit<FigureHit, 'sourceId'>) =>
+    figures.remember('http://localhost/api/v1', 'test', 'call', href, { sourceId: 'kb', ...hit })
+  return { figures, readImage, remember }
+}
+
+const image = (name: string) => '/api/v1/sources/kb/assets/book.assets/images/' + name + '.png?publication=pub'
+
+describe('illustrations from cited KG results', () => {
+  it('keeps subfigures and their shared title before the repaired sources without fetching uncited hits', async () => {
+    const { figures, readImage, remember } = illustrated()
+    remember(first, { content: [
+      '![](' + image('a') + ')', '(a)', '![图片][b]', '图 3-1 剖视图', '[b]: ' + image('b'),
+    ].join('\n\n') })
+    remember(second, { content: '![无关](' + image('other') + ')' })
+    expect(readImage).not.toHaveBeenCalled()
+    const answer = await settle('结论 [1]\n\n**出处**\n\n- ' + source, request(), figures)
+    expect(readImage.mock.calls.map(([arg]) => arg.imageUrl)).toEqual(['a', 'b'].map(name => 'http://localhost' + image(name)))
+    expect(answer).toBe([
+      '结论 ' + inline, '![(a)](<C:/My Files/a.png>)', '[[1] (a)](' + first + ')',
+      '![图 3-1 剖视图](<C:/My Files/b.png>)', '[[1] 图 3-1 剖视图](' + first + ')', '**出处**', '- ' + source,
+    ].join('\n\n'))
+    expect(await settle(answer, request(), figures)).toBe(answer)
+    expect(readImage).toHaveBeenCalledTimes(2)
+  })
+
+  it('deduplicates cited image hits, ignores foreign links and code, and tolerates missing images', async () => {
+    const { figures, readImage, remember } = illustrated()
+    const bad = [image('outside').replace('/kb/', '/other/'), 'https://example.org' + image('remote'),
+      image('duplicate') + '&publication=two', image('unpublished').split('?')[0], 'file:///tmp/a.png']
+    remember(first, { content: [
+      '见图 1', '`![示例](' + image('code') + ')`', ...bad.map(url => '![](' + url + ')'),
+      '![](' + image('missing') + ')', '![](' + image('same') + ')',
+    ].join('\n\n') })
+    remember(second, { imageUrl: 'http://localhost' + image('same') })
+    remember(second, { imageUrl: image('new'), caption: '图 2](/bad)\n![标签' })
+    readImage.mockRejectedValueOnce(new Error('gone'))
+    const result = await settle(inline + '[[2]](' + second + ')', request(), figures)
+    expect(readImage.mock.calls.map(([arg]) => arg.imageUrl)).toEqual(['missing', 'same', 'new'].map(name => 'http://localhost' + image(name)))
+    expect(result.match(/<C:\/My Files\/\w+\.png>/gu)).toEqual(['<C:/My Files/same.png>', '<C:/My Files/new.png>'])
+    expect(result).not.toContain('\n![标签')
+    expect(result).not.toContain('http://')
+  })
+
+  it('honors the host image count and byte limits before requesting assets', async () => {
+    const { figures, readImage, remember } = illustrated(1)
+    remember(first, { content: '![](' + image('a') + ')\n\n![](' + image('b') + ')' })
+    const answer = await settle(inline, request('kg_read'), figures)
+    expect(readImage).toHaveBeenCalledTimes(1)
+    expect(readImage.mock.calls[0]?.[0]).toEqual({ imageUrl: 'http://localhost' + image('a'), maxBytes: 1024 })
+    expect(answer).toContain('a.png')
+  })
+
+  it('does not load images for another session, a follow-up, a text-only request or an illustrated answer', async () => {
+    const { figures, readImage, remember } = illustrated()
+    remember(first, { imageUrl: image('a') })
+    const options = request()
+    const user = (text: string): GenerateOptions['messages'][number] => ({ role: 'user', content: [{ type: 'text', text }] })
+    for (const context of [
+      { ...options, sessionId: SessionId('other') },
+      { ...options, messages: [...options.messages, user('继续')] },
+      { ...options, messages: [user('请只要文字，不要配图。'), ...options.messages] },
+      request('other'),
+    ]) expect(await settle(inline, context, figures)).toBe(inline)
+    const existing = inline + '\n\n![已有](<C:/existing.png>)'
+    expect(await settle(existing, options, figures)).toBe(existing)
+    expect(readImage).not.toHaveBeenCalled()
   })
 })

@@ -5,9 +5,11 @@ import { dshCachePath, dshPath } from '@deepseek-ai/dsh-home-paths'
 import { createHmac } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { KgConnectionManager } from '../connection/manager.js'
 import type { KgConnectionDescriptor } from '../connection/types.js'
 import { connectLocal, type ConnectionManager, type LocalConnection } from '../tools/local.js'
 import type { KgCitation } from './api-client.js'
+import { AnswerFigures, type FigureHit } from './answer-figures.js'
 import { linkCitations } from './citation-links.js'
 import { materializePreview, PreviewFailure, prunePreviews } from './preview.js'
 
@@ -19,8 +21,7 @@ export interface CitationTarget extends KgCitation {
   chunkId?: string
 }
 
-interface Hit {
-  sourceId: string
+interface Hit extends FigureHit {
   chunkId?: string
   citation?: KgCitation
 }
@@ -30,7 +31,7 @@ export interface CitationFields {
   citationHref?: string
 }
 
-export type LinkCitation = (connection: LocalConnection, sessionId: string | undefined, hit: Hit) => Promise<CitationFields>
+export type LinkCitation = (connection: LocalConnection, sessionId: string | undefined, hit: Hit, callId?: string) => Promise<CitationFields>
 
 function sign(descriptor: KgConnectionDescriptor, sessionId: string, record: string): string {
   // The record is a locator, never authorization. A different session or connector
@@ -109,15 +110,32 @@ export class CitationPreviews {
 
 /** The shared exact Fetch route is owner-authenticated on both Desktop and Web.
  * Keep the CLI and headless tools independent of the optional client transport. */
-export function registerCitations(ctx: Context, manager: ConnectionManager): LinkCitation {
+export function registerCitations(ctx: Context, manager: KgConnectionManager): LinkCitation {
   const previews = new CitationPreviews(manager)
+  const figures = new AnswerFigures(ctx.attachments, sessionId => {
+    const current = manager.current
+    if (!current?.descriptor || !current.gateway) return
+    return { owner: sign(current.descriptor, sessionId, 'figures'), gateway: current.gateway }
+  })
   let active = false
   ctx.inject(['connection'], scope => {
     if (!scope.connection.fetch?.register) return
     scope.connection.fetch.register({ path: ROUTE, methods: ['GET'], requestBody: 'buffered', fetch: previews.fetch })
-    scope.on('llm/stream', linkCitations)
+    scope.on('llm/stream', (options, next) => linkCitations(options, next, figures))
     active = true
     scope.effect(() => () => { active = false })
   })
-  return (connection, sessionId, hit) => active ? previews.link(connection, sessionId, hit) : Promise.resolve({})
+  return async (connection, sessionId, hit, callId) => {
+    if (!active) return {}
+    const fields = await previews.link(connection, sessionId, hit)
+    if (sessionId && callId && fields.citationHref) {
+      try {
+        const owner = sign(connection.descriptor, sessionId, 'figures')
+        figures.remember(connection.descriptor.apiUrl, owner, callId, fields.citationHref, hit)
+      } catch {
+        // Malformed Markdown must not prevent the user from opening the citation.
+      }
+    }
+    return fields
+  }
 }

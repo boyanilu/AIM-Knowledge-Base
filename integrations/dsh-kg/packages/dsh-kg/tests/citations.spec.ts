@@ -23,7 +23,7 @@ const preview = {
 }
 const asset = '/api/v1/sources/kb/assets/a.assets/images/p.png?publication=pub'
 const sessionId = 'session-1'
-const exec = { agent: { id: sessionId }, signal: new AbortController().signal } as unknown as ToolRunContext
+const exec = { agent: { id: sessionId }, callId: 'call', signal: new AbortController().signal } as unknown as ToolRunContext
 const config = resolveConfig({ mode: 'local' })
 type Value = ToolExecutionSuccess['value']
 
@@ -61,7 +61,7 @@ describe('local KG citations', () => {
     http.mockResolvedValueOnce(Response.json({
       query: '课本', stats: {}, sections: [{ ...chunk, rank: 1, score: 0.9 }],
       images: [{ id: 'image', document_id: 'doc', source_id: 'kb', image_url: asset, citation }],
-    })).mockResolvedValueOnce(Response.json(chunk))
+    })).mockResolvedValueOnce(Response.json({ ...chunk, content: chunk.content + '\n\n![](' + asset + ')' }))
     const search = createSearchTool(manager, config, host.link)
     const args = { query: '课本' }
     const result = await search.execute(args, exec)
@@ -72,9 +72,12 @@ describe('local KG citations', () => {
     expect(evidence.citationHref).toMatch(/^\.\/\.aim-citations\/c_[\w-]{22}\.aimref$/)
     expect(image.citationHref).toBeTruthy()
     expect(image.citationHref).not.toEqual(evidence.citationHref)
-    const read = createReadTool(manager, config, host.link)
-    const input = { evidence_ref: evidence.evidenceRef }
+    const citePage = vi.fn(host.link)
+    const read = createReadTool(manager, config, citePage)
+    const input = { evidence_ref: evidence.evidenceRef, max_chars: chunk.content.length }
     const page = await read.execute(input, exec)
+    // The unseen image on the next page must never be eligible for this answer.
+    expect(citePage).toHaveBeenCalledWith(expect.anything(), sessionId, expect.objectContaining({ content: chunk.content }), exec.callId)
     expect(validateJsonSchemaValue(read.output.schema, page)).toEqual([])
     expect(page).toMatchObject({ citationHref: evidence.citationHref, filename: citation.filename, content: chunk.content })
     for (const rendered of [search.output.render(args, result as Value), read.output.render(input, page as Value)]) {
