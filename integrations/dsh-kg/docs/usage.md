@@ -111,6 +111,8 @@ Click `[1]` in a dsh answer to open the complete read-only Markdown in the right
 
 In local mode, a KG server advertising `knowledge.citation_preview` lets `kg_search` and `kg_read` return `citation_href` for eligible hits. Use the exact path in both inline citations and source lists. Reuse a number for the same passage. Reserve `evidence_ref` for tool calls. When no link is available, including in embedded mode or on older servers, give the number, document title and known location.
 
+Link each inline number separately, including adjacent references like `[1][2]`. In the source list, link the number and title together. When DSH finishes a text block, the plugin fills in missing links in either direction using the numbered links in that block. It leaves a number alone when its target is missing or ambiguous.
+
 Links belong to the original session and connection. Each click checks access and the publication version. Search again if a document was deleted or replaced. Before opening a citation the plugin stores only a locator under `$DSH_HOME/state/dsh-kg/citations/`. The native viewer shows the path of a read-only local copy under `$DSH_HOME/cache/dsh-kg/previews/`. The default `DSH_HOME` is `~/.dsh`. Nothing is written back to KG.
 
 Preview responses are limited to 32 MiB. When opening previews, the plugin checks the cache at most once an hour. It removes copies unused for 24 hours and retains the most recently used copies within a 512 MiB budget. Clearing this cache leaves the citation locators available for the next authorized click.

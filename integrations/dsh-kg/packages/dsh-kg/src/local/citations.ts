@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import type { KgConnectionDescriptor } from '../connection/types.js'
 import { connectLocal, type ConnectionManager, type LocalConnection } from '../tools/local.js'
 import type { KgCitation } from './api-client.js'
+import { linkCitations } from './citation-links.js'
 import { materializePreview, PreviewFailure, prunePreviews } from './preview.js'
 
 const CAPABILITY = 'knowledge.citation_preview'
@@ -114,6 +115,7 @@ export function registerCitations(ctx: Context, manager: ConnectionManager): Lin
   ctx.inject(['connection'], scope => {
     if (!scope.connection.fetch?.register) return
     scope.connection.fetch.register({ path: ROUTE, methods: ['GET'], requestBody: 'buffered', fetch: previews.fetch })
+    scope.on('llm/stream', linkCitations)
     active = true
     scope.effect(() => () => { active = false })
   })
