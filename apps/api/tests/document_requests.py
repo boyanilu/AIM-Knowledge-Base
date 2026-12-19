@@ -79,11 +79,11 @@ class UncommittedDocumentManager:
 
 
 def processing_parameters():
-    """Give controller doubles the public config and frozen settings required by the factory."""
+    """Text-only controller doubles must not start image indexing from a developer's .env."""
     from sag_api.core.config import settings
     from sag_api.sag.config_builder import build_engine_config
 
-    frozen = settings.model_copy(deep=True)
+    frozen = settings.model_copy(deep=True, update={"embedding_model": "text-embedding-3-small"})
     return build_engine_config(frozen), frozen
 
 
