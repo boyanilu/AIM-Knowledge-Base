@@ -57,14 +57,14 @@ def _new_token() -> str:
 
 
 def connection_file_path(active_settings: _ConnectionFileSettings) -> Path:
-    """Return the configured or platform-default local DSH descriptor path."""
+    """Return the local connection file shared by the CLI and DSH plugin."""
     if active_settings.dsh_connection_file:
         return Path(active_settings.dsh_connection_file).expanduser()
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "SAG" / "dsh-connection.json"
     if sys.platform == "win32":
-        config_home = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
-        return config_home / "SAG" / "dsh-connection.json"
+        config_home = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+        return config_home / "AIM-KB" / "connection.json"
     config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     return config_home / "sag" / "dsh-connection.json"
 

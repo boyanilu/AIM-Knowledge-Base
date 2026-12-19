@@ -17,6 +17,7 @@ Before submitting a PR, run the relevant checks in each affected directory.
 | API (`apps/api`) | Run `uv run --no-sync ruff check sag_api/ sag_agent/ tests/` and the affected tests, for example `uv run --no-sync python -m pytest -q tests/test_document_publication_reads.py`. |
 | Web (`apps/web`) | Run `npm run typecheck`, `npm run lint`, `npm run test:unit` and `npm run build`. Add `npm run i18n:check` for translations. Cover loading, empty and error states for UI changes. |
 | Desktop (`apps/desktop`) | Run `npm run typecheck`, `npm test` and `npm run build`. |
+| [Personal AIM-KB CLI](integrations/aimkb-cli/README.en.md) | In `integrations/aimkb-cli`, run `npm ci --ignore-scripts`, `npm run typecheck`, `npm run pack`, `npm test` and `npm run test:pack`. For CLI and API compatibility, run `uv run --no-sync python -m pytest -q tests/aimkb_cli_smoke.py` in `apps/api` after building the CLI. |
 | DSH plugin (`integrations/dsh-kg`) | Select the relevant [plugin checks](integrations/dsh-kg/README.md#开发验证). For packaging changes, run `pnpm run pack` and `pnpm run check:pack`. |
 | Documentation (repository root) | Verify links and commands, then run `git diff --check`. |
 

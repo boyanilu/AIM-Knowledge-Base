@@ -80,6 +80,19 @@ jobs:
         run: uv run --no-sync ruff check sag_api/ sag_agent/ tests/
       - name: 测试（离线，证书由 Windows 专项覆盖）
         run: uv run --no-sync python -m pytest -vv -o faulthandler_timeout=180 --ignore=tests/test_desktop_certificates.py
+      # Exercise the minimum supported Node version against the API already installed here.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20.19.0"
+          cache: npm
+          cache-dependency-path: integrations/aimkb-cli/package-lock.json
+      - name: 构建个人版 CLI
+        working-directory: integrations/aimkb-cli
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      - name: 验证 CLI 登录、写入回查与限定范围检索
+        run: uv run --no-sync python -m pytest -q tests/aimkb_cli_smoke.py
 
   backend-postgres-e2e:
     name: 后端 · PostgreSQL E2E

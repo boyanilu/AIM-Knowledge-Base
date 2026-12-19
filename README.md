@@ -194,57 +194,13 @@ Explore mode unfolds the entire knowledge base into an interactive knowledge uni
 
 Switch a source from list view to graph view to inspect the events, entities, and associations produced by the SAG index.
 
+### Query personal knowledge with Codex or Claude Code
+
+Follow the [personal CLI guide](docs/aimkb-cli.en.md) to build and sign in. Ask your agent to read the [aimkb-cli skill](skills/aimkb-cli/SKILL.md) and run the local CLI to search the selected source and check the original text.
+
 ### MCP guide
 
-The recommended path is two steps: **CLI** mounts the MCP, **Skill** teaches the Agent how to explore it. Together they give you a complete knowledge retrieval setup with zero hand-edited config.
-
-#### Step 1: mount MCP with the CLI
-
-[`@zleap-ai/sag-cli`](docs/sag-cli.en.md) is the official command-line client. It auto-discovers your local Docker SAG container, verifies the MCP works, and wires it into Codex or Claude Code — for the local Docker path no JWT is needed.
-
-Install (Node.js ≥ 20.19):
-
-```bash
-npm install --global @zleap-ai/sag-cli
-```
-
-Wire the MCP in one command:
-
-```bash
-sag mcp test                     # verify the SAG MCP is reachable
-sag agent connect codex          # mount into Codex
-sag agent connect claude-code    # or mount into Claude Code
-sag agent status                 # see what's wired
-```
-
-For a remote SAG instance (no local Docker), sign in from the terminal first:
-
-```bash
-sag profile add prod https://sag.example.com
-sag profile use prod
-sag auth login --name "Your name" # signs in to SAG directly
-sag agent connect claude-code
-```
-
-The CLI **never** writes your JWT into an Agent's config file, stores tokens in the OS keychain when available, and only removes MCP entries it created itself. Preview any write with `--dry-run`. Full guide: [SAG CLI User Guide](docs/sag-cli.en.md).
-
-#### Step 2: install the Skill
-
-The Skill ships in [`@zleap-ai/sag-cli`](docs/sag-cli.en.md). Copy it into your Agent's skills directory:
-
-```bash
-# Claude Code
-SKILL_SRC="$(npm root -g)/@zleap-ai/sag-cli"
-cp -r "$SKILL_SRC/skill" ~/.claude/skills/sag-knowledge
-
-# Codex
-SKILL_SRC="$(npm root -g)/@zleap-ai/sag-cli"
-cp -r "$SKILL_SRC/skill" ~/.codex/skills/sag-knowledge
-```
-
-#### Manual mounting (fallback)
-
-If you can't install the CLI, open **Settings → Integrations → Knowledge MCP** in SAG, pick HTTP or local command, and paste the copied block into your Agent's MCP config file yourself. The HTTP snippet already includes the current JWT and exposes all sources by default; scope it with `source_id` when needed.
+To connect directly to the backend, open **Settings → Integrations → Knowledge MCP** in SAG and choose HTTP or a local command. Keep the JWT in the HTTP configuration private. Use `source_id` to limit access to one source.
 
 ### Use KG in DeepSeek Harness
 
@@ -316,7 +272,7 @@ docker compose up -d --build
 
 On first launch, `password` mode guides you through creating an email and password. Later sign-ins require both credentials and never fall back to a name or the first user. `SAG_ALLOW_REGISTRATION=false` still permits the first credential account, then closes registration.
 
-`NEXT_PUBLIC_API_BASE` is compiled into the web image, so changing it requires `--build`. A server deployment should also use a strong `SAG_SECRET_KEY`, HTTPS, and protection such as VPN, IP allowlisting, or reverse-proxy rate limiting. The current `sag auth login --name` command is for `local` mode; with `password` mode, sign in through the web UI first and provide the issued token to the CLI through `SAG_TOKEN`.
+`NEXT_PUBLIC_API_BASE` is compiled into the web image, so changing it requires `--build`. A server deployment should also use a strong `SAG_SECRET_KEY`, HTTPS, and protection such as VPN, IP allowlisting, or reverse-proxy rate limiting. The personal CLI uses an existing user name in `local` mode and browser device approval in `password` mode.
 
 ---
 
@@ -347,7 +303,7 @@ apps/
     │   └── tools/          Built-in and remote MCP Agent tools
     └── sag_agent/          Framework-independent Agent runtime core
 deploy/                     Deployment initialization assets
-integrations/               DeepSeek Harness KG plugin, embedded runtime, branding and preset
+integrations/               Personal AIM-KB CLI, DeepSeek Harness KG plugin, embedded runtime, branding and preset
 docs/assets/readme/         README screenshots and diagrams
 ```
 
