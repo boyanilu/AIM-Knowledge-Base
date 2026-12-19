@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/lib/api";
 import { beginDocumentMutation, deriveDocumentActivity } from "@/lib/document-activity";
-import type { Doc, Source } from "@/lib/types";
+import type { BackgroundJob, Doc, Source } from "@/lib/types";
 import zh from "@/messages/zh-CN.json";
 import en from "@/messages/en-US.json";
 import { DocumentList } from "./document-list";
@@ -24,6 +24,17 @@ const base: Doc = {
   original_file_available: false,
   processing_stage: "extracting", processed_chunks: 8, total_chunks: 20,
   created_at: "2026-10-07T00:00:00Z", updated_at: "2026-10-07T00:00:00Z",
+};
+
+const images: Doc = {
+  ...base, has_publication: true, progress: 97, processing_stage: "image_indexing", processed_chunks: 20,
+  processed_images: 64, total_images: 99, reused_images: 40, failed_images: 0,
+};
+
+const source: Source = {
+  id: "source-1", name: "Reports", description: "", source_type: "document",
+  connector_kind: "file_upload", status: "active", document_count: 1,
+  chunk_count: 20, event_count: 0, created_at: base.created_at, updated_at: base.updated_at,
 };
 
 function provider(children: React.ReactNode, locale: "zh-CN" | "en-US" = "zh-CN") {
@@ -55,14 +66,55 @@ describe("document processing in existing list layouts", () => {
     );
   });
 
-  it.each(["normal", "compact"] as const)("shows real chunk counts without an overall percentage in %s rows", (variant) => {
-    const view = list(base, variant);
-    expect(view.textContent).toContain("已处理 8 / 20 个分块");
+  it.each(["normal", "compact"] as const)("shows the extraction percentage from chunk counts in %s rows", (variant) => {
+    const view = list({ ...base, processed_chunks: 13, total_chunks: 30 }, variant);
+    expect(view.querySelector('[data-subtask="extract"]')?.textContent).toContain("43.3%");
+    expect(view.textContent).toContain("已处理 13 / 30 个分块");
     expect(view.textContent).not.toContain("抽取中");
-    expect(view.textContent).not.toContain("%");
+    expect(view.textContent).not.toContain("52%");
     const bar = view.querySelector('[role="progressbar"]');
-    expect(bar?.getAttribute("aria-valuenow")).toBe("8");
-    expect(bar?.getAttribute("aria-valuemax")).toBe("20");
+    expect(bar?.getAttribute("aria-label")).toBe("事件和实体抽取进度");
+    expect(bar?.getAttribute("aria-valuenow")).toBe("13");
+    expect(bar?.getAttribute("aria-valuemax")).toBe("30");
+    expect(bar?.getAttribute("aria-valuetext")).toContain("43.3%");
+  });
+
+  it.each(["normal", "compact"] as const)("shows verified image progress in %s rows, including reused images once", (variant) => {
+    const view = list(images, variant);
+    expect(Array.from(view.querySelectorAll("[data-subtask]"), (item) => item.getAttribute("data-subtask-status")))
+      .toEqual(["done", "done", "done", "done", "active"]);
+    expect(view.querySelector('[aria-current="step"]')?.textContent).toContain("图片向量化 64.6%");
+    expect(view.textContent).toContain("正文可检索，图片索引未完成");
+    expect(view.textContent).not.toMatch(/已处理|就绪|97%|100%/);
+    expect(view.querySelector('button[title="暂停图片向量化"]')).not.toBeNull();
+    const bar = view.querySelector('[role="progressbar"]');
+    expect(bar?.getAttribute("aria-label")).toBe("图片向量化进度");
+    expect(bar?.getAttribute("aria-valuenow")).toBe("64");
+    expect(bar?.getAttribute("aria-valuemax")).toBe("99");
+    expect(bar?.getAttribute("aria-valuetext")).toBe("64.6% · 已核验 64 / 99 张图片 · 其中复用 40 张 · 失败 0 张");
+  });
+
+  it("distinguishes a pending scan from zero eligible images and invalid counts", () => {
+    const scanning = list({ ...images, processed_images: null, total_images: null });
+    expect(scanning.textContent).toContain("正在扫描图片");
+    const filtered = list({ ...images, processed_images: 0, total_images: 0, reused_images: 0 });
+    expect(filtered.textContent).toContain("没有需要向量化的图片");
+    for (const view of [scanning, filtered, list({ ...images, processed_images: 100 })]) {
+      expect(view.textContent).not.toMatch(/%|已核验|已处理|就绪/);
+      expect(view.querySelector('[role="progressbar"]')).toBeNull();
+    }
+  });
+
+  it.each([
+    ["paused", "继续图片向量化"], ["failed", "重试图片向量化"],
+  ] as const)("retains the image checkpoint and offers image recovery when %s", (status, action) => {
+    const view = list({ ...images, status, failed_images: 1 });
+    expect(view.querySelector('[data-subtask="imageEmbed"]')?.getAttribute("data-subtask-status")).toBe(status);
+    expect(view.textContent).toContain("64.6%");
+    expect(view.textContent).toContain("已核验 64 / 99 张图片 · 其中复用 40 张 · 失败 1 张");
+    expect(view.textContent).toContain(status === "paused" ? "待继续图片向量化" : "正文可检索，图片索引未完成");
+    expect(view.querySelector(`button[title="${action}"]`)).not.toBeNull();
+    expect(view.querySelector('[role="progressbar"]')).toBeNull();
   });
 
   // The backend now publishes 0/N as soon as extraction starts and then every
@@ -91,7 +143,7 @@ describe("document processing in existing list layouts", () => {
     ["parsing", "loading", "parse", "文档解析", "解析文档"],
     ["chunking", "loading", "chunkEmbed", "分块向量嵌入", "划分分块"],
     ["indexing", "loading", "chunkEmbed", "分块向量嵌入", "生成分块向量"],
-    ["waiting_extraction", "extracting", "extract", "文档抽取", "等待抽取"],
+    ["waiting_extraction", "extracting", "extract", "事件和实体抽取", "等待抽取"],
     ["finalizing", "extracting", "entityEmbed", "实体向量嵌入", "整理并保存结果"],
   ] as const)("shows only the active subtask for %s in both list layouts", (stage, status, subtask, label, formerBadgeLabel) => {
     for (const variant of ["normal", "compact"] as const) {
@@ -112,7 +164,7 @@ describe("document processing in existing list layouts", () => {
       const view = list({ ...base, status: "pending", processing_stage: stage, processed_chunks: 20 }, variant);
       expect(view.textContent).toContain(label);
       expect(Array.from(view.querySelectorAll("[data-subtask]")).map((item) => item.getAttribute("data-subtask-status")))
-        .toEqual(["pending", "pending", "pending", "pending"]);
+        .toEqual(["pending", "pending", "pending", "pending", "pending"]);
       expect(view.textContent).not.toContain("已处理");
       expect(view.querySelector('[aria-valuenow]')).toBeNull();
     }
@@ -190,12 +242,15 @@ describe("document processing in existing list layouts", () => {
 
   it("renders equivalent English subtask and count information", () => {
     expect(list(base, "normal", "en-US").textContent).toContain("Processed 8 / 20 chunks");
+    const imageView = list(images, "compact", "en-US");
+    expect(imageView.textContent).toContain("Image Embedding");
+    expect(imageView.textContent).toContain("Verified 64 / 99 images · 40 reused · 0 failed");
     const finalizingView = list({ ...base, processing_stage: "finalizing" }, "compact", "en-US");
     expect(finalizingView.textContent).toContain("Entity Embedding");
     expect(finalizingView.textContent).not.toContain("Organizing and saving results");
   });
 
-  it("shows completed, active, and pending subtasks, with a progress bar only for extraction", () => {
+  it("shows completed, active, and pending subtasks, with a bar only for measurable work", () => {
     const parsingView = list({ ...base, status: "loading", processing_stage: "parsing", processed_chunks: null });
     expect(parsingView.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("active");
     expect(parsingView.querySelector('[data-subtask="chunkEmbed"]')?.getAttribute("data-subtask-status")).toBe("pending");
@@ -256,8 +311,9 @@ describe("document processing in existing list layouts", () => {
     expect(Array.from(view.querySelectorAll('[data-subtask]')).map((item) => item.textContent)).toEqual([
       "文档解析已完成",
       "分块向量嵌入进行中",
-      "文档抽取未开始",
+      "事件和实体抽取未开始",
       "实体向量嵌入未开始",
+      "图片向量化未开始",
     ]);
     expect(view.querySelector("ol")?.getAttribute("role")).toBe("list");
     expect(view.querySelector('[role="progressbar"]')).toBeNull();
@@ -314,12 +370,14 @@ describe("live document details", () => {
     expect(container.textContent).not.toContain("first publication");
   });
 
-  it("updates counts, then explains persistence and converges to ready", async () => {
-    vi.spyOn(api, "getDocument")
+  it("polls through publication and final image verification and stops only on ready", async () => {
+    const read = vi.spyOn(api, "getDocument")
       .mockResolvedValueOnce(base)
       .mockResolvedValueOnce({ ...base, processed_chunks: 15 })
       .mockResolvedValueOnce({ ...base, processed_chunks: 20, processing_stage: "finalizing" })
-      .mockResolvedValue({ ...base, status: "ready", processed_chunks: 20, processing_stage: "ready", event_count: 4 });
+      .mockResolvedValueOnce(images)
+      .mockResolvedValueOnce({ ...images, processed_images: 99, progress: 99 })
+      .mockResolvedValue({ ...images, status: "ready", processed_images: 99, progress: 100, processing_stage: "ready" });
     await render();
     expect(container.textContent).toContain("已处理 8 / 20 个分块");
     await act(async () => vi.advanceTimersByTimeAsync(4_000));
@@ -328,9 +386,19 @@ describe("live document details", () => {
     expect(container.textContent).toContain("正在检查处理结果并保存，完成后即可检索");
     expect(container.querySelector('[aria-valuenow]')).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(4_000));
+    expect(container.textContent).toContain("64.6%");
+    expect(container.textContent).toContain("正文可检索");
+    expect(container.textContent).not.toContain("就绪");
+    await act(async () => vi.advanceTimersByTimeAsync(4_000));
+    expect(container.textContent).toContain("已核验 99 / 99 张图片");
+    expect(container.textContent).toContain("正在核对图片索引");
+    expect(container.textContent).not.toMatch(/就绪|100%/);
+    await act(async () => vi.advanceTimersByTimeAsync(4_000));
     expect(container.textContent).toContain("就绪");
     expect(container.textContent).not.toContain("正在检查处理结果并保存");
     expect(container.textContent).not.toContain("%");
+    await act(async () => vi.advanceTimersByTimeAsync(8_000));
+    expect(read).toHaveBeenCalledTimes(6);
   });
 
   it("shows only the active subtask while processing in document details", async () => {
@@ -393,11 +461,6 @@ describe("live document details", () => {
 
   it("wakes paused details after resume in the source controls without waiting for focus", async () => {
     let current: Doc = { ...base, status: "paused" };
-    const source: Source = {
-      id: "source-1", name: "Reports", description: "", source_type: "document",
-      connector_kind: "file_upload", status: "active", document_count: 1,
-      chunk_count: 20, event_count: 0, created_at: base.created_at, updated_at: base.updated_at,
-    };
     vi.spyOn(api, "getSource").mockResolvedValue(source);
     vi.spyOn(api, "listDocuments").mockImplementation(async () => [current]);
     vi.spyOn(api, "getDocument").mockImplementation(async () => current);
@@ -420,9 +483,45 @@ describe("live document details", () => {
     expect(container.textContent).toContain("已暂停");
     await act(async () => container.querySelector("button")!.click());
     expect(container.querySelector('[data-subtask="extract"]')?.getAttribute("data-subtask-status")).toBe("active");
-    expect(container.textContent).toContain("文档抽取");
+    expect(container.textContent).toContain("事件和实体抽取");
     expect(container.textContent).not.toContain("等待抽取");
     expect(container.textContent).not.toContain("已暂停");
+  });
+
+  it("retries failed images using the document job and keeps polling the list until ready", async () => {
+    const job: BackgroundJob = {
+      id: "job-1", type: "process_document", status: "queued", source_id: source.id,
+      document_id: images.id, progress: 0.97, attempts: 1, error: "retry later",
+      created_at: base.created_at, started_at: base.created_at, finished_at: null,
+    };
+    vi.spyOn(api, "getSource").mockResolvedValue(source);
+    const listDocuments = vi.spyOn(api, "listDocuments")
+      .mockResolvedValueOnce([{ ...images, status: "failed", failed_images: 1 }])
+      .mockResolvedValueOnce([{ ...images, status: "pending" }])
+      .mockResolvedValueOnce([{ ...images, processed_images: 99, progress: 99 }])
+      .mockResolvedValue([{ ...images, status: "ready", progress: 100, processing_stage: "ready" }]);
+    const retry = vi.spyOn(api, "reprocessDocument").mockResolvedValue(job);
+    vi.spyOn(api, "getJob").mockResolvedValue({ ...job, status: "succeeded", progress: 1, error: null });
+    function SourceList() {
+      const state = useSourceContent(source.id);
+      return <DocumentList sourceId={source.id} sourceName={source.name} documents={state.documents ?? []}
+        activities={state.documentActivities} onAction={state.mutateDocument} />;
+    }
+    await act(async () => root.render(provider(<OctxExportProvider><SourceList /></OctxExportProvider>)));
+    await act(async () => container.querySelector<HTMLButtonElement>('button[title="重试图片向量化"]')!.click());
+    expect(retry).toHaveBeenCalledExactlyOnceWith(source.id, images.id, undefined);
+    expect(container.textContent).toContain("等待后台重试");
+    expect(container.textContent).toContain("64.6%");
+    expect(container.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("done");
+    expect(container.querySelector('[data-subtask="imageEmbed"]')?.getAttribute("data-subtask-status")).toBe("waiting");
+    expect(container.querySelector<HTMLButtonElement>('button[title="暂停图片向量化"]')?.disabled).toBe(false);
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(container.textContent).toContain("正在核对图片索引");
+    expect(container.textContent).not.toContain("就绪");
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(container.textContent).toContain("就绪");
+    await act(async () => vi.advanceTimersByTimeAsync(8_000));
+    expect(listDocuments).toHaveBeenCalledTimes(4);
   });
 
   it("keeps the last snapshot on a transient poll failure and recovers on the next poll", async () => {

@@ -2,14 +2,14 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from zleap.sag.exceptions import AIInvalidRequestError
+from zleap.sag.exceptions import AIInvalidRequestError, AITransientError
 
 from sag_api.core.config import Settings
 from sag_api.core.db import get_session
@@ -21,7 +21,7 @@ from sag_api.jobs.inproc import InProcessAsyncQueue
 from sag_api.sag import image_index_store, image_vectors
 from sag_api.sag.embedding_adapters import DashScopeEmbeddingAdapter
 from sag_api.services import embedding_reset as reset
-from sag_api.services.image_rebuild import sync_published_images
+from sag_api.services.document_images import image_checkpoint, vector_target
 from sag_api.services.source_operation_service import acquire_source_processing_lease
 from tests.test_image_vectors import _make_png
 
@@ -108,18 +108,42 @@ async def workspace(tmp_path, monkeypatch):
         await db.dispose()
 
 
-async def _run(ws, body=_IMAGES):
+async def _enqueue(ws, body=_IMAGES):
     preview = await ws.client.post(f"{_PATH}/preview", json=body)
     preview.raise_for_status()
     token = preview.json()["confirmation_token"]
     queued = await ws.client.post(_PATH, json={**body, "confirmation_token": token})
     assert queued.status_code == 202
-    await ws.worker._run_job(queued.json()["id"])
+    return queued.json()["id"]
+
+
+async def _run(ws, body=_IMAGES):
+    job_id = await _enqueue(ws, body)
+    await ws.worker._run_job(job_id)
     status = (await ws.client.get(_PATH)).json()
-    assert status["id"] == queued.json()["id"] and "private-key" not in str(status)
+    assert status["id"] == job_id and "private-key" not in str(status)
     async with ws.sessions() as session:
         assert await reset.pending_target(session) is None
     return status
+
+
+async def _unfinished_publication(ws, *, paused=False):
+    async with ws.sessions() as session:
+        doc = await session.get(Document, "doc")
+        job = await session.scalar(select(Job).where(Job.type == JobType.PROCESS_DOCUMENT))
+        doc.status = DocumentStatus.PAUSED if paused else DocumentStatus.FAILED
+        doc.processing_stage = "image_indexing"
+        job.status = JobStatus.PAUSED if paused else JobStatus.FAILED
+        job.payload = {
+            **job.payload, "control_revision": doc.control_revision,
+            "process_request": {
+                "context": {"operation_id": "op"},
+                "source": {"descriptor": {"data_source_id": "cfg", "source_id": "article"}},
+            },
+        }
+        job.image_checkpoint = image_checkpoint(job, "op", "article", vector_target(ws.settings))
+        await session.commit()
+        return job.id
 
 
 async def test_images_only_uses_published_inputs_and_repairs_only_changed_images(workspace):
@@ -193,6 +217,7 @@ async def test_incompatible_fixed_size_image_table_refuses_billable_repair(works
 
 async def test_batch_rejection_merges_only_good_images_and_retries_remaining(workspace):
     ws = workspace
+    job_id = await _unfinished_publication(ws)
 
     def reject_one(batch):
         if any(item["text"].endswith(" B") for item in batch):
@@ -205,12 +230,20 @@ async def test_batch_rejection_merges_only_good_images_and_retries_remaining(wor
     assert result["image_indexed"] == result["image_failed"] == 1
     assert result["image_failures"][0]["error_type"] == "InvalidImageEmbedding"
     assert ws.encode.await_count == 3
+    async with ws.sessions() as session:
+        assert (await session.get(Job, job_id)).status == JobStatus.FAILED
+        assert (await session.get(Document, "doc")).status == DocumentStatus.FAILED
     ws.encode.side_effect = lambda batch: [_VECTOR for _ in batch]
     retry = await _run(ws)
     assert retry["image_indexed"] == retry["image_reused"] == 1 and retry["image_failed"] == 0
+    async with ws.sessions() as session:
+        job, doc = await session.get(Job, job_id), await session.get(Document, "doc")
+        assert job.status == JobStatus.SUCCEEDED and job.finished_at and job.image_checkpoint["phase"] == "completed"
+        assert doc.status == DocumentStatus.READY and doc.progress == 100 and doc.processed_images == 2
+        assert doc.vector_identity == {"legacy": True}
     ws.image.unlink()
     incomplete = await _run(ws)
-    assert incomplete["image_failed"] == 1 and incomplete["image_reused"] == 1
+    assert incomplete["image_total"] == 2 and incomplete["image_failed"] == 1 and incomplete["image_reused"] == 1
     table = image_vectors._open_image_table(ws.settings.effective_data_dir, ws.settings.active_vector_generation)
     assert table.count_rows() == 2
 
@@ -218,6 +251,7 @@ async def test_batch_rejection_merges_only_good_images_and_retries_remaining(wor
 @pytest.mark.parametrize("fail", [False, True])
 async def test_same_model_full_rebuild_checks_images_before_publication(workspace, fail):
     ws = workspace
+    job_id = await _unfinished_publication(ws, paused=True)
     previous = ws.settings.active_vector_generation
     if fail:
         ws.encode.side_effect = RuntimeError("private-key")
@@ -227,6 +261,11 @@ async def test_same_model_full_rebuild_checks_images_before_publication(workspac
     assert ws.manager.discard_vector_generation.await_args.args[0] == (result["id"] if fail else previous)
     ws.manager.rebuild_source_vectors.assert_awaited_once()
     ws.probe.assert_awaited_once()
+    async with ws.sessions() as session:
+        job, doc = await session.get(Job, job_id), await session.get(Document, "doc")
+        assert doc.status == DocumentStatus.PAUSED and job.status == JobStatus.PAUSED
+        assert job.finished_at is None and job.image_checkpoint["target"] == vector_target(ws.settings)
+        assert doc.progress < 100 and doc.processed_images == (None if fail else 2)
     if fail:
         assert result["image_failed"] == 2
         ws.manager.apply_settings.assert_not_awaited()
@@ -236,31 +275,39 @@ async def test_same_model_full_rebuild_checks_images_before_publication(workspac
         ws.manager.apply_settings.assert_awaited_once()
 
 
-async def test_publication_change_during_encoding_prevents_stale_writes(workspace):
+@pytest.mark.parametrize("changed", ["publication", "revision", "generation"])
+async def test_publication_change_during_encoding_prevents_stale_writes(workspace, changed):
     ws = workspace
+    generation = ws.settings.active_vector_generation
 
     async def change_publication(batch):
-        async with ws.sessions() as session:
-            (await session.get(Document, "doc")).sag_source_id = "replacement"
-            await session.commit()
+        if changed == "generation":
+            ws.settings.active_vector_generation = uuid4().hex
+        else:
+            async with ws.sessions() as session:
+                doc = await session.get(Document, "doc")
+                if changed == "revision":
+                    doc.control_revision += 1
+                else:
+                    doc.sag_source_id = "replacement"
+                await session.commit()
         return [_VECTOR for _ in batch]
 
     ws.encode.side_effect = change_publication
     result = await _run(ws)
     assert result["status"] == "failed" and result["failed_stage"] == "images"
-    assert image_vectors._open_image_table(ws.settings.effective_data_dir, ws.settings.active_vector_generation) is None
+    assert image_vectors._open_image_table(ws.settings.effective_data_dir, generation) is None
     ws.manager.discard_vector_generation.assert_not_awaited()
 
 
 async def test_resume_after_merge_before_checkpoint_reuses_durable_rows(workspace, monkeypatch):
     ws = workspace
-    token = (await ws.client.post(f"{_PATH}/preview", json=_IMAGES)).json()["confirmation_token"]
-    job_id = (await ws.client.post(_PATH, json={**_IMAGES, "confirmation_token": token})).json()["id"]
+    job_id = await _enqueue(ws)
     original = image_vectors.write_image_plan
 
     async def interrupt(**kwargs):
+        kwargs["on_progress"] = AsyncMock(side_effect=asyncio.CancelledError)
         await original(**kwargs)
-        raise asyncio.CancelledError
 
     with monkeypatch.context() as patch:
         patch.setattr(image_vectors, "write_image_plan", interrupt)
@@ -277,29 +324,116 @@ async def test_resume_after_merge_before_checkpoint_reuses_durable_rows(workspac
     ws.encode.assert_awaited_once()
 
 
-async def test_newly_published_document_indexes_original_markdown_and_preserves_rows_on_loss(workspace):
+@pytest.mark.parametrize("images_only", [False, True])
+async def test_transient_image_failure_resumes_verified_batches_in_place(workspace, monkeypatch, images_only):
     ws = workspace
+    previous = ws.settings.active_vector_generation
+    if images_only:
+        await _run(ws)
+        ws.encode.reset_mock()
+    reused = 2 if images_only else 0
+    with ws.parsed.open("a", encoding="utf-8") as markdown:
+        for index in range(3, 6 + reused):
+            image = ws.image.with_name(f"{index}.png")
+            image.write_bytes(_make_png(200, 100 + index))
+            markdown.write(f"\n![{index}](<{ws.parsed.with_suffix('.assets').name}/images/{image.name}>)\n")
+
+    retry = Mock()
+    monkeypatch.setattr(ws.worker, "_schedule_retry", retry)
+    ws.encode.side_effect = [[_VECTOR] * 4, AITransientError("private-key"), [_VECTOR]]
+    job_id = await _enqueue(ws, _IMAGES if images_only else {"target": {}})
+    await ws.worker._run_job(job_id)
+    retry.assert_called_once()
+    interim = (await ws.client.get(_PATH)).json()
+    assert interim["status"] == "queued" and "private-key" not in str(interim)
+    assert interim["image_indexed"] == 4 and interim["image_reused"] == reused
+    assert interim["image_pending"] == 1 and interim["completed_documents"] == 0
+    assert ws.settings.active_vector_generation == previous
+    ws.manager.discard_vector_generation.assert_not_awaited()
     async with ws.sessions() as session:
-        source = await session.get(Source, "src")
-        doc = await session.get(Document, "doc")
-        await sync_published_images(session, ws.manager, source, doc, ws.settings)
-        ws.manager.get_document_markdown.assert_not_awaited()
-        ws.image.unlink()
-        with pytest.raises(image_vectors.ImageIndexError):
-            await sync_published_images(session, ws.manager, source, doc, ws.settings)
+        assert (await reset.pending_target(session)).value["job_id"] == job_id
+
+    await ws.worker._run_job(job_id)
+    result = (await ws.client.get(_PATH)).json()
+    assert result["status"] == "succeeded" and result["completed_documents"] == 1
+    assert result["image_indexed"] == 5 and result["image_reused"] == reused
+    assert result["image_pending"] == result["image_failed"] == 0
+    assert [len(call.args[0]) for call in ws.encode.await_args_list] == [4, 1, 1]
+    assert ws.encode.await_args_list[1] == ws.encode.await_args_list[2]
+    assert ws.manager.rebuild_source_vectors.await_count == (0 if images_only else 1)
+    assert ws.settings.active_vector_generation == (previous if images_only else job_id)
     table = image_vectors._open_image_table(ws.settings.effective_data_dir, ws.settings.active_vector_generation)
-    assert table.count_rows() == 2
+    assert table.count_rows() == 5 + reused
+
+
+@pytest.mark.parametrize("timeout", [False, True], ids=["missing-rows", "temporary-read-error"])
+async def test_full_rebuild_requires_a_complete_final_image_scan(workspace, monkeypatch, timeout):
+    ws = workspace
+    previous = ws.settings.active_vector_generation
+    original = image_index_store.reusable_fingerprints
+
+    def scan(*args, **kwargs):
+        if ws.encode.await_count:
+            if timeout:
+                raise TimeoutError("private-key")
+            return {}
+        return original(*args, **kwargs)
+
+    retry = Mock()
+    monkeypatch.setattr(ws.worker, "_schedule_retry", retry)
+    job_id = await _enqueue(ws, {"target": {}})
+    with monkeypatch.context() as patch:
+        patch.setattr(image_index_store, "reusable_fingerprints", scan)
+        await ws.worker._run_job(job_id)
+    status = (await ws.client.get(_PATH)).json()
+    assert ws.settings.active_vector_generation == previous and "private-key" not in str(status)
+    ws.manager.apply_settings.assert_not_awaited()
+    if timeout:
+        assert status["status"] == "queued"
+        retry.assert_called_once()
+        ws.manager.discard_vector_generation.assert_not_awaited()
+        await ws.worker._run_job(job_id)
+        assert (await ws.client.get(_PATH)).json()["status"] == "succeeded"
+        assert ws.settings.active_vector_generation == job_id
+    else:
+        retry.assert_not_called()
+        assert status["status"] == "failed" and status["failed_stage"] == "verifying"
+        assert ws.manager.discard_vector_generation.await_args.args[0] == job_id
+    ws.manager.rebuild_source_vectors.assert_awaited_once()
     ws.encode.assert_awaited_once()
 
 
-async def test_reset_drains_post_publication_image_writer_before_scanning(workspace):
+async def test_missing_published_artifacts_cannot_authorize_an_empty_index(workspace):
     ws = workspace
-    async with acquire_source_processing_lease(ws.sessions, "src", "published") as lost:
-        drain = asyncio.create_task(reset.settings_service.wait_for_embedding_writers(ws.sessions))
-        async with ws.sessions() as session:
-            source = await session.get(Source, "src")
-            doc = await session.get(Document, "doc")
-            await sync_published_images(session, ws.manager, source, doc, ws.settings, lease_lost=lost)
-        assert not drain.done()
-    await asyncio.wait_for(drain, timeout=3)
+    previous = ws.settings.active_vector_generation
+    ws.parsed.unlink()
+    ws.image.unlink()
+    ws.image.with_name("2.png").unlink()
+    ws.image.parent.rmdir()
+    ws.manager.get_document_markdown = AsyncMock(return_value="# Truncated SAG text")
+    partial = await _run(ws)
+    assert partial["image_failures"][0]["error_type"] == "IncompleteImageArtifacts"
+    full = await _run(ws, {"target": {}})
+    assert full["status"] == "failed" and ws.settings.active_vector_generation == previous
+    ws.manager.rebuild_source_vectors.assert_not_awaited()
+    ws.encode.assert_not_awaited()
+
+
+async def test_reset_drains_post_publication_image_writer_before_scanning(workspace, monkeypatch):
+    ws = workspace
+    job_id = await _enqueue(ws)
+    started = asyncio.Event()
+    drain = reset.settings_service.wait_for_embedding_writers
+
+    async def wait_for_writers(sessions):
+        started.set()
+        await drain(sessions)
+
+    monkeypatch.setattr(reset.settings_service, "wait_for_embedding_writers", wait_for_writers)
+    async with acquire_source_processing_lease(ws.sessions, "src", "published"):
+        worker = asyncio.create_task(ws.worker._run_job(job_id))
+        await asyncio.wait_for(started.wait(), timeout=3)
+        assert (await ws.client.get(_PATH)).json()["stage"] == "waiting"
+        ws.encode.assert_not_awaited()
+    await asyncio.wait_for(worker, timeout=10)
     ws.encode.assert_awaited_once()

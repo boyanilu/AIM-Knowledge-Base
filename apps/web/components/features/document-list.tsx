@@ -52,11 +52,12 @@ export function DocumentList({
   React.useEffect(() => setRestart(null), [sourceId]);
 
   async function perform(document: Doc, action: DocumentAction, confirmationToken?: string): Promise<boolean> {
+    const images = document.processing_stage === "image_indexing";
     try {
       const applied = await onAction(document, action, confirmationToken);
       if (!applied) return false;
-      if (action === "reprocess") toast.success(t("requeued"));
-      else if (action === "pause") toast.success(t("pausing"));
+      if (action === "reprocess") toast.success(t(images ? "resumed" : "requeued"));
+      else if (action === "pause") toast.success(t(images ? "pausingImages" : "pausing"));
       else if (action === "resume") toast.success(t("resumed"));
       else toast.success(t("deleting"));
       getDiagnosticsStore().record("knowledge.upload", {
@@ -77,9 +78,9 @@ export function DocumentList({
       const fallback =
         action === "delete"
           ? t("deleteFailed")
-          : action === "pause"
+          : !images && action === "pause"
             ? t("pauseFailed")
-            : action === "resume"
+            : !images && action === "resume"
               ? t("resumeFailed")
               : t("operationFailed");
       toast.error(error instanceof ApiError ? error.message : fallback);
@@ -102,6 +103,7 @@ export function DocumentList({
 
   function actions(document: Doc, activity: DocumentActivity, compact = false) {
     const buttonClass = compact ? "size-7" : undefined;
+    const images = document.processing_stage === "image_indexing";
     return (
       <div className="flex shrink-0 items-center gap-0.5">
         {document.has_publication && (
@@ -123,12 +125,12 @@ export function DocumentList({
             <Download className="size-4" />
           </Button>
         )}
-        {document.status === "extracting" && (
+        {(document.status === "extracting" || (images && document.status === "pending")) && (
           <Button
             variant="ghost"
             size="icon"
             className={buttonClass}
-            title={t("pause")}
+            title={t(images ? "pauseImages" : "pause")}
             disabled={!activity.canPause}
             onClick={() => void perform(document, "pause")}
           >
@@ -140,7 +142,7 @@ export function DocumentList({
             variant="ghost"
             size="icon"
             className={buttonClass}
-            title={t("resume")}
+            title={t(images ? "resumeImages" : "resume")}
             disabled={activity.busy}
             onClick={() => void perform(document, "resume")}
           >
@@ -152,7 +154,7 @@ export function DocumentList({
             variant="ghost"
             size="icon"
             className={buttonClass}
-            title={t("reprocess")}
+            title={t(images && document.status === "failed" ? "retryImages" : "reprocess")}
             disabled={activity.busy}
             onClick={() => void perform(document, "reprocess")}
           >
@@ -263,18 +265,18 @@ export function DocumentList({
           <div
             key={document.id}
             className={
-              "flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/60 "
+              "flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/60 max-sm:flex-wrap max-sm:justify-end max-sm:gap-y-2 "
               + (index > 0 ? "border-t" : "")
             }
           >
-            <div className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
+            <div className="hidden size-9 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground sm:grid">
               <FileText className="size-4" />
             </div>
             <button
               type="button"
               onClick={() => openDocument(document)}
               disabled={document.status === "deleting" || document.status === "delete_failed"}
-              className="min-w-0 flex-1 rounded-md text-left outline-none focus-visible:bg-muted/60"
+              className="min-w-0 rounded-md text-left outline-none focus-visible:bg-muted/60 max-sm:w-full sm:flex-1"
               title={t("viewDetails")}
             >
               <div className="truncate text-sm font-medium text-foreground">
@@ -301,7 +303,7 @@ export function DocumentList({
                 {activity.error && (
                   <>
                     <span>·</span>
-                    <span className="truncate text-destructive" title={activity.error}>
+                    <span className="text-destructive max-sm:line-clamp-2 max-sm:[overflow-wrap:anywhere] sm:truncate" title={activity.error}>
                       {activity.error}
                     </span>
                   </>

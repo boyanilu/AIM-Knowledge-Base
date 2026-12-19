@@ -55,6 +55,10 @@ class DocumentOut(BaseModel):
     processing_stage: str | None = None
     processed_chunks: int | None = None
     total_chunks: int | None = None
+    processed_images: int | None = None
+    total_images: int | None = None
+    reused_images: int | None = None
+    failed_images: int | None = None
     token_usage: int
     extraction_model: DocumentModelOut | None = None
     embedding_model: DocumentEmbeddingOut | None = Field(

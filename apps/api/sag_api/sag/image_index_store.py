@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -83,8 +84,20 @@ def _publication_filter(source_id: str, document_id: str, publication_id: str | 
     )
 
 
-def valid_image_vector(vector: object, dimensions: int) -> bool:
-    if not isinstance(vector, (list, tuple)) or len(vector) != dimensions:
+def _asset_filter(keys: Iterable[tuple[str, str]]) -> str:
+    """Match exact pairs, never a cross product of directories and paths."""
+    paths: dict[str, list[str]] = {}
+    for assets_dir, path in keys:
+        paths.setdefault(assets_dir, []).append(_sql_literal(path))
+    clauses = [
+        f"(assets_dir = {_sql_literal(directory)} AND image_path IN ({', '.join(names)}))"
+        for directory, names in paths.items()
+    ]
+    return "(" + " OR ".join(clauses) + ")"
+
+
+def valid_image_vector(vector: object, dimensions: int | None) -> bool:
+    if not isinstance(vector, (list, tuple)) or (dimensions is not None and len(vector) != dimensions):
         return False
     try:
         return all(not isinstance(value, bool) and math.isfinite(value) for value in vector) and any(vector)
@@ -126,6 +139,14 @@ def _reusable_rows(
     return result, total
 
 
+def _existing_image_table(data_dir: str, generation: str | None):
+    # LanceDB 0.34 creates __manifest on connect, even when merely listing local tables.
+    root = _lancedb_dir(data_dir, generation)
+    if not (root / f"{IMAGE_TABLE_NAME}.lance").is_dir() or not (root / "__manifest").is_dir():
+        return None
+    return _open_image_table(data_dir, generation)
+
+
 def reusable_fingerprints(
     data_dir: str,
     generation: str | None,
@@ -133,15 +154,16 @@ def reusable_fingerprints(
     document_id: str,
     publication_id: str | None,
     dimensions: int,
+    *,
+    expected_urls: dict[tuple[str, str], str] | None = None,
 ) -> dict[tuple[str, str], str]:
     """Probe without creating the database, table or fingerprint column."""
-    # LanceDB 0.34 creates __manifest on connect, even when merely listing local tables.
-    root = _lancedb_dir(data_dir, generation)
-    if not (root / f"{IMAGE_TABLE_NAME}.lance").is_dir() or not (root / "__manifest").is_dir():
-        return {}
-    table = _open_image_table(data_dir, generation)
+    table = _existing_image_table(data_dir, generation)
     current, _ = _reusable_rows(table, _publication_filter(source_id, document_id, publication_id), dimensions)
-    return {key: fingerprint for key, (fingerprint, _) in current.items()}
+    return {
+        key: fingerprint for key, (fingerprint, url) in current.items()
+        if expected_urls is None or expected_urls.get(key) == url
+    }
 
 
 def _writable_table(data_dir: str, generation: str | None, schema: Any):
@@ -174,14 +196,14 @@ def merge_image_rows(
     *,
     replace: bool,
     keep: dict[tuple[str, str], str] | None = None,
-) -> None:
-    """Patch individual assets, or synchronize the current publication in one commit."""
+    table: Any = None,
+) -> Any:
+    """Patch or synchronize one publication. Reuse the returned table within this write plan."""
     import pyarrow as pa
 
     if not rows and not replace:
         return
     scope = _publication_filter(source_id, document_id, publication_id)
-    table = None
     if replace and keep:
         table = _open_image_table(data_dir, generation)
         current, total = _reusable_rows(table, scope, dimensions)
@@ -220,6 +242,7 @@ def merge_image_rows(
     if replace:
         merge = merge.when_not_matched_by_source_delete(scope)
     merge.execute(data)
+    return table
 
 
 def verify_image_rows(
@@ -228,13 +251,55 @@ def verify_image_rows(
     source_id: str,
     document_id: str,
     publication_id: str | None,
-    dimensions: int,
+    dimensions: int | None,
     expected: dict[tuple[str, str], str],
-) -> None:
-    """Allow additional rows during backfill, but require every expected fingerprint."""
+    *,
+    expected_urls: dict[tuple[str, str], str] | None = None,
+    batch_table: Any = None,
+) -> bool:
+    """Verify a just-written batch or re-open the full publication. Report extra rows for cleanup."""
+    scope = _publication_filter(source_id, document_id, publication_id)
     try:
-        actual = reusable_fingerprints(data_dir, generation, source_id, document_id, publication_id, dimensions)
-    except Exception:
+        if batch_table is None:
+            table = _existing_image_table(data_dir, generation)
+        else:
+            if not expected:
+                return False
+            table = batch_table
+            scope += f" AND {_asset_filter(expected)}"
+        if not expected:
+            return table is not None and table.count_rows(scope) > 0
+        if dimensions is None:
+            raise ImageIndexDimensionMismatch("无法确认图片向量维度")
+        current, total = _reusable_rows(table, scope, dimensions)
+    except (ImageIndexDimensionMismatch, TimeoutError, ConnectionError):
+        raise
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
+        if getattr(error, "retryable", False):
+            raise
         raise RuntimeError("图片向量索引读取失败") from None
-    if not expected.items() <= actual.items():
-        raise RuntimeError("图片向量索引回读校验失败")
+    for key, fingerprint in expected.items():
+        if (
+            key not in current or current[key][0] != fingerprint
+            or (expected_urls is not None and current[key][1] != expected_urls.get(key))
+        ):
+            raise RuntimeError("图片向量索引回读校验失败")
+    return total > len(expected)
+
+
+def delete_stale_image_rows(
+    data_dir: str,
+    generation: str | None,
+    source_id: str,
+    document_id: str,
+    publication_id: str | None,
+    keep: dict[tuple[str, str], str],
+) -> None:
+    """Prune only the verified publication. Other versions can still back snapshots."""
+    table = _open_image_table(data_dir, generation)
+    if table is None:
+        raise RuntimeError("图片向量索引已变化")
+    scope = _publication_filter(source_id, document_id, publication_id)
+    if keep:
+        scope += f" AND (assets_dir IS NULL OR image_path IS NULL OR NOT {_asset_filter(keep)})"
+    table.delete(scope)

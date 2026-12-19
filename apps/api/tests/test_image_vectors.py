@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import struct
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -15,15 +16,19 @@ from pydantic import ValidationError as PydanticValidationError
 
 from sag_api.core.config import Settings
 from sag_api.sag import RetrievedSection, SearchOutcome
+from sag_api.sag import image_index_store as store
 from sag_api.sag.image_vectors import (
+    ImageIndexError,
     delete_by_document,
     delete_by_source,
     extract_document_images,
     index_document_images,
     index_document_images_if_enabled,
     is_image_embedding_enabled,
+    prepare_image_index,
     search_images,
     should_index_image,
+    write_image_plan,
 )
 from sag_api.schemas.search import GlobalSearchRequest, SearchRequest
 
@@ -66,6 +71,181 @@ class _FakeMultimodalAdapter:
 
     async def close(self) -> None:
         return None
+
+
+def _batch_inputs(tmp_path, count, *, filtered=0):
+    uploads = tmp_path / "uploads"
+    images = uploads / "src" / "book.assets" / "images"
+    images.mkdir(parents=True)
+    valid, tiny = _make_png(160, 120), _make_png(30, 30)
+    references = []
+    for index in range(count + filtered):
+        (images / f"{index}.png").write_bytes(valid if index < count else tiny)
+        references.append(f"![item-{index}](book.assets/images/{index}.png)")
+    return dict(
+        data_dir=str(tmp_path / "engine"), upload_dir=str(uploads), source_id="src", document_id="doc",
+        publication_id="article", generation=None, markdown="\n".join(references), adapter=_FakeMultimodalAdapter({}),
+    )
+
+
+async def test_batch_resume_uses_durable_rows_even_when_progress_lags(tmp_path, monkeypatch):
+    inputs = _batch_inputs(tmp_path, 99, filtered=2)
+    adapter = inputs["adapter"]
+    plan = prepare_image_index(**inputs)
+    assert (plan.scan.references_found, plan.scan.filtered, len(plan.pending)) == (101, 2, 99)
+    original_read = store._reusable_rows
+    reads = []
+
+    def record_read(*args):
+        current, total = original_read(*args)
+        reads.append(total)
+        return current, total
+
+    monkeypatch.setattr(store, "_reusable_rows", record_read)
+    progress = []
+
+    async def checkpoint(verified, total, failed):
+        if verified == 40:
+            raise InterruptedError("before saving SQL progress")
+        progress.append((verified, total, failed))
+
+    with pytest.raises(InterruptedError):
+        await index_document_images(**inputs, plan=plan, batch_size=100, on_progress=checkpoint)
+    assert progress[-1] == (36, 99, 0)
+    assert reads == [4] * 10
+    assert list(map(len, adapter.calls)) == [4] * 10
+    plan = prepare_image_index(**inputs)
+    assert len(plan.pending) == 59
+    reads.clear()
+    progress.clear()
+    assert await index_document_images(**inputs, plan=plan, on_progress=checkpoint) == 99
+    assert reads == [4] * 14 + [3, 99]
+    assert progress[0] == (44, 99, 0) and progress[-1] == (99, 99, 0)
+    assert list(map(len, adapter.calls)) == [4] * 24 + [3]
+    assert [item["text"] for batch in adapter.calls for item in batch] == [f"item-{n}" for n in range(99)]
+    adapter.calls.clear()
+    assert await index_document_images(**inputs) == 99
+    assert not adapter.calls
+    assert store._open_image_table(inputs["data_dir"]).count_rows() == 99
+
+
+async def test_rejected_batch_checks_each_request_and_saves_each_good_half(tmp_path):
+    from zleap.sag.exceptions import AIInvalidRequestError
+
+    inputs = _batch_inputs(tmp_path, 5)
+    adapter = inputs["adapter"]
+    before_batch, before_write, on_progress = AsyncMock(), AsyncMock(), AsyncMock()
+    calls = []
+
+    async def reject_one(batch):
+        names = [item["text"] for item in batch]
+        calls.append(names)
+        assert before_batch.await_count == len(calls)
+        if names == ["item-2", "item-3"]:
+            on_progress.assert_awaited_once_with(2, 5, 0)
+        if "item-2" in names:
+            raise AIInvalidRequestError("private provider details")
+        return [[1, 0, 0, 0] for _ in batch]
+
+    adapter.batch_generate_multimodal = reject_one
+    with pytest.raises(ImageIndexError, match="InvalidImageEmbedding") as error:
+        await index_document_images(
+            **inputs, before_batch=before_batch, before_write=before_write, on_progress=on_progress,
+        )
+    assert error.value.indexed == 4 and error.value.failed == 1 and not error.value.retryable
+    assert before_batch.await_count == 6 and before_write.await_count == 3
+    assert [call.args for call in on_progress.await_args_list] == [(2, 5, 0), (2, 5, 1), (3, 5, 1), (4, 5, 1)]
+    inputs["adapter"] = _FakeMultimodalAdapter({})
+    assert await index_document_images(**inputs) == 5
+    assert [[item["text"] for item in batch] for batch in inputs["adapter"].calls] == [["item-2"]]
+
+
+async def test_transient_error_and_write_guard_leave_only_completed_batches(tmp_path):
+    from zleap.sag.exceptions import AITransientError
+
+    inputs = _batch_inputs(tmp_path, 5)
+    adapter = inputs["adapter"]
+    error = AITransientError("timeout")
+    adapter.batch_generate_multimodal = AsyncMock(side_effect=[[[1, 0, 0, 0]] * 4, error])
+    with pytest.raises(AITransientError) as caught:
+        await index_document_images(**inputs)
+    assert caught.value is error and caught.value.retryable
+    plan = prepare_image_index(**inputs)
+    assert len(plan.pending) == 1
+    inputs["adapter"] = _FakeMultimodalAdapter({})
+    with pytest.raises(InterruptedError):
+        await index_document_images(**inputs, plan=plan, before_write=AsyncMock(side_effect=InterruptedError))
+    assert len(inputs["adapter"].calls) == 1
+    assert len(prepare_image_index(**inputs).pending) == 1
+
+
+async def test_malformed_embedding_results_never_advance_unverified_progress(tmp_path):
+    inputs = _batch_inputs(tmp_path, 6)
+    inputs["adapter"].batch_generate_multimodal = AsyncMock(side_effect=[
+        [[1, 0, 0, 0], [1, 2], [float("inf"), 1, 0, 0], [0, 0, 0, 0]],
+        [[1, 0, 0, 0]],  # Truncated: do not guess which input this belongs to.
+    ])
+    progress = AsyncMock()
+    with pytest.raises(ImageIndexError, match="InvalidImageEmbedding") as error:
+        await index_document_images(**inputs, on_progress=progress)
+    assert (error.value.indexed, error.value.failed) == (1, 5)
+    assert [call.args for call in progress.await_args_list] == [(1, 6, 3), (1, 6, 5)]
+    assert [item.image_path for item in prepare_image_index(**inputs).pending] == [f"{n}.png" for n in range(1, 6)]
+
+
+async def test_cancelled_writer_drains_in_flight_merge_before_releasing_control(tmp_path, monkeypatch):
+    inputs = _batch_inputs(tmp_path, 5)
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), Event()
+    original_merge = store.merge_image_rows
+
+    def delayed_merge(*args, **kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(timeout=10)
+        return original_merge(*args, **kwargs)
+
+    monkeypatch.setattr(store, "merge_image_rows", delayed_merge)
+    progress = AsyncMock()
+    task = asyncio.create_task(index_document_images(**inputs, on_progress=progress))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    progress.assert_not_awaited()
+    assert len(prepare_image_index(**inputs).pending) == 1
+
+
+async def test_complete_manifest_must_still_match_before_pruning_stale_rows(tmp_path):
+    inputs = _batch_inputs(tmp_path, 3)
+    assert await index_document_images(**inputs) == 3
+    inputs["markdown"] = "\n".join(inputs["markdown"].splitlines()[:2]).replace("item-1", "changed")
+    plan = prepare_image_index(**inputs)
+    assert len(plan.pending) == 1
+    with pytest.raises(ValueError, match="目标向量代"):
+        await write_image_plan(
+            plan=plan, data_dir=inputs["data_dir"], generation="different", source_id="src",
+            document_id="doc", publication_id="article", adapter=inputs["adapter"],
+        )
+
+    async def remove_reused_row(*_):
+        store._open_image_table(inputs["data_dir"]).delete("image_path = '0.png'")
+
+    with pytest.raises(RuntimeError, match="校验"):
+        await index_document_images(**inputs, plan=plan, on_progress=remove_reused_row)
+    assert store._open_image_table(inputs["data_dir"]).count_rows() == 2
+    assert await index_document_images(**inputs, repair_only=True) == 2
+    assert store._open_image_table(inputs["data_dir"]).count_rows() == 3
+    with pytest.raises(InterruptedError):
+        await index_document_images(**inputs, before_write=AsyncMock(side_effect=InterruptedError))
+    assert store._open_image_table(inputs["data_dir"]).count_rows() == 3
+    assert await index_document_images(**inputs) == 2
+    assert store._open_image_table(inputs["data_dir"]).count_rows() == 2
 
 
 def test_model_compatibility_switch():
@@ -575,8 +755,6 @@ async def test_reset_images_ignore_source_data_dir_override(tmp_path: Path, monk
 
 
 def test_first_concurrent_image_table_creation_keeps_both_documents(tmp_path: Path, monkeypatch):
-    from sag_api.sag import image_index_store as store
-
     data_dir = str(tmp_path / "engine")
     barrier = Barrier(2)
     original_table_names = store._table_names

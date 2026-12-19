@@ -94,6 +94,23 @@ class DocumentRestartRequiredError(ConflictError):
         return envelope
 
 
+class IncompleteImageIndexError(ConflictError):
+    """已发布文档的图片索引仍未完成。"""
+
+    code = ErrorCode.IMAGE_INDEX_INCOMPLETE
+
+    def __init__(self, filenames: str):
+        self.incomplete_image_documents = filenames
+        super().__init__(
+            f"以下文档的图片索引尚未完成（{filenames}）。请等待处理完成，或继续已暂停的任务、重试失败的任务。"
+        )
+
+    def to_envelope(self, *, request_id: str | None = None) -> dict:
+        envelope = super().to_envelope(request_id=request_id)
+        envelope["error"]["incomplete_image_documents"] = self.incomplete_image_documents
+        return envelope
+
+
 class ValidationError(ApiError):
     """输入校验失败。"""
 

@@ -68,6 +68,8 @@ const messages = {
     askEvent: ({ label }: ClientErrorValues) => `解释事件“${label || "-"}”的背景、关键实体和后续关联，并标出知识库依据。`,
     serverNotFound: "请求的资源不存在",
     serverConflict: "当前操作与资源状态冲突",
+    imageIndexIncomplete: ({ label }: ClientErrorValues) =>
+      `${label} 的图片索引尚未完成。请等待处理完成，或继续已暂停的任务、重试失败的任务。`,
     serverInvalidRequest: "请求内容无效，请检查后重试",
     serverUnauthorized: "登录状态已失效，请重新登录",
     serverForbidden: "你没有执行此操作的权限",
@@ -135,6 +137,8 @@ const messages = {
     askEvent: ({ label }: ClientErrorValues) => `Explain the background, key entities, and later relationships of “${label || "-"}”, citing the supporting knowledge sources.`,
     serverNotFound: "The requested resource was not found",
     serverConflict: "This action conflicts with the current resource state",
+    imageIndexIncomplete: ({ label }: ClientErrorValues) =>
+      `Image indexing is incomplete for ${label}. Wait for processing to finish, resume paused tasks, or retry failed tasks.`,
     serverInvalidRequest: "The request is invalid. Check it and try again.",
     serverUnauthorized: "Your session has expired. Sign in again.",
     serverForbidden: "You do not have permission to perform this action",

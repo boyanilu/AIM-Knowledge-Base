@@ -17,6 +17,29 @@ from zleap.sag.operations import (
 from zleap.sag.pipeline import ChunkSetRef, DocumentSource, EventSetRef, FileSource, SourceDescriptor
 
 
+class RecordingQueue:
+    def __init__(self):
+        self.ids = []
+
+    async def enqueue(self, job_id):
+        self.ids.append(job_id)
+
+
+async def assert_publication_dispatch(session, job_ids):
+    """Accept only the single persisted graph refresh per user, never a second document job."""
+    from sqlalchemy import select
+
+    from sag_api.db.models import Job, User
+    from sag_api.enums import JobStatus, JobType
+
+    refreshes = list(await session.scalars(select(Job).where(
+        Job.type == JobType.INDEX_UNIVERSE, Job.status == JobStatus.QUEUED,
+    )))
+    assert sorted(job_ids) == sorted(job.id for job in refreshes)
+    assert sorted(job.payload["user_id"] for job in refreshes) == sorted(await session.scalars(select(User.id)))
+    assert all(job.payload["reason"] == "document_processed" for job in refreshes)
+
+
 def controller_processing_identity(path):
     """Only controller doubles use virtual bytes/schema; actual SDK gates have real fixtures."""
     file = Path(path)

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Row, and_, select
+from sqlalchemy import Row, and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.errors import ValidationError
@@ -21,7 +21,7 @@ from sag_api.parsing.mineru_artifacts import (
     legacy_asset_name,
     resolve_source_asset_image,
 )
-from sag_api.parsing.text import normalize_newlines
+from sag_api.parsing.text import is_plain_text_path, normalize_newlines
 from sag_api.services import source_version_files as files
 
 if TYPE_CHECKING:
@@ -99,15 +99,61 @@ def _request_field(*path: str):
     return Job.payload[("process_request", *path)].as_string()
 
 
+def _matches_publication(
+    checkpoint: dict | None, *, job_id: str, document_id: str, source_id: str,
+    operation_id: str | None, publication_id: str | None, revision: int | None,
+) -> bool:
+    return (
+        isinstance(checkpoint, dict)
+        and type(checkpoint.get("version")) is int and checkpoint["version"] == 1
+        and checkpoint.get("phase") in ("image_indexing", "completed")
+        and checkpoint.get("job_id") == job_id
+        and checkpoint.get("document_id") == document_id
+        and checkpoint.get("source_id") == source_id
+        and bool(operation_id) and checkpoint.get("operation_id") == operation_id
+        and bool(publication_id) and checkpoint.get("publication_id") == publication_id
+        and type(revision) is int and revision > 0
+        and type(checkpoint.get("control_revision")) is int and checkpoint["control_revision"] == revision
+    )
+
+
+def image_checkpoint_matches(document: Document, job: Job) -> bool:
+    """Check publication ownership. A newer candidate may have advanced the write revision."""
+    if (
+        not document.has_publication or job.type != JobType.PROCESS_DOCUMENT
+        or job.document_id != document.id or job.source_id != document.source_id
+    ):
+        return False
+    try:
+        request = job.payload["process_request"]
+        operation = request["context"]["operation_id"]
+        article = request["source"]["descriptor"]["source_id"]
+        revision = job.payload["control_revision"]
+    except (KeyError, TypeError):
+        return False
+    return (
+        operation == document.published_operation_id and article == document.sag_source_id
+        and _matches_publication(
+            job.image_checkpoint, job_id=job.id, document_id=document.id, source_id=document.source_id,
+            operation_id=operation, publication_id=article, revision=revision,
+        )
+    )
+
+
 async def _publication(
     session: AsyncSession, source: Source, publication: str | None, legacy_id: str | None,
 ) -> Row | None:
     owner = Document.sag_source_id == publication if publication is not None else Document.id == legacy_id
+    revision = Job.payload["control_revision"]
+    if session.get_bind().dialect.name == "sqlite":
+        # SQLite JSON_EXTRACT maps true to 1. Only an actual integer can bind a revision.
+        revision = case((func.json_type(Job.payload, "$.control_revision") == "integer", revision.as_integer()))
     query = (
         select(
             Document.id, Document.storage_path, Document.sag_source_id, Document.published_operation_id,
             Document.octx_installation_id, Document.octx_document_id,
             Job.id.label("job_id"), Job.source_id.label("job_source"), Job.type, Job.status,
+            Job.image_checkpoint, revision.label("revision"),
             Job.payload["parsed_artifact", "path"].as_string().label("parsed"),
             _request_field("source", "original_file", "path").label("original"),
             _request_field("source", "descriptor", "data_source_id").label("config"),
@@ -131,12 +177,25 @@ async def _publication(
     if len(rows) != 1:
         return None
     row = rows[0]
-    if row.job_id and (
-        row.type != JobType.PROCESS_DOCUMENT or row.status != JobStatus.SUCCEEDED
-        or row.job_source not in (None, source.id) or row.config not in (None, source.sag_source_config_id)
-        or row.article not in (None, row.sag_source_id)
-        or row.original is not None and (
-            not isinstance(row.original, str) or Path(row.original) != Path(row.storage_path)
+    if row.job_id is None:
+        return row
+    if row.type != JobType.PROCESS_DOCUMENT or row.original is not None and (
+        not isinstance(row.original, str) or Path(row.original) != Path(row.storage_path)
+    ):
+        return None
+    if row.status == JobStatus.SUCCEEDED and row.image_checkpoint is None:
+        # Restored and legacy publications may only have an operation id and path.
+        if (
+            row.job_source not in (None, source.id) or row.config not in (None, source.sag_source_config_id)
+            or row.article not in (None, row.sag_source_id)
+        ):
+            return None
+    elif (
+        row.job_source != source.id or row.config != source.sag_source_config_id
+        or row.article != row.sag_source_id
+        or not _matches_publication(
+            row.image_checkpoint, job_id=row.job_id, document_id=row.id, source_id=source.id,
+            operation_id=row.published_operation_id, publication_id=row.sag_source_id, revision=row.revision,
         )
     ):
         return None
@@ -181,7 +240,10 @@ async def _resolve(
     # Keep the frequent image HTTP path independent of Markdown size. A bound
     # path alone identifies the sidecar, including a restored bundle's child.
     assets = None
-    if parsed:
+    plain_text = parsed == raw and is_plain_text_path(str(raw))
+    if plain_text and document is None:
+        return DocumentImageArtifacts()
+    if parsed and not plain_text:
         if parsed.suffix.lower() not in {".md", ".markdown"}:
             return DocumentImageArtifacts()
         files._under(root, *parsed.relative_to(root).parts)
@@ -202,9 +264,17 @@ async def _resolve(
             ).execution_options(autoflush=False)
         )
         if isinstance(content, str) and content.strip():
+            # An unconverted text upload can prove zero images from its bound
+            # request, but cannot authorize any sidecar in the upload directory.
+            if plain_text and any(iter_asset_image_references(content, include_unrewritten=True)):
+                return DocumentImageArtifacts()
             if not parsed:
                 assets = _legacy_assets(content, raw, original)
             return DocumentImageArtifacts(content, (parsed or raw).parent, assets, True, "operation")
+
+    if plain_text or row.image_checkpoint is not None:
+        # Truncated engine output cannot prove a complete scan of a new publication.
+        return DocumentImageArtifacts()
 
     ambiguous = False
     cache = None

@@ -528,6 +528,7 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     let retryable: boolean | undefined;
     let restartReason: string | undefined;
     let confirmationToken: string | undefined;
+    let incompleteImages: string | undefined;
     try {
       const j = await res.json();
       if (j?.error) {
@@ -538,6 +539,9 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
         retryable = typeof j.error.retryable === "boolean" ? j.error.retryable : undefined;
         restartReason = typeof j.error.restart_reason === "string" ? j.error.restart_reason : undefined;
         confirmationToken = typeof j.error.confirmation_token === "string" ? j.error.confirmation_token : undefined;
+        if (code === "image_index_incomplete" && typeof j.error.incomplete_image_documents === "string") {
+          incompleteImages = j.error.incomplete_image_documents;
+        }
       } else if (j?.detail) {
         message =
           typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
@@ -562,7 +566,9 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     throw new ApiError(
       res.status,
       code,
-      serverErrorMessage(code, message, res.status),
+      incompleteImages
+        ? clientErrorMessage("imageIndexIncomplete", { label: incompleteImages })
+        : serverErrorMessage(code, message, res.status),
       requestId,
       { layer, stage, retryable, restartReason, confirmationToken },
     );

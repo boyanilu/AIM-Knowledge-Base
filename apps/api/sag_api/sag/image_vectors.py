@@ -17,7 +17,8 @@ import hashlib
 import json
 import mimetypes
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -255,6 +256,9 @@ def build_multimodal_embedding_adapter(settings: Settings):
 
 
 AssetKey = tuple[str, str]
+ImageTarget = tuple[str, str | None, str, str, str | None]
+ImageGuard = Callable[[], Awaitable[None]]
+ImageProgress = Callable[[int, int, int], Awaitable[None]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,10 +267,13 @@ class ImageIndexPlan:
     fingerprints: dict[AssetKey, str]
     pending: list[DocumentImageCandidate]
     dimensions: int | None
+    target: ImageTarget | None = None
 
 
 class ImageIndexError(Exception):
     """Some images failed after other valid rows were merged and verified."""
+
+    retryable = False
 
     def __init__(self, indexed: int, failed: int, error_type: str):
         super().__init__(error_type)
@@ -310,15 +317,18 @@ def prepare_image_index(
         published_parent=published_parent, expected_assets_dir=expected_assets_dir,
     )
     dimensions = getattr(getattr(adapter, "config", None), "schema_dimensions", None)
+    target = (data_dir, generation, source_id, document_id, publication_id)
     existing = {}
     if scan.candidates and dimensions:
         existing = store.reusable_fingerprints(
-            data_dir, generation, source_id, document_id, publication_id, dimensions,
+            *target, dimensions, expected_urls={_key(item): item.image_url for item in scan.candidates},
         )
     fingerprints, pending = {}, []
     for item in scan.candidates:
         try:
             data = item.read_bytes()
+        except (TimeoutError, ConnectionError):
+            raise
         except OSError:
             scan.missing_files += 1
             continue
@@ -326,31 +336,63 @@ def prepare_image_index(
         fingerprints[_key(item)] = fingerprint
         if existing.get(_key(item)) != fingerprint:
             pending.append(item)
-    return ImageIndexPlan(scan, fingerprints, pending, dimensions)
+    return ImageIndexPlan(scan, fingerprints, pending, dimensions, target)
 
 
-def _payload(item: DocumentImageCandidate, fingerprint: str, adapter: Any) -> dict[str, str]:
+def _verified_bytes(item: DocumentImageCandidate, fingerprint: str, adapter: Any) -> bytes:
     data = item.read_bytes()
     if _fingerprint(item, data, adapter) != fingerprint:
         raise ValueError("图片预检后文件已变化")
+    return data
+
+
+def _payload(item: DocumentImageCandidate, fingerprint: str, adapter: Any) -> dict[str, str]:
+    data = _verified_bytes(item, fingerprint, adapter)
     entry = {"image": _image_uri(item.file_path, data)}
     if hint := _hint(item):
         entry["text"] = hint
     return entry
 
 
-async def _encode_batch(adapter: Any, entries: list[dict[str, str]]) -> list[list[float] | None]:
+async def _image_io(function, *args, **kwargs):
+    """Keep the document lease until in-flight local I/O has really finished."""
+    worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        draining = asyncio.gather(worker, return_exceptions=True)
+        while not draining.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(draining)
+        raise
+
+
+async def _encode_batch(
+    adapter: Any,
+    entries: list[tuple[DocumentImageCandidate, dict[str, str]]],
+    before_batch: ImageGuard | None,
+) -> AsyncIterator[list[tuple[DocumentImageCandidate, list[float] | None]]]:
     from zleap.sag.exceptions import AIInvalidRequestError
 
+    if before_batch:
+        await before_batch()
     try:
-        return await adapter.batch_generate_multimodal(entries)
-    except AIInvalidRequestError:
-        # The provider can reject all four inputs for one corrupt image.
-        if len(entries) == 1:
-            return [None]
-        mid = len(entries) // 2
-        left = await _encode_batch(adapter, entries[:mid])
-        return left + await _encode_batch(adapter, entries[mid:])
+        vectors = await adapter.batch_generate_multimodal([entry for _, entry in entries])
+    except AIInvalidRequestError as error:
+        if error.retryable:
+            raise
+        if len(entries) > 1:
+            # Yield each successful half immediately, before requesting the next one.
+            mid = len(entries) // 2
+            for part in (entries[:mid], entries[mid:]):
+                async for batch in _encode_batch(adapter, part, before_batch):
+                    yield batch
+            return
+        vectors = [None]
+    # The adapter restores provider index order. A truncated response has no safe mapping.
+    if not isinstance(vectors, (list, tuple)) or len(vectors) != len(entries):
+        vectors = [None] * len(entries)
+    yield [(item, vector) for (item, _), vector in zip(entries, vectors, strict=True)]
 
 
 async def index_document_images(
@@ -370,10 +412,12 @@ async def index_document_images(
     cached_fingerprints: dict[AssetKey, str] | None = None,
     plan: ImageIndexPlan | None = None,
     repair_only: bool = False,
-    before_write: Callable[[], Awaitable[None]] | None = None,
+    before_batch: ImageGuard | None = None,
+    before_write: ImageGuard | None = None,
+    on_progress: ImageProgress | None = None,
 ) -> int:
     """Synchronize a publication, preserving earlier rows on incomplete input or provider failure."""
-    plan = plan or await asyncio.to_thread(
+    plan = plan or await _image_io(
         prepare_image_index, data_dir=data_dir, generation=generation, upload_dir=upload_dir, source_id=source_id,
         document_id=document_id, publication_id=publication_id, markdown=markdown, adapter=adapter,
         published_parent=published_parent, expected_assets_dir=expected_assets_dir,
@@ -381,7 +425,21 @@ async def index_document_images(
     return await write_image_plan(
         plan=plan, adapter=adapter, data_dir=data_dir, generation=generation, source_id=source_id,
         document_id=document_id, publication_id=publication_id, batch_size=batch_size, cached_vectors=cached_vectors,
-        cached_fingerprints=cached_fingerprints, repair_only=repair_only, before_write=before_write,
+        cached_fingerprints=cached_fingerprints, repair_only=repair_only,
+        before_batch=before_batch, before_write=before_write, on_progress=on_progress,
+    )
+
+
+async def verify_image_plan(
+    plan: ImageIndexPlan, *, target: ImageTarget | None = None, dimensions: int | None = None,
+) -> bool:
+    """Reopen the publication and verify every expected row. True means cleanup is still required."""
+    target = target or plan.target
+    if target is None:
+        raise ValueError("无法确认图片预检的发布版本")
+    return await _image_io(
+        store.verify_image_rows, *target, dimensions or plan.dimensions, plan.fingerprints,
+        expected_urls={_key(item): item.image_url for item in plan.scan.candidates},
     )
 
 
@@ -398,77 +456,120 @@ async def write_image_plan(
     cached_vectors: dict[AssetKey, list[float]] | None = None,
     cached_fingerprints: dict[AssetKey, str] | None = None,
     repair_only: bool = False,
-    before_write: Callable[[], Awaitable[None]] | None = None,
+    before_batch: ImageGuard | None = None,
+    before_write: ImageGuard | None = None,
+    on_progress: ImageProgress | None = None,
 ) -> int:
-    """Embed the missing items and verify the merged result against the preflight manifest."""
+    """Checkpoint only durable, verified batches, then verify the entire publication once."""
+    target = (data_dir, generation, source_id, document_id, publication_id)
+    if plan.target is not None and plan.target != target:
+        raise ValueError("图片预检的发布版本或目标向量代已变化")
+    batch_size = min(_EMBED_BATCH_SIZE, max(1, batch_size))
     dimensions = plan.dimensions
-    keep = plan.fingerprints.copy()
-    vectors = {}
-    pending = []
+    total = len(plan.fingerprints)
+    reused = total - len(plan.pending)
+    indexed = 0
+    rejected = {}
+    urls = {_key(item): item.image_url for item in plan.scan.candidates}
+    table = None
+
+    def merge_batch(rows: list[dict[str, Any]]):
+        current = store.merge_image_rows(*target, dimensions, rows, replace=False, table=table)
+        expected = {(row["assets_dir"], row["image_path"]): row["input_fingerprint"] for row in rows}
+        store.verify_image_rows(*target, dimensions, expected, batch_table=current, expected_urls=urls)
+        return current
+
+    async def report_progress() -> None:
+        if on_progress:
+            await on_progress(reused + indexed, total, len(rejected))
+
+    def changed_inputs(batch) -> set[AssetKey]:
+        # The published files may have been repaired while the request was in flight.
+        changed = set()
+        for item, vector in batch:
+            if vector is None:
+                continue
+            key = _key(item)
+            try:
+                _verified_bytes(item, plan.fingerprints[key], adapter)
+            except (TimeoutError, ConnectionError):
+                raise
+            except (OSError, ValueError):
+                changed.add(key)
+        return changed
+
+    async def persist(batch: list[tuple[DocumentImageCandidate, list[float] | None]]) -> None:
+        nonlocal dimensions, indexed, table
+        changed = await _image_io(changed_inputs, batch)
+        rows = []
+        for item, vector in batch:
+            key = _key(item)
+            if key in changed:
+                rejected[key] = "ImageFileChanged"
+                continue
+            if vector is None or not store.valid_image_vector(vector, dimensions):
+                rejected[key] = "InvalidImageEmbedding"
+                continue
+            dimensions = dimensions or len(vector)
+            rows.append({
+                "id": f"{document_id}:{item.image_path}",
+                "source_id": source_id, "document_id": document_id,
+                "assets_dir": item.assets_dir, "image_path": item.image_path, "image_url": item.image_url,
+                "caption": item.caption, "heading": item.heading, "vector": vector,
+                "input_fingerprint": plan.fingerprints[key],
+            })
+        if rows:
+            if before_write:
+                await before_write()
+            table = await _image_io(merge_batch, rows)
+            indexed += len(rows)
+        # A rejected last image has no later successful batch to report its failure.
+        await report_progress()
+
+    restored, pending = [], []
     for item in plan.pending:
         key = _key(item)
-        digest = keep.pop(key)
         cached = (cached_vectors or {}).get(key)
         if (
-            cached and (cached_fingerprints or {}).get(key) == digest
-            and store.valid_image_vector(cached, dimensions or len(cached))
+            cached and (cached_fingerprints or {}).get(key) == plan.fingerprints[key]
+            and store.valid_image_vector(cached, dimensions)
         ):
-            vectors[key] = cached
+            restored.append((item, cached))
         else:
             pending.append(item)
 
-    rejected = {}
-    batch_size = max(1, batch_size)
+    for start in range(0, len(restored), batch_size):
+        await persist(restored[start:start + batch_size])
     for start in range(0, len(pending), batch_size):
-        batch = pending[start:start + batch_size]
-        inputs, keys = [], []
-        for item in batch:
+        entries = []
+        group = pending[start:start + batch_size]
+        for item in group:
             key = _key(item)
             try:
-                inputs.append(await asyncio.to_thread(_payload, item, plan.fingerprints[key], adapter))
+                payload = await _image_io(_payload, item, plan.fingerprints[key], adapter)
+            except (TimeoutError, ConnectionError):
+                raise
             except (OSError, ValueError):
                 rejected[key] = "ImageFileChanged"
                 continue
-            keys.append(key)
-        if not inputs:
-            continue
-        result = await _encode_batch(adapter, inputs)
-        for key, vector in zip(keys, result, strict=True):
-            if not vector or not store.valid_image_vector(vector, dimensions or len(vector)):
-                rejected[key] = "InvalidImageEmbedding"
-            else:
-                vectors[key] = vector
+            entries.append((item, payload))
+        if len(entries) < len(group):
+            await report_progress()
+        if entries:
+            async for batch in _encode_batch(adapter, entries, before_batch):
+                await persist(batch)
 
-    rows = []
-    for item in plan.pending:
-        key = _key(item)
-        if key in rejected:
-            continue
-        vector = vectors[key]
-        dimensions = dimensions or len(vector)
-        rows.append({
-            "id": f"{document_id}:{item.image_path}",
-            "source_id": source_id, "document_id": document_id,
-            "assets_dir": item.assets_dir, "image_path": item.image_path, "image_url": item.image_url,
-            "caption": item.caption, "heading": item.heading, "vector": vector,
-            "input_fingerprint": plan.fingerprints[key],
-        })
-
-    target = (data_dir, generation, source_id, document_id, publication_id, dimensions)
-    replace = not repair_only and plan.scan.complete and not rejected
-    if rows or replace:
+    if rejected:
+        raise ImageIndexError(indexed, len(rejected), next(iter(rejected.values())))
+    if not plan.scan.complete:
+        raise ImageIndexError(indexed, plan.scan.invalid_paths + plan.scan.missing_files, "IncompleteImageReferences")
+    stale = await verify_image_plan(plan, target=target, dimensions=dimensions)
+    if stale and not repair_only:
         if before_write:
             await before_write()
-        await asyncio.to_thread(store.merge_image_rows, *target, rows, replace=replace, keep=keep if replace else None)
-    expected = {key: digest for key, digest in plan.fingerprints.items() if key not in rejected}
-    if expected:
-        await asyncio.to_thread(store.verify_image_rows, *target, expected)
-    if rejected:
-        raise ImageIndexError(len(rows), len(rejected), next(iter(rejected.values())))
-    if not plan.scan.complete:
-        raise ImageIndexError(len(rows), plan.scan.invalid_paths + plan.scan.missing_files, "IncompleteImageReferences")
-    log.info("文档图片向量同步完成 doc=%s source=%s indexed=%d reused=%d", document_id, source_id, len(rows), len(keep))
-    return len(expected)
+        await _image_io(store.delete_stale_image_rows, *target, plan.fingerprints)
+    log.info("文档图片向量同步完成 doc=%s source=%s indexed=%d reused=%d", document_id, source_id, indexed, reused)
+    return total
 
 
 async def index_document_images_if_enabled(
@@ -483,7 +584,9 @@ async def index_document_images_if_enabled(
     published_parent: os.PathLike[str] | None = None,
     expected_assets_dir: str | None = None,
     repair_only: bool = False,
-    before_write: Callable[[], Awaitable[None]] | None = None,
+    before_batch: ImageGuard | None = None,
+    before_write: ImageGuard | None = None,
+    on_progress: ImageProgress | None = None,
 ) -> int:
     """按模型兼容开关决定是否执行图片向量化；非 qwen3-vl-embedding 直接跳过。"""
     adapter = build_multimodal_embedding_adapter(settings)
@@ -505,7 +608,9 @@ async def index_document_images_if_enabled(
             published_parent=published_parent,
             expected_assets_dir=expected_assets_dir,
             repair_only=repair_only,
+            before_batch=before_batch,
             before_write=before_write,
+            on_progress=on_progress,
         )
     finally:
         await adapter.close()

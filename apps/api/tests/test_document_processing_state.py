@@ -91,6 +91,8 @@ async def test_upgrade_preserves_unknown_counts_and_is_repeatable(tmp_path, monk
         async with legacy.begin() as connection:
             await connection.execute(text("CREATE TABLE documents (id TEXT PRIMARY KEY, progress INTEGER)"))
             await connection.execute(text("INSERT INTO documents VALUES ('old', 52)"))
+            await connection.execute(text("CREATE TABLE jobs (id TEXT PRIMARY KEY, payload_json JSON)"))
+            await connection.execute(text("INSERT INTO jobs VALUES ('old', '{}')"))
         monkeypatch.setattr(db, "engine", legacy)
         await db._ensure_columns()
         await db._ensure_columns()
@@ -102,12 +104,15 @@ async def test_upgrade_preserves_unknown_counts_and_is_repeatable(tmp_path, monk
             row = (
                 await connection.execute(
                     text(
-                        "SELECT progress, processing_stage, processed_chunks, total_chunks, processing_run_id "
+                        "SELECT progress, processing_stage, processed_chunks, total_chunks, processing_run_id, "
+                        "processed_images, total_images, reused_images, failed_images "
                         "FROM documents"
                     )
                 )
             ).one()
-            assert tuple(row) == (52, None, None, None, None)
+            assert row.progress == 52 and all(value is None for value in row[1:])
+            job = (await connection.execute(text("SELECT payload_json, image_checkpoint_json FROM jobs"))).one()
+            assert tuple(job) == ("{}", None)
     finally:
         await legacy.dispose()
 
@@ -132,6 +137,8 @@ async def test_upload_public_contract_starts_queued_without_inventing_counts(tmp
         assert public.get("processing_stage") == "queued"
         assert "processed_chunks" in public and public["processed_chunks"] is None
         assert "total_chunks" in public and public["total_chunks"] is None
+        for field in ("processed_images", "total_images", "reused_images", "failed_images"):
+            assert public[field] is None
         assert "processing_run_id" not in public
         await session.execute(delete(Job).where(Job.id == job.id))
         await session.execute(delete(Document).where(Document.id == document.id))

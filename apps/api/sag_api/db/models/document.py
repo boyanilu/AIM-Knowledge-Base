@@ -33,6 +33,10 @@ class Document(IDMixin, TimestampMixin, Base):
     processing_stage: Mapped[str | None] = mapped_column(String(32), nullable=True)
     processed_chunks: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_chunks: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    processed_images: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_images: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reused_images: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    failed_images: Mapped[int | None] = mapped_column(Integer, nullable=True)
     processing_run_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     token_usage: Mapped[int] = mapped_column(BigInteger, default=0)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -85,4 +89,20 @@ class Document(IDMixin, TimestampMixin, Base):
             cls.is_active.is_(True), cls.control_revision > 0,
             cls.sag_source_id.is_not(None), cls.sag_source_id != "",
             cls.status.not_in([DocumentStatus.DELETING, DocumentStatus.DELETE_FAILED]),
+        )
+
+    @hybrid_property
+    def has_incomplete_image_index(self) -> bool:
+        """A visible publication that a READY-only archive would silently omit."""
+        return (
+            self.has_publication and self.processing_stage == "image_indexing"
+            and self.status != DocumentStatus.READY
+        )
+
+    @has_incomplete_image_index.inplace.expression
+    @classmethod
+    def _has_incomplete_image_index_expression(cls):
+        return and_(
+            cls.has_publication, cls.processing_stage == "image_indexing",
+            cls.status != DocumentStatus.READY,
         )

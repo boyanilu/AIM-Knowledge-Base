@@ -13,19 +13,13 @@ from sag_api.db.models import Document, Job, Source
 from sag_api.enums import DocumentStatus, JobStatus, JobType
 from sag_api.services.document_service import delete_document, reprocess_document, resume_document
 from tests.document_requests import (
+    RecordingQueue,
     UncommittedDocumentManager,
+    assert_publication_dispatch,
     controller_processing_identity,
     document_receipt,
     document_request,
 )
-
-
-class RecordingQueue:
-    def __init__(self):
-        self.ids = []
-
-    async def enqueue(self, job_id):
-        self.ids.append(job_id)
 
 
 @pytest.fixture
@@ -334,7 +328,7 @@ async def test_failed_response_to_successful_engine_commit_only_reconciles_publi
         assert document.published_operation_id == request.context.operation_id
         assert document.chunk_count == 14 and document.event_count == 2
         assert document.control_revision == 1
-        assert queue.ids == []
+        await assert_publication_dispatch(session, queue.ids)
 
 
 @pytest.mark.asyncio

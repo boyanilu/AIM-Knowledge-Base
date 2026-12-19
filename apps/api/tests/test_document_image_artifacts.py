@@ -11,7 +11,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sag_api.db.base import Base
 from sag_api.db.models import Document, Job, Source
 from sag_api.enums import DocumentStatus, JobStatus, JobType
-from sag_api.services.document_image_artifacts import DocumentImageArtifacts, resolve_document_image_artifacts
+from sag_api.services.document_image_artifacts import (
+    DocumentImageArtifacts,
+    image_checkpoint_matches,
+    resolve_document_image_artifacts,
+)
 from sag_api.services.document_service import published_asset_image
 
 
@@ -73,6 +77,103 @@ def _sidecar(path: Path):
     markdown = f"![图]({assets.name}/images/figure.jpg)\n"
     path.write_bytes(markdown.encode())
     return markdown, assets.name, str(image)
+
+
+def _image_job(raw, parsed, markdown):
+    job = _job(parsed, content=markdown)
+    job.id = "owner"
+    job.status = JobStatus.RUNNING
+    job.payload["control_revision"] = 1
+    job.payload["process_request"]["source"]["original_file"] = {"path": str(raw)}
+    job.image_checkpoint = {
+        "version": 1, "phase": "image_indexing", "job_id": job.id, "document_id": job.document_id,
+        "source_id": job.source_id, "operation_id": "current", "publication_id": "article", "control_revision": 1,
+    }
+    return job
+
+
+@pytest.mark.parametrize("status", list(JobStatus))
+async def test_published_image_checkpoint_keeps_old_artifacts_readable_during_reprocessing(publication, status):
+    session, doc, raw, get_sag, resolve, download = publication
+    parsed = Path(f"{raw}.parsed.v1.md")
+    markdown, assets, image = _sidecar(parsed)
+    job = _image_job(raw, parsed, markdown)
+    job.status = status
+    if status == JobStatus.SUCCEEDED:
+        job.image_checkpoint["phase"] = "completed"
+    doc.control_revision += 1
+    candidate = _job(None, operation="pending", content="# Pending", article="unpublished")
+    candidate.status = JobStatus.RUNNING
+    session.add_all([job, candidate])
+    await session.commit()
+    raw.unlink()
+
+    assert image_checkpoint_matches(doc, job)
+    assert await resolve() == DocumentImageArtifacts(markdown, parsed.parent, assets, True, "parsed")
+    assert await download(assets) == image
+    assert await download(assets, "unpublished") is None
+    get_sag.assert_not_awaited()
+
+
+@pytest.mark.parametrize("invalid", [
+    "missing", "version", "phase", "job_id", "document_id", "source_id", "operation_id", "publication_id",
+    "control_revision", "boolean_revision", "config", "original",
+])
+async def test_unconfirmed_image_checkpoint_never_authorizes_an_artifact(publication, invalid):
+    session, doc, raw, get_sag, resolve, download = publication
+    parsed = Path(f"{raw}.parsed.v1.md")
+    markdown, assets, _ = _sidecar(parsed)
+    job = _image_job(raw, parsed, markdown)
+    request_source = job.payload["process_request"]["source"]
+    if invalid == "missing":
+        job.image_checkpoint = None
+    elif invalid == "config":
+        request_source["descriptor"]["data_source_id"] = "another"
+    elif invalid == "original":
+        request_source["original_file"]["path"] = str(raw.with_name("other.pdf"))
+    elif invalid in {"control_revision", "boolean_revision"}:
+        job.payload["control_revision"] = 2 if invalid == "control_revision" else True
+    else:
+        job.image_checkpoint[invalid] = {"version": True, "phase": "pending"}.get(invalid, "another")
+    session.add(job)
+    await session.commit()
+
+    if invalid not in {"config", "original"}:
+        assert not image_checkpoint_matches(doc, job)
+    assert await resolve() == DocumentImageArtifacts()
+    assert await download(assets) is None
+    get_sag.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("suffix", "content", "accepted"), [
+    (".txt", "A plain text document.", True),
+    (".txt", "![img](peer.assets/images/figure.jpg)", False),
+    (".pdf", "Not a plain text upload.", False),
+])
+async def test_unconverted_text_uses_only_the_bound_request_and_never_a_sidecar(publication, suffix, content, accepted):
+    session, doc, raw, get_sag, resolve, download = publication
+    path = raw.with_suffix(suffix)
+    doc.storage_path = str(path)
+    session.add(_image_job(path, path, content))
+    await session.commit()
+
+    result = await resolve()
+    if accepted:
+        assert result == DocumentImageArtifacts(content, path.parent, None, True, "operation")
+    else:
+        assert result == DocumentImageArtifacts()
+    assert await download("peer.assets") is None
+    get_sag.assert_not_awaited()
+
+
+async def test_image_checkpoint_without_cache_or_request_body_cannot_certify_zero_images(publication):
+    session, _, raw, get_sag, resolve, _ = publication
+    job = _image_job(raw, Path(f"{raw}.parsed.v1.md"), "# Lost")
+    del job.payload["process_request"]["source"]["content"]
+    session.add(job)
+    await session.commit()
+    assert await resolve() == DocumentImageArtifacts()
+    get_sag.assert_not_awaited()
 
 
 @pytest.mark.parametrize("layout", ["upload", "retry", "bundle", "snapshot"])

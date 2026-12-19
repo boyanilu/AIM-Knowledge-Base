@@ -11,7 +11,7 @@ from sqlalchemy import exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
-from sag_api.core.errors import ConflictError, ValidationError
+from sag_api.core.errors import ConflictError, IncompleteImageIndexError, ValidationError
 from sag_api.db.base import new_id
 from sag_api.db.models import (
     Document,
@@ -254,6 +254,20 @@ async def _prepare(session, source, snapshot, job, manager):
 async def _retire_current(session, source, current):
     from sag_api.services.octx_transfer_service import retire_active_installation
 
+    unfinished = [doc.id for doc in current if doc.has_incomplete_image_index]
+    if unfinished:
+        # Retire paused image work in the same transaction as the version switch.
+        # On rollback the user can still continue it on the original publication.
+        await session.execute(
+            update(Job).where(
+                Job.source_id == source.id, Job.document_id.in_(unfinished),
+                Job.type == JobType.PROCESS_DOCUMENT,
+                Job.status.in_([JobStatus.PAUSED, JobStatus.QUEUED, JobStatus.RUNNING]),
+                Job.image_checkpoint["phase"].as_string() == "image_indexing",
+            ).values(
+                status=JobStatus.FAILED, error="信源已切换版本，原图片索引任务已停止", finished_at=datetime.now(UTC),
+            )
+        )
     installation = await retire_active_installation(session, source)
     if installation:
         local = [doc for doc in current if not doc.octx_installation_id]
@@ -262,7 +276,7 @@ async def _retire_current(session, source, current):
         return
 
     resource = retire_partition(session, source.id, source.sag_source_config_id, current)
-    if not source.active_snapshot_id:
+    if not source.active_snapshot_id or unfinished:
         return
     # A vector-free archive can still have a complete local installation. Park
     # the installed index, never infer its model from an older archive.
@@ -366,7 +380,12 @@ async def _execute(session, job, manager, owner, lost):
     current = list(await session.scalars(
         select(Document).where(Document.source_id == source.id, Document.is_active.is_(True))
         .order_by(Document.created_at, Document.id)
+        .execution_options(populate_existing=True)
     ))
+    if job.payload["kind"] == "create":
+        pending_images = [doc.filename for doc in current if doc.has_incomplete_image_index]
+        if pending_images:
+            raise IncompleteImageIndexError("、".join(pending_images))
     if any(doc.status not in (*EXCLUDED, DocumentStatus.READY) for doc in current):
         raise ConflictError(BUSY)
     if job.payload["kind"] == "create":
@@ -436,7 +455,9 @@ async def run_snapshot(session: AsyncSession, job: Job, *, engine_manager, job_q
             "切换失败，原信源保持不变，请检查快照、磁盘和向量模型" if restore
             else "保存失败，请检查信源文件和磁盘空间"
         )
-        if isinstance(error, (ValidationError, ConflictError)) and error.message in (BUSY, CHANGED):
+        if isinstance(error, IncompleteImageIndexError) or (
+            isinstance(error, (ValidationError, ConflictError)) and error.message in (BUSY, CHANGED)
+        ):
             message = error.message
         # A late exception after a successful commit cannot change the receipt.
         await session.execute(

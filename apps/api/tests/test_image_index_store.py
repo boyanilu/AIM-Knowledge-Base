@@ -38,6 +38,7 @@ def test_probe_and_empty_merges_do_not_create_storage(tmp_path):
     directory = store._lancedb_dir(*scope[:2])
     directory.mkdir(parents=True)
     assert store.reusable_fingerprints(*scope) == {}
+    assert not store.verify_image_rows(*scope, {})
     assert not list(directory.iterdir())
     (directory / f"{store.IMAGE_TABLE_NAME}.lance").mkdir()
     assert store.reusable_fingerprints(*scope) == {}
@@ -94,6 +95,31 @@ def test_reuse_excludes_duplicates_invalid_vectors_and_other_publications(tmp_pa
     store.verify_image_rows(*scope, expected)
     with pytest.raises(RuntimeError, match="校验"):
         store.verify_image_rows(*scope, {("book.assets", "duplicate.png"): "abc"})
+
+
+def test_batch_read_checks_exact_pairs_links_and_duplicates_before_scoped_cleanup(tmp_path):
+    scope = (str(tmp_path), *_SCOPE)
+    expected = {("book.assets", "a's.png"): "abc", ("other's.assets", "b.png"): "abc"}
+    rows = [_row(path, assets_dir=directory) for directory, path in expected]
+    urls = {key: row["image_url"] for key, row in zip(expected, rows, strict=True)}
+    table = store.merge_image_rows(*scope, rows, replace=False)
+    # The crossed pair even shares a retained URL. Neither the batch nor cleanup may match it by URL alone.
+    table.add([_row("b.png"), _row("b.png", publication="parked"), _row("b.png", document_id="other")])
+    assert not store.verify_image_rows(*scope, expected, batch_table=table, expected_urls=urls)
+    assert store.verify_image_rows(*scope, expected, expected_urls=urls)
+    with pytest.raises(RuntimeError, match="校验"):
+        store.verify_image_rows(*scope, expected, batch_table=table, expected_urls={})
+    store.delete_stale_image_rows(*scope[:-1], expected)
+    table = store._open_image_table(str(tmp_path))
+    assert table.count_rows() == 4
+    assert not store.verify_image_rows(*scope, expected, expected_urls=urls)
+    table.add([rows[0]])
+    with pytest.raises(RuntimeError, match="校验"):
+        store.verify_image_rows(*scope, expected, batch_table=table)
+    assert store.verify_image_rows(*scope, {})
+    store.delete_stale_image_rows(*scope[:-1], {})
+    assert not store.verify_image_rows(*scope, {})
+    assert store._open_image_table(str(tmp_path)).count_rows() == 2
 
 
 def test_patch_and_full_replace_respect_document_source_and_generation(tmp_path):

@@ -17,6 +17,7 @@ from sag_api.db.models import Document, Job, Setting, Source
 from sag_api.enums import DocumentStatus, JobType
 from sag_api.jobs.inproc import InProcessAsyncQueue
 from sag_api.jobs.tasks import TASK_HANDLERS
+from sag_api.services import document_images
 from sag_api.services import embedding_reset as reset
 
 
@@ -46,6 +47,8 @@ async def test_reset_probes_before_confirmation_and_only_publishes_complete_vect
     monkeypatch.setattr(reset.settings_service, "_settings", stock)
     connection_probe = AsyncMock(return_value={"ok": False, "message": "Connection unavailable"})
     monkeypatch.setattr(reset, "probe_embedding_connection", connection_probe)
+    reconcile = AsyncMock(wraps=document_images.reconcile_rebuilt_images)
+    monkeypatch.setattr(document_images, "reconcile_rebuilt_images", reconcile)
     extraction = {"model": "extraction-v1", "provider": "test"}
     old_identity = {"model": "original", "provider": "test", "dimensions": 2}
     async with sessions() as session:
@@ -156,9 +159,15 @@ async def test_reset_probes_before_confirmation_and_only_publishes_complete_vect
                 documents = list((await session.scalars(select(Document).order_by(Document.id))).all())
                 assert all(doc.extraction_model == extraction and doc.sag_source_id == doc.id for doc in documents)
                 if fail_build:
+                    reconcile.assert_not_awaited()
                     assert [doc.vector_identity for doc in documents] == [None, old_identity]
                     assert result["failed_stage"] == "building"
                 else:
+                    reconcile.assert_awaited_once()
+                    coverage = reconcile.await_args.kwargs
+                    assert coverage["full_reset"] and coverage["target"].active_vector_generation == job_id
+                    assert coverage["publications"] == {"historical": ("source", "historical", None)}
+                    assert coverage["plans"] == {}
                     assert documents[0].vector_identity["model"] == "next"
                     assert documents[1].status == DocumentStatus.DELETING
                     assert documents[1].vector_identity == old_identity

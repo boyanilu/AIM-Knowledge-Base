@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -198,6 +199,17 @@ async def embedding_reset_pending(session: AsyncSession) -> bool:
     return await pending_target(session) is not None
 
 
+@asynccontextmanager
+async def document_vector_publication(session: AsyncSession, *, admitted_writer: bool):
+    """Keep a receipt's target check and SQL commit on the same side of a settings cutover."""
+    async with _MODEL_CONFIG_SAVE_LOCK:
+        # The reset already waits for admitted workers. HTTP and startup can
+        # also publish receipts, but they do not hold a processor lease.
+        if not admitted_writer and await embedding_reset_pending(session):
+            raise ConflictError("正在重建知识库向量，请在完成后继续")
+        yield
+
+
 async def wait_for_embedding_writers(session_factory: async_sessionmaker) -> None:
     """New writers check for the reset after registering RUNNING, so none can slip past this drain."""
     while True:
@@ -206,8 +218,8 @@ async def wait_for_embedding_writers(session_factory: async_sessionmaker) -> Non
                 Job.type.in_(EMBEDDING_WRITER_JOBS), Job.status == JobStatus.RUNNING,
             ).limit(1))
             if active is None:
-                # Publication marks the job succeeded before its image write.
-                # The source processing lease covers both operations.
+                # A worker can still be releasing its lease after committing
+                # the final status. Wait for all in-flight local I/O as well.
                 active = await session.scalar(select(OctxOperationLease.resource_key).where(
                     OctxOperationLease.resource_key.like("source:%:processor:serial"),
                     OctxOperationLease.expires_at > datetime.now(UTC),

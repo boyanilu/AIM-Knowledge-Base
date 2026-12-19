@@ -15,6 +15,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sag_api.core.config import settings
+from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
 from sag_api.core.errors import DocumentRestartRequiredError, ServiceUnavailableError, UpstreamError
 from sag_api.core.logging import get_logger
 from sag_api.db.models import Document, Source
@@ -36,6 +37,7 @@ from sag_api.jobs.scheduling import (
 from sag_api.jobs.source_maintenance import SourceMaintenanceState
 from sag_api.jobs.tasks import TASK_HANDLERS
 from sag_api.sag import EngineManager
+from sag_api.services.document_images import DocumentImageError, recover_document_images
 
 log = get_logger("jobs")
 
@@ -68,6 +70,21 @@ def _is_retryable(exc: Exception) -> bool:
     )
 
 
+def _document_attempt(job):
+    conditions = [
+        Document.id == job.document_id,
+        Document.is_active.is_(True),
+        Document.control_revision == job.payload["control_revision"],
+    ]
+    if job.image_checkpoint:
+        conditions.extend([
+            Document.processing_stage == "image_indexing",
+            Document.published_operation_id == job.image_checkpoint["operation_id"],
+            Document.sag_source_id == job.image_checkpoint["publication_id"],
+        ])
+    return conditions
+
+
 async def _mark_document_waiting_retry(session, job) -> bool:
     """Keep a retryable document active without discarding its checkpoint."""
     if job.type != JobType.PROCESS_DOCUMENT or not job.document_id:
@@ -75,14 +92,17 @@ async def _mark_document_waiting_retry(session, job) -> bool:
     marked = await session.execute(
         update(Document)
         .where(
-            Document.id == job.document_id,
-            Document.control_revision == job.payload["control_revision"],
+            *_document_attempt(job),
             Document.status.in_([
                 DocumentStatus.PENDING, DocumentStatus.LOADING,
                 DocumentStatus.EXTRACTING, DocumentStatus.FAILED,
             ]),
         )
-        .values(status=DocumentStatus.PENDING, processing_stage="waiting_retry", processing_run_id=None, error=None)
+        .values(
+            status=DocumentStatus.PENDING,
+            processing_stage="image_indexing" if job.image_checkpoint else "waiting_retry",
+            processing_run_id=None, error=None,
+        )
     )
     return marked.rowcount == 1
 
@@ -94,11 +114,13 @@ async def _mark_document_queued(session, job) -> None:
     await session.execute(
         update(Document)
         .where(
-            Document.id == job.document_id,
-            Document.control_revision == job.payload["control_revision"],
+            *_document_attempt(job),
             Document.status.in_([DocumentStatus.PENDING, DocumentStatus.LOADING, DocumentStatus.EXTRACTING]),
         )
-        .values(status=DocumentStatus.PENDING, processing_stage="queued", processing_run_id=None)
+        .values(
+            status=DocumentStatus.PENDING, processing_stage="image_indexing" if job.image_checkpoint else "queued",
+            processing_run_id=None,
+        )
     )
 
 
@@ -106,15 +128,53 @@ async def _converge_document_paused(session, job) -> None:
     """Finish a won pause transition without overwriting a concurrent resume."""
     if job.type != JobType.PROCESS_DOCUMENT or not job.document_id:
         return
+    # A lost processing lease can pause the job before the receipt transaction
+    # publishes the image checkpoint, without an explicit PAUSING transition.
+    statuses = [
+        DocumentStatus.PAUSING, DocumentStatus.PENDING, DocumentStatus.LOADING, DocumentStatus.EXTRACTING,
+    ]
     await session.execute(
         update(Document)
-        .where(
-            Document.id == job.document_id,
-            Document.control_revision == job.payload["control_revision"],
-            Document.status == DocumentStatus.PAUSING,
-        )
-        .values(status=DocumentStatus.PAUSED, error=None)
+        .where(*_document_attempt(job), Document.status.in_(statuses))
+        .values(status=DocumentStatus.PAUSED, processing_run_id=None, error=None)
     )
+
+
+async def _pause_claimed_job(session, job, started_at: datetime) -> None:
+    from sag_api.db.models import Job
+
+    paused = await session.execute(
+        update(Job)
+        .where(
+            Job.id == job.id,
+            Job.status.in_([JobStatus.RUNNING, JobStatus.PAUSED]),
+            Job.started_at == started_at,
+        )
+        .values(status=JobStatus.PAUSED, finished_at=None, error=None)
+    )
+    if paused.rowcount:
+        await _converge_document_paused(session, job)
+        log.info("任务已暂停 job=%s progress=%.0f%%", job.id, job.progress * 100)
+
+
+async def _record_document_failure(session, job, error: Exception, message: str) -> bool:
+    """Receipt and image errors can escape before the extraction handler records a failure."""
+    changed = await session.execute(
+        update(Document).where(
+            *_document_attempt(job),
+            Document.status.in_([DocumentStatus.PENDING, DocumentStatus.LOADING, DocumentStatus.EXTRACTING]),
+        ).values(
+            status=DocumentStatus.FAILED, error=message, processing_run_id=None,
+            error_layer=getattr(error, "layer", ErrorLayer.API),
+            error_stage=getattr(error, "stage", ErrorStage.PERSIST),
+        )
+    )
+    if changed.rowcount:
+        return True
+    # Preserve an earlier domain error or a winning deletion. Only an
+    # actual pause of this revision should leave that job resumable.
+    status = await session.scalar(select(Document.status).where(*_document_attempt(job)))
+    return status not in {DocumentStatus.PAUSING, DocumentStatus.PAUSED}
 
 
 class InProcessAsyncQueue(JobQueue):
@@ -761,7 +821,11 @@ class InProcessAsyncQueue(JobQueue):
     async def _recover(self) -> None:
         """Read receipts and gate unfinished document work until a manual action."""
         from sag_api.db.models import Job, Source
-        from sag_api.services.document_service import qualify_historical_publications, reconcile_document_receipt
+        from sag_api.services.document_service import (
+            DocumentReceipt,
+            qualify_historical_publications,
+            reconcile_document_receipt,
+        )
         from sag_api.services.source_version_cleanup import schedule_snapshot_cleanup
 
         manual_types = {
@@ -828,14 +892,17 @@ class InProcessAsyncQueue(JobQueue):
                             and document.status not in {DocumentStatus.DELETING, DocumentStatus.DELETE_FAILED}
                         ):
                             try:
-                                if await reconcile_document_receipt(
+                                receipt = await reconcile_document_receipt(
+                                    session, source, document, job, self._engine_manager,
+                                )
+                                if receipt == DocumentReceipt.COMPLETE:
+                                    continue
+                                if receipt == DocumentReceipt.IMAGES and await recover_document_images(
                                     session, source, document, job, self._engine_manager,
                                 ):
-                                    await session.commit()
                                     continue
-                                else:
-                                    await session.refresh(job)
-                                    await session.refresh(document)
+                                await session.refresh(job)
+                                await session.refresh(document)
                             except Exception as error:  # noqa: BLE001 - one unreadable receipt cannot start or erase work
                                 log.warning(
                                     "启动读取文档结果失败 job=%s error_type=%s", job_record_id, type(error).__name__
@@ -849,13 +916,15 @@ class InProcessAsyncQueue(JobQueue):
                         job.payload = set_scheduler(payload, blocked_reason=MANUAL_RECOVERY)
                         job.status = JobStatus.PAUSED
                         job.finished_at = None
-                        if document is not None and document.status not in {
-                            DocumentStatus.READY,
-                            DocumentStatus.DELETING,
-                            DocumentStatus.DELETE_FAILED,
-                        }:
+                        if (
+                            document is not None and document.is_active
+                            and payload.get("control_revision", document.control_revision) == document.control_revision
+                            and document.status not in {
+                                DocumentStatus.READY, DocumentStatus.DELETING, DocumentStatus.DELETE_FAILED,
+                            }
+                        ):
                             document.status = DocumentStatus.PAUSED
-                            document.processing_stage = "waiting_manual"
+                            document.processing_stage = "image_indexing" if job.image_checkpoint else "waiting_manual"
                             document.processing_run_id = None
                         await session.commit()
                     # A lost cleanup Job must not cause an orphan to be deleted automatically.
@@ -1049,12 +1118,19 @@ class InProcessAsyncQueue(JobQueue):
                 finally:
                     if claimed_type == JobType.RESET_EMBEDDINGS:
                         self._index_writable.set()
+                if (
+                    claimed_type == JobType.PROCESS_DOCUMENT and job.image_checkpoint
+                    and job.status == JobStatus.RUNNING
+                ):
+                    # Only a verified image completion transaction can finish this job.
+                    raise JobPaused()
                 succeeded = await session.execute(
                     update(Job)
                     .where(
                         Job.id == job_id,
                         Job.status == JobStatus.RUNNING,
                         Job.started_at == claimed_started_at,
+                        Job.image_checkpoint.is_(None),
                     )
                     .values(
                         status=JobStatus.SUCCEEDED,
@@ -1084,14 +1160,17 @@ class InProcessAsyncQueue(JobQueue):
                     )
                     if busy and is_resume:
                         payload["resume_requested"] = True
+                    release = update(Job).where(
+                        Job.id == job_id,
+                        Job.status == JobStatus.RUNNING,
+                        Job.started_at == claimed_started_at,
+                    )
+                    if job.type == JobType.PROCESS_DOCUMENT:
+                        # A pause may win after the worker decides to yield. Never
+                        # leave a PAUSING document attached to a blocked QUEUED job.
+                        release = release.where(Job.payload["pause_requested"].as_boolean().is_not(True))
                     yielded_update = await session.execute(
-                        update(Job)
-                        .where(
-                            Job.id == job_id,
-                            Job.status == JobStatus.RUNNING,
-                            Job.started_at == claimed_started_at,
-                        )
-                        .values(
+                        release.values(
                             payload=payload,
                             status=JobStatus.QUEUED,
                             finished_at=None,
@@ -1109,30 +1188,13 @@ class InProcessAsyncQueue(JobQueue):
                             job_id,
                             yielded.reason,
                         )
+                    elif job.type == JobType.PROCESS_DOCUMENT:
+                        await _pause_claimed_job(session, job, claimed_started_at)
             except JobPaused:
                 await session.rollback()
                 job = await session.get(Job, job_id)
                 if job is not None:
-                    paused = await session.execute(
-                        update(Job)
-                        .where(
-                            Job.id == job_id,
-                            Job.status.in_([JobStatus.RUNNING, JobStatus.PAUSED]),
-                            Job.started_at == claimed_started_at,
-                        )
-                        .values(
-                            status=JobStatus.PAUSED,
-                            finished_at=None,
-                            error=None,
-                        )
-                    )
-                    if paused.rowcount:
-                        await _converge_document_paused(session, job)
-                        log.info(
-                            "任务已暂停 job=%s progress=%.0f%%",
-                            job_id,
-                            job.progress * 100,
-                        )
+                    await _pause_claimed_job(session, job, claimed_started_at)
             except DocumentRestartRequiredError as error:
                 from sag_api.services.document_service import hold_document_for_restart
 
@@ -1144,6 +1206,8 @@ class InProcessAsyncQueue(JobQueue):
             except Exception as e:  # noqa: BLE001
                 await session.rollback()
                 job = await session.get(Job, job_id)
+                if job is not None and job.started_at != claimed_started_at:
+                    return
                 if job is not None and job.status == JobStatus.PAUSED and job.started_at == claimed_started_at:
                     await _converge_document_paused(session, job)
                     log.info("任务已被并发暂停，忽略 handler 失败 job=%s", job_id)
@@ -1151,6 +1215,13 @@ class InProcessAsyncQueue(JobQueue):
                     return
                 msg = getattr(e, "message", None) or str(e)
                 attempts = job.attempts if job is not None else settings.job_max_attempts
+                image_failure = job is not None and job.image_checkpoint is not None
+                if image_failure:
+                    if not isinstance(e, DocumentImageError):
+                        e = DocumentImageError(e)
+                    msg = e.message
+                    attempts = job.image_checkpoint.get("attempts", 0) + 1
+                    image_checkpoint = {**job.image_checkpoint, "attempts": attempts, "error_type": e.error_type}
                 delete_cleanup = bool(job is not None and job.type in _MAINTENANCE_JOB_TYPES)
                 retry = job is not None and (_is_retryable(e) and attempts < settings.job_max_attempts)
                 if job is not None and job.status == JobStatus.RUNNING:
@@ -1165,7 +1236,9 @@ class InProcessAsyncQueue(JobQueue):
                             "status": JobStatus.QUEUED,
                             "error": f"第 {attempts} 次失败，将重试：{msg}",
                         }
-                        if not delete_cleanup:
+                        if image_failure:
+                            retry_values["image_checkpoint"] = image_checkpoint
+                        elif not delete_cleanup:
                             retry_values["progress"] = 0.0
                         retry_update = await session.execute(
                             update(Job)
@@ -1176,27 +1249,29 @@ class InProcessAsyncQueue(JobQueue):
                             )
                             .values(**retry_values)
                         )
-                        if retry_update.rowcount:
-                            if delete_cleanup and job.document_id:
-                                document = await session.get(Document, job.document_id)
-                                if document is not None:
-                                    document.status = DocumentStatus.DELETING
-                                    document.error = None
-                            if job.type == JobType.DELETE_SOURCE and claimed_source_id:
-                                source = await session.get(Source, claimed_source_id)
-                                if source is not None:
-                                    source.status = SourceStatus.DELETING
-                            retry_delay_to_schedule = delay
-                            retry_source_maintenance = claimed_type in _MAINTENANCE_JOB_TYPES
-                            release_source_maintenance = bool(delete_cleanup and claimed_source_id)
-                            log.warning(
-                                "任务可重试 job=%s（第 %d/%d 次），%.1fs 后重排：%s",
-                                job_id,
-                                attempts,
-                                settings.job_max_attempts,
-                                delay,
-                                msg,
-                            )
+                        if not retry_update.rowcount:
+                            await session.rollback()
+                            return
+                        if delete_cleanup and job.document_id:
+                            document = await session.get(Document, job.document_id)
+                            if document is not None:
+                                document.status = DocumentStatus.DELETING
+                                document.error = None
+                        if job.type == JobType.DELETE_SOURCE and claimed_source_id:
+                            source = await session.get(Source, claimed_source_id)
+                            if source is not None:
+                                source.status = SourceStatus.DELETING
+                        retry_delay_to_schedule = delay
+                        retry_source_maintenance = claimed_type in _MAINTENANCE_JOB_TYPES
+                        release_source_maintenance = bool(delete_cleanup and claimed_source_id)
+                        log.warning(
+                            "任务可重试 job=%s（第 %d/%d 次），%.1fs 后重排：%s",
+                            job_id,
+                            attempts,
+                            settings.job_max_attempts,
+                            delay,
+                            msg,
+                        )
                     else:
                         failure_values = {"status": JobStatus.FAILED, "error": msg, "finished_at": _now()}
                         failure_transition = update(Job).where(
@@ -1204,28 +1279,36 @@ class InProcessAsyncQueue(JobQueue):
                             Job.status == JobStatus.RUNNING,
                             Job.started_at == claimed_started_at,
                         )
-                        if job.type == JobType.PROCESS_DOCUMENT:
-                            failure_values["payload"] = {**(job.payload or {}), "failure_retryable": _is_retryable(e)}
-                            failure_transition = failure_transition.where(job_payload_matches(session, job.payload))
+                        if job.type == JobType.PROCESS_DOCUMENT and job.document_id:
+                            if not await _record_document_failure(session, job, e, msg):
+                                await _converge_document_paused(session, job)
+                                failure_values = {"status": JobStatus.PAUSED, "finished_at": None, "error": None}
+                            elif image_failure:
+                                failure_values["image_checkpoint"] = image_checkpoint
+                            else:
+                                failure_values["payload"] = {**job.payload, "failure_retryable": _is_retryable(e)}
+                                failure_transition = failure_transition.where(job_payload_matches(session, job.payload))
                         failed_update = await session.execute(failure_transition.values(**failure_values))
-                        if failed_update.rowcount:
-                            if job.type == JobType.DELETE_DOCUMENT and job.document_id:
-                                document = await session.get(Document, job.document_id)
-                                if document is not None:
-                                    document.status = DocumentStatus.DELETE_FAILED
-                                    document.error = msg
-                                release_source_maintenance = bool(claimed_source_id)
-                            if job.type == JobType.DELETE_SOURCE:
-                                source = await session.get(Source, claimed_source_id) if claimed_source_id else None
-                                if source is not None:
-                                    source.status = SourceStatus.DELETE_FAILED
-                                release_source_maintenance = bool(claimed_source_id)
-                            log.warning(
-                                "任务失败 job=%s（尝试 %d 次）：%s",
-                                job_id,
-                                attempts,
-                                msg,
-                            )
+                        if not failed_update.rowcount:
+                            await session.rollback()
+                            return
+                        if job.type == JobType.DELETE_DOCUMENT and job.document_id:
+                            document = await session.get(Document, job.document_id)
+                            if document is not None:
+                                document.status = DocumentStatus.DELETE_FAILED
+                                document.error = msg
+                            release_source_maintenance = bool(claimed_source_id)
+                        if job.type == JobType.DELETE_SOURCE:
+                            source = await session.get(Source, claimed_source_id) if claimed_source_id else None
+                            if source is not None:
+                                source.status = SourceStatus.DELETE_FAILED
+                            release_source_maintenance = bool(claimed_source_id)
+                        log.warning(
+                            "任务失败 job=%s（尝试 %d 次）：%s",
+                            job_id,
+                            attempts,
+                            msg,
+                        )
             if claimed_type in _MAINTENANCE_JOB_TYPES and claimed_source_id:
                 # Cleanup may already have committed its terminal state with
                 # the record deletion, including before a late lease-exit error.

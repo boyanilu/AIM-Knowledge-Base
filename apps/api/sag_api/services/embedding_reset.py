@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import jwt
 from sqlalchemy import and_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.chatbot_config import EmbeddingModelDraft
@@ -99,11 +99,12 @@ class Inventory:
     signature: str
     document_count: int
     partitions: dict[str, str]
-    publications: set[str]
+    publication_digests: set[str]
+    publications: dict[str, tuple[str, str, str | None]]
 
     def covered_by(self, built: Inventory) -> bool:
         """Deletes are already hidden; a newly created empty source needs no vectors."""
-        return self.publications <= built.publications and all(
+        return self.publication_digests <= built.publication_digests and all(
             built.partitions[source_id] == partition
             for source_id, partition in self.partitions.items() if source_id in built.partitions
         )
@@ -120,7 +121,8 @@ async def _inventory(session: AsyncSession) -> Inventory:
     sources = []
     inputs = {}
     partitions = {}
-    publications = set()
+    publication_digests = set()
+    publications = {}
     usage = Counter()
     signature = hashlib.sha256()
     for source, doc_id, input_id, operation, identity in rows:
@@ -132,8 +134,9 @@ async def _inventory(session: AsyncSession) -> Inventory:
             signature.update(partitions[source.id].encode())
         if doc_id is not None:
             inputs[source.id].append(input_id)
+            publications[doc_id] = (source.id, input_id, operation)
             publication = _digest([source.id, doc_id, input_id, operation, identity])
-            publications.add(publication)
+            publication_digests.add(publication)
             signature.update(publication.encode())
             model = identity if isinstance(identity, dict) else {}
             usage[model.get("model"), model.get("provider"), model.get("dimensions")] += 1
@@ -144,7 +147,8 @@ async def _inventory(session: AsyncSession) -> Inventory:
         ))
     ]
     return Inventory(
-        sources, inputs, distribution, signature.hexdigest(), sum(usage.values()), partitions, publications,
+        sources, inputs, distribution, signature.hexdigest(), sum(usage.values()), partitions,
+        publication_digests, publications,
     )
 
 
@@ -324,10 +328,15 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
                 if lost.is_set():
                     raise JobYielded(SOURCE_BUSY)
                 job.payload = {**job.payload, **changes}
-                if images_only and job.payload["document_count"]:
+                total = job.payload.get("total_vectors", 0) + job.payload.get("image_total", 0)
+                if total:
+                    covered = (
+                        job.payload.get("completed_vectors", 0) + job.payload.get("image_reused", 0)
+                        + job.payload.get("image_indexed", 0)
+                    )
+                    job.progress = min(0.99, covered / total)
+                elif images_only and job.payload["document_count"]:
                     job.progress = min(0.99, job.payload.get("completed_documents", 0) / job.payload["document_count"])
-                elif job.payload.get("total_vectors"):
-                    job.progress = min(0.99, job.payload.get("completed_vectors", 0) / job.payload["total_vectors"])
                 await session.commit()
 
             await checkpoint(stage="waiting")
@@ -337,20 +346,24 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
             if pending is None or pending.value.get("job_id") != job_id:
                 raise ConflictError("重置任务的目标配置已失效，请重新测试连接")
             patch = pending.value["settings"]
-            target = _target_settings(patch)
-            if _target_signature(target) != job.payload["target_signature"]:
-                raise ConflictError("已测试的目标连接已变化，请重新测试连接")
             inventory = await _inventory(session)
             sources = inventory.sources
             frozen = job.payload.get("build_inventory")
             if inventory.signature != (frozen or job.payload["inventory"]):
                 raise ConflictError("知识库内容已变化，请重新预览重建范围")
             generation = job.payload.get("generation", settings.active_vector_generation)
-            if (
-                generation != settings.active_vector_generation
-                or generation != engine_manager.settings.active_vector_generation
-            ):
-                raise ConflictError("活动向量代已变化，请重新预览")
+
+            def checked_target() -> Settings:
+                candidate = _target_settings(patch)
+                if (
+                    generation != settings.active_vector_generation
+                    or generation != engine_manager.settings.active_vector_generation
+                    or _target_signature(candidate) != job.payload["target_signature"]
+                ):
+                    raise ConflictError("活动向量代或目标连接已变化，请重新预览")
+                return candidate
+
+            target = checked_target()
             if images_only and (patch or not is_image_embedding_enabled(target)):
                 raise ConflictError("当前配置已不支持仅补建图片向量")
             image_generation = generation if images_only else job_id
@@ -371,7 +384,8 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
                 await _build_corpus(engine_manager, target, inventory, job, checkpoint)
 
             if images.documents:
-                # A crash can occur after LanceDB commits and before the document checkpoint.
+                checked_target()
+                # A crash can occur after LanceDB commits and before the batch checkpoint.
                 # The original reusable count distinguishes these writes from pre-existing rows.
                 newly_indexed = images.summary.image_reused - job.payload.get("image_reused", 0)
                 if newly_indexed < 0:
@@ -386,18 +400,36 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
             verified = await _inventory(session)
             if not verified.covered_by(inventory):
                 raise ConflictError("已发布的知识库已变化，请重新预览重建范围")
+            verified_plans = {}
             if images.documents:
                 checked = await plan_images(session, engine_manager, verified.sources, target, image_generation)
                 if checked.signature(include_pending=False) != manifest:
                     raise ConflictError("图片清单已变化，请重新预览重建范围")
-                if any(
-                    entry.plan and entry.plan.pending
-                    and entry.document.id not in {f.document_id for f in images.summary.image_failures}
-                    for entry in checked.documents
+                failed = {failure.document_id for failure in images.summary.image_failures}
+                for entry in checked.documents:
+                    if entry.document.id in failed:
+                        continue
+                    if not entry.complete or not entry.plan or not entry.plan.scan.complete or entry.plan.pending:
+                        raise ConflictError("图片向量回读校验不完整，请重试")
+                    verified_plans[entry.document.id] = entry.plan
+
+            async def complete(current: Inventory):
+                from sag_api.services.document_images import reconcile_rebuilt_images
+
+                checked_target()
+                if (
+                    not images_only and is_image_embedding_enabled(target)
+                    and current.publications.keys() - verified_plans.keys()
                 ):
                     raise ConflictError("图片向量回读校验不完整，请重试")
-
-            async def complete():
+                # Only an exact, verified publication can advance its original document job.
+                # The same transaction also commits the generation pointer for a full reset.
+                await reconcile_rebuilt_images(
+                    session, target=target.model_copy(update={"active_vector_generation": image_generation}),
+                    publications=current.publications,
+                    plans={key: plan for key, plan in verified_plans.items() if key in current.publications},
+                    full_reset=not images_only,
+                )
                 if lost.is_set():
                     raise JobYielded(SOURCE_BUSY)
                 await session.delete(pending)
@@ -406,7 +438,7 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
                 job.finished_at = datetime.now(UTC)
 
             if images_only:
-                await complete()
+                await complete(verified)
                 await session.commit()
                 return
             # Release the source snapshot before storage verification and the configuration publication barriers.
@@ -437,7 +469,7 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
                     update(OctxDocumentBinding).where(OctxDocumentBinding.document_id.in_(published_ids))
                     .values(content_revision=OctxDocumentBinding.content_revision + 1)
                 )
-                await complete()
+                await complete(current)
 
             await settings_service.publish_embedding_reset(
                 session, engine_manager, patch, job_id, prepare=prepare_publication,
@@ -456,7 +488,8 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
                 raise JobYielded(SOURCE_BUSY) from error
             if persisted is None:
                 raise
-            if getattr(error, "retryable", False) and persisted.attempts < settings.job_max_attempts:
+            transient = isinstance(error, (TimeoutError, ConnectionError, OperationalError))
+            if getattr(error, "retryable", transient) and persisted.attempts < settings.job_max_attempts:
                 # Keep the private target and its checkpoint for the queue's bounded retry.
                 raise ServiceUnavailableError("向量服务暂时不可用，将从已完成的批次继续重试") from None
             pending = await pending_target(session)

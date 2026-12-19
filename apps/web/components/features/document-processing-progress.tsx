@@ -1,7 +1,7 @@
 "use client";
 
 import { CheckCircle2, ChevronRight, Circle, Loader2, Pause, XCircle } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useFormatter, useTranslations } from "next-intl";
 
 import type { DocumentActivity } from "@/lib/document-activity";
 import {
@@ -35,7 +35,8 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
   compact?: boolean;
 }) {
   const t = useTranslations("DocumentProcessing");
-  const { stage, counts, showBar, subtasks, phase } = documentProcessingState(document, activity);
+  const format = useFormatter();
+  const { stage, counts, fraction, images, showBar, subtasks, phase } = documentProcessingState(document, activity);
   if (phase === "deleting") {
     // The detail panel does not derive a mutation activity object; fall back to
     // the deletion job carried on the document so the checklist follows it.
@@ -51,7 +52,23 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
   const showFinalizingDetail = detail && stage === "finalizing";
   if (!subtasks && !counts && !showFinalizingDetail) return null;
 
-  const chunkLabel = counts ? t("chunks", counts) : null;
+  const countLabel = counts ? t(images ? "images" : "chunks", counts) : null;
+  // Do not round an incomplete subtask up to 100% on large documents.
+  const percent = fraction === null ? null : format.number(Math.min(fraction, 0.999), {
+    style: "percent", maximumFractionDigits: 1,
+  });
+  const imageDetail = images && [
+    document.has_publication && t(phase === "paused" ? "imagesPaused" : "imagesIncomplete"),
+    stage === "image_indexing" && document.total_images == null && t("scanningImages"),
+    stage === "image_indexing" && document.total_images === 0 && !document.failed_images && t("noImages"),
+    stage === "image_indexing" && counts && counts.completed === counts.total && t("verifyingImages"),
+  ].filter(Boolean).join(" · ");
+  const progressLabel = [
+    countLabel,
+    images && counts && document.reused_images != null && t("reusedImages", { count: document.reused_images }),
+    images && document.failed_images != null && (counts || document.failed_images > 0)
+      && t("failedImages", { count: document.failed_images }),
+  ].filter(Boolean).join(" · ");
   const barWidthClass = compact ? "w-full" : "w-full max-w-xs";
 
   return (
@@ -66,6 +83,7 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
             <li
               key={task.id}
               role="listitem"
+              aria-current={task.status === "active" ? "step" : undefined}
               data-subtask={task.id}
               data-subtask-status={task.status}
               className="inline-flex items-center gap-1"
@@ -83,6 +101,9 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
                 )}
               >
                 {t(`subtasks.${task.id}`)}
+                {percent && task.id === (images ? "imageEmbed" : "extract") && (
+                  <span className="whitespace-nowrap tabular-nums"> {percent}</span>
+                )}
               </span>
               <span className="sr-only">{t(`subtaskStatus.${task.status}`)}</span>
             </li>
@@ -92,15 +113,16 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
       {showFinalizingDetail && (
         <p className="text-xs text-muted-foreground" role="status">{t("finalizingDescription")}</p>
       )}
-      {chunkLabel && <span className="block tabular-nums">{chunkLabel}</span>}
-      {showBar && counts && chunkLabel && (
+      {imageDetail && <p role="status">{imageDetail}</p>}
+      {progressLabel && <span className="block tabular-nums">{progressLabel}</span>}
+      {showBar && counts && (
         <div
           role="progressbar"
-          aria-label={t("chunkProgress")}
+          aria-label={t(images ? "imageProgress" : "chunkProgress")}
           aria-valuemin={0}
           aria-valuemax={counts.total}
           aria-valuenow={counts.completed}
-          aria-valuetext={chunkLabel}
+          aria-valuetext={`${percent} · ${progressLabel}`}
           className={cn("h-1.5 overflow-hidden rounded-full bg-muted", barWidthClass)}
         >
           <div

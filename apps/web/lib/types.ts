@@ -120,6 +120,7 @@ export interface SourceSnapshots {
   ready_count: number;
   excluded_count: number;
   busy_count: number;
+  incomplete_image_documents?: string | null;
   total_bytes: number;
   snapshots: SourceSnapshot[];
   /** Most recent operation, including operations that already finished. */
@@ -174,10 +175,14 @@ export interface Doc {
   chunk_count: number;
   event_count: number;
   progress: number;
-  /** Current processing stage and observed chunk counts, separate from durable checkpoints. */
+  /** Current stage and observed counts for display. Verified images include reused images. */
   processing_stage?: string | null;
   processed_chunks?: number | null;
   total_chunks?: number | null;
+  processed_images?: number | null;
+  total_images?: number | null;
+  reused_images?: number | null;
+  failed_images?: number | null;
   token_usage: number;
   error: string | null;
   /** 失败责任层（api / llm / engine / storage / network），仅失败时有值。 */

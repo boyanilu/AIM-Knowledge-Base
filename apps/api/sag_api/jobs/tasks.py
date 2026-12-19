@@ -64,6 +64,7 @@ from sag_api.sag.document_identity import (
 from sag_api.sag.document_vector_identity import refresh_source_vector_identity
 from sag_api.sag.dto import extraction_display_percent
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
+from sag_api.services.document_images import advance_document_images, vector_target
 from sag_api.services.embedding_reset import run_reset
 from sag_api.services.source_operation_service import (
     acquire_operation_lease,
@@ -314,12 +315,27 @@ async def _process_document_unlocked(
     saved_request = (job.payload or {}).get("process_request")
     if saved_request is None and (job.payload or {}).get("process_checkpoint"):
         raise ValidationError("旧任务断点不能直接恢复，请确认重新处理文档")
-    request = ProcessSourceRequest.model_validate(saved_request) if saved_request is not None else None
-    from sag_api.services.document_service import reconcile_document_receipt
+    from sag_api.services.document_service import DocumentReceipt, reconcile_document_receipt
 
-    if await reconcile_document_receipt(session, source, document, job, engine_manager):
-        await session.commit()
+    async def accept_receipt(result: OperationResult | None = None, run: str | None = None) -> bool:
+        if lease_lost.is_set():
+            raise JobPaused()
+        receipt = await reconcile_document_receipt(
+            session, source, document, job, engine_manager, result=result, expected_run_id=run,
+            job_queue=job_queue, lease_lost=lease_lost,
+        )
+        if receipt == DocumentReceipt.STALE:
+            await _yield_after_document_transition_lost(session, document_id, control_revision)
+        if receipt == DocumentReceipt.IMAGES:
+            await advance_document_images(
+                session, source, document, job, engine_manager, lease_lost=lease_lost, job_queue=job_queue,
+            )
+        return receipt != DocumentReceipt.UNFINISHED
+
+    document_id, job_id = document.id, job.id
+    if await accept_receipt():
         return
+    request = ProcessSourceRequest.model_validate(saved_request) if saved_request is not None else None
     input_artifact = (job.payload or {}).get("input_artifact")
     input_path = input_artifact["path"] if input_artifact else document.storage_path
     preserve_publication = document.has_publication
@@ -329,7 +345,6 @@ async def _process_document_unlocked(
         await session.refresh(job, attribute_names=["payload"])
         return dict(job.payload or {})
 
-    document_id, job_id = document.id, job.id
     run_id = new_id()
     previous_run_id = document.processing_run_id
     active_states = [DocumentStatus.PENDING, DocumentStatus.LOADING, DocumentStatus.EXTRACTING]
@@ -395,7 +410,7 @@ async def _process_document_unlocked(
                     else_=Document.progress,
                 )
             elif stage == "finalizing":
-                values["progress"] = case((Document.progress < 95, 95), else_=Document.progress)
+                values["progress"] = case((Document.progress < 90, 90), else_=Document.progress)
         await update_display(values)
 
     async def on_progress(completed: int, total: int) -> None:
@@ -406,7 +421,7 @@ async def _process_document_unlocked(
                 "processing_stage": "finalizing" if completed >= total else "extracting",
                 "processed_chunks": completed,
                 "total_chunks": total,
-                "progress": extraction_display_percent(completed, total, committed=False),
+                "progress": extraction_display_percent(completed, total),
             },
             condition=(
                 (Document.status == DocumentStatus.EXTRACTING)
@@ -688,6 +703,7 @@ async def _process_document_unlocked(
                             "control_revision": control_revision,
                             "extraction_model": configured_extraction_model(runtime_settings),
                             "vector_identity": configured_embedding_identity(runtime_settings),
+                            "vector_target": vector_target(runtime_settings),
                         }
                     )
                     .execution_options(synchronize_session=False)
@@ -777,38 +793,8 @@ async def _process_document_unlocked(
     await session.refresh(document)
     if document.status in _DELETE_CONTROL_STATES:
         raise JobPaused()
-    from sag_api.services.document_service import publish_document_result
-
     await refresh_payload()
-    if not await publish_document_result(
-        session,
-        source,
-        document,
-        job,
-        result,
-        expected_run_id=run_id if display_initialized else previous_run_id,
-    ):
-        await _yield_after_document_transition_lost(session, document_id, control_revision)
-    await session.commit()
-    try:
-        from sag_api.sag.image_vectors import delete_by_document, is_image_embedding_enabled
-        from sag_api.services.image_rebuild import sync_published_images
-
-        runtime_settings = getattr(engine_manager, "_settings", None)
-        if runtime_settings is not None:
-            if is_image_embedding_enabled(runtime_settings) and document.sag_source_id:
-                await sync_published_images(
-                    session, engine_manager, source, document, runtime_settings, lease_lost=lease_lost,
-                )
-            else:
-                await asyncio.to_thread(
-                    delete_by_document,
-                    runtime_settings.effective_data_dir,
-                    document.id,
-                    generation=getattr(runtime_settings, "active_vector_generation", None),
-                )
-    except Exception as error:  # 图片旁路失败不阻断已完成的文档发布，不记录模型请求内容。
-        log.warning("文档图片向量同步失败 doc=%s error_type=%s", document.id, type(error).__name__)
+    await accept_receipt(result, run_id if display_initialized else previous_run_id)
     log.info(
         "文档处理完成 doc=%s parser=%s cached=%s chunks=%d events=%d tokens=%d",
         document.id,
@@ -818,15 +804,6 @@ async def _process_document_unlocked(
         events.event_count,
         token_usage,
     )
-    if job_queue is not None:
-        from sag_api.services.universe_service import schedule_universe_refresh
-
-        await schedule_universe_refresh(
-            session,
-            job_queue,
-            source_id=source.id,
-            reason="document_processed",
-        )
 
 
 async def delete_document_task(
