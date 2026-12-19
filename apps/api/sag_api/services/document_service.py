@@ -766,6 +766,7 @@ async def qualify_historical_publications(session: AsyncSession) -> None:
 
 class DocumentReceipt(Enum):
     UNFINISHED = auto()
+    EXTRACT_PREPARED = auto()
     STALE = auto()
     IMAGES = auto()
     COMPLETE = auto()
@@ -951,6 +952,14 @@ async def reconcile_document_receipt(
         expected_run_id = document.processing_run_id
         async with engine_manager.use_concurrently(source.sag_source_config_id, source) as engine:
             result = await engine.get_operation_status(request.context.operation_id)
+        # An exact replay of a prepared extraction skips all extraction progress events.
+        if (
+            job.status == JobStatus.RUNNING and result is not None and result.checkpoint == "extract_prepared"
+            and (result.status == "running" or (result.status == "failed" and result.retryable is True))
+            and job.payload.get("control_revision") == document.control_revision
+            and _matches_document_request(source, document, job, request, result)
+        ):
+            return DocumentReceipt.EXTRACT_PREPARED
         if recover_progress and result is not None and result.status != "succeeded":
             await _recover_extraction_progress(session, source, document, job, request, result)
     if result is None or result.status != "succeeded" or result.checkpoint != "ready":

@@ -317,7 +317,7 @@ async def _process_document_unlocked(
         raise ValidationError("旧任务断点不能直接恢复，请确认重新处理文档")
     from sag_api.services.document_service import DocumentReceipt, reconcile_document_receipt
 
-    async def accept_receipt(result: OperationResult | None = None, run: str | None = None) -> bool:
+    async def accept_receipt(result: OperationResult | None = None, run: str | None = None) -> DocumentReceipt:
         if lease_lost.is_set():
             raise JobPaused()
         receipt = await reconcile_document_receipt(
@@ -330,10 +330,11 @@ async def _process_document_unlocked(
             await advance_document_images(
                 session, source, document, job, engine_manager, lease_lost=lease_lost, job_queue=job_queue,
             )
-        return receipt != DocumentReceipt.UNFINISHED
+        return receipt
 
     document_id, job_id = document.id, job.id
-    if await accept_receipt():
+    receipt = await accept_receipt()
+    if receipt in (DocumentReceipt.COMPLETE, DocumentReceipt.IMAGES):
         return
     request = ProcessSourceRequest.model_validate(saved_request) if saved_request is not None else None
     input_artifact = (job.payload or {}).get("input_artifact")
@@ -374,16 +375,19 @@ async def _process_document_unlocked(
             log.warning("文档处理状态更新失败 doc=%s error_type=%s", document_id, type(exc).__name__)
             return False
 
-    display_initialized = await update_display(
-        {
-            "processing_run_id": run_id,
-            "processing_stage": "queued",
-            "processed_chunks": 0 if request is not None else None,
-            "total_chunks": document.total_chunks if request is not None else None,
-            "status": DocumentStatus.PENDING if document.status == DocumentStatus.FAILED else document.status,
-        },
-        initialize=True,
-    )
+    display = {
+        "processing_run_id": run_id,
+        "processing_stage": "queued",
+        "processed_chunks": 0 if request is not None else None,
+        "total_chunks": document.total_chunks if request is not None else None,
+        "status": DocumentStatus.PENDING if document.status == DocumentStatus.FAILED else document.status,
+    }
+    if receipt == DocumentReceipt.EXTRACT_PREPARED:
+        display.update(
+            status=DocumentStatus.EXTRACTING, processing_stage="finalizing",
+            processed_chunks=document.total_chunks, progress=90,
+        )
+    display_initialized = await update_display(display, initialize=True)
 
     async def on_stage(stage: str) -> None:
         stage = "parsing" if stage == "loading" else stage

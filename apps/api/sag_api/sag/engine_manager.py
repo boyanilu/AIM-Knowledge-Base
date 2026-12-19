@@ -41,6 +41,7 @@ from sag_api.sag.dto import (
 )
 from sag_api.sag.engine_access import EngineAccess
 from sag_api.sag.errors import map_sag_errors
+from sag_api.sag.event_embeddings import install_event_embedding_recovery
 from sag_api.sag.incremental_processor import IncrementalDocumentProcessor, ProgressCallback
 from sag_api.sag.lancedb_delete import VectorDeleteCallback, delete_data_source
 from sag_api.sag.search_reader import SearchReader, search_source_timeout_seconds
@@ -633,6 +634,7 @@ class EngineManager:
                         await engine.start()
                         await self._configure_sqlite_document_store(engine)
                     try:
+                        install_event_embedding_recovery(engine)
                         await self._ensure_source_config(source_config_id, source, engine)
                         await self._ensure_universe_query_indexes(engine)
                     except Exception:
