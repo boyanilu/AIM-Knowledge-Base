@@ -27,6 +27,8 @@ dsh --profile web
 
 `doctor` 显示“KG 已连接”后，启动或重启 Web 即可使用插件。本机通常自动连接，无需 Python 或手工填写密钥。
 
+在 Windows 上，插件默认通过 `%APPDATA%\AIM-KB\connection.json` 自动发现本机服务，个人版 CLI 可以共用这份文件。如果后端仍写入旧位置，请将 `SAG_DSH_CONNECTION_FILE` 设为新文件的绝对路径，然后重启后端和 DSH。文件含访问令牌，请勿分享。
+
 ## 连接 KG
 
 桌面版和 Web 均可在 **插件 → 已安装插件 → AIM 知识库 → 知识库连接** 中配置。选择 **自动发现**，或输入后端地址和端口，例如 `http://127.0.0.1` 和 `18000`。首次连接远程服务器时，在 AIM **设置 → 集成 → Agent 插件 → 下载配置** 获取 `agent-connection.json`，然后选择 **导入配置**。文件含访问令牌，请勿分享。

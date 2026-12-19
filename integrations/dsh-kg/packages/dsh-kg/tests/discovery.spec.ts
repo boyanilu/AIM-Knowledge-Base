@@ -39,15 +39,22 @@ function response(value: unknown, status = 200): ReturnType<DiscoveryFetch> {
 }
 
 describe('platformConnectionPaths', () => {
-  it('tries the KG directory first and honours an explicit file override', () => {
+  it('uses only the shared AIM-KB file on Windows unless explicitly overridden', () => {
+    const home = 'C:\\Users\\test'
+    const env = { APPDATA: 'D:\\Roaming' }
+    expect(platformConnectionPaths(env, 'win32', home)).toEqual(['D:\\Roaming\\AIM-KB\\connection.json'])
+    expect(platformConnectionPaths({}, 'win32', home)).toEqual([
+      'C:\\Users\\test\\AppData\\Roaming\\AIM-KB\\connection.json',
+    ])
+    const custom = 'C:\\custom.json'
+    expect(platformConnectionPaths({ ...env, SAG_DSH_CONNECTION_FILE: custom }, 'win32', home)).toEqual([custom])
+  })
+
+  it('tries the KG directory first on macOS and Linux and honours an explicit file override', () => {
     const previousDirectory = 'SAG'
     expect(platformConnectionPaths({}, 'darwin', '/Users/test')).toEqual([
       '/Users/test/Library/Application Support/KG/dsh-connection.json',
       '/Users/test/Library/Application Support/' + previousDirectory + '/dsh-connection.json',
-    ])
-    expect(platformConnectionPaths({ APPDATA: 'C:\\Users\\test\\AppData\\Roaming' }, 'win32', 'C:\\Users\\test')).toEqual([
-      'C:\\Users\\test\\AppData\\Roaming\\KG\\dsh-connection.json',
-      'C:\\Users\\test\\AppData\\Roaming\\' + previousDirectory + '\\dsh-connection.json',
     ])
     expect(platformConnectionPaths({ XDG_CONFIG_HOME: '/tmp/config' }, 'linux', '/home/test')).toEqual([
       '/tmp/config/kg/dsh-connection.json',
