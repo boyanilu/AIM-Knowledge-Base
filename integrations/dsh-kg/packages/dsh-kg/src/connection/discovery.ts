@@ -40,11 +40,7 @@ export interface DiscoverConnectionOptions {
   readonly fetch: DiscoveryFetch
 }
 
-function joinForPlatform(platform: NodeJS.Platform, ...parts: string[]): string {
-  return (platform === 'win32' ? win32 : posix).join(...parts)
-}
-
-/** Honour an explicit export; otherwise try the KG and existing v1 server directories. */
+/** Honour an explicit export before looking for the local server's connection file. */
 export function platformConnectionPaths(
   env: Readonly<NodeJS.ProcessEnv>,
   platform: NodeJS.Platform,
@@ -52,17 +48,19 @@ export function platformConnectionPaths(
 ): readonly string[] {
   const explicit = env.KG_DSH_CONNECTION_FILE || env[`${V1_SERVER_PREFIX}_DSH_CONNECTION_FILE`]
   if (explicit) return [explicit]
+  if (platform === 'win32') {
+    const roaming = env.APPDATA || win32.join(home, 'AppData', 'Roaming')
+    return [win32.join(roaming, 'AIM-KB', 'connection.json')]
+  }
   let configRoot: string
   let directories = ['KG', V1_SERVER_PREFIX]
   if (platform === 'darwin') {
     configRoot = posix.join(home, 'Library', 'Application Support')
-  } else if (platform === 'win32') {
-    configRoot = env.APPDATA || win32.join(home, 'AppData', 'Roaming')
   } else {
     configRoot = env.XDG_CONFIG_HOME || posix.join(home, '.config')
     directories = directories.map(directory => directory.toLowerCase())
   }
-  return directories.map(directory => joinForPlatform(platform, configRoot, directory, 'dsh-connection.json'))
+  return directories.map(directory => posix.join(configRoot, directory, 'dsh-connection.json'))
 }
 
 function message(error: unknown): string {

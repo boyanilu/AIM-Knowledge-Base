@@ -27,6 +27,8 @@ dsh --profile web
 
 When `doctor` reports that KG is connected, start or restart Web. Local discovery usually connects automatically, without Python or manual credentials.
 
+On Windows, the plugin looks for `%APPDATA%\AIM-KB\connection.json` by default. The personal CLI can share this file. If your backend still writes to the old location, set `SAG_DSH_CONNECTION_FILE` to the full path of the new file and restart the backend and DSH. Keep the file private because it contains an access token.
+
 ## Connect KG
 
 In DSH Desktop or Web, open **Plugins → Installed plugins → AIM Knowledge Base → Knowledge base connection**. Select **Auto-detect** or enter a backend address and port, such as `http://127.0.0.1` and `18000`. For a new remote server, download `agent-connection.json` from **Settings → Integrations → Agent plugin → Download configuration** in AIM, then select **Import file**. Keep this file private because it contains an access token.
