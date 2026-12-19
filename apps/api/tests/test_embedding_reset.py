@@ -97,6 +97,10 @@ async def test_reset_probes_before_confirmation_and_only_publishes_complete_vect
             )
             assert changed_url.status_code == 409
             body = {"target": target, "confirmation_token": token}
+            connection_probe.reset_mock()
+            with monkeypatch.context() as patch:
+                patch.setattr(stock, "active_vector_generation", "a" * 32)
+                assert (await client.post(path, json=body)).status_code == 409
             accepted = await client.post(path, json=body)
             assert accepted.status_code == 202
             job_id = accepted.json()["id"]
@@ -150,8 +154,21 @@ async def test_reset_probes_before_confirmation_and_only_publishes_complete_vect
             sync_handler.assert_awaited_once()
             result = (await client.get(path)).json()
             assert "pending-secret" not in str(result)
+            assert result["id"] == job_id
             assert result["status"] == ("failed" if fail_build else "succeeded")
             assert stock.active_vector_generation == (None if fail_build else job_id)
+
+            replay = await client.post(path, json=body)
+            assert replay.status_code == 202
+            assert replay.json() == result
+            assert (await client.post(path, json={**body, "scope": "images_only"})).status_code == 409
+            other_target = {**target, "embedding_model": "other"}
+            assert (await client.post(path, json={**body, "target": other_target})).status_code == 409
+            app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id="other")
+            assert (await client.post(path, json=body)).status_code == 409
+            queue.enqueue_durably.assert_awaited_once_with(job_id)
+            connection_probe.assert_not_awaited()
+
             manager.discard_vector_generation.assert_awaited_once()
             assert manager.discard_vector_generation.await_args.args[0] == (job_id if fail_build else None)
             async with sessions() as session:

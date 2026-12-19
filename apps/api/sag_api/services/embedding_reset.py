@@ -221,14 +221,17 @@ async def confirm(
         raise ConflictError("确认已过期或无效，请重新测试连接") from None
     if claims["sub"] != user_id:
         raise ConflictError("确认凭据与当前用户不符")
-    if claims["scope"] != body.scope or claims.get("generation") != settings.active_vector_generation:
-        raise ConflictError("重建范围或活动向量代已变化，请重新预览")
+    if claims["scope"] != body.scope:
+        raise ConflictError("重建范围已变化，请重新预览")
     patch, target = _reset_target(body.scope, body.target)
     if not hmac.compare_digest(claims["target"], _target_signature(target)):
         raise ConflictError("目标连接已变化，请重新测试连接")
+    # A successful full reset replaces the generation recorded in its own preview.
     previous = await session.get(Job, claims["jti"])
     if previous is not None:
         return _status(previous)
+    if claims.get("generation") != settings.active_vector_generation:
+        raise ConflictError("活动向量代已变化，请重新预览")
     inventory = await _inventory(session)
     if inventory.signature != claims["inventory"]:
         raise ConflictError("知识库内容已变化，请重新预览重置范围")
