@@ -8,7 +8,7 @@ dsh-kg 让 DeepSeek Harness 使用 KG 个人知识库，包括检索、阅读、
 
 - 插件 `0.0.5` 已在 DeepSeek Harness `0.3.0-rc.4` 上验证。宿主版本范围为 `>=0.3.0-rc.1 <1.0.0-0`，包含预发布版。
 - 支持 Node.js `^24.22.3` 或 `>=26.13.1`。本次验证使用 Node.js 24.22.3 和 pnpm 11.7.0。请确保 `dsh` 和 `pnpm` 位于 PATH 中。
-- KG：包含“连接 dsh”设置和本地连接器 API。
+- KG 需要支持「Agent 插件」设置和连接器 API。
 - embedded 引擎：`zleap-sag==0.15.0`，详见[高级配置](docs/embedded.md)。
 
 ## 开始使用
@@ -29,20 +29,24 @@ dsh --profile web
 
 ## 连接 KG
 
-如果自动发现没有成功，任选一种方式保存连接：
+桌面版和 Web 均可在 **插件 → 已安装插件 → AIM 知识库 → 知识库连接** 中配置。选择 **自动发现**，或输入后端地址和端口，例如 `http://127.0.0.1` 和 `18000`。首次连接远程服务器时，在 AIM **设置 → 集成 → Agent 插件 → 下载配置** 获取 `agent-connection.json`，然后选择 **导入配置**。文件含访问令牌，请勿分享。
+
+**测试连接** 不写入配置。**保存** 会验证 REST 和 MCP，通过后立即应用到当前 profile。远程后端仅更换端口时，请先确认新端口仍属于同一服务。更换主机、协议或路径时，请重新导入。
+
+也可以使用命令行。
 
 ```sh
 # 自动发现已经启动的 KG
 dsh plugin --profile web exec dsh-kg setup
 
-# 使用 KG“连接 dsh”设置导出的连接文件
-dsh plugin --profile web exec dsh-kg setup ./kg-dsh.json
+# 使用「Agent 插件」设置导出的连接文件
+dsh plugin --profile web exec dsh-kg setup ./agent-connection.json
 
 # 指定 KG 的本机地址
 dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 ```
 
-使用导出文件时，请在文件所在目录执行命令，或将 `./kg-dsh.json` 替换为实际路径。配置后运行 `dsh plugin --profile web exec dsh-kg doctor`，再重启 dsh。所有命令使用同一 profile 和相同的 `DSH_HOME`；自定义 profile 请一致替换 `web`。
+使用导出文件时，请在文件所在目录执行命令，或将 `./agent-connection.json` 替换为实际路径。配置后运行 `dsh plugin --profile web exec dsh-kg doctor`，再重启 dsh。所有命令使用同一 profile 和相同的 `DSH_HOME`；自定义 profile 请一致替换 `web`。
 
 ## 直接告诉 dsh
 

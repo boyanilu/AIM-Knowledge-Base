@@ -19,6 +19,7 @@ export interface ConnectionInspection {
   readonly capabilities?: KgCapabilityDescriptor
   readonly sourceCount: number
   readonly mcp?: McpProbeResult
+  readonly unauthorized?: boolean
   readonly errors?: readonly string[]
 }
 
@@ -46,11 +47,6 @@ export interface KgConnectionManagerDeps {
   readonly readyCacheTtlMs?: number
 }
 
-function errorMessage(error: unknown, descriptor: KgConnectionDescriptor): string {
-  const message = error instanceof Error ? error.message : String(error)
-  return message.split(descriptor.accessToken).join('<redacted>')
-}
-
 /** Run health, readiness, capabilities, source count, and MCP compatibility checks without mutations. */
 export async function inspectKgConnection(
   descriptor: KgConnectionDescriptor,
@@ -59,14 +55,20 @@ export async function inspectKgConnection(
   mcpProbe: (descriptor: KgConnectionDescriptor, signal: AbortSignal, capabilities: readonly string[]) => Promise<McpProbeResult>
     = (candidate, candidateSignal, capabilities) => probeMcp(candidate, candidateSignal, undefined, capabilities),
 ): Promise<ConnectionInspection> {
-  const errors: string[] = []
+  const diagnostics: { unauthorized?: boolean; errors?: string[] } = {}
+  function record(error: unknown) {
+    if (error instanceof KgApiError && (error.status === 401 || error.status === 403)) diagnostics.unauthorized = true
+    const message = error instanceof Error ? error.message : String(error)
+    diagnostics.errors ??= []
+    diagnostics.errors.push(message.split(descriptor.accessToken).join('<redacted>'))
+  }
   let health = false
   try {
     await gateway.health(signal)
     health = true
   } catch (error) {
-    errors.push(errorMessage(error, descriptor))
-    return { status: 'unreachable', health, ready: false, sourceCount: 0, errors }
+    record(error)
+    return { status: 'unreachable', health, ready: false, sourceCount: 0, ...diagnostics }
   }
 
   const [readyResult, capabilitiesResult] = await Promise.allSettled([
@@ -95,7 +97,7 @@ export async function inspectKgConnection(
   const sourceCount = sourcesResult.status === 'fulfilled' ? sourcesResult.value.length : 0
   const mcp = mcpResult.status === 'fulfilled' ? mcpResult.value : undefined
   for (const result of [readyResult, capabilitiesResult, ...(supportsSourceList ? [sourcesResult] : []), ...(capabilitiesResult.status === 'fulfilled' ? [mcpResult] : [])]) {
-    if (result.status === 'rejected') errors.push(errorMessage(result.reason, descriptor))
+    if (result.status === 'rejected') record(result.reason)
   }
   let status: KgConnectionStatus
   if (!ready || (supportsSourceList && sourcesResult.status === 'rejected')) {
@@ -114,7 +116,7 @@ export async function inspectKgConnection(
     sourceCount,
     ...(capabilities === undefined ? {} : { capabilities }),
     ...(mcp === undefined ? {} : { mcp }),
-    ...(errors.length === 0 ? {} : { errors }),
+    ...diagnostics,
   }
 }
 
@@ -184,7 +186,11 @@ export class KgConnectionManager {
 
     const discovery = await this.deps.discover(signal)
     assertOwned()
-    if (discovery.descriptor === undefined) {
+    // A failing saved server must never redirect a write to an unrelated KG.
+    // A moved instance retains its token. A rotated token retains its endpoints.
+    if (discovery.descriptor === undefined || (saved !== undefined
+      && discovery.descriptor.accessToken !== saved.accessToken
+      && (discovery.descriptor.apiUrl !== saved.apiUrl || discovery.descriptor.mcpUrl !== saved.mcpUrl))) {
       if (saved !== undefined && savedInspection !== undefined) return { ...savedInspection, descriptor: saved, discovery }
       return { status: 'not-found', health: false, ready: false, sourceCount: 0, discovery }
     }
@@ -252,6 +258,15 @@ export class KgConnectionManager {
   /** Use an existing transport for assets from a completed search, without discovery or network probes. */
   get current(): KgConnectionReport | undefined {
     return this.connected
+  }
+
+  /** Retire cached assets and in-flight checks as soon as the user switches servers. */
+  invalidate(): void {
+    ++this.generation
+    this.latestAdmittedRequest = ++this.requestSequence
+    this.flight = undefined
+    this.closeDetached(this.connected?.gateway)
+    this.connected = undefined
   }
 
   /** Load the caller's latest saved descriptor, then share only a matching connection flight. */

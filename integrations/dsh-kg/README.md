@@ -20,15 +20,19 @@ dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
-`doctor` 显示“KG 已连接”后，直接在 dsh 中提出任务，例如“在 KG 里查找上传限制，并引用原文”。如果未发现 KG，可自动发现、使用 KG 导出的连接文件，或指定本机地址：
+在 DSH 桌面版或 Web 中打开 **插件 → 已安装插件 → AIM 知识库 → 知识库连接**。本机可以选 **自动发现**，也可以填写后端地址（如 `http://127.0.0.1`）和端口（如 `18000`）。首次连接远程后端时，从 AIM **设置 → 集成 → Agent 插件 → 下载配置** 获取 `agent-connection.json`，再选 **导入配置**。文件含访问令牌，请勿上传到聊天。
+
+**测试连接** 只检查目标后端。**保存** 会重新验证 REST 和 MCP，通过后在当前 profile 生效，无需重启。此时可直接提问，例如“在 KG 里查找上传限制，并引用原文”。[连接说明](docs/usage.zh.md#保存连接)介绍了远程改端口和凭据的处理。
+
+无图形界面时，可用命令行保存连接。
 
 ```sh
 dsh plugin --profile web exec dsh-kg setup
-dsh plugin --profile web exec dsh-kg setup ./kg-dsh.json
+dsh plugin --profile web exec dsh-kg setup ./agent-connection.json
 dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 ```
 
-使用导出文件时，请在文件所在目录执行命令，或将 `./kg-dsh.json` 替换为实际路径。
+使用导出文件时，请在文件所在目录执行命令，或将 `./agent-connection.json` 替换为实际路径。
 
 ## 安装问答 skill
 

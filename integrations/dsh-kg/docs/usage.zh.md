@@ -10,7 +10,7 @@
 
 插件 **0.0.5** 已在 DeepSeek Harness **0.3.0-rc.4** 上验证。安装本版后，DSH 在 `>=0.3.0-rc.1 <1.0.0-0` 范围内升级（含预发布版）时，无需同步升级插件。
 
-准备 Node.js 24.22.3 和 pnpm 11.7.0，确保 `dsh` 与 `pnpm` 在 PATH 中。KG 需要包含 **设置 → 集成 → 连接 dsh** 和本地连接器 API。
+准备 Node.js 24.22.3 和 pnpm 11.7.0，确保 `dsh` 与 `pnpm` 在 PATH 中。KG 需要包含 **设置 → 集成 → Agent 插件** 和连接器 API。
 
 ## 安装并启动
 
@@ -34,20 +34,35 @@ dsh --profile web
 
 ## 保存连接
 
-如果自动发现没有成功，任选一种方式配置连接。
+### 桌面版和 Web
+
+打开 **插件 → 已安装插件 → AIM 知识库 → 知识库连接**。默认的 `local` 模式支持本机和远程 AIM 后端。直接托管 Python 引擎的 `embedded` 模式不使用此设置。
+
+| 场景 | 操作 |
+| --- | --- |
+| 本机自动连接 | 选择 **自动发现**，核对插件找到的地址。 |
+| 本机使用其他端口 | 在 **后端地址** 输入 `http://127.0.0.1`，在 **端口** 输入实际端口，如 `18000`。也可以粘贴完整地址。 |
+| 首次连接远程服务，或更换主机、协议、路径、令牌 | 登录目标 AIM，在 **设置 → 集成 → Agent 插件 → 下载配置** 获取 `agent-connection.json`。在 DSH 选择 **导入配置**。文件内含令牌，请妥善保管。远程服务建议使用 HTTPS。 |
+| 同一远程后端只改了端口 | 修改端口并确认新端口仍由该服务使用。确认后插件才会把已保存的凭据发往新端口。 |
+
+**测试连接** 只检查当前填写的地址。**保存** 会再次检查 REST 和 MCP，验证失败时保留原配置。成功后，下一次知识库操作立即使用新连接。插件会同步更新 `/api/v1` 和 `/mcp/`，并保留共同的反向代理路径前缀。端口留空时使用协议默认值。
+
+界面保存的令牌由 DSH Credentials 按 profile 分开管理。旧版 `setup` 保存的共享令牌仍可读取。每台电脑都要单独导入远程配置，AIM 重建连接后需重新导入新文件。
+
+### 命令行
 
 ```sh
 # 自动发现已经启动的本机 KG
 dsh plugin --profile web exec dsh-kg setup
 
-# 使用 KG“连接 dsh”设置导出的文件
-dsh plugin --profile web exec dsh-kg setup ./kg-dsh.json
+# 使用「Agent 插件」设置导出的文件
+dsh plugin --profile web exec dsh-kg setup ./agent-connection.json
 
 # 指定 KG 的本机地址
 dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 ```
 
-使用导出文件时，请在文件所在目录执行命令，或将 `./kg-dsh.json` 替换为实际路径。配置后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启 dsh。
+使用导出文件时，请在文件所在目录执行命令，或将 `./agent-connection.json` 替换为实际路径。配置后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启 dsh。
 
 所有步骤使用同一 profile 和相同的 `DSH_HOME`。自定义 profile 请一致替换所有命令中的 `web`。
 

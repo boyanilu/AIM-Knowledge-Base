@@ -8,6 +8,7 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
 import { Config, resolveConfig, type Config as PluginConfig, type ResolvedEmbeddedConfig, type ResolvedLocalConfig } from './config.js'
 import { discoverConnection, platformConnectionPaths } from './connection/discovery.js'
+import { connectionEditor } from './connection/editor.js'
 import { KgConnectionManager } from './connection/manager.js'
 import type { KgLocalSettings } from './connection/types.js'
 import { registerKgSettings, KgConnectionStore } from './connection/store.js'
@@ -61,17 +62,23 @@ async function applyEmbedded(ctx: Context, config: ResolvedEmbeddedConfig): Prom
 async function applyLocal(ctx: Context, config: ResolvedLocalConfig, connection: KgLocalSettings | Volatile<KgLocalSettings> | undefined, namespace: string): Promise<void> {
   await ctx.effect(async function* () {
     const settings = registerKgSettings(ctx, connection, namespace)
-    const store = new KgConnectionStore({ credentials: ctx.credentials, settings })
+    const profile = ctx.get('profileContext')
+    const store = new KgConnectionStore({ credentials: ctx.credentials, settings, ...(profile && { profile: profile.name }) })
+    const discover = (signal: AbortSignal, url?: string) => discoverConnection({
+      fs: ctx.fs,
+      paths: url ? [] : platformConnectionPaths(process.env, process.platform, homedir()),
+      urls: url ? [url] : config.discoveryUrls,
+      fetch: (endpoint, init) => fetch(endpoint, { ...init, redirect: 'error' }),
+    }, signal)
     const manager = new KgConnectionManager({
-      store,
+      store, discover,
       requestTimeoutMs: config.requestTimeoutMs,
       readyCacheTtlMs: config.connectionCacheTtlMs,
-      discover: signal => discoverConnection({
-        fs: ctx.fs,
-        paths: platformConnectionPaths(process.env, process.platform, homedir()),
-        urls: config.discoveryUrls,
-        fetch: (url, init) => fetch(url, init),
-      }, signal),
+    })
+    ctx.inject(['connection'], scope => {
+      scope.connection.fetch?.register(connectionEditor({
+        store, discover, timeoutMs: config.requestTimeoutMs, onSaved: () => manager.invalidate(),
+      }))
     })
     const cite = registerCitations(ctx, manager)
     const tools = [

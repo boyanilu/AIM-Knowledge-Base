@@ -10,7 +10,7 @@ The default `local` mode connects to a running KG application. It uses KG REST o
 
 Plugin **0.0.5** was tested with DeepSeek Harness **0.3.0-rc.4**. The host range is `>=0.3.0-rc.1 <1.0.0-0`. Once you install this plugin, a later DSH 0.x release or prerelease alone does not require reinstallation.
 
-Prepare Node.js 24.22.3 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must include **Settings → Integrations → Connect dsh** and the local connector API.
+Prepare Node.js 24.22.3 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must include **Settings → Integrations → Agent plugin** and the connector API.
 
 ## Install and start
 
@@ -34,20 +34,35 @@ For DSH Desktop, open the app once to initialize its profile, then quit it compl
 
 ## Save a connection
 
-If discovery fails, choose one of these routes.
+### Desktop and Web
+
+Open **Plugins → Installed plugins → AIM Knowledge Base → Knowledge base connection**. The default `local` mode connects to a local or remote AIM server. The `embedded` Python engine runs independently of this setting.
+
+| Scenario | Action |
+| --- | --- |
+| Find a local server | Select **Auto-detect** and check the address. |
+| Use another local port | Enter `http://127.0.0.1` in **Backend address** and the actual port, such as `18000`, in **Port**. You can also paste the full URL. |
+| Connect to a new remote server or change the host, protocol, path or token | Sign in to AIM and download `agent-connection.json` from **Settings → Integrations → Agent plugin → Download configuration**. Select **Import file** in DSH. Keep the file private because it contains an access token. Use HTTPS for remote connections whenever possible. |
+| Change only the port on a saved remote server | Edit the port and confirm that it belongs to the same service before the plugin sends the saved credential to it. |
+
+**Test connection** checks only the selected address. **Save** checks REST and MCP again and keeps the previous settings if verification fails. The next knowledge base operation uses the new connection. The plugin updates both `/api/v1` and `/mcp/` and retains a shared reverse proxy path prefix. Leave the port blank to use the protocol default.
+
+DSH Credentials stores connections saved through this page separately for each profile. Existing shared credentials from `setup` remain readable. Import the file on each computer and repeat the import after rotating the connector token in AIM.
+
+### Command line
 
 ```sh
 # Discover a running local KG
 dsh plugin --profile web exec dsh-kg setup
 
-# Use the file exported from KG's Connect dsh settings
-dsh plugin --profile web exec dsh-kg setup ./kg-dsh.json
+# Use the file exported from the Agent plugin settings
+dsh plugin --profile web exec dsh-kg setup ./agent-connection.json
 
 # Specify the local KG address
 dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 ```
 
-For the exported-file route, run the command in that file's directory or replace `./kg-dsh.json` with its actual path. Run `dsh plugin --profile web exec dsh-kg doctor`, then start or restart dsh.
+For the exported-file route, run the command in that file's directory or replace `./agent-connection.json` with its actual path. Run `dsh plugin --profile web exec dsh-kg doctor`, then start or restart dsh.
 
 Use the same profile and `DSH_HOME` throughout. For a custom profile, replace `web` consistently in every command.
 

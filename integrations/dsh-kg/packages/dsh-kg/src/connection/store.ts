@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import { credentialKey, type CredentialProvider, type CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
@@ -8,7 +9,7 @@ import type { KgConnectionDescriptor, KgCredentialPayload, KgLocalSettings } fro
 /** The fixed settings namespace; its brand is type-only so host loading needs no helper export. */
 export const KG_SETTINGS_NAMESPACE = 'dsh-kg' as SettingsNamespace
 
-/** The only credential record owned by the local KG connection. */
+/** Legacy setups share this record across the DSH home. */
 export const KG_CREDENTIAL_KEY = credentialKey('dsh-kg', 'local')
 
 /** Machine-readable error for saved connection data that cannot be used safely. */
@@ -34,6 +35,7 @@ export class KgConnectionConfigurationError extends Error {
 export interface KgConnectionStoreDeps {
   readonly credentials: Pick<CredentialProvider, 'readRecord' | 'modifyRecord' | 'deleteRecord'>
   readonly settings: KgConnectionSettings
+  readonly profile?: string
 }
 
 /** Non-secret persistence used by either SettingsForms or the standalone profile editor. */
@@ -78,8 +80,8 @@ function localSettings(value: unknown): KgLocalSettings {
   if (value.mode !== 'local') {
     throw new KgConnectionConfigurationError('settings.mode', 'must be local')
   }
-  if (value.credentialId !== 'local') {
-    throw new KgConnectionConfigurationError('settings.credentialId', 'must be local')
+  if (value.credentialId !== 'local' && value.credentialId !== 'profile') {
+    throw new KgConnectionConfigurationError('settings.credentialId', 'must be local or profile')
   }
   for (const field of ['name', 'apiUrl', 'mcpUrl']) {
     if (typeof value[field] !== 'string') {
@@ -97,11 +99,11 @@ function localSettings(value: unknown): KgLocalSettings {
     apiUrl: value.apiUrl as string,
     mcpUrl: value.mcpUrl as string,
     defaultSourceId,
-    credentialId: 'local',
+    credentialId: value.credentialId,
   }
 }
 
-function credentialPayload(record: CredentialRecord): KgCredentialPayload {
+function credentialPayload(record: CredentialRecord, settings: KgLocalSettings): KgCredentialPayload {
   if (record.kind !== 'grant') {
     throw new KgConnectionConfigurationError('credential.kind', 'must be grant')
   }
@@ -109,6 +111,13 @@ function credentialPayload(record: CredentialRecord): KgCredentialPayload {
     throw new KgConnectionConfigurationError('credential.payload', 'must be an object')
   }
   const expected = new Set(['schemaVersion', 'accessToken'])
+  if (settings.credentialId === 'profile') {
+    expected.add('apiUrl')
+    expected.add('mcpUrl')
+    if (record.payload.apiUrl !== settings.apiUrl || record.payload.mcpUrl !== settings.mcpUrl) {
+      throw new KgConnectionConfigurationError('credential', 'does not match the configured endpoints')
+    }
+  }
   for (const key of Object.keys(record.payload)) {
     if (!expected.has(key)) {
       throw new KgConnectionConfigurationError(`credential.payload.${key}`, 'is not supported')
@@ -140,12 +149,23 @@ export class KgConnectionStore {
    */
   constructor(private readonly deps: KgConnectionStoreDeps) {}
 
+  private key(id: KgLocalSettings['credentialId']) {
+    if (id === 'local') return KG_CREDENTIAL_KEY
+    if (!this.deps.profile) throw new KgConnectionConfigurationError('profile', 'is unavailable')
+    const suffix = createHash('sha256').update(this.deps.profile).digest('hex')
+    return credentialKey('dsh-kg', `profile-${suffix}`)
+  }
+
   /** Read the saved connection, resolving the credential record again for every call. */
   async load(): Promise<KgConnectionDescriptor | undefined> {
-    const record = await this.deps.credentials.readRecord(KG_CREDENTIAL_KEY)
-    if (record === undefined) return undefined
     const settings = localSettings(await this.deps.settings.get())
-    const credential = credentialPayload(record)
+    if (!settings.apiUrl && !settings.mcpUrl && settings.credentialId === 'local') return undefined
+    const record = await this.deps.credentials.readRecord(this.key(settings.credentialId))
+    if (record === undefined) {
+      if (settings.credentialId === 'local') return undefined
+      throw new KgConnectionConfigurationError('credential', 'is missing')
+    }
+    const credential = credentialPayload(record, settings)
     try {
       return parseConnectionDescriptor({
         schemaVersion: settings.schemaVersion,
@@ -164,21 +184,23 @@ export class KgConnectionStore {
   }
 
   /** Persist a complete connection, deliberately keeping its token outside Settings. */
-  async save(descriptor: KgConnectionDescriptor): Promise<void> {
+  async save(descriptor: KgConnectionDescriptor, target?: KgLocalSettings['credentialId']): Promise<void> {
     const previous = await this.deps.settings.get()
+    const credentialId = target ?? previous.credentialId
+    const key = this.key(credentialId)
+    const endpoints = { apiUrl: descriptor.apiUrl, mcpUrl: descriptor.mcpUrl }
     await this.deps.settings.update({
       schemaVersion: 1,
       mode: 'local',
       name: descriptor.name,
-      apiUrl: descriptor.apiUrl,
-      mcpUrl: descriptor.mcpUrl,
+      ...endpoints,
       defaultSourceId: descriptor.defaultSourceId ?? null,
-      credentialId: 'local',
+      credentialId,
     })
     try {
-      await this.deps.credentials.modifyRecord(KG_CREDENTIAL_KEY, async () => ({
+      await this.deps.credentials.modifyRecord(key, async () => ({
         kind: 'grant',
-        payload: { schemaVersion: 1, accessToken: descriptor.accessToken },
+        payload: { schemaVersion: 1, accessToken: descriptor.accessToken, ...(credentialId === 'profile' ? endpoints : {}) },
       }))
     } catch (error) {
       try { await this.deps.settings.replace(previous) } catch (rollback) {
@@ -190,7 +212,7 @@ export class KgConnectionStore {
 
   /** Remove the saved local connection and its owned credential record. */
   async clear(): Promise<void> {
-    await this.deps.credentials.deleteRecord(KG_CREDENTIAL_KEY)
+    await this.deps.credentials.deleteRecord(this.key((await this.deps.settings.get()).credentialId))
     await this.deps.settings.replace({})
   }
 }

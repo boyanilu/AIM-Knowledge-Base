@@ -36,6 +36,7 @@ const required = [
   'package/package.json', 'package/lib/index.js', 'package/lib/index.d.ts', 'package/lib/cli.js',
   'package/lib/dsh-kg-cli.js', 'package/cordis.patch.yml', 'package/lib/client.js',
   'package/lib/local/citations.js', 'package/lib/local/preview.js',
+  'package/lib/connection/editor.js', 'package/locale/zh.json', 'package/locale/en.json',
   'package/runtime/pyproject.toml', 'package/runtime/uv.lock',
   'package/runtime/src/dsh_kg_runtime/__main__.py', 'package/scripts/setup-runtime.mjs',
   'package/docs/embedded.md', 'package/THIRD_PARTY_NOTICES',
@@ -56,6 +57,11 @@ function readPackedFile(filename, options = {}) {
 
 const archivePath = join(destination, archive)
 const manifest = JSON.parse(readPackedFile('package.json'))
+for (const language of ['zh', 'en']) {
+  const { meta } = JSON.parse(readPackedFile(`locale/${language}.json`))
+  assert.ok(meta.title && meta.description && entries.includes(`package/${meta.detail}`),
+    `missing plugin overview or detail document for ${language}`)
+}
 if (manifest.bin?.['dsh-kg'] !== './lib/dsh-kg-cli.js') {
   throw new Error('package bin dsh-kg must point to the standalone CLI bundle')
 }
@@ -98,7 +104,7 @@ for (const filename of readmePaths) {
     || !contents.includes('dsh plugin --profile web exec dsh-kg doctor')) {
     throw new Error(`${filename} is missing the quick setup or doctor command`)
   }
-  if (!contents.includes('dsh plugin --profile web exec dsh-kg setup ./kg-dsh.json')) {
+  if (!contents.includes('dsh plugin --profile web exec dsh-kg setup ./agent-connection.json')) {
     throw new Error(`${filename} does not anchor the exported connection file to the invoking directory`)
   }
   if (/^dsh-kg (?:setup|doctor)/gmu.test(contents)) throw new Error(`${filename} contains an unreachable bare dsh-kg command`)
