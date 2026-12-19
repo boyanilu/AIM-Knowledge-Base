@@ -85,6 +85,7 @@ class DocumentRestartRequiredError(ConflictError):
         self.reason = reason
         self.confirmation_token = confirmation_token
         message = {
+            "document_reprocessing_requested": "请确认从原文件重新解析文档，重新抽取事件与实体并生成向量",
             "image_reprocessing_requested": "请确认从原文件重新解析文档，重新抽取事件与实体并生成向量",
             "resume_input_unavailable": "无法读取原文件或其引用的资源，请恢复文件后再试",
         }.get(reason, "输入或处理配置已变化，或旧断点无法沿用，请确认重新处理文档")

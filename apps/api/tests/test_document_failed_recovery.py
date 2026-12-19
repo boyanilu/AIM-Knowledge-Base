@@ -1,6 +1,7 @@
 """Manual retry preserves a failed document's compatible durable work."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -76,8 +77,16 @@ async def test_reprocess_retryable_parser_failure_reuses_task_and_resets_retry_b
     async with SessionLocal() as session:
         original = await session.get(Job, job_id)
         original_payload = dict(original.payload)
+        source = await session.get(Source, source_id)
+        with pytest.raises(DocumentRestartRequiredError) as prompt:
+            await reprocess_document(
+                session, source, document_id, job_queue=queue,
+                engine_manager=UncommittedDocumentManager(), restart_from_original=True,
+            )
+        assert prompt.value.confirmation_token and queue.ids == []
+        assert original.status == JobStatus.FAILED
         result = await reprocess_document(
-            session, await session.get(Source, source_id), document_id,
+            session, source, document_id, retry_from_checkpoint=True,
             job_queue=queue, engine_manager=UncommittedDocumentManager(),
         )
         assert result.id == job_id
@@ -86,6 +95,7 @@ async def test_reprocess_retryable_parser_failure_reuses_task_and_resets_retry_b
         for key in ("document_parser", "input_artifact", "processing_identity", "control_revision"):
             assert result.payload[key] == original_payload[key]
         assert not result.payload.get("failure_retryable")
+        assert "restart_confirmation" not in result.payload
         assert not result.payload.get("_scheduler", {}).get("blocked_reason")
         document = await session.get(Document, document_id)
         assert document.status == DocumentStatus.PENDING
@@ -94,6 +104,61 @@ async def test_reprocess_retryable_parser_failure_reuses_task_and_resets_retry_b
         assert queue.ids == [job_id]
         jobs = list(await session.scalars(select(Job).where(Job.document_id == document_id)))
         assert [job.id for job in jobs] == [job_id]
+
+
+@pytest.mark.asyncio
+async def test_confirmed_restart_before_first_publication_gets_a_fresh_input(failed_document, monkeypatch):
+    source_id, document_id, job_id, raw = failed_document
+    monkeypatch.setattr(settings, "upload_dir", str(raw.parent / "uploads"))
+    queue = RecordingQueue()
+    async with SessionLocal() as session:
+        source = await session.get(Source, source_id)
+        job = await session.get(Job, job_id)
+        document = await session.get(Document, document_id)
+        document.processing_stage = "extracting"
+        request = document_request(source.sag_source_config_id).model_dump(mode="json")
+        job.payload = {**job.payload, "process_request": request}
+        await session.commit()
+
+        async def restart(token=None):
+            return await reprocess_document(
+                session, source, document_id, job_queue=queue, engine_manager=UncommittedDocumentManager(),
+                restart_from_original=True, confirmation_token=token,
+            )
+
+        with pytest.raises(DocumentRestartRequiredError) as prompt:
+            await restart()
+        assert prompt.value.reason == "document_reprocessing_requested" and prompt.value.confirmation_token
+        assert document.status == DocumentStatus.FAILED and not document.has_publication
+        assert job.status == JobStatus.FAILED and job.payload["process_request"] == request
+        assert not queue.ids
+        replacement = await restart(prompt.value.confirmation_token)
+        duplicate = await restart(prompt.value.confirmation_token)
+        assert replacement.id == duplicate.id != job_id and queue.ids == [replacement.id]
+        assert document.control_revision == 2 and document.status == DocumentStatus.PENDING
+        assert document.processed_chunks is None and document.progress == 0
+        assert not {"process_request", "document_parser", "restart_confirmation"} & replacement.payload.keys()
+        copied = Path(replacement.payload["input_artifact"]["path"])
+        assert copied.parent != raw.parent and copied.read_bytes() == raw.read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_stale_checkpoint_retry_cannot_start_a_new_document_operation(failed_document):
+    source_id, document_id, job_id, _ = failed_document
+    queue = RecordingQueue()
+    async with SessionLocal() as session:
+        source = await session.get(Source, source_id)
+        document = await session.get(Document, document_id)
+        job = await session.get(Job, job_id)
+        document.status = DocumentStatus.READY
+        job.status = JobStatus.SUCCEEDED
+        await session.commit()
+        with pytest.raises(ConflictError):
+            await reprocess_document(
+                session, source, document_id, job_queue=queue, engine_manager=UncommittedDocumentManager(),
+                retry_from_checkpoint=True,
+            )
+        assert document.control_revision == 1 and not queue.ids
 
 
 @pytest.mark.asyncio

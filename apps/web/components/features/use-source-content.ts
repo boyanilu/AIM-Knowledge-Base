@@ -289,10 +289,13 @@ export function useSourceContent(sourceId: string, active = true) {
         job = await api.reprocessDocument(mutationSourceId, document.id, {
           restart_from_original: true, confirmation_token: confirmationToken,
         });
+      } else if (action === "reprocess" && document.status === "failed" && !confirmationToken) {
+        // An outdated failure row must never fall through to starting a new document job.
+        job = await api.reprocessDocument(mutationSourceId, document.id,
+          document.processing_stage === "image_indexing" ? { retry_images_only: true } : { retry_from_checkpoint: true },
+        );
       } else if (action === "reprocess") {
-        // A stale image-retry button must never trigger full processing if another client finished the job.
-        const imagesOnly = document.status === "failed" && document.processing_stage === "image_indexing";
-        job = await api.reprocessDocument(mutationSourceId, document.id, imagesOnly ? { retry_images_only: true } : confirmationToken);
+        job = await api.reprocessDocument(mutationSourceId, document.id, confirmationToken);
       } else if (action === "pause") {
         job = await api.pauseDocument(mutationSourceId, document.id);
       } else {

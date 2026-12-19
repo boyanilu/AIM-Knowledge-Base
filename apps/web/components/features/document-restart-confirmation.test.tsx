@@ -44,6 +44,7 @@ describe("document restart confirmation", () => {
   let replacementBodies: unknown[];
   let targetChanges: boolean;
   let missingOriginal: boolean;
+  let cannotResume: boolean;
 
   function json(value: unknown, status = 200) {
     return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
@@ -59,11 +60,13 @@ describe("document restart confirmation", () => {
   beforeEach(() => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.useFakeTimers();
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     current = { ...paused };
     posts = [];
     replacementBodies = [];
     targetChanges = false;
     missingOriginal = false;
+    cannotResume = false;
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -75,14 +78,20 @@ describe("document restart confirmation", () => {
         if (path.endsWith("/reprocess")) {
           const body = options.body ? JSON.parse(String(options.body)) : undefined;
           replacementBodies.push(body);
-          if (body?.retry_images_only && current.status !== "failed") {
+          if ((body?.retry_images_only || body?.retry_from_checkpoint) && current.status !== "failed") {
             return json({ error: { code: "conflict", message: "Document already completed" } }, 409);
+          }
+          if (body?.retry_from_checkpoint && cannotResume) {
+            current = { ...current, status: "paused", processing_stage: "waiting_confirmation" };
+            return challenge("nonce-a", "operation_not_retryable");
           }
           if (body?.restart_from_original) {
             if (missingOriginal) return json({ error: {
               code: "document_restart_required", restart_reason: "resume_input_unavailable", message: "No file",
             } }, 409);
-            if (!body.confirmation_token) return challenge("nonce-a", "image_reprocessing_requested");
+            if (!body.confirmation_token) return challenge("nonce-a",
+              current.processing_stage === "image_indexing" ? "image_reprocessing_requested" : "document_reprocessing_requested",
+            );
           }
           if (targetChanges && body?.confirmation_token === "nonce-a") return challenge("nonce-b", "confirmation_target_changed");
           current = { ...paused, status: "pending", processing_stage: "queued", progress: 0 };
@@ -143,7 +152,7 @@ describe("document restart confirmation", () => {
     await render();
     await resume();
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
-    await clickDialogButton("重新处理整份文档");
+    await clickDialogButton("从头处理");
     expect(replacementBodies).toEqual([{ confirmation_token: "nonce-a" }]);
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     expect(container.textContent).toContain("等待处理");
@@ -153,38 +162,97 @@ describe("document restart confirmation", () => {
     targetChanges = true;
     await render();
     await resume();
-    await clickDialogButton("重新处理整份文档");
+    await clickDialogButton("从头处理");
     expect(replacementBodies).toEqual([{ confirmation_token: "nonce-a" }]);
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("重新确认");
-    await clickDialogButton("重新处理整份文档");
+    await clickDialogButton("从头处理");
     expect(replacementBodies).toEqual([{ confirmation_token: "nonce-a" }, { confirmation_token: "nonce-b" }]);
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   });
 
   async function reparse() {
-    await act(async () => container.querySelector<HTMLButtonElement>('button[title="重新解析并处理文档"]')!.click());
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="其他处理方式"]');
+    expect(trigger?.disabled).toBe(false);
+    await act(async () => {
+      trigger!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    const item = document.querySelector<HTMLElement>('[role="menuitem"][aria-label="从头处理整份文档"]');
+    expect(item?.textContent).toContain("可能产生费用");
+    expect(posts).toEqual([]);
+    await act(async () => item!.click());
   }
 
-  it.each(["normal", "compact"] as const)("keeps image retry separate from full processing in the %s list", async (variant) => {
+  async function reprocess() {
+    const buttons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="重新处理"]');
+    expect(buttons).toHaveLength(1);
+    await act(async () => buttons[0].click());
+  }
+
+  it.each(["normal", "compact"] as const)("uses Reprocess for image-only recovery in the %s list", async (variant) => {
     current = imageFailure;
     await render(variant);
+    expect(container.querySelector('button[title="重试图片向量化"]')).toBeNull();
     await reparse();
     const message = document.querySelector('[role="alertdialog"]')?.textContent;
     expect(message).toContain(current.filename);
     expect(message).toContain("额外费用");
     expect(message).toContain("已发布版本仍可检索");
+    expect(message).toContain("选择“重新处理”");
     await clickDialogButton("取消");
     expect(replacementBodies).toEqual([{ restart_from_original: true }]);
     expect(container.textContent).toContain("缺少图片");
-    await act(async () => container.querySelector<HTMLButtonElement>('button[title="重试图片向量化"]')!.click());
+    await reprocess();
     expect(replacementBodies).toEqual([{ restart_from_original: true }, { retry_images_only: true }]);
+  });
+
+  it.each(["parsing", "chunking", "indexing", "extracting", "finalizing"])(
+    "keeps the checkpoint retry after canceling a full restart during %s", async (stage) => {
+      current = { ...paused, status: "failed", processing_stage: stage, has_publication: false };
+      await render();
+      await reparse();
+      const dialog = document.querySelector('[role="alertdialog"]');
+      expect(dialog?.textContent).toContain("从头处理整份文档？");
+      expect(dialog?.textContent).not.toContain("已发布版本");
+      await clickDialogButton("取消");
+      await reprocess();
+      expect(replacementBodies).toEqual([{ restart_from_original: true }, { retry_from_checkpoint: true }]);
+    },
+  );
+
+  it("only starts a new attempt for a text failure after the user confirms", async () => {
+    current = { ...paused, status: "failed", processing_stage: "extracting" };
+    await render("compact");
+    await reparse();
+    await clickDialogButton("从头处理");
+    expect(replacementBodies).toEqual([
+      { restart_from_original: true }, { restart_from_original: true, confirmation_token: "nonce-a" },
+    ]);
+  });
+
+  it("uses the separate confirmation token when the checkpoint cannot resume", async () => {
+    current = { ...paused, status: "failed", processing_stage: "finalizing" };
+    cannotResume = true;
+    await render();
+    await reprocess();
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("无法从断点继续");
+    expect(replacementBodies).toEqual([{ retry_from_checkpoint: true }]);
+    await clickDialogButton("从头处理");
+    expect(replacementBodies).toEqual([{ retry_from_checkpoint: true }, { confirmation_token: "nonce-a" }]);
+  });
+
+  it("keeps the existing action for a ready document", async () => {
+    current = { ...paused, status: "ready", processing_stage: "ready" };
+    await render();
+    expect(container.querySelector('button[aria-label="其他处理方式"]')).toBeNull();
+    await reprocess();
+    expect(replacementBodies).toEqual([undefined]);
   });
 
   it("never falls back to full processing if another client finished the failed job", async () => {
     current = imageFailure;
     await render();
     current = { ...imageFailure, status: "ready", processing_stage: "ready", progress: 100, error: null };
-    await act(async () => container.querySelector<HTMLButtonElement>('button[title="重试图片向量化"]')!.click());
+    await reprocess();
     expect(replacementBodies).toEqual([{ retry_images_only: true }]);
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     expect(container.textContent).toContain("就绪");
@@ -195,9 +263,9 @@ describe("document restart confirmation", () => {
     targetChanges = true;
     await render();
     await reparse();
-    await clickDialogButton("重新解析并处理文档");
+    await clickDialogButton("从头处理");
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("请重新确认");
-    await clickDialogButton("重新解析并处理文档");
+    await clickDialogButton("从头处理");
     expect(replacementBodies).toEqual([
       { restart_from_original: true },
       { restart_from_original: true, confirmation_token: "nonce-a" },
@@ -210,8 +278,9 @@ describe("document restart confirmation", () => {
   it("still allows image retry for a document with no original", async () => {
     current = { ...imageFailure, original_file_available: false };
     await render();
-    expect(container.querySelector('button[title="重试图片向量化"]')).not.toBeNull();
-    expect(container.querySelector('button[title="重新解析并处理文档"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="其他处理方式"]')).toBeNull();
+    await reprocess();
+    expect(replacementBodies).toEqual([{ retry_images_only: true }]);
   });
 
   it("discards a stale confirmation once the failed image task is no longer current", async () => {
@@ -234,7 +303,7 @@ describe("document restart confirmation", () => {
     await render();
     await reparse();
     missingOriginal = true;
-    await clickDialogButton("重新解析并处理文档");
+    await clickDialogButton("从头处理");
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     expect(error).toHaveBeenCalledWith(zh.DocumentList.originalUnavailable);
     expect(replacementBodies).toHaveLength(2);

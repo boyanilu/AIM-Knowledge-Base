@@ -261,29 +261,44 @@ def _processing_input_path(document: Document, payload: dict) -> str:
     )
 
 
-def _require_failed_images(source: Source, document: Document, job: Job | None) -> None:
-    """A stale image retry must never fall through to the ordinary fresh-parse path."""
+def _require_failed_processing_job(
+    source: Source, document: Document, job: Job | None, *, images_only: bool = False,
+) -> None:
+    """A retry from a stale failed row must never start a new operation."""
     if (
         job is None or document.status != DocumentStatus.FAILED or job.status != JobStatus.FAILED
-        or source.is_deleting or not owns_image_phase(document, job)
-        or job.payload["process_request"]["source"]["descriptor"].get("data_source_id") != source.sag_source_config_id
+        or job.type not in {JobType.PROCESS_DOCUMENT, JobType.REPROCESS_DOCUMENT}
+        or job.source_id != source.id or job.document_id != document.id or source.is_deleting
+        or job.payload.get("control_revision", document.control_revision) != document.control_revision
+        or job.payload.get("replacement_job_id")
     ):
-        raise ConflictError("图片任务或发布版本已变化，请刷新后重试")
+        raise ConflictError("文档或任务状态已变化，请刷新后重试")
+    request = job.payload.get("process_request")
+    if request:
+        descriptor = request.get("source", {}).get("descriptor") or {}
+        if descriptor.get("data_source_id") != source.sag_source_config_id:
+            raise ConflictError("文档所属信源已变化，请刷新后重试")
+    if images_only or document.processing_stage == "image_indexing" or job.image_checkpoint is not None:
+        if not owns_image_phase(document, job):
+            raise ConflictError("图片任务或发布版本已变化，请刷新后重试")
 
 
-def _image_restart_conditions(source: Source, document: Document, job: Job):
-    """Fence a fresh parse to the same failed, published image operation."""
-    _require_failed_images(source, document, job)
-    if Path(_processing_input_path(document, job.payload)) != Path(document.storage_path):
+def _failed_restart_conditions(source: Source, document: Document, job: Job):
+    """Keep the failed attempt and any previous publication intact until confirmation."""
+    _require_failed_processing_job(source, document, job)
+    original = Path(_processing_input_path(document, job.payload))
+    # A failed replacement owns a separate input while the old version is still published.
+    if job.image_checkpoint is not None and original != Path(document.storage_path):
         raise ConflictError("文档原文件路径已变化，请刷新后重试")
-    if document.octx_installation_id or not Path(document.storage_path).is_file():
+    if document.octx_installation_id or not original.is_file():
         raise DocumentRestartRequiredError("resume_input_unavailable")
     return (
         Document.source_id.in_(select(Source.id).where(
             Source.id == source.id, Source.is_deleting.is_(False),
             Source.sag_source_config_id == source.sag_source_config_id,
         )),
-        Document.processing_stage == "image_indexing",
+        Document.processing_stage == document.processing_stage,
+        Document.octx_installation_id.is_(None),
         Document.sag_source_id == document.sag_source_id,
         Document.published_operation_id == document.published_operation_id,
         Document.storage_path == document.storage_path,
@@ -294,14 +309,14 @@ async def _restart_confirmation_error(
     session: AsyncSession, source: Source, document: Document, job: Job, engine_manager: EngineManager, reason: str,
     *, restart_from_original: bool = False,
 ) -> DocumentRestartRequiredError:
-    """Bind confirmation to the operation and target without losing a failed image job's retry action."""
+    """An explicit restart prompt leaves the failed job available for checkpoint retry."""
     if not restart_from_original and document.status == DocumentStatus.FAILED and job.status == JobStatus.FAILED:
         if not await hold_document_for_restart(session, job, DocumentRestartRequiredError(reason)):
             raise ConflictError("文档或任务状态已变化，请刷新后重试")
     expected_job = JobStatus.FAILED if restart_from_original else JobStatus.PAUSED
     expected_document = DocumentStatus.FAILED if restart_from_original else DocumentStatus.PAUSED
     for _ in range(4):
-        publication = _image_restart_conditions(source, document, job) if restart_from_original else ()
+        publication = _failed_restart_conditions(source, document, job) if restart_from_original else ()
         payload = dict(job.payload or {})
         try:
             target = await engine_manager.document_processing_identity(
@@ -315,11 +330,15 @@ async def _restart_confirmation_error(
             **target,
         }
         if restart_from_original:
-            binding.update(restart_from_original=True, publication_id=document.sag_source_id)
+            binding.update(
+                restart_from_original=True, publication_id=document.sag_source_id,
+                published_operation_id=document.published_operation_id, processing_stage=document.processing_stage,
+            )
         now = datetime.now(UTC).timestamp()
         confirmation = payload.get("restart_confirmation") or {}
         if (
-            all(confirmation.get(key) == value for key, value in binding.items())
+            confirmation.get("restart_from_original", False) == restart_from_original
+            and all(confirmation.get(key) == value for key, value in binding.items())
             and confirmation.get("expires_at", 0) > now
         ):
             return DocumentRestartRequiredError(reason, confirmation_token=confirmation["token"])
@@ -365,11 +384,14 @@ async def reprocess_document(
     engine_manager: EngineManager,
     confirmation_token: str | None = None,
     restart_from_original: bool = False,
+    retry_from_checkpoint: bool = False,
     retry_images_only: bool = False,
 ) -> Job:
-    """Queue a separate candidate without withdrawing the current publication."""
-    if retry_images_only and (restart_from_original or confirmation_token is not None):
-        raise ValidationError("仅重试图片向量化不能同时确认重新解析文档")
+    """Resume compatible work or queue a fresh candidate without withdrawing a publication."""
+    if retry_from_checkpoint and retry_images_only:
+        raise ValidationError("请选择一种重试方式")
+    if (retry_from_checkpoint or retry_images_only) and (restart_from_original or confirmation_token is not None):
+        raise ValidationError("断点重试不能同时确认重新解析文档")
     document = await get_document(session, source, document_id)
     if document.status in {DocumentStatus.DELETING, DocumentStatus.DELETE_FAILED}:
         raise ConflictError("文档正在删除或删除失败，无法重新处理")
@@ -378,10 +400,11 @@ async def reprocess_document(
     publication = ()
     expected_job = JobStatus.FAILED if restart_from_original else JobStatus.PAUSED
     if confirmation_token is not None:
+        # A prior confirmation can have retired a Job still cached by this session.
         confirmed_job = await session.scalar(select(Job).where(
             Job.document_id == document.id,
             Job.payload["restart_confirmation"]["token"].as_string() == confirmation_token,
-        ))
+        ).execution_options(populate_existing=True))
         if confirmed_job is None:
             raise ConflictError("重跑确认已失效，请重新执行恢复操作")
         confirmation = confirmed_job.payload["restart_confirmation"]
@@ -397,9 +420,13 @@ async def reprocess_document(
                 raise ConflictError("重跑任务已变化，请刷新后重试")
             return replacement
         if restart_from_original:
-            publication = _image_restart_conditions(source, document, confirmed_job)
-            if confirmation.get("publication_id") != document.sag_source_id:
-                raise ConflictError("文档发布版本已变化，请刷新后重试")
+            publication = _failed_restart_conditions(source, document, confirmed_job)
+            if (
+                confirmation.get("publication_id") != document.sag_source_id
+                or confirmation.get("published_operation_id") != document.published_operation_id
+                or confirmation.get("processing_stage") != document.processing_stage
+            ):
+                raise ConflictError("文档任务或发布版本已变化，请刷新后重试")
         if (
             confirmed_job.status != expected_job
             or (not restart_from_original and document.status != DocumentStatus.PAUSED)
@@ -432,13 +459,17 @@ async def reprocess_document(
             Job.created_at.desc(), Job.id.desc(),
         ).limit(1)
     )
-    if retry_images_only:
-        _require_failed_images(source, document, latest)
+    if retry_from_checkpoint or retry_images_only:
+        _require_failed_processing_job(source, document, latest, images_only=retry_images_only)
     if restart_from_original and confirmed_job is None:
         if latest is None:
-            raise ConflictError("当前文档没有可重新解析的图片任务")
+            raise ConflictError("当前文档没有可从头处理的失败任务")
+        reason = (
+            "image_reprocessing_requested" if document.processing_stage == "image_indexing"
+            else "document_reprocessing_requested"
+        )
         raise await _restart_confirmation_error(
-            session, source, document, latest, engine_manager, "image_reprocessing_requested",
+            session, source, document, latest, engine_manager, reason,
             restart_from_original=True,
         )
     if (
@@ -1219,8 +1250,6 @@ async def _resume_document_job(
         # The accepted operation owns its parsed artifacts. It no longer needs
         # the original file, parser settings, or access to the SAG engine.
         expected_document_status, expected_job_status = document.status, job.status
-        # Retrying the image checkpoint invalidates an earlier full-reparse dialog.
-        payload.pop("restart_confirmation", None)
     else:
         if (
             job.type == JobType.REPROCESS_DOCUMENT
@@ -1248,6 +1277,8 @@ async def _resume_document_job(
             reason = processing_identity_restart_reason(baseline, target)
             if reason:
                 raise await _restart_confirmation_error(session, source, document, job, engine_manager, reason)
+    # A subsequent failure of this same job must not revive a canceled restart prompt.
+    payload.pop("restart_confirmation", None)
     payload.pop("pause_requested", None)
     payload.pop("failure_retryable", None)
     payload["resume_requested"] = True

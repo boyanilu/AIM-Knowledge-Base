@@ -106,7 +106,7 @@ describe("document processing in existing list layouts", () => {
   });
 
   it.each([
-    ["paused", "继续图片向量化"], ["failed", "重试图片向量化"],
+    ["paused", "继续图片向量化"], ["failed", "从保存的断点继续处理"],
   ] as const)("retains the image checkpoint and offers image recovery when %s", (status, action) => {
     const view = list({ ...images, status, failed_images: 1 });
     expect(view.querySelector('[data-subtask="imageEmbed"]')?.getAttribute("data-subtask-status")).toBe(status);
@@ -530,7 +530,7 @@ describe("live document details", () => {
         activities={state.documentActivities} onAction={state.mutateDocument} />;
     }
     await act(async () => root.render(provider(<OctxExportProvider><SourceList /></OctxExportProvider>)));
-    await act(async () => container.querySelector<HTMLButtonElement>('button[title="重试图片向量化"]')!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="重新处理"]')!.click());
     expect(retry).toHaveBeenCalledExactlyOnceWith(source.id, images.id, { retry_images_only: true });
     expect(container.textContent).toContain("等待后台重试");
     expect(container.textContent).toContain("64.6%");

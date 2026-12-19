@@ -132,6 +132,7 @@ async def test_confirmed_parse_preserves_each_publication_until_the_next_one_suc
     assert after.processed_images == after.total_images == 2
     assert (await post(restart_from_original=True)).status_code == 409
     assert (await post(retry_images_only=True)).status_code == 409
+    assert (await post(retry_from_checkpoint=True)).status_code == 409
     assert ws.queue._queue.empty()
 
 
@@ -142,6 +143,8 @@ async def test_canceled_reparse_keeps_the_image_only_retry_and_invalidates_its_o
     doc, job, _ = await images._state(ws)
     assert doc.status == DocumentStatus.FAILED and doc.processing_stage == "image_indexing"
     assert job.status == JobStatus.FAILED and job.error
+    assert (await post(retry_from_checkpoint=True, confirmation_token=token)).status_code == 422
+    assert (await post(retry_from_checkpoint=True, restart_from_original=True)).status_code == 422
     assert (await post(retry_images_only=True, confirmation_token=token)).status_code == 422
     assert (await post(retry_images_only=True, restart_from_original=True)).status_code == 422
     ws.raw.unlink()
@@ -172,6 +175,23 @@ async def test_fresh_parse_failure_leaves_the_previous_images_available(failed_i
             "1.png", upload_dir=ws.settings.upload_dir, engine_manager=ws.engine,
         )
         assert Path(visible).samefile(ws.images / "1.png")
+
+    # A failed pre-publication candidate has its own original, distinct from the live version.
+    candidate_input = Path(candidate.payload["input_artifact"]["path"])
+    assert candidate_input != ws.raw
+    candidate_input.write_bytes(b"replacement input")
+    prompt = await post(restart_from_original=True)
+    assert prompt.status_code == 409
+    error = prompt.json()["error"]
+    assert error["restart_reason"] == "document_reprocessing_requested"
+    restarted = await post(restart_from_original=True, confirmation_token=error["confirmation_token"])
+    assert restarted.status_code == 200
+    async with ws.sessions() as session:
+        new_job = await session.get(Job, restarted.json()["id"])
+        current = await session.get(Document, ws.doc_id)
+        assert current.sag_source_id == previous.image_checkpoint["publication_id"]
+        assert Path(current.storage_path) == ws.raw
+        assert Path(new_job.payload["input_artifact"]["path"]).read_bytes() == candidate_input.read_bytes()
 
 
 async def test_confirmation_reloads_a_concurrent_job_update_without_overwriting_it(failed_images):
