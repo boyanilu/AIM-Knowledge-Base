@@ -142,6 +142,25 @@ describe("document restart confirmation", () => {
   });
 });
 
+it("keeps the embedding rebuild scope and token together and omits drafts for image backfills", async () => {
+  const bodies: unknown[] = [];
+  vi.stubGlobal("fetch", async (_url: string, options: RequestInit) => {
+    bodies.push(JSON.parse(String(options.body)));
+    return new Response("{}", { headers: { "Content-Type": "application/json" } });
+  });
+  const draft = { embedding_api_key: "draft-key", embedding_model: "draft-model" };
+  await api.previewEmbeddingReset(draft);
+  await api.startEmbeddingReset(draft, "all-token");
+  await api.previewEmbeddingReset(draft, "images_only");
+  await api.startEmbeddingReset(draft, "images-token", "images_only");
+  expect(bodies).toEqual([
+    { scope: "all", target: draft },
+    { scope: "all", target: draft, confirmation_token: "all-token" },
+    { scope: "images_only", target: {} },
+    { scope: "images_only", target: {}, confirmation_token: "images-token" },
+  ]);
+});
+
 describe("uploadDocumentWithProgress", () => {
   it("returns the document and request ID while sending the supplied folder import batch ID", async () => {
     vi.stubGlobal("XMLHttpRequest", FakeXMLHttpRequest);

@@ -791,30 +791,15 @@ async def _process_document_unlocked(
         await _yield_after_document_transition_lost(session, document_id, control_revision)
     await session.commit()
     try:
-        from sag_api.sag.image_vectors import (
-            delete_by_document,
-            index_document_images_if_enabled,
-            is_image_embedding_enabled,
-            published_parent_for,
-        )
+        from sag_api.sag.image_vectors import delete_by_document, is_image_embedding_enabled
+        from sag_api.services.image_rebuild import sync_published_images
 
         runtime_settings = getattr(engine_manager, "_settings", None)
         if runtime_settings is not None:
             if is_image_embedding_enabled(runtime_settings) and document.sag_source_id:
-                published_md = await engine_manager.get_document_markdown(
-                    source.sag_source_config_id,
-                    document.sag_source_id,
-                    source=source,
+                await sync_published_images(
+                    session, engine_manager, source, document, runtime_settings, lease_lost=lease_lost,
                 )
-                if published_md:
-                    await index_document_images_if_enabled(
-                        settings=runtime_settings,
-                        source_id=source.id,
-                        document_id=document.id,
-                        markdown=published_md,
-                        publication_id=document.sag_source_id,
-                        published_parent=published_parent_for(document.storage_path),
-                    )
             else:
                 await asyncio.to_thread(
                     delete_by_document,
@@ -822,8 +807,8 @@ async def _process_document_unlocked(
                     document.id,
                     generation=getattr(runtime_settings, "active_vector_generation", None),
                 )
-    except Exception:  # noqa: BLE001 - 图片旁路向量化失败不阻断文档发布
-        log.warning("文档图片向量同步失败 doc=%s", document.id, exc_info=True)
+    except Exception as error:  # 图片旁路失败不阻断已完成的文档发布，不记录模型请求内容。
+        log.warning("文档图片向量同步失败 doc=%s error_type=%s", document.id, type(error).__name__)
     log.info(
         "文档处理完成 doc=%s parser=%s cached=%s chunks=%d events=%d tokens=%d",
         document.id,

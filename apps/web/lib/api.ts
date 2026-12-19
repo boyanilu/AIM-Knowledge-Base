@@ -23,6 +23,7 @@ import type {
   EmbeddingResetDraft,
   EmbeddingResetJob,
   EmbeddingResetPreview,
+  EmbeddingResetScope,
   MessagePage,
   ModelConfig,
   ModelConfigPatch,
@@ -730,6 +731,10 @@ async function decideKnowledgeBundleImport(
   );
 }
 
+function embeddingResetBody(target: EmbeddingResetDraft, scope: EmbeddingResetScope, confirmationToken?: string) {
+  return JSON.stringify({ scope, target: scope === "images_only" ? {} : target, confirmation_token: confirmationToken });
+}
+
 export const api = {
   // auth / system
   authStatus: () => request<AuthStatus>("/api/v1/auth/status"),
@@ -847,13 +852,13 @@ export const api = {
       "/api/v1/system/model-config/embedding/test",
       { method: "POST", body: JSON.stringify(b ?? {}) },
     ),
-  previewEmbeddingReset: (target: EmbeddingResetDraft) =>
+  previewEmbeddingReset: (target: EmbeddingResetDraft, scope: EmbeddingResetScope = "all") =>
     request<EmbeddingResetPreview>("/api/v1/system/model-config/embedding/reset/preview", {
-      method: "POST", body: JSON.stringify({ target }), timeoutMs: null,
+      method: "POST", body: embeddingResetBody(target, scope), timeoutMs: null,
     }),
-  startEmbeddingReset: (target: EmbeddingResetDraft, confirmationToken: string) =>
+  startEmbeddingReset: (target: EmbeddingResetDraft, confirmationToken: string, scope: EmbeddingResetScope = "all") =>
     request<EmbeddingResetJob>("/api/v1/system/model-config/embedding/reset", {
-      method: "POST", body: JSON.stringify({ target, confirmation_token: confirmationToken }),
+      method: "POST", body: embeddingResetBody(target, scope, confirmationToken), timeoutMs: null,
     }),
   getEmbeddingReset: (signal?: AbortSignal) =>
     request<EmbeddingResetJob | null>("/api/v1/system/model-config/embedding/reset", { signal }),

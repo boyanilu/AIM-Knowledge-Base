@@ -47,6 +47,7 @@ def _make_png(width: int, height: int) -> bytes:
 
 class _FakeMultimodalAdapter:
     def __init__(self, vectors_by_hint: dict[str, list[float]]) -> None:
+        self.config = SimpleNamespace(schema_dimensions=len(next(iter(vectors_by_hint.values()), [0] * 4)))
         self.vectors_by_hint = vectors_by_hint
         self.calls: list[list[dict[str, str]]] = []
 
@@ -324,7 +325,7 @@ async def test_embedding_reset_rebuilds_images_into_candidate_generation(tmp_pat
     from sag_api.db.models import Document, Source
     from sag_api.enums import DocumentStatus
     from sag_api.sag import image_vectors
-    from sag_api.services.embedding_reset import _rebuild_source_images
+    from sag_api.services.image_rebuild import plan_images, rebuild_images
 
     db = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'reset_img.db'}")
     async with db.begin() as conn:
@@ -333,14 +334,14 @@ async def test_embedding_reset_rebuilds_images_into_candidate_generation(tmp_pat
 
     data_dir = str(tmp_path / "engine")
     upload_dir = tmp_path / "uploads"
-    assets_dir = "book.pdf.parsed.mineru-v1.assets"
+    assets_dir = "doc-1_book.pdf.parsed.mineru-v1.assets"
     img = upload_dir / "src-1" / assets_dir / "images" / "page_2_image_8.png"
     img.parent.mkdir(parents=True, exist_ok=True)
     img.write_bytes(_make_png(300, 200))
     markdown = f"## 坐标系\n\n![]({assets_dir}/images/page_2_image_8.png)\n图1-1 姿态角\n"
 
+    (upload_dir / "src-1" / "doc-1_book.pdf.parsed.mineru-v1.md").write_text(markdown, encoding="utf-8")
     fake_adapter = _FakeMultimodalAdapter({"姿态角": [1.0, 0.0, 0.0, 0.0]})
-    monkeypatch.setattr(image_vectors, "build_multimodal_embedding_adapter", lambda _s: fake_adapter)
 
     try:
         async with sessions() as session:
@@ -354,7 +355,7 @@ async def test_embedding_reset_rebuilds_images_into_candidate_generation(tmp_pat
                     sag_source_id="pub-1",
                     status=DocumentStatus.READY,
                     filename="book.pdf",
-                    storage_path="book.pdf",
+                    storage_path=str(upload_dir / "src-1" / "doc-1_book.pdf"),
                 )
             )
             await session.commit()
@@ -381,8 +382,15 @@ async def test_embedding_reset_rebuilds_images_into_candidate_generation(tmp_pat
                 get_document_markdown=AsyncMock(return_value=markdown),
             )
 
-            assert (await _rebuild_source_images(session, manager, source, text_target, generation)).indexed == 0
-            assert (await _rebuild_source_images(session, manager, source, vl_target, generation)).indexed == 1
+            assert not (await plan_images(session, manager, [source], text_target, generation)).documents
+            monkeypatch.setattr(image_vectors, "build_multimodal_embedding_adapter", lambda _s: fake_adapter)
+            plan = await plan_images(session, manager, [source], vl_target, generation)
+            assert plan.summary.image_pending == 1
+            await rebuild_images(
+                session, manager, vl_target, generation, plan, repair_only=False, checkpoint=AsyncMock(),
+            )
+            assert not plan.summary.image_failures
+            manager.get_document_markdown.assert_not_awaited()
 
             hits = await search_images(data_dir, [1.0, 0.0, 0.0, 0.0], source_ids=["src-1"], generation=generation)
             assert len(hits) == 1
@@ -507,7 +515,7 @@ async def test_reset_images_ignore_source_data_dir_override(tmp_path: Path, monk
     from sag_api.db.models import Document, Source
     from sag_api.enums import DocumentStatus
     from sag_api.sag import image_vectors
-    from sag_api.services.embedding_reset import _rebuild_source_images
+    from sag_api.services.image_rebuild import plan_images, rebuild_images
 
     db = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'active-dir.db'}")
     async with db.begin() as connection:
@@ -517,11 +525,12 @@ async def test_reset_images_ignore_source_data_dir_override(tmp_path: Path, monk
     active = tmp_path / "active"
     source_override = tmp_path / "source-override"
     upload_dir = tmp_path / "uploads"
-    assets_dir = "book.pdf.parsed.mineru-v1.assets"
+    assets_dir = "doc-1_book.pdf.parsed.mineru-v1.assets"
     image = upload_dir / "src-1" / assets_dir / "images" / "figure.png"
     image.parent.mkdir(parents=True)
     image.write_bytes(_make_png(300, 200))
     markdown = f"![]({assets_dir}/images/figure.png)"
+    (upload_dir / "src-1" / "doc-1_book.pdf.parsed.mineru-v1.md").write_text(markdown, encoding="utf-8")
     target = Settings(
         _env_file=None,
         data_dir=str(configured),
@@ -548,11 +557,14 @@ async def test_reset_images_ignore_source_data_dir_override(tmp_path: Path, monk
             await session.flush()
             session.add(Document(
                 id="doc-1", source_id="src-1", sag_source_id="pub-1",
-                status=DocumentStatus.READY, filename="book.pdf", storage_path="book.pdf",
+                status=DocumentStatus.READY, filename="book.pdf",
+                storage_path=str(upload_dir / "src-1" / "doc-1_book.pdf"),
             ))
             await session.commit()
             generation = uuid4().hex
-            assert (await _rebuild_source_images(session, manager, source, target, generation)).indexed == 1
+            plan = await plan_images(session, manager, [source], target, generation)
+            await rebuild_images(session, manager, target, generation, plan, repair_only=False, checkpoint=AsyncMock())
+            assert not plan.summary.image_failures
 
         hits = await search_images(str(active), [1.0, 0.0, 0.0, 0.0], generation=generation)
         assert len(hits) == 1
@@ -563,19 +575,19 @@ async def test_reset_images_ignore_source_data_dir_override(tmp_path: Path, monk
 
 
 def test_first_concurrent_image_table_creation_keeps_both_documents(tmp_path: Path, monkeypatch):
-    from sag_api.sag import image_vectors
+    from sag_api.sag import image_index_store as store
 
     data_dir = str(tmp_path / "engine")
     barrier = Barrier(2)
-    original_table_names = image_vectors._table_names
+    original_table_names = store._table_names
 
     def synchronized_table_names(db):
         names = original_table_names(db)
-        if image_vectors.IMAGE_TABLE_NAME not in names:
+        if store.IMAGE_TABLE_NAME not in names:
             barrier.wait(timeout=5)
         return names
 
-    monkeypatch.setattr(image_vectors, "_table_names", synchronized_table_names)
+    monkeypatch.setattr(store, "_table_names", synchronized_table_names)
 
     def write(document_id: str):
         row = {
@@ -589,13 +601,13 @@ def test_first_concurrent_image_table_creation_keeps_both_documents(tmp_path: Pa
             "heading": "Manual",
             "vector": [1.0, 0.0, 0.0, 0.0],
         }
-        image_vectors._upsert_rows_sync(data_dir, document_id, [row], 4)
+        store.merge_image_rows(data_dir, None, "src-1", document_id, document_id, 4, [row], replace=True)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(write, ["doc-1", "doc-2"]))
 
-    db = image_vectors._open_lancedb(data_dir)
-    assert db.open_table(image_vectors.IMAGE_TABLE_NAME).count_rows() == 2
+    db = store._open_lancedb(data_dir)
+    assert db.open_table(store.IMAGE_TABLE_NAME).count_rows() == 2
 
 
 def test_image_hits_are_filtered_by_current_publication():

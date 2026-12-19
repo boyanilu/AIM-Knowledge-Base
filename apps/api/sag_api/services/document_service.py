@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from zleap.sag.operations import OperationResult, ProcessSourceRequest
 from zleap.sag.pipeline import ChunkSetRef, EventSetRef
@@ -26,6 +26,7 @@ from sag_api.jobs import JobQueue
 from sag_api.jobs.scheduling import DELETE_PRIORITY, MANUAL_RECOVERY, RESUME_PRIORITY, set_scheduler
 from sag_api.sag.document_identity import processing_identity_restart_reason
 from sag_api.sag.document_vector_identity import record_document_vector_identity
+from sag_api.services.document_image_artifacts import published_asset_image as published_asset_image
 from sag_api.services.source_operation_service import touch_source_revision
 
 if TYPE_CHECKING:
@@ -75,84 +76,6 @@ async def get_public_document(
     }:
         raise NotFoundError("文档不存在")
     return document
-
-
-async def published_asset_image(
-    session: AsyncSession,
-    source: Source,
-    publication: str | None,
-    assets_dir: str,
-    image_path: str,
-    *,
-    upload_dir: str,
-    engine_manager: EngineManager,
-) -> str | None:
-    """Resolve only the sidecar belonging to a visible document's committed input."""
-    from sag_api.parsing.mineru_artifacts import (
-        assets_dir_for,
-        legacy_asset_name,
-        references_asset_directory,
-        resolve_source_asset_image,
-    )
-
-    # Old URLs only identify first uploads, whose stored filename starts with the document ID.
-    if publication is None:
-        owner = Document.id == assets_dir.partition("_")[0]
-    else:
-        owner = Document.sag_source_id == publication
-    query = (
-        select(
-            Document.id,
-            Document.storage_path,
-            Document.sag_source_id,
-            Job.payload["parsed_artifact"]["path"].as_string(),
-        )
-        .select_from(Document)
-        .join(Source, Source.id == Document.source_id)
-        .outerjoin(Job, and_(
-            Job.document_id == Document.id,
-            Job.payload["process_request"]["context"]["operation_id"].as_string() == Document.published_operation_id,
-        ))
-        .where(Document.source_id == source.id, Source.is_deleting.is_(False), Document.has_publication, owner)
-        .limit(2)
-    )
-    rows = (await session.execute(query)).all()
-    if len(rows) != 1:
-        return None
-    document_id, storage_path, published_input, parsed_path = rows[0]
-    raw = Path(storage_path)
-    # Old cache URLs may have already decoded a literal %xx in the upload's basename.
-    prefix = f"{raw.name}.parsed."
-    old_prefix = legacy_asset_name(prefix)
-    if not assets_dir.startswith(prefix) and assets_dir.startswith(old_prefix):
-        assets_dir = prefix + assets_dir[len(old_prefix):]
-    source_dir = (Path(upload_dir) / source.id).resolve()
-    published_parent = raw.parent.resolve()
-    original = published_parent == source_dir and raw.name.startswith(f"{document_id}_")
-    if (publication is None or not parsed_path) and not original:
-        return None
-    if parsed_path:
-        sidecar = Path(assets_dir_for(parsed_path))
-        if sidecar.name != assets_dir:
-            return None
-        parsed_parent = sidecar.parent.resolve()
-        if parsed_parent != published_parent:
-            # Restored bundles isolate parser outputs by document. Compare the resolved
-            # parent to the exact child so a link to a sibling cannot redirect the read.
-            if not publication or not original or parsed_parent != source_dir / document_id:
-                return None
-            published_parent = parsed_parent
-    else:
-        # Older publications can predate parsed_artifact. Match the actual published
-        # Markdown as well as the original upload, since multiple parser caches may coexist.
-        if not assets_dir.startswith(prefix):
-            return None
-        markdown = await engine_manager.get_document_markdown(
-            source.sag_source_config_id, published_input, source=source,
-        )
-        if not markdown or not references_asset_directory(markdown, assets_dir):
-            return None
-    return resolve_source_asset_image(upload_dir, source.id, assets_dir, image_path, published_parent=published_parent)
 
 
 async def read_document_lines(

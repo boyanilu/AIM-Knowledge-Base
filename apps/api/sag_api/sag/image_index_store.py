@@ -1,0 +1,240 @@
+"""Read and atomically merge one document's image vectors in LanceDB."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+IMAGE_TABLE_NAME = "document_images"
+_FINGERPRINT = "input_fingerprint"
+_MERGE_KEYS = ["source_id", "document_id", "assets_dir", "image_path", "image_url"]
+
+
+class ImageIndexDimensionMismatch(ValueError):
+    """The active table cannot accept vectors from this embedding model."""
+
+
+def _lancedb_dir(data_dir: str, generation: str | None = None) -> Path:
+    if generation:
+        from sag_api.sag.vector_generation import generation_name
+
+        return Path(data_dir) / "vector-generations" / generation_name(generation)
+    return Path(data_dir) / "lancedb"
+
+
+def _sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _open_lancedb(data_dir: str, generation: str | None = None):
+    import lancedb
+
+    db_path = _lancedb_dir(data_dir, generation)
+    db_path.mkdir(parents=True, exist_ok=True)
+    return lancedb.connect(str(db_path))
+
+
+def _table_names(db: Any) -> set[str]:
+    names = db.list_tables() if hasattr(db, "list_tables") else db.table_names()
+    if hasattr(names, "tables"):
+        return set(names.tables)
+    return set(names)
+
+
+def _open_image_table(data_dir: str, generation: str | None = None):
+    if not _lancedb_dir(data_dir, generation).exists():
+        return None
+    db = _open_lancedb(data_dir, generation)
+    if IMAGE_TABLE_NAME not in _table_names(db):
+        return None
+    return db.open_table(IMAGE_TABLE_NAME)
+
+
+def image_table_schema(dimensions: int):
+    import pyarrow as pa
+
+    return pa.schema(
+        [
+            pa.field("id", pa.string()),
+            pa.field("source_id", pa.string()),
+            pa.field("document_id", pa.string()),
+            pa.field("assets_dir", pa.string()),
+            pa.field("image_path", pa.string()),
+            pa.field("image_url", pa.string()),
+            pa.field("caption", pa.string()),
+            pa.field("heading", pa.string()),
+            pa.field("vector", pa.list_(pa.float32(), dimensions)),
+            pa.field(_FINGERPRINT, pa.string()),
+        ]
+    )
+
+
+def _publication_query(publication_id: str | None) -> str:
+    # Keep the same URL encoding as the pre-top-k publication filter in image_vectors.
+    return f"publication={quote(publication_id, safe='')}" if publication_id else ""
+
+
+def _publication_filter(source_id: str, document_id: str, publication_id: str | None) -> str:
+    return (
+        f"source_id = {_sql_literal(source_id)} AND document_id = {_sql_literal(document_id)} "
+        f"AND split_part(image_url, '?', 2) = {_sql_literal(_publication_query(publication_id))}"
+    )
+
+
+def valid_image_vector(vector: object, dimensions: int) -> bool:
+    if not isinstance(vector, (list, tuple)) or len(vector) != dimensions:
+        return False
+    try:
+        return all(not isinstance(value, bool) and math.isfinite(value) for value in vector) and any(vector)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _reusable_rows(
+    table: Any, scope: str, dimensions: int,
+) -> tuple[dict[tuple[str, str], tuple[str, str]], int]:
+    """Return the fingerprint and URL of each unambiguous key, plus the total scoped row count."""
+    if table is None:
+        return {}, 0
+    # Fixed-size list columns cannot accept even one vector of a different width.
+    if getattr(table.schema.field("vector").type, "list_size", None) != dimensions:
+        raise ImageIndexDimensionMismatch("图片索引维度不匹配，请使用全部向量重建")
+    if _FINGERPRINT not in table.schema.names:
+        return {}, 0
+    columns = ["assets_dir", "image_path", "image_url", "vector", _FINGERPRINT]
+    query = table.search().where(scope).select(columns)
+    result = {}
+    total = 0
+    seen = set()
+    for batch in query.to_batches(batch_size=128):
+        total += batch.num_rows
+        for row in batch.to_pylist():
+            key = row["assets_dir"], row["image_path"]
+            if key in seen:
+                # Never choose between conflicting or duplicated rows, even if only one is valid.
+                result.pop(key, None)
+                continue
+            seen.add(key)
+            fingerprint = row[_FINGERPRINT]
+            if (
+                all(key) and row["image_url"] and fingerprint and fingerprint.strip()
+                and valid_image_vector(row["vector"], dimensions)
+            ):
+                result[key] = fingerprint, row["image_url"]
+    return result, total
+
+
+def reusable_fingerprints(
+    data_dir: str,
+    generation: str | None,
+    source_id: str,
+    document_id: str,
+    publication_id: str | None,
+    dimensions: int,
+) -> dict[tuple[str, str], str]:
+    """Probe without creating the database, table or fingerprint column."""
+    # LanceDB 0.34 creates __manifest on connect, even when merely listing local tables.
+    root = _lancedb_dir(data_dir, generation)
+    if not (root / f"{IMAGE_TABLE_NAME}.lance").is_dir() or not (root / "__manifest").is_dir():
+        return {}
+    table = _open_image_table(data_dir, generation)
+    current, _ = _reusable_rows(table, _publication_filter(source_id, document_id, publication_id), dimensions)
+    return {key: fingerprint for key, (fingerprint, _) in current.items()}
+
+
+def _writable_table(data_dir: str, generation: str | None, schema: Any):
+    db = _open_lancedb(data_dir, generation)
+    name = IMAGE_TABLE_NAME
+    if name not in _table_names(db):
+        return db.create_table(name, schema=schema, exist_ok=True)
+    table = db.open_table(name)
+    if table.schema.field("vector").type != schema.field("vector").type:
+        raise ImageIndexDimensionMismatch("图片索引维度不匹配，请使用全部向量重建")
+    if _FINGERPRINT not in table.schema.names:
+        try:
+            table.add_columns(schema.field(_FINGERPRINT))
+        except Exception:
+            # Another writer may have migrated this table since it was opened.
+            table = db.open_table(name)
+            if _FINGERPRINT not in table.schema.names:
+                raise
+    return table
+
+
+def merge_image_rows(
+    data_dir: str,
+    generation: str | None,
+    source_id: str,
+    document_id: str,
+    publication_id: str | None,
+    dimensions: int,
+    rows: list[dict[str, Any]],
+    *,
+    replace: bool,
+    keep: dict[tuple[str, str], str] | None = None,
+) -> None:
+    """Patch individual assets, or synchronize the current publication in one commit."""
+    import pyarrow as pa
+
+    if not rows and not replace:
+        return
+    scope = _publication_filter(source_id, document_id, publication_id)
+    table = None
+    if replace and keep:
+        table = _open_image_table(data_dir, generation)
+        current, total = _reusable_rows(table, scope, dimensions)
+        if any(key not in current or current[key][0] != fingerprint for key, fingerprint in keep.items()):
+            raise RuntimeError("待保留的图片向量已变化")
+        if not rows and total == len(keep):
+            return
+        # Exclude the exact stored URLs so a partial repair never rewrites reusable vectors.
+        urls = ", ".join(_sql_literal(current[key][1]) for key in keep)
+        scope += f" AND image_url NOT IN ({urls})"
+    if not rows:
+        if table is None:
+            table = _open_image_table(data_dir, generation)
+        if table is not None:
+            table.delete(scope)
+        return
+
+    keys = set(keep or {})
+    for row in rows:
+        key = row.get("assets_dir"), row.get("image_path")
+        if (
+            not all(key) or key in keys
+            or row.get("source_id") != source_id or row.get("document_id") != document_id
+            or not row.get("image_url") or row["image_url"].partition("?")[2] != _publication_query(publication_id)
+        ):
+            raise ValueError("图片索引记录重复或与当前文档不匹配")
+        keys.add(key)
+
+    schema = image_table_schema(dimensions)
+    data = pa.Table.from_pylist(rows, schema=schema)
+    if not all(valid_image_vector(vector.as_py(), dimensions) for vector in data["vector"]):
+        raise ValueError("图片向量无效")
+    if table is None:
+        table = _writable_table(data_dir, generation, schema)
+    merge = table.merge_insert(_MERGE_KEYS).when_matched_update_all().when_not_matched_insert_all()
+    if replace:
+        merge = merge.when_not_matched_by_source_delete(scope)
+    merge.execute(data)
+
+
+def verify_image_rows(
+    data_dir: str,
+    generation: str | None,
+    source_id: str,
+    document_id: str,
+    publication_id: str | None,
+    dimensions: int,
+    expected: dict[tuple[str, str], str],
+) -> None:
+    """Allow additional rows during backfill, but require every expected fingerprint."""
+    try:
+        actual = reusable_fingerprints(data_dir, generation, source_id, document_id, publication_id, dimensions)
+    except Exception:
+        raise RuntimeError("图片向量索引读取失败") from None
+    if not expected.items() <= actual.items():
+        raise RuntimeError("图片向量索引回读校验失败")

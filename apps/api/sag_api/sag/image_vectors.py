@@ -13,48 +13,39 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import json
 import mimetypes
 import os
-import posixpath
-import re
-import struct
-from dataclasses import dataclass
-from itertools import batched
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from sag_api.core.config import Settings
 from sag_api.core.embedding_policy import is_qwen_vl_embedding
 from sag_api.core.logging import get_logger
-from sag_api.parsing.mineru_artifacts import ASSETS_SUFFIX, resolve_source_asset_image
+from sag_api.sag import image_index_store as store
+from sag_api.sag.image_candidates import (
+    DocumentImageCandidate,
+    ImageScan,
+    scan_document_images,
+)
+from sag_api.sag.image_candidates import (
+    extract_document_images as extract_document_images,
+)
+from sag_api.sag.image_candidates import (
+    should_index_image as should_index_image,
+)
+from sag_api.sag.image_index_store import IMAGE_TABLE_NAME as IMAGE_TABLE_NAME
+from sag_api.sag.image_index_store import _open_image_table, _sql_literal
 
 log = get_logger("sag.image_vectors")
 
-IMAGE_TABLE_NAME = "document_images"
 DEFAULT_IMAGE_TOP_K = 3
 _EMBED_BATCH_SIZE = 4
 _DELETE_BATCH_SIZE = 256
-_MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10MB
-_RASTER_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
-_SKIP_FILENAME_TOKENS = ("equation", "formula")
-_MIN_SIDE_PX = 80
-_MIN_AREA_PX = 12_000
-_MAX_ASPECT_RATIO = 8.0
-
-_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*$")
-_MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\((<[^>\n]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)")
-_CAPTION_PREFIX_RE = re.compile(r"^(?:图|表|Figure|Fig\.?|Table)\s*[\d一二三四五六七八九十]", re.IGNORECASE)
-
-
-@dataclass(frozen=True, slots=True)
-class DocumentImageCandidate:
-    assets_dir: str
-    image_path: str
-    file_path: str
-    image_url: str
-    caption: str
-    heading: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,248 +67,14 @@ def is_image_embedding_enabled(settings: Settings) -> bool:
     return bool((settings.effective_embedding_base_url or "").strip())
 
 
-def _read_image_dimensions(file_path: str) -> tuple[int, int] | None:
-    """读取常见位图尺寸；优先 Pillow，缺省时用轻量头解析，绝不因缺库报错。"""
-    try:
-        from PIL import Image
-
-        with Image.open(file_path) as img:
-            width, height = img.size
-            if width > 0 and height > 0:
-                return int(width), int(height)
-    except Exception:  # noqa: BLE001
-        pass
-
-    try:
-        with open(file_path, "rb") as fp:
-            head = fp.read(65536)
-    except OSError:
-        return None
-
-    # PNG
-    if len(head) >= 24 and head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
-        width, height = struct.unpack(">II", head[16:24])
-        return (width, height) if width > 0 and height > 0 else None
-    # GIF
-    if len(head) >= 10 and head[:6] in (b"GIF87a", b"GIF89a"):
-        width, height = struct.unpack("<HH", head[6:10])
-        return (width, height) if width > 0 and height > 0 else None
-    # BMP
-    if len(head) >= 26 and head[:2] == b"BM":
-        width, height = struct.unpack("<ii", head[18:26])
-        height = abs(height)
-        return (width, height) if width > 0 and height > 0 else None
-    # JPEG (scan SOF markers)
-    if len(head) >= 4 and head[:2] == b"\xff\xd8":
-        index = 2
-        while index + 9 < len(head):
-            if head[index] != 0xFF:
-                index += 1
-                continue
-            while index < len(head) and head[index] == 0xFF:
-                index += 1
-            if index >= len(head):
-                break
-            marker = head[index]
-            index += 1
-            if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
-                continue
-            if index + 2 > len(head):
-                break
-            seg_len = struct.unpack(">H", head[index : index + 2])[0]
-            if seg_len < 2:
-                break
-            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
-                if index + 7 <= len(head):
-                    height, width = struct.unpack(">HH", head[index + 3 : index + 7])
-                    return (width, height) if width > 0 and height > 0 else None
-                break
-            index += seg_len
-    return None
-
-
-def should_index_image(
-    file_path: str,
-    image_name: str,
-    *,
-    min_side: int = _MIN_SIDE_PX,
-    min_area: int = _MIN_AREA_PX,
-    max_aspect_ratio: float = _MAX_ASPECT_RATIO,
-) -> bool:
-    """过滤公式切片、非位图、超大文件及宽高过小的装饰图。"""
-    lower_name = os.path.basename(image_name).lower()
-    if any(token in lower_name for token in _SKIP_FILENAME_TOKENS):
-        return False
-    if not lower_name.endswith(_RASTER_EXTENSIONS):
-        return False
-    try:
-        size = os.path.getsize(file_path)
-    except OSError:
-        return False
-    if size <= 0 or size > _MAX_IMAGE_BYTES:
-        return False
-    dims = _read_image_dimensions(file_path)
-    if dims is not None:
-        width, height = dims
-        if min(width, height) < min_side:
-            return False
-        if width * height < min_area:
-            return False
-        ratio = max(width / height, height / width)
-        if ratio > max_aspect_ratio:
-            return False
-    return True
+def _image_uri(file_path: str, data: bytes) -> str:
+    suffix = Path(file_path).suffix.lower()
+    mime = mimetypes.types_map.get(suffix) or ("image/webp" if suffix == ".webp" else "image/jpeg")
+    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
 
 
 def image_file_to_data_uri(file_path: str) -> str:
-    mime = mimetypes.guess_type(file_path)[0] or "image/jpeg"
-    with open(file_path, "rb") as fp:
-        encoded = base64.b64encode(fp.read()).decode("ascii")
-    return f"data:{mime};base64,{encoded}"
-
-
-def _parse_asset_target(target: str) -> tuple[str, str] | None:
-    bare = target[1:-1] if target.startswith("<") and target.endswith(">") else target
-    if re.match(r"^(?:https?:|data:|blob:|/api/v1/)", bare, re.IGNORECASE):
-        return None
-    stripped = bare.removeprefix("./")
-    assets_part, sep, rest = stripped.partition("/images/")
-    if not sep:
-        return None
-    assets_dir = unquote(assets_part)
-    if not assets_dir or "/" in assets_dir or "\\" in assets_dir or not assets_dir.endswith(ASSETS_SUFFIX):
-        return None
-    image_rel = posixpath.normpath(unquote(rest))
-    if not image_rel or image_rel in {".", ".."} or image_rel.startswith(("../", "/")):
-        return None
-    return assets_dir, image_rel
-
-
-def _adjacent_caption(lines: list[str], index: int, alt: str) -> str:
-    """取图片紧邻下一行（或上一行）的图注；若无则退回 alt 文本。"""
-    for offset in (1, 2, -1):
-        cursor = index + offset
-        if cursor < 0 or cursor >= len(lines):
-            continue
-        candidate = lines[cursor].strip()
-        if not candidate or candidate.startswith("#") or _MD_IMAGE_RE.search(candidate):
-            continue
-        if _CAPTION_PREFIX_RE.match(candidate) and len(candidate) <= 200:
-            return candidate
-        if offset == 1 and len(candidate) <= 80:
-            return candidate
-    return alt.strip()[:200]
-
-
-def published_parent_for(storage_path: str | None) -> Path | None:
-    """提取已发布输入文件的真实父目录；无目录部分的纯文件名返回 None，回退到信源根目录。"""
-    if not storage_path:
-        return None
-    parent = Path(storage_path).parent
-    return parent if parent != Path(".") else None
-
-
-def extract_document_images(
-    markdown: str,
-    *,
-    upload_dir: str,
-    source_id: str,
-    publication_id: str | None = None,
-    published_parent: os.PathLike[str] | None = None,
-) -> list[DocumentImageCandidate]:
-    """从解析后的 Markdown 中提取可入库的图片、所属标题与图注（已过滤公式/小图）。"""
-    lines = markdown.splitlines()
-    current_heading = ""
-    seen: set[tuple[str, str]] = set()
-    candidates: list[DocumentImageCandidate] = []
-    encoded_source = quote(source_id, safe="")
-    pub_query = f"?publication={quote(publication_id, safe='')}" if publication_id else ""
-
-    for line_idx, line in enumerate(lines):
-        heading_match = _HEADING_RE.match(line)
-        if heading_match:
-            current_heading = heading_match.group(1).strip()
-            continue
-        for match in _MD_IMAGE_RE.finditer(line):
-            alt = match.group(1) or ""
-            parsed = _parse_asset_target(match.group(2))
-            if parsed is None:
-                continue
-            assets_dir, image_path = parsed
-            key = (assets_dir, image_path)
-            if key in seen:
-                continue
-            resolved = resolve_source_asset_image(
-                upload_dir,
-                source_id,
-                assets_dir,
-                image_path,
-                published_parent=published_parent,
-            )
-            if resolved is None or not should_index_image(resolved, image_path):
-                continue
-            seen.add(key)
-            caption = _adjacent_caption(lines, line_idx, alt)
-            image_url = (
-                f"/api/v1/sources/{encoded_source}/assets/"
-                f"{quote(assets_dir, safe='')}/images/{quote(image_path, safe='/')}{pub_query}"
-            )
-            candidates.append(
-                DocumentImageCandidate(
-                    assets_dir=assets_dir,
-                    image_path=image_path,
-                    file_path=resolved,
-                    image_url=image_url,
-                    caption=caption,
-                    heading=current_heading,
-                )
-            )
-    return candidates
-
-
-def _lancedb_dir(data_dir: str, generation: str | None = None) -> Path:
-    if generation:
-        from sag_api.sag.vector_generation import generation_name
-
-        return Path(data_dir) / "vector-generations" / generation_name(generation)
-    return Path(data_dir) / "lancedb"
-
-
-def _sql_literal(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
-
-
-def _open_lancedb(data_dir: str, generation: str | None = None):
-    import lancedb
-
-    db_path = _lancedb_dir(data_dir, generation)
-    db_path.mkdir(parents=True, exist_ok=True)
-    return lancedb.connect(str(db_path))
-
-
-def _table_names(db: Any) -> set[str]:
-    names = db.list_tables() if hasattr(db, "list_tables") else db.table_names()
-    if hasattr(names, "tables"):
-        return set(names.tables)
-    return set(names)
-
-
-def _image_table_schema(dimensions: int):
-    import pyarrow as pa
-
-    return pa.schema(
-        [
-            pa.field("id", pa.string()),
-            pa.field("source_id", pa.string()),
-            pa.field("document_id", pa.string()),
-            pa.field("assets_dir", pa.string()),
-            pa.field("image_path", pa.string()),
-            pa.field("image_url", pa.string()),
-            pa.field("caption", pa.string()),
-            pa.field("heading", pa.string()),
-            pa.field("vector", pa.list_(pa.float32(), dimensions)),
-        ]
-    )
+    return _image_uri(file_path, Path(file_path).read_bytes())
 
 
 def _all_lancedb_generations(data_dir: str, active_generation: str | None = None) -> list[str | None]:
@@ -348,15 +105,6 @@ def _all_lancedb_generations(data_dir: str, active_generation: str | None = None
                 seen.add(gen_id)
                 ordered.append(gen_id)
     return ordered
-
-
-def _open_image_table(data_dir: str, generation: str | None = None):
-    if not _lancedb_dir(data_dir, generation).exists():
-        return None
-    db = _open_lancedb(data_dir, generation)
-    if IMAGE_TABLE_NAME not in _table_names(db):
-        return None
-    return db.open_table(IMAGE_TABLE_NAME)
 
 
 def delete_by_document(
@@ -391,7 +139,8 @@ def delete_by_documents(
             table = _open_image_table(data_dir, target_gen)
             if table is None:
                 continue
-            for group in batched(ids, _DELETE_BATCH_SIZE):
+            for start in range(0, len(ids), _DELETE_BATCH_SIZE):
+                group = ids[start:start + _DELETE_BATCH_SIZE]
                 joined = ", ".join(_sql_literal(doc) for doc in group)
                 table.delete(f"document_id IN ({joined})")
         except Exception:  # noqa: BLE001 - 严格模式上抛供删除任务重试，非严格模式不阻断主流程
@@ -422,24 +171,6 @@ def delete_by_source(
             if strict:
                 raise
             log.warning("清理信源图片向量失败 source=%s gen=%s", source_id, target_gen, exc_info=True)
-
-
-def _upsert_rows_sync(
-    data_dir: str,
-    document_id: str,
-    rows: list[dict[str, Any]],
-    dimensions: int,
-    generation: str | None = None,
-) -> None:
-    db = _open_lancedb(data_dir, generation)
-    table = db.create_table(
-        IMAGE_TABLE_NAME,
-        schema=_image_table_schema(dimensions),
-        exist_ok=True,
-    )
-    table.delete(f"document_id = {_sql_literal(document_id)}")
-    if rows:
-        table.add(rows)
 
 
 def _search_rows_sync(
@@ -523,6 +254,105 @@ def build_multimodal_embedding_adapter(settings: Settings):
     return DashScopeEmbeddingAdapter(config, keyless=not bool(settings.effective_embedding_api_key))
 
 
+AssetKey = tuple[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class ImageIndexPlan:
+    scan: ImageScan
+    fingerprints: dict[AssetKey, str]
+    pending: list[DocumentImageCandidate]
+    dimensions: int | None
+
+
+class ImageIndexError(Exception):
+    """Some images failed after other valid rows were merged and verified."""
+
+    def __init__(self, indexed: int, failed: int, error_type: str):
+        super().__init__(error_type)
+        self.indexed = indexed
+        self.failed = failed
+        self.error_type = error_type
+
+
+def _key(item: DocumentImageCandidate) -> AssetKey:
+    return item.assets_dir, item.image_path
+
+
+def _hint(item: DocumentImageCandidate) -> str:
+    return " ".join(part for part in (item.heading, item.caption) if part).strip()
+
+
+def _fingerprint(item: DocumentImageCandidate, data: bytes, adapter: Any) -> str:
+    # Use the provider's own truncation and credential-free model identity.
+    text = _hint(item)
+    prepared = asdict(adapter.prepare_input(text)) if hasattr(adapter, "prepare_input") else text
+    recipe = json.dumps(["image.v1", prepared, hashlib.sha256(data).hexdigest()], sort_keys=True)
+    return hashlib.sha256(recipe.encode()).hexdigest()
+
+
+def prepare_image_index(
+    *,
+    data_dir: str,
+    generation: str | None,
+    source_id: str,
+    document_id: str,
+    publication_id: str | None,
+    upload_dir: str,
+    markdown: str,
+    adapter: Any,
+    published_parent: os.PathLike[str] | None = None,
+    expected_assets_dir: str | None = None,
+) -> ImageIndexPlan:
+    """Read-only preflight. Neither the adapter nor the index is written during a scan."""
+    scan = scan_document_images(
+        markdown, upload_dir=upload_dir, source_id=source_id, publication_id=publication_id,
+        published_parent=published_parent, expected_assets_dir=expected_assets_dir,
+    )
+    dimensions = getattr(getattr(adapter, "config", None), "schema_dimensions", None)
+    existing = {}
+    if scan.candidates and dimensions:
+        existing = store.reusable_fingerprints(
+            data_dir, generation, source_id, document_id, publication_id, dimensions,
+        )
+    fingerprints, pending = {}, []
+    for item in scan.candidates:
+        try:
+            data = item.read_bytes()
+        except OSError:
+            scan.missing_files += 1
+            continue
+        fingerprint = _fingerprint(item, data, adapter)
+        fingerprints[_key(item)] = fingerprint
+        if existing.get(_key(item)) != fingerprint:
+            pending.append(item)
+    return ImageIndexPlan(scan, fingerprints, pending, dimensions)
+
+
+def _payload(item: DocumentImageCandidate, fingerprint: str, adapter: Any) -> dict[str, str]:
+    data = item.read_bytes()
+    if _fingerprint(item, data, adapter) != fingerprint:
+        raise ValueError("图片预检后文件已变化")
+    entry = {"image": _image_uri(item.file_path, data)}
+    if hint := _hint(item):
+        entry["text"] = hint
+    return entry
+
+
+async def _encode_batch(adapter: Any, entries: list[dict[str, str]]) -> list[list[float] | None]:
+    from zleap.sag.exceptions import AIInvalidRequestError
+
+    try:
+        return await adapter.batch_generate_multimodal(entries)
+    except AIInvalidRequestError:
+        # The provider can reject all four inputs for one corrupt image.
+        if len(entries) == 1:
+            return [None]
+        mid = len(entries) // 2
+        left = await _encode_batch(adapter, entries[:mid])
+        return left + await _encode_batch(adapter, entries[mid:])
+
+
 async def index_document_images(
     *,
     data_dir: str,
@@ -534,61 +364,111 @@ async def index_document_images(
     publication_id: str | None = None,
     generation: str | None = None,
     published_parent: os.PathLike[str] | None = None,
+    expected_assets_dir: str | None = None,
     batch_size: int = _EMBED_BATCH_SIZE,
-    cached_vectors: dict[tuple[str, str], list[float]] | None = None,
+    cached_vectors: dict[AssetKey, list[float]] | None = None,
+    cached_fingerprints: dict[AssetKey, str] | None = None,
+    plan: ImageIndexPlan | None = None,
+    repair_only: bool = False,
+    before_write: Callable[[], Awaitable[None]] | None = None,
 ) -> int:
-    """为单篇文档提取并写入图片向量；先清旧数据再写新数据（幂等）。"""
-    candidates = await asyncio.to_thread(
-        extract_document_images,
-        markdown,
-        upload_dir=upload_dir,
-        source_id=source_id,
-        publication_id=publication_id,
-        published_parent=published_parent,
+    """Synchronize a publication, preserving earlier rows on incomplete input or provider failure."""
+    plan = plan or await asyncio.to_thread(
+        prepare_image_index, data_dir=data_dir, generation=generation, upload_dir=upload_dir, source_id=source_id,
+        document_id=document_id, publication_id=publication_id, markdown=markdown, adapter=adapter,
+        published_parent=published_parent, expected_assets_dir=expected_assets_dir,
     )
-    if not candidates:
-        await asyncio.to_thread(delete_by_document, data_dir, document_id, generation=generation)
-        return 0
+    return await write_image_plan(
+        plan=plan, adapter=adapter, data_dir=data_dir, generation=generation, source_id=source_id,
+        document_id=document_id, publication_id=publication_id, batch_size=batch_size, cached_vectors=cached_vectors,
+        cached_fingerprints=cached_fingerprints, repair_only=repair_only, before_write=before_write,
+    )
 
-    rows: list[dict[str, Any]] = []
-    dimensions: int | None = None
-    # Reuse only the vector. IDs and URLs must refer to the new publication.
-    by_asset = dict(cached_vectors or {})
-    for start in range(0, len(candidates), max(1, batch_size)):
-        batch = candidates[start : start + max(1, batch_size)]
-        pending = [item for item in batch if (item.assets_dir, item.image_path) not in by_asset]
-        payloads: list[dict[str, str]] = []
-        for item in pending:
-            data_uri = await asyncio.to_thread(image_file_to_data_uri, item.file_path)
-            entry: dict[str, str] = {"image": data_uri}
-            text_hint = " ".join(part for part in (item.heading, item.caption) if part).strip()
-            if text_hint:
-                entry["text"] = text_hint
-            payloads.append(entry)
-        if pending:
-            vectors = await adapter.batch_generate_multimodal(payloads)
-            for item, vector in zip(pending, vectors, strict=True):
-                by_asset[item.assets_dir, item.image_path] = vector
+
+async def write_image_plan(
+    *,
+    plan: ImageIndexPlan,
+    adapter: Any,
+    data_dir: str,
+    generation: str | None,
+    source_id: str,
+    document_id: str,
+    publication_id: str | None,
+    batch_size: int = _EMBED_BATCH_SIZE,
+    cached_vectors: dict[AssetKey, list[float]] | None = None,
+    cached_fingerprints: dict[AssetKey, str] | None = None,
+    repair_only: bool = False,
+    before_write: Callable[[], Awaitable[None]] | None = None,
+) -> int:
+    """Embed the missing items and verify the merged result against the preflight manifest."""
+    dimensions = plan.dimensions
+    keep = plan.fingerprints.copy()
+    vectors = {}
+    pending = []
+    for item in plan.pending:
+        key = _key(item)
+        digest = keep.pop(key)
+        cached = (cached_vectors or {}).get(key)
+        if (
+            cached and (cached_fingerprints or {}).get(key) == digest
+            and store.valid_image_vector(cached, dimensions or len(cached))
+        ):
+            vectors[key] = cached
+        else:
+            pending.append(item)
+
+    rejected = {}
+    batch_size = max(1, batch_size)
+    for start in range(0, len(pending), batch_size):
+        batch = pending[start:start + batch_size]
+        inputs, keys = [], []
         for item in batch:
-            vector = by_asset.pop((item.assets_dir, item.image_path))
-            dimensions = len(vector)
-            rows.append(
-                {
-                    "id": f"{document_id}:{item.image_path}",
-                    "source_id": source_id,
-                    "document_id": document_id,
-                    "assets_dir": item.assets_dir,
-                    "image_path": item.image_path,
-                    "image_url": item.image_url,
-                    "caption": item.caption,
-                    "heading": item.heading,
-                    "vector": [float(v) for v in vector],
-                }
-            )
-    if dimensions is not None:
-        await asyncio.to_thread(_upsert_rows_sync, data_dir, document_id, rows, dimensions, generation)
-    log.info("文档图片向量入库完成 doc=%s source=%s count=%d", document_id, source_id, len(rows))
-    return len(rows)
+            key = _key(item)
+            try:
+                inputs.append(await asyncio.to_thread(_payload, item, plan.fingerprints[key], adapter))
+            except (OSError, ValueError):
+                rejected[key] = "ImageFileChanged"
+                continue
+            keys.append(key)
+        if not inputs:
+            continue
+        result = await _encode_batch(adapter, inputs)
+        for key, vector in zip(keys, result, strict=True):
+            if not vector or not store.valid_image_vector(vector, dimensions or len(vector)):
+                rejected[key] = "InvalidImageEmbedding"
+            else:
+                vectors[key] = vector
+
+    rows = []
+    for item in plan.pending:
+        key = _key(item)
+        if key in rejected:
+            continue
+        vector = vectors[key]
+        dimensions = dimensions or len(vector)
+        rows.append({
+            "id": f"{document_id}:{item.image_path}",
+            "source_id": source_id, "document_id": document_id,
+            "assets_dir": item.assets_dir, "image_path": item.image_path, "image_url": item.image_url,
+            "caption": item.caption, "heading": item.heading, "vector": vector,
+            "input_fingerprint": plan.fingerprints[key],
+        })
+
+    target = (data_dir, generation, source_id, document_id, publication_id, dimensions)
+    replace = not repair_only and plan.scan.complete and not rejected
+    if rows or replace:
+        if before_write:
+            await before_write()
+        await asyncio.to_thread(store.merge_image_rows, *target, rows, replace=replace, keep=keep if replace else None)
+    expected = {key: digest for key, digest in plan.fingerprints.items() if key not in rejected}
+    if expected:
+        await asyncio.to_thread(store.verify_image_rows, *target, expected)
+    if rejected:
+        raise ImageIndexError(len(rows), len(rejected), next(iter(rejected.values())))
+    if not plan.scan.complete:
+        raise ImageIndexError(len(rows), plan.scan.invalid_paths + plan.scan.missing_files, "IncompleteImageReferences")
+    log.info("文档图片向量同步完成 doc=%s source=%s indexed=%d reused=%d", document_id, source_id, len(rows), len(keep))
+    return len(expected)
 
 
 async def index_document_images_if_enabled(
@@ -601,6 +481,9 @@ async def index_document_images_if_enabled(
     data_dir: str | None = None,
     generation: str | None = None,
     published_parent: os.PathLike[str] | None = None,
+    expected_assets_dir: str | None = None,
+    repair_only: bool = False,
+    before_write: Callable[[], Awaitable[None]] | None = None,
 ) -> int:
     """按模型兼容开关决定是否执行图片向量化；非 qwen3-vl-embedding 直接跳过。"""
     adapter = build_multimodal_embedding_adapter(settings)
@@ -620,6 +503,9 @@ async def index_document_images_if_enabled(
             publication_id=publication_id,
             generation=resolved_generation,
             published_parent=published_parent,
+            expected_assets_dir=expected_assets_dir,
+            repair_only=repair_only,
+            before_write=before_write,
         )
     finally:
         await adapter.close()

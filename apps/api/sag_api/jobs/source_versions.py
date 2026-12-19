@@ -168,7 +168,7 @@ def _artifact_job(doc, parsed_path, snapshot_id):
 
 
 async def _cached(session, source, snapshot, manager):
-    from sag_api.sag.source_version_images import verify_cached_images
+    from sag_api.sag.source_version_images import restore_images, verify_cached_images
 
     cache = await session.scalar(select(SnapshotResource).where(
         SnapshotResource.source_id == source.id, SnapshotResource.cache_for == snapshot.id,
@@ -189,19 +189,25 @@ async def _cached(session, source, snapshot, manager):
             root = files.snapshot_dir(source.id, snapshot.id)
             jobs = await _jobs(session, docs)
             inputs = {doc.sag_source_id: (doc.chunk_count, doc.event_count) for doc in docs}
-            await _parallel_io(
+            parsed, _ = await _parallel_io(
                 asyncio.to_thread(
                     files.verify_cached_files, source.id, snapshot.manifest["files"], cache.documents, docs, jobs,
                 ),
-                asyncio.to_thread(
-                    verify_cached_images, root, source.id, docs, document_ids=cache.documents,
-                    required=snapshot.manifest.get("has_images", False),
-                ),
                 engine.verify_partition(manager, source, cache.partition_id, inputs, directory=root / "engine"),
             )
-            return cache
         except Exception:
             log.warning("版本缓存不可用，改从快照恢复 snapshot=%s", snapshot.id, exc_info=True)
+        else:
+            # An incomplete image index can be repaired without rematerializing the text partition.
+            await finish_io(restore_images(
+                root, source.id, cache.documents, docs, parsed,
+                reuse_vectors=reusable(snapshot), parked_digest=snapshot.digest,
+            ))
+            await finish_io(asyncio.to_thread(
+                verify_cached_images, root, source.id, docs, document_ids=cache.documents,
+                required=snapshot.manifest.get("has_images", False),
+            ))
+            return cache
     cache.cache_for = None
     await session.commit()
     return None

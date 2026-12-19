@@ -315,17 +315,36 @@ export interface ChatbotConfigPatch {
 export type EmbeddingResetDraft = Pick<ModelConfigPatch,
   "embedding_model" | "embedding_base_url" | "embedding_api_key" | "embedding_dimensions">;
 
+export type EmbeddingResetScope = "all" | "images_only";
+
 interface EmbeddingResetIdentity {
   model: string;
   provider: string | null;
   dimensions: number;
 }
 
-export interface EmbeddingResetPreview {
-  confirmation_token: string;
+interface EmbeddingResetInventory {
+  // Earlier API versions only report the model, document and source counts.
+  scope?: EmbeddingResetScope;
+  image_references?: number;
+  image_filtered?: number;
+  image_total?: number;
+  image_reused?: number;
+  image_pending?: number;
+  image_failed?: number;
+  image_failures?: Array<{
+    source_id: string;
+    document_id: string;
+    filename: string;
+    error_type: string;
+  }>;
   target: EmbeddingResetIdentity;
   source_count: number;
   document_count: number;
+}
+
+export interface EmbeddingResetPreview extends EmbeddingResetInventory {
+  confirmation_token: string;
   distribution: {
     model: string | null;
     provider: string | null;
@@ -334,27 +353,19 @@ export interface EmbeddingResetPreview {
   }[];
 }
 
-export interface EmbeddingResetJob {
+export interface EmbeddingResetJob extends EmbeddingResetInventory {
   id: string;
   status: "queued" | "running" | "paused" | "failed" | "succeeded";
   stage: string;
   failed_stage?: string | null;
   progress: number;
-  source_count: number;
-  document_count: number;
+  completed_documents?: number;
   completed_sources: number;
   completed_vectors: number;
   total_vectors: number;
   current_source: string | null;
-  target: EmbeddingResetIdentity;
   error: string | null;
   image_indexed: number;
-  image_failures: Array<{
-    source_id: string;
-    document_id: string;
-    filename: string;
-    error_type: string;
-  }>;
 }
 
 export interface ModelConfig {

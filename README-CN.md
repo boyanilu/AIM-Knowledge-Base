@@ -140,7 +140,9 @@ Docker Compose 或 `.env` 中的 `SAG_LLM_*` 用于提供首次启动时的模�
 
 快速配置建议使用生成模型 `qwen3.8-flash`。未显式设置生成模型的部署仍沿用 `qwen3.6-flash`。Docker Compose 默认使用百炼的 `qwen3-vl-embedding`（2560 维）进行文本和图片向量化。请在根目录 `.env` 填写百炼密钥 `SAG_EMBEDDING_API_KEY`，或在设置页配置[向量连接](docs/chatbot-connections.md#configuration)。快速配置会采用所选服务商的向量预设。
 
-**升级已有知识库前**，请保留原向量模型、服务地址、密钥和维度。若原来依赖 Compose 的默认值，请先在根目录 `.env` 固定 `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`、`SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` 和 `SAG_EMBEDDING_DIMENSIONS=1024`。需要切换模型或维度时，在 **设置 → 模型 → 向量模型** 测试新连接，再选择 **重置所有知识库向量**。
+**升级已有知识库前**，请保留原向量模型、服务地址、密钥和维度。若原来依赖 Compose 的默认值，请先在根目录 `.env` 固定 `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`、`SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` 和 `SAG_EMBEDDING_DIMENSIONS=1024`。需要切换模型或维度时，在 **设置 → 模型 → 向量模型** 测试新连接，再选择 **重建知识库向量**。
+
+已配置 `qwen3-vl-embedding` 时，选择 **仅补建图片向量**，再点 **重建知识库向量**。系统会利用已保存的解析结果[修复图片索引](docs/chatbot-connections.md#rebuilding-vectors)，预览时不会调用模型。
 
 如需由部署环境强制统一配置，请设置 `SAG_LOCK_LLM_CONFIG=true`。SAG 会在设置页明确显示生成模型字段已锁定，并持续使用 `SAG_LLM_*` 的值。此时请修改 Docker Compose 或 `.env`，再重新创建 API 容器使改动生效。API Key 始终由部署环境管理，Settings API 不会返回密钥明文。
 
