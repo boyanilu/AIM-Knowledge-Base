@@ -59,7 +59,7 @@ import type {
   OctxTransfer,
 } from "./types";
 
-export type QuickSetupEmbeddingProvider = "302" | "zhipu" | "bailian";
+export type QuickSetupEmbeddingProvider = "302" | "zhipu" | "bailian" | "bailian_vl";
 
 export const API_BASE = resolveApiBase(process.env.NEXT_PUBLIC_API_BASE);
 

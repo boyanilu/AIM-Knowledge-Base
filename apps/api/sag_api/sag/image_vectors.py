@@ -19,7 +19,6 @@ import posixpath
 import re
 import struct
 from dataclasses import dataclass
-from itertools import batched
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -391,7 +390,8 @@ def delete_by_documents(
             table = _open_image_table(data_dir, target_gen)
             if table is None:
                 continue
-            for group in batched(ids, _DELETE_BATCH_SIZE):
+            for start in range(0, len(ids), _DELETE_BATCH_SIZE):
+                group = ids[start : start + _DELETE_BATCH_SIZE]
                 joined = ", ".join(_sql_literal(doc) for doc in group)
                 table.delete(f"document_id IN ({joined})")
         except Exception:  # noqa: BLE001 - 严格模式上抛供删除任务重试，非严格模式不阻断主流程

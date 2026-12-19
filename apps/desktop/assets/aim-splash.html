@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'">
+  <title>AIM Knowledge Base</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      height: 100vh;
+      overflow: hidden;
+      color: #f4f9ff;
+      background: radial-gradient(ellipse at bottom right, #103c69, #081a32 65%);
+      font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      user-select: none;
+      -webkit-app-region: drag;
+    }
+    main { position: relative; height: 100%; padding: 44px 42px 35px; display: flex; flex-direction: column; align-items: start; }
+    img { width: 64px; height: 64px; }
+    h1 { margin: 16px 0 0; font-size: 32px; font-weight: 600; letter-spacing: -1px; }
+    p { margin: auto 0 14px; font-size: 13px; color: #c2d4e9; }
+    .track { width: 100%; height: 2px; overflow: hidden; background: #c4dcff25; }
+    .track::after {
+      content: ""; display: block; width: 32%; height: 100%;
+      background: linear-gradient(90deg, transparent, #68dcff, transparent);
+      animation: travel 2.1s ease-in-out infinite;
+    }
+    @keyframes travel { from { transform: translateX(-100%); } to { transform: translateX(315%); } }
+    @media (prefers-reduced-motion: reduce) { .track::after { animation: none; width: 100%; } }
+    svg { position: absolute; right: 0; top: 0; height: 100%; width: 100%; }
+  </style>
+</head>
+<body>
+  <svg viewBox="0 0 500 304" fill="none" aria-hidden="true">
+    <g stroke="#87cfff" stroke-opacity=".22">
+      <circle cx="534" cy="282" r="192"/>
+      <circle cx="534" cy="282" r="210"/>
+      <path d="M257 325 Q469 204 510 19" stroke-opacity=".5"/>
+    </g>
+    <circle cx="454" cy="151" r="3.5" fill="#82ddff"/>
+  </svg>
+  <main>
+    <img src="./aim.png" width="64" height="64" alt="">
+    <h1>AIM Knowledge Base</h1>
+    <p role="status">正在准备工作区…</p>
+    <div class="track" aria-hidden="true"></div>
+  </main>
+</body>
+</html>

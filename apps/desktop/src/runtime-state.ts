@@ -121,7 +121,7 @@ export async function resolveStableWebPort(
     // loudly instead of drifting to a new origin and dropping the user's config.
     throw new Error(
       `Persisted desktop web port ${existing.webPort} is held by another process. `
-      + "Close whatever is using it and relaunch SAG.",
+      + "Close whatever is using it and relaunch the app.",
     );
   }
 

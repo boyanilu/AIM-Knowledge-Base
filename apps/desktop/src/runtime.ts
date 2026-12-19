@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import {
@@ -22,6 +22,8 @@ import {
   desktopApiEnvironment,
   localHttpOrigin,
   storageBootstrapPolicy,
+  windowsProfileEnvironment,
+  type WindowsStorage,
 } from "./runtime-policy";
 
 export interface ManagedRuntime {
@@ -60,7 +62,7 @@ function startNextRuntime(webRoot: string, port: number): StartedProcess {
       SAG_WEB_ROOT: webRoot,
     },
     stdio: "pipe",
-    serviceName: "SAG Web Runtime",
+    serviceName: "Knowledge Base Web Runtime",
   });
   pipeUtilityLogs(child, "web");
   return manageProcess(child, {
@@ -77,8 +79,8 @@ function pipeChildLogs(
   child: ChildProcessByStdio<null, Readable, Readable>,
   name: string,
 ): void {
-  child.stdout.on("data", (chunk) => log.info(`[${name}] ${String(chunk).trimEnd()}`));
-  child.stderr.on("data", (chunk) => log.error(`[${name}] ${String(chunk).trimEnd()}`));
+  child.stdout.setEncoding("utf8").on("data", (chunk) => log.info(`[${name}] ${chunk.trimEnd()}`));
+  child.stderr.setEncoding("utf8").on("data", (chunk) => log.error(`[${name}] ${chunk.trimEnd()}`));
   child.on("exit", (code, signal) => {
     log.info(`${name} exited`, { code, signal });
   });
@@ -95,14 +97,20 @@ function startPythonRuntime(
   webOrigin: string,
   controlToken: string,
   apiPort: number,
+  storage: WindowsStorage | null,
 ): StartedProcess {
   const executable = backendExecutable(resourcesPath);
   if (!existsSync(executable)) {
     throw new Error(`Packaged Python backend not found: ${executable}`);
   }
   const secretKey = loadOrCreateRuntimeSecret(userDataDir);
+  // Do not pre-create .data in an unpacked profile. Its presence marks an existing library.
+  if (storage?.relative === "../data") {
+    mkdirSync(storage.cwd, { recursive: true });
+    mkdirSync(storage.data, { recursive: true });
+  }
   const child = spawn(executable, [], {
-    cwd: userDataDir,
+    cwd: storage?.cwd ?? userDataDir,
     env: {
       ...process.env,
       PYTHONUNBUFFERED: "1",
@@ -112,6 +120,7 @@ function startPythonRuntime(
       SAG_SECRET_KEY: secretKey,
       SAG_DESKTOP_CONTROL_TOKEN: controlToken,
       SAG_CORS_ORIGINS: webOrigin,
+      ...(storage && windowsProfileEnvironment(userDataDir, storage, app.getPath("appData"))),
       ...desktopApiEnvironment(desktopConfig.apiHost, apiPort),
       SAG_STORAGE_BOOTSTRAP_POLICY: storageBootstrapPolicy(process.platform),
     },
@@ -144,7 +153,7 @@ async function controlRequest(apiUrl: string, token: string, action: "activity" 
   return await response.json() as { active?: boolean };
 }
 
-export async function startPackagedRuntime(signal: AbortSignal): Promise<ManagedRuntime> {
+export async function startPackagedRuntime(signal: AbortSignal, storage: WindowsStorage | null): Promise<ManagedRuntime> {
   const host = desktopConfig.apiHost;
   const userDataDir = app.getPath("userData");
   const webPort = await resolveStableWebPort(
@@ -169,11 +178,11 @@ export async function startPackagedRuntime(signal: AbortSignal): Promise<Managed
   const stop = (): Promise<void> => stopping ??= (async () => {
     const results = await Promise.allSettled([...processes].reverse().map((child) => child.stop()));
     const errors = results.filter((result) => result.status === "rejected").map((result) => result.reason);
-    if (errors.length) throw new AggregateError(errors, "本地服务清理失败，请退出 SAG 后重试");
+    if (errors.length) throw new AggregateError(errors, "本地服务清理失败，请退出应用后重试");
   })().catch((error: unknown) => { stopping = undefined; throw error; });
   try {
     processes.push(startNextRuntime(webRoot, webPort));
-    processes.push(startPythonRuntime(process.resourcesPath, userDataDir, webUrl, controlToken, apiPort));
+    processes.push(startPythonRuntime(process.resourcesPath, userDataDir, webUrl, controlToken, apiPort, storage));
     const failure = Promise.race(processes.map((child) => child.failure));
     const probing = new AbortController();
     try {

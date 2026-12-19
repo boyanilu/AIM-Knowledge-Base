@@ -74,7 +74,7 @@ export function manageProcess(child: EventEmitter, options: ProcessOptions) {
             if (!await completedWithin(exit, options.forceMs ?? 5_000)) throw error;
           }
           if (!await completedWithin(exit, options.forceMs ?? 5_000)) {
-            throw new Error(`${options.name} 服务未能退出，请关闭 SAG 后重试`);
+            throw new Error(`${options.name} 服务未能退出，请关闭应用后重试`);
           }
         }
         await options.afterExit?.();

@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import (
@@ -122,7 +123,9 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=False,
+    # Electron uses windowsHide and pipes. Preserve stdout/stderr for Uvicorn
+    # and report startup errors in the desktop log instead of a modal dialog.
+    console=sys.platform == "win32",
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

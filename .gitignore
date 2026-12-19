@@ -21,6 +21,7 @@ uploads/
 node_modules/
 .next/
 .next-dev/
+.next-dev-aim/
 out/
 .turbo/
 npm-debug.log*

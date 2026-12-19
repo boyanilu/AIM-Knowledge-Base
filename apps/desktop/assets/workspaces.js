@@ -24,7 +24,21 @@ function button(text, action, className = "") {
   node.addEventListener("click", () => { node.closest("details")?.removeAttribute("open"); void run(action); });
   return node;
 }
+function showMineru(port) {
+  element("mineru").hidden = port === undefined || !element("editor").hidden;
+  element("mineru-port").value = String(port ?? 8001);
+  element("revoke-mineru").hidden = !port;
+  element("mineru-status").textContent = port
+    ? `已允许 http://127.0.0.1:${port}。请在模型设置中选择自托管 MinerU 并填写相同地址。`
+    : "未授权本机端口。此设置不影响管理员配置的私网权限。";
+}
+element("allow-mineru").addEventListener("click", () => {
+  const input = element("mineru-port");
+  if (input.reportValidity()) void run(async () => showMineru(await bridge.mineruPort(input.valueAsNumber)));
+});
+element("revoke-mineru").addEventListener("click", () => void run(async () => showMineru(await bridge.mineruPort(null))));
 function edit(profile) {
+  element("mineru").hidden = true;
   element("connection-form").reset();
   element("profile-id").value = profile?.id || "";
   element("name").value = profile?.name || "";
@@ -38,9 +52,14 @@ function edit(profile) {
 function closeEditor() {
   element("connection-form").reset(); element("profile-id").value = ""; element("advanced").open = false;
   element("editor").hidden = true; element("connections").hidden = false; element("add").hidden = false;
+  element("mineru").hidden = !hasMineru;
   focus("add");
 }
+let hasMineru = false;
 async function load() {
+  const port = await bridge.mineruPort();
+  hasMineru = port !== undefined;
+  showMineru(port);
   const state = await bridge.list(); element("connections").replaceChildren();
   if (state.message) message(state.message);
   for (const profile of state.profiles) {
@@ -58,6 +77,11 @@ async function load() {
       if (result.opened) message("已打开知识库。");
     });
     open.dataset.action = "open"; actions.append(open);
+    if (profile.kind === "local-managed" && state.dataDirectory) {
+      address.textContent = state.dataDirectory;
+      address.title = state.dataDirectory;
+      actions.append(button("打开数据目录", () => bridge.openData()));
+    }
     if (profile.kind === "remote-web") {
       const more = document.createElement("details"); more.className = "more";
       const toggle = document.createElement("summary"); toggle.textContent = "更多"; toggle.setAttribute("aria-label", `${profile.name}的更多操作`);

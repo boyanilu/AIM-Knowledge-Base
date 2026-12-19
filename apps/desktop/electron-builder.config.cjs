@@ -1,3 +1,6 @@
+// Native releases are built on the target OS. Keep the existing Mac signing identity.
+const windows = process.platform === "win32";
+const windowsProduct = "AIM Knowledge Base";
 const updateBaseUrl = process.env.SAG_UPDATE_BASE_URL?.replace(/\/+$/, "");
 const updateGitHubRepository = process.env.SAG_UPDATE_GITHUB_REPOSITORY?.trim();
 const shouldNotarize = process.env.SAG_NOTARIZE === "true";
@@ -26,9 +29,17 @@ const publish = githubPublishConfig(updateGitHubRepository)
 
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
-  appId: process.env.SAG_DESKTOP_APP_ID || "ai.zleap.sag",
-  productName: "SAG",
-  copyright: "Copyright © Zleap AI",
+  appId: process.env.SAG_DESKTOP_APP_ID || (windows ? "io.github.boyanilu.aimkb" : "ai.zleap.sag"),
+  productName: windows ? windowsProduct : "SAG",
+  ...(windows && {
+    extraMetadata: {
+      name: "aim-knowledge-base-desktop",
+      productName: windowsProduct,
+      description: "AIM Knowledge Base for Windows",
+      author: { name: "AIM Knowledge Base contributors" },
+    },
+  }),
+  copyright: windows ? "Copyright © AIM Knowledge Base contributors" : "Copyright © Zleap AI",
   asar: true,
   compression: "normal",
   npmRebuild: false,
@@ -39,10 +50,10 @@ module.exports = {
   },
   files: [
     "dist/**/*",
-    "assets/splash.html",
+    windows ? "assets/aim-splash.html" : "assets/splash.html",
     "assets/workspaces.html",
     "assets/workspaces.js",
-    "assets/icon-master.png",
+    windows ? "assets/aim.png" : "assets/icon-master.png",
     "package.json"
   ],
   extraResources: [
@@ -81,24 +92,30 @@ module.exports = {
     sign: false
   },
   win: {
-    icon: "assets/icon.ico",
+    icon: "assets/aim.ico",
     target: [
       {
         target: "nsis",
         arch: ["x64"]
       }
     ],
-    artifactName: "SAG-Setup-${version}-win-${arch}.${ext}"
+    artifactName: "AIM-Knowledge-Base-Setup-${version}-win-${arch}.${ext}"
   },
   nsis: {
-    oneClick: true,
+    oneClick: false,
     perMachine: false,
-    allowElevation: true,
+    allowElevation: false,
+    allowToChangeInstallationDirectory: true,
+    include: "assets/installer.nsh",
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
-    shortcutName: "SAG",
+    shortcutName: windowsProduct,
+    installerIcon: "assets/aim.ico",
+    uninstallerIcon: "assets/aim.ico",
+    installerHeaderIcon: "assets/aim.ico",
     differentialPackage: true,
     deleteAppDataOnUninstall: false
   },
-  ...(publish ? { publish } : {})
+  // Explicit null prevents electron-builder from inferring a GitHub update channel for local builds.
+  ...(windows || publish ? { publish } : {})
 };
