@@ -875,3 +875,27 @@ def test_waiting_file_maps_to_uploading_externally_while_preserving_raw_state():
     assert values["mineru_model"] == "standard"
     assert values["parser_status"] == "uploading"
     assert raw_state["status"] == "waiting-file"
+
+
+@pytest.mark.asyncio
+async def test_desktop_consent_only_covers_one_literal_loopback_service(tmp_path, monkeypatch):
+    permission = tmp_path / "mineru-loopback-port"
+    monkeypatch.setenv("SAG_DESKTOP_MINERU_PERMISSION", str(permission))
+
+    def client(url):
+        return SelfHostedMinerUClient(_settings(mineru_base_url=url, mineru_allow_private_base_url=False))
+
+    local = client(BASE)
+    with pytest.raises(ConfigurationError):
+        await local._check_base_host()
+    permission.write_text("18000", encoding="ascii")
+    with pytest.raises(ConfigurationError):
+        await local._check_base_host()
+    monkeypatch.setenv("SAG_DESKTOP_PROFILE", "aim")
+    await local._check_base_host()
+    for other in ("http://127.0.0.1:18001", "https://127.0.0.1:18000", "http://192.168.1.20:18000", BASE + "/other"):
+        with pytest.raises(ConfigurationError):
+            await client(other)._check_base_host()
+    permission.unlink()
+    with pytest.raises(ConfigurationError):
+        await local._check_base_host()

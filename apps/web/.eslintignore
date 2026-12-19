@@ -1,3 +1,5 @@
 .next
+.next-dev
+.next-dev-aim
 node_modules
 next-env.d.ts

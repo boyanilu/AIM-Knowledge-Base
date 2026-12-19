@@ -23,17 +23,17 @@ try {
   );
 }
 
-const probe = spawn(python, ["-c", "import PyInstaller"], {
+// Exercise the same image-vector imports as a new desktop profile before freezing.
+const probe = spawn(python, ["-c", "import PyInstaller, dashscope, sag_api.sag.image_vectors"], {
   cwd: apiRoot,
-  stdio: "ignore",
+  stdio: "inherit",
 });
 const probeCode = await new Promise((resolve) => {
   probe.once("exit", (code) => resolve(code ?? 1));
 });
 if (probeCode !== 0) {
   throw new Error(
-    "PyInstaller is not installed in apps/api/.venv. "
-    + "Install the API desktop extra before building a release.",
+    "Could not import the desktop runtime. Run uv sync --frozen --extra desktop in apps/api.",
   );
 }
 

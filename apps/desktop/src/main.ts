@@ -23,11 +23,31 @@ import {
 } from "./runtime";
 import { createUpdaterController, type UpdaterController } from "./updater";
 import { RuntimeController } from "./runtime-controller";
+import { localMineruPort, setLocalMineruPort } from "./local-mineru";
+import { windowsStorage } from "./runtime-policy";
 import { ExitController } from "./exit-controller";
 import { WorkspaceProfiles, type WorkspaceProfile, type RemoteProfileInput } from "./workspace-profiles";
 import { WorkspaceController, trustedFrame, type WorkspaceDestination } from "./workspace-controller";
 import { RemoteWebBoundary, type RemoteWindowBinding } from "./remote-web-boundary";
 import { FnOsHostContext, type HostWindow } from "./fnos-host-context";
+
+const windows = process.platform === "win32";
+const product = windows ? "AIM Knowledge Base" : "SAG";
+const windowIcon = windows ? path.join(app.getAppPath(), "assets", "aim.png") : undefined;
+
+if (!app.isPackaged) {
+  app.setPath("userData", path.join(app.getPath("appData"), `${product} Development`));
+}
+
+const storage = windows
+  ? windowsStorage(app.getPath("userData"), app.isPackaged ? process.resourcesPath : undefined)
+  : null;
+const logs = storage?.logs;
+if (logs) {
+  app.setAppLogsPath(logs);
+  // electron-log uses its own userData/logs default on Windows.
+  log.transports.file.resolvePathFn = ({ fileName = "main.log" }) => path.join(logs, fileName);
+}
 
 let mainWindow: BrowserWindow | null = null;
 let managerWindow: BrowserWindow | null = null;
@@ -45,7 +65,7 @@ let workspaceGeneration = 0;
 
 const runtime = new RuntimeController<ManagedRuntime>(
   (signal) => app.isPackaged
-    ? startPackagedRuntime(signal)
+    ? startPackagedRuntime(signal, storage)
     : waitForDevelopmentRuntime(process.env.SAG_DESKTOP_DEV_WEB_URL || "http://127.0.0.1:3000", signal),
   (state) => {
     log.info("Desktop runtime", state);
@@ -57,7 +77,7 @@ const exitController = new ExitController(
   async (reason, active) => {
     const action = reason === "update" ? "重启并安装" : "退出";
     const result = await dialog.showMessageBox({
-      type: "warning", title: "SAG", message: active === null
+      type: "warning", title: product, message: active === null
         ? "暂时无法确认后台任务状态" : "仍有正在处理或排队的任务",
       detail: `${action}会中断未完成的处理。你可以取消并等待任务完成后再试。`,
       buttons: ["取消", `仍然${action}`], defaultId: 0, cancelId: 0,
@@ -71,10 +91,6 @@ const exitController = new ExitController(
     try { await runtime.stop(); } catch (error) { quitting = false; throw error; }
   },
 );
-
-if (!app.isPackaged) {
-  app.setPath("userData", path.join(app.getPath("appData"), "SAG Development"));
-}
 
 log.initialize();
 
@@ -120,9 +136,9 @@ async function checkRemoteWorkspace(profile: WorkspaceProfile, signal: AbortSign
     }
     const capabilities: unknown = await response.json();
     if (!capabilities || typeof capabilities !== "object" || !("llm_configured" in capabilities)) {
-      return { ok: false, message: "此地址未提供兼容的 SAG 工作台，请确认应用前缀与服务器版本。" };
+      return { ok: false, message: "此地址未提供兼容的知识库工作台，请确认应用前缀与服务器版本。" };
     }
-    return { ok: true, message: "SAG 工作台可连接。打开工作区后确认服务器和当前登录身份。" };
+    return { ok: true, message: "知识库工作台可连接。打开工作区后确认服务器和当前登录身份。" };
   } catch { return { ok: false, message: profile.deployment === "fnos"
     ? "宿主会话尚未就绪。请检查网络与地址，并在 NAS 宿主窗口完成登录。"
     : "无法验证工作台。请检查网络、证书与地址；如需要登录，先打开工作区。" }; }
@@ -165,8 +181,8 @@ function showWorkspaceManager(): void {
   if (managerWindow && !managerWindow.isDestroyed()) {
     void managerWindow.reload(); managerWindow.show(); managerWindow.focus(); return;
   }
-  managerWindow = new BrowserWindow({ width: 800, height: 640, minWidth: 640, minHeight: 480,
-    title: "SAG · 连接设置", backgroundColor: "#ffffff",
+  managerWindow = new BrowserWindow({ icon: windowIcon, width: 800, height: 640, minWidth: 640, minHeight: 480,
+    title: `${product} · 连接设置`, backgroundColor: "#ffffff",
     webPreferences: { preload: path.join(__dirname, "workspace-preload.js"),
       nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
   });
@@ -179,7 +195,7 @@ function installWorkspaceMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(process.platform === "darwin" ? [{ role: "appMenu" as const }] : []),
     { label: "工作区", submenu: [
-      { label: "NAS / 远程连接…", accelerator: "CmdOrCtrl+Shift+W", click: showWorkspaceManager },
+      { label: windows ? "工作区连接与本机权限…" : "NAS / 远程连接…", accelerator: "CmdOrCtrl+Shift+W", click: showWorkspaceManager },
       { label: "重试当前工作区", click: () => { const id = profiles.read().activeId; if (id) void openWorkspace(id).catch(error => { workspaceMessage = String(error); showWorkspaceManager(); }); } },
     ] },
     { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
@@ -190,7 +206,23 @@ function registerWorkspaceIpc(): void {
     if (!trustedFrame(event, managerWindow?.webContents ?? null) ||
         event.senderFrame?.url !== managerWindow?.webContents.getURL()) throw new Error("Untrusted workspace manager");
   };
-  ipcMain.handle("workspace:list", event => { trust(event); return { ...profiles.read(), message: workspaceMessage }; });
+  ipcMain.handle("workspace:list", event => {
+    trust(event);
+    return { ...profiles.read(), message: workspaceMessage, dataDirectory: storage?.data };
+  });
+  ipcMain.handle("workspace:open-data", async event => {
+    trust(event);
+    if (!storage) throw new Error("此平台不支持打开本机数据目录");
+    const error = await shell.openPath(storage.data);
+    if (error) throw new Error("无法打开本机数据目录，请检查目录是否存在并确认访问权限。");
+  });
+  ipcMain.handle("workspace:mineru-port", (event, port: unknown) => {
+    trust(event);
+    if (!windows) return undefined;
+    const directory = app.getPath("userData");
+    if (port !== undefined) setLocalMineruPort(directory, port);
+    return localMineruPort(directory);
+  });
   ipcMain.handle("workspace:save", async (event, input: RemoteProfileInput) => {
     trust(event);
     if (input?.id && input.id === workspaces.active?.id) {
@@ -251,19 +283,20 @@ function registerWorkspaceIpc(): void {
 
 function createSplashWindow(): BrowserWindow {
   const window = new BrowserWindow({
-    width: 420,
-    height: 260,
+    icon: windowIcon,
+    width: windows ? 500 : 420,
+    height: windows ? 304 : 260,
     resizable: false,
     frame: false,
     show: false,
-    backgroundColor: "#09090b",
+    backgroundColor: windows ? "#081a32" : "#09090b",
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
     },
   });
-  void window.loadFile(path.join(app.getAppPath(), "assets", "splash.html"));
+  void window.loadFile(path.join(app.getAppPath(), "assets", windows ? "aim-splash.html" : "splash.html"));
   window.once("ready-to-show", () => window.show());
   return window;
 }
@@ -291,7 +324,7 @@ function showStartupError(error: unknown): void {
       + `body{margin:0;background:#09090b;color:#fafafa;font:14px system-ui;`
       + `display:grid;place-items:center;min-height:100vh}`
       + `main{max-width:340px;text-align:center}p{color:#a1a1aa;line-height:1.5}`
-      + `</style><main><h2>SAG 启动失败</h2><p>${safeMessage}</p></main>`;
+      + `</style><main><h2>${product} 启动失败</h2><p>${safeMessage}</p></main>`;
   void splashWindow?.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
 }
 
@@ -450,8 +483,8 @@ function installNavigationPolicy(window: BrowserWindow, origin = trustedOrigin, 
 }
 
 function createFnOsHostWindow(profile: WorkspaceProfile): HostWindow {
-  const window = new BrowserWindow({ width: 1200, height: 840, show: false,
-    title: `SAG · ${profile.name} · NAS 宿主`, backgroundColor: "#09090b",
+  const window = new BrowserWindow({ icon: windowIcon, width: 1200, height: 840, show: false,
+    title: `${product} · ${profile.name} · NAS 宿主`, backgroundColor: "#09090b",
     webPreferences: { partition: profile.partition, nodeIntegration: false,
       contextIsolation: true, sandbox: true, webSecurity: true },
   });
@@ -481,6 +514,8 @@ function createMainWindow(webUrl: string, profile?: WorkspaceProfile): BrowserWi
   const remote = profile?.kind === "remote-web";
   trustedOrigin = new URL(webUrl).origin;
   const window = new BrowserWindow({
+    icon: windowIcon,
+    title: product,
     width: 1440,
     height: 920,
     minWidth: 960,
@@ -501,7 +536,7 @@ function createMainWindow(webUrl: string, profile?: WorkspaceProfile): BrowserWi
   });
   installNavigationPolicy(window, new URL(webUrl).origin, profile);
   if (remote) {
-    window.setTitle(`SAG · ${profile.name} · ${profile.webOrigin}`);
+    window.setTitle(`${product} · ${profile.name} · ${profile.webOrigin}`);
     window.webContents.on("did-fail-load", (_event, code, _description, _url, mainFrame) => {
       if (!mainFrame || code === -3 || switching || quitting) return;
       workspaceMessage = code === -202 || code === -200
@@ -567,7 +602,7 @@ function presentRuntimeFailure(message: string): Promise<void> {
     await booting;
     if (quitting) { failureDialog = undefined; return; }
     const result = await dialog.showMessageBox({
-      type: "error", title: "SAG 本地服务不可用", message: "本地服务启动失败或意外停止",
+      type: "error", title: `${product} 本地服务不可用`, message: "本地服务启动失败或意外停止",
       detail: `${message}\n请检查日志；重试会重新启动本地服务，未完成的任务需在恢复后确认。`,
       buttons: ["退出", "重试"], defaultId: 1, cancelId: 0,
     });
@@ -624,7 +659,7 @@ if (gotSingleInstanceLock) {
       setImmediate(() => app.quit());
     }).catch((error) => {
       log.error("Desktop shutdown failed", error);
-      dialog.showErrorBox("SAG 退出失败", "本地服务未能完成清理。请关闭 SAG 后重试；详情见日志。");
+      dialog.showErrorBox(`${product} 退出失败`, "本地服务未能完成清理，请关闭应用后重试。详情见日志。");
     });
   });
   app.on("will-quit", () => { log.info("Desktop will quit"); });

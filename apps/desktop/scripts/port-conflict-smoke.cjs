@@ -16,6 +16,7 @@ app.setPath("userData", directory);
 const desktopRoot = path.resolve(__dirname, "..");
 const output = path.join(desktopRoot, "dist");
 const loadCompiled = createRequire(path.join(output, "runtime.js"));
+const { windowsStorage } = loadCompiled("./runtime-policy");
 const { isPortAvailable } = loadCompiled("./runtime-ports");
 const resources = path.join(directory, "resources");
 mkdirSync(path.join(resources, "web"), { recursive: true });
@@ -98,7 +99,8 @@ async function run() {
   });
   let previousWebUrl;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const runtime = await exports.startPackagedRuntime(new AbortController().signal);
+    const storage = process.platform === "win32" ? windowsStorage(directory, resources) : null;
+    const runtime = await exports.startPackagedRuntime(new AbortController().signal, storage);
     assert.notEqual(new URL(runtime.apiUrl).port, "8000");
     assert.equal(runtime.apiUrl, apiEnvironment.SAG_DSH_PUBLIC_URL);
     assert.equal(apiEnvironment.SAG_DESKTOP_HOST, "127.0.0.1");

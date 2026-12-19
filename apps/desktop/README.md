@@ -11,7 +11,7 @@ AIM Knowledge Base 桌面版用 Electron 承载现有 Next.js 工作台，并在
 
 要求：
 
-- Node.js 20+；
+- Node.js 22.12 及以上，建议使用 22 或 24 的最新补丁版；
 - Python 3.11；
 - `apps/web`、`apps/api` 和 `apps/desktop` 的依赖已经安装。
 
@@ -19,13 +19,13 @@ AIM Knowledge Base 桌面版用 Electron 承载现有 Next.js 工作台，并在
 
 ```bash
 cd apps/web
-npm install
+npm ci
 
 cd ../api
-uv sync --extra dev --extra desktop
+uv sync --frozen --extra dev --extra desktop
 
 cd ../desktop
-npm install
+npm ci
 ```
 
 启动 Web、API 和 Electron：
@@ -35,11 +35,11 @@ cd apps/desktop
 npm run dev
 ```
 
-如果 3000 或 8000 端口已经运行对应服务，开发脚本会复用它们。退出 Electron 时，由脚本创建的子进程会一起退出。
+Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启动 Web 和 API，首选端口分别是 32101 和 8000。端口占用时自动选择空闲端口。macOS 开发版继续复用 3000 和 8000 上已有的服务。退出 Electron 时，开发脚本会关闭自己启动的子进程。
 
 ## 用户下载与更新
 
-[AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 的每个版本都提供源码。需要桌面客户端时，请选择附件中包含对应平台安装包的版本。标记为 Latest 的源码版本可能尚未发布桌面版。安装包文件名和本机数据目录沿用 `SAG` 名称。
+[AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 的每个版本都提供源码。需要桌面客户端时，请选择附件中包含对应平台安装包的版本。标记为 Latest 的源码版本可能尚未发布桌面版。Windows 使用独立的 AIM 名称和用户目录，macOS 沿用原有的签名身份和目录。
 
 - macOS Apple Silicon：DMG 用于安装，ZIP 与 `latest-mac.yml` 用于应用内更新；
 - Windows x64：暂不签名的 NSIS EXE 用于安装，`latest.yml` 与 blockmap 用于应用内更新；Windows 可能显示“未知发布者”提示；
@@ -131,7 +131,7 @@ npm run dist:win
 产物位于 `apps/desktop/release/`：
 
 - macOS：DMG 用于安装，ZIP 用于应用内更新；
-- Windows：NSIS 安装器及其更新元数据。
+- Windows：`AIM-Knowledge-Base-Setup-<版本>-win-x64.exe` 和对应的 blockmap。配置更新源的构建还会生成 `latest.yml`。
 
 只验证应用目录、不生成安装器时，可运行：
 
@@ -143,8 +143,8 @@ npm run package:dir
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `SAG_DESKTOP_APP_ID` | `ai.zleap.sag` | 应用唯一标识；首次公开发布后不得随意修改 |
-| `SAG_DESKTOP_API_PORT` | `8000` | 本地 API 端口；同时写入 Web 构建和桌面运行时 |
+| `SAG_DESKTOP_APP_ID` | Windows `io.github.boyanilu.aimkb`，macOS `ai.zleap.sag` | 应用唯一标识；首次公开发布后不得随意修改 |
+| `SAG_DESKTOP_API_PORT` | `8000` | 本地 API 首选端口，运行时自动处理冲突 |
 | `SAG_DESKTOP_WEB_PORT` | `32100` | 本地 Web 首选端口；被占用时向后寻找可用端口 |
 | `SAG_UPDATE_GITHUB_REPOSITORY` | 未设置 | GitHub 更新源，格式 `owner/repository`。正式流水线传入 `boyanilu/AIM-Knowledge-Base` |
 | `SAG_UPDATE_BASE_URL` | 未设置 | 备用通用更新源根地址；不能与 GitHub 更新源同时设置 |
@@ -152,23 +152,43 @@ npm run package:dir
 | `SAG_DESKTOP_PYTHON` | `apps/api/.venv` 中的 Python | 构建 sidecar 使用的解释器 |
 | `SAG_PYTHON_DIST_DIR` | API 默认冻结产物目录 | 复用 CI 中已构建的 sidecar |
 
-macOS 签名凭据只注入 electron-builder 的最终签名与公证步骤，不会传给 Next.js、PyInstaller 或它们的构建依赖，也不写入仓库。Windows 当前不注入签名凭据。应用图标母版和平台产物位于 `apps/desktop/assets/icon-master.png`、`icon.icns` 与 `icon.ico`。
+macOS 签名凭据只注入 electron-builder 的最终签名与公证步骤，不会传给 Next.js、PyInstaller 或它们的构建依赖，也不写入仓库。Windows 当前不注入签名凭据。Windows 桌面壳和安装器使用 `assets/aim.png`、`assets/aim.ico`，本地工作台使用同源的 `apps/web/public/aim-kb.png`。Windows 资源打包会排除普通 Web 的徽标。macOS 继续使用 `assets/icon-master.png` 和 `assets/icon.icns`。
 
-`SAG_DESKTOP_API_PORT` 属于发布构建参数，不建议交给最终用户修改，因为 Next.js 中的 API Base 是构建时值。若确实修改，构建和运行阶段必须保持一致。
+本机窗口通过受限的 preload 获取实际 API 地址。已有服务占用首选 API 端口时，主进程将空闲端口同时传给窗口、API 和 DSH。远程工作区继续使用各自的服务器和独立会话。
 
 ## 运行与数据目录
 
 正式客户端只监听 loopback：
 
-- Web：`localhost:32100` 起的动态端口；
-- API/MCP：`127.0.0.1:8000`。
+- Web 首次启动从 `localhost:32100` 开始选取端口，之后保留同一浏览器来源。
+- API/MCP 首选 `127.0.0.1:8000`。
 
-数据库、上传文件、知识引擎数据和桌面运行密钥不写入安装目录，而是写入 Electron 标准 `userData` 目录：
+### Windows 安装位置与数据保留
 
-- macOS：`~/Library/Application Support/SAG/`
-- Windows：`%APPDATA%\SAG\`
+安装向导允许当前用户选择可写的独立目录。默认位置通常为 `%LOCALAPPDATA%\Programs\AIM Knowledge Base`。以选择 `D:\AIM Knowledge Base` 为例，首次安装会创建以下目录。
 
-应用更新不会覆盖此目录；Windows 卸载器也配置为默认保留用户数据。
+| 子目录 | 内容 | 升级和卸载 |
+| --- | --- | --- |
+| `app\` | 程序、内置 Web 和 API | 升级时替换，卸载时删除 |
+| `data\` | `sag.db`、`engine\` 索引、`uploads\` 原始文件和存储升级备份 | 保留 |
+| `config\` | 本机后端配置 `.env` | 保留 |
+| `logs\` | 桌面端与本机服务日志 | 保留，运行时按大小轮换 |
+
+按 `Ctrl+Shift+W`，在本机工作区查看实际路径，点击“打开数据目录”即可在资源管理器中访问。远程连接的数据由相应服务器管理。
+
+- 自动升级沿用当前安装位置。卸载后重新安装时，选回原目录即可继续使用保留的知识库。另选目录时，原目录仍会保留，安装器不会复制、合并或移动知识库。
+- 请勿将个人文件放入 `app\`。安装器遇到其他程序占用的 `app\` 会停止。旧版一键安装的程序目录如果包含数据或配置，安装器会在调用旧卸载器前停止。
+- 旧版 AIM 已在 `%APPDATA%\AIM Knowledge Base\.data\` 存有知识库、所选目录还没有知识库时，继续从原位置读写，沿用旧版配置和日志目录。所选目录中已有知识库时优先使用它。不会自动导入 SAG、开发环境或远程服务器的数据。
+- 运行密钥、登录状态、工作区连接和本机端口授权仍由 Windows 用户配置 `%APPDATA%\AIM Knowledge Base\` 管理。需要完整备份时，请退出应用并一并备份实际数据目录、配置和用户配置，妥善保管其中的凭据。
+
+macOS 继续使用 `~/Library/Application Support/SAG/`。直接运行 Windows 的 `win-unpacked` 仍使用用户配置目录，以免重新打包覆盖数据。
+
+### Windows 首次配置
+
+- 仅在没有 `.env` 且未发现已有知识库时创建初始配置。默认上传上限为 256 MB，MinerU 轮询超时为 7200 秒。已有数据或外部向量配置会保留原有向量空间。
+- 新工作区默认选用百炼 `qwen3-vl-embedding`（2560 维），在快速设置中单独填写向量密钥。也可选择原来的纯文本预设。客户端不附带密钥。
+- 使用[本机 MinerU](../../docs/mineru-setup.md) 时，在 `Ctrl+Shift+W` 的工作区窗口授权一个可信端口，再在文档解析设置填写同一地址。仅允许 `http://127.0.0.1:<端口>`，随时可以撤销。
+- DSH 插件优先读取显式指定的连接文件。Windows 安装版将连接文件写入 `%APPDATA%\AIM-KB\connection.json`，与安装位置无关。
 
 ### 本地服务生命周期
 
@@ -207,7 +227,15 @@ npm run typecheck
 npm run prepare:release
 ```
 
-并在干净的目标机器验证：
+Windows 生成安装包后，在 `apps/desktop` 运行以下检查。安装器测试使用随机应用标识和临时目录，在当前账户下安装并卸载不含业务代码的测试程序，验证旧版升级、目录冲突、原地更新、卸载和重装。其余检查启动打包的 API 与 Web 组件，验证实际数据位置、服务发现、登录页资源和正常退出。
+
+```powershell
+npm run test:windows-installer
+npm run test:windows-backend
+npm run test:packaged-web -- release/win-unpacked
+```
+
+在干净的目标机器验证：
 
 - 首次安装和首次冷启动；
 - Web 登录页与 `/api/v1/system/ready`；

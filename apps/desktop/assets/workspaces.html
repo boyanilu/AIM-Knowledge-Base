@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>SAG · NAS 连接</title>
+  <title>工作区连接</title>
   <style>
-    /* Match the neutral tokens and control sizing used by the SAG settings UI. */
+    /* Match the neutral tokens and control sizing used by the settings UI. */
     :root {
       color-scheme: light;
       --background: 0 0% 100%; --foreground: 240 10% 3.9%;
@@ -71,6 +71,10 @@
     input, select { display: block; width: 100%; height: 36px; padding: 0 12px; border: 1px solid hsl(var(--border)); border-radius: 6px; background: hsl(var(--card)); color: hsl(var(--foreground)); }
     input::placeholder { color: hsl(var(--muted-foreground)); }
     .help { font-size: 13px; line-height: 20px; }
+    #mineru { margin-top: 24px; }
+    #mineru label { font-weight: 600; }
+    #mineru .actions { align-items: center; flex-wrap: wrap; margin-top: 12px; }
+    #mineru input { width: 100px; }
     .advanced { margin-top: 20px; }
     .advanced > summary { color: hsl(var(--muted-foreground)); cursor: pointer; }
     .field { margin-top: 16px; }
@@ -88,24 +92,35 @@
 </head>
 <body>
   <header>
-    <div><h1>NAS 连接</h1><p>连接远程知识库，或继续使用本机知识库。</p></div>
+    <div><h1>工作区连接</h1><p>连接远程知识库，或继续使用本机知识库。</p></div>
     <button id="add" class="primary" type="button">添加连接</button>
   </header>
   <div id="message" role="status" aria-live="polite"></div>
   <main>
     <div id="connections" aria-label="知识库连接"></div>
+    <section id="mineru" hidden aria-labelledby="mineru-label">
+      <label id="mineru-label" for="mineru-port">本机 MinerU 访问权限</label>
+      <p>只允许本机知识库向指定的 MinerU 服务发送待解析的文档。请确认此端口由可信服务使用。</p>
+      <div class="actions">
+        <span>http://127.0.0.1:</span>
+        <input id="mineru-port" type="number" min="1024" max="65535" value="8001" required>
+        <button id="allow-mineru" type="button">允许此端口</button>
+        <button id="revoke-mineru" type="button">撤销授权</button>
+      </div>
+      <p class="help" id="mineru-status" role="status"></p>
+    </section>
     <section id="editor" aria-labelledby="form-title" hidden>
       <h2 id="form-title">添加连接</h2>
-      <p>填写 NAS 中 SAG 的工作台地址。</p>
+      <p>填写 NAS 或服务器上的知识库工作台地址。</p>
       <form id="connection-form">
         <input id="profile-id" type="hidden">
         <label for="web-url">工作台地址</label>
         <input id="web-url" type="url" required maxlength="2000" placeholder="http://nas-address:5666/app/sag" aria-describedby="url-help">
-        <p id="url-help" class="help">复制浏览器中的 SAG 地址，保留 /app/sag 前缀。</p>
+        <p id="url-help" class="help">复制浏览器中的工作台地址，保留应用前缀（例如 /app/sag）。</p>
         <details id="advanced" class="advanced">
           <summary>高级设置</summary>
           <div class="field"><label for="name">连接名称（可选）</label><input id="name" maxlength="120" placeholder="默认使用服务器地址"></div>
-          <div class="field"><label for="deployment">服务器类型</label><select id="deployment"><option value="fnos">fnOS SAG</option><option value="standard">标准 SAG Web / Docker</option></select></div>
+          <div class="field"><label for="deployment">服务器类型</label><select id="deployment"><option value="fnos">fnOS 知识库</option><option value="standard">标准 Web / Docker</option></select></div>
         </details>
         <div class="form-actions"><button id="cancel" type="button">取消</button><button class="primary" type="submit">保存连接</button></div>
       </form>

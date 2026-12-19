@@ -1,11 +1,13 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import { useTranslations } from "next-intl";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 
+import { AIM_DESKTOP, PRODUCT_ICON } from "@/lib/branding";
 import { api, ApiError } from "@/lib/api";
 import { safeReturnPath, setToken } from "@/lib/auth";
 import { LanguageToggle } from "@/components/features/language-toggle";
@@ -69,9 +71,13 @@ export default function LaunchPage() {
     <main className="relative flex min-h-[100svh] w-full flex-col px-5 py-5 sm:px-9 sm:py-7">
       <header className="relative z-30 flex items-center justify-between gap-4">
         <div className="flex items-center gap-2.5" aria-label={productName}>
-          <span className="grid size-8 place-items-center rounded-md border bg-background/70 shadow-soft backdrop-blur-md">
-            <Sparkles className="size-4" />
-          </span>
+          {AIM_DESKTOP ? (
+            <Image src={PRODUCT_ICON} alt="" width={32} height={32} priority />
+          ) : (
+            <span className="grid size-8 place-items-center rounded-md border bg-background/70 shadow-soft backdrop-blur-md">
+              <Sparkles className="size-4" />
+            </span>
+          )}
           <span className="font-display text-sm font-semibold">{productName}</span>
         </div>
         <div className="flex items-center gap-1">

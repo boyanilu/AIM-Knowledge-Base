@@ -60,6 +60,7 @@ afterEach(async () => {
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 async function mount(locale: "zh-CN" | "en-US" = "zh-CN") {
@@ -125,6 +126,20 @@ function postedRequest(index = 0) {
 }
 
 describe("first-run quick model setup", () => {
+  it("offers multimodal search by default in the AIM desktop build with an independent key", async () => {
+    vi.stubEnv("NEXT_PUBLIC_AIM_DESKTOP", "1");
+    await mount();
+    expect(embeddingProvider().value).toBe("bailian_vl");
+    expect(embeddingProvider().selectedOptions[0]?.textContent).toContain("qwen3-vl-embedding · 2560 维");
+    await edit("test-llm");
+    expect(submitButton().disabled).toBe(true);
+    await edit("test-vl", "quick-setup-embedding-api-key");
+    await submit();
+    expect(postedRequest().body).toEqual({
+      api_key: "test-llm", embedding_provider: "bailian_vl", embedding_api_key: "test-vl",
+    });
+  });
+
   it("focuses the API key without scrolling the title and close button out of view", async () => {
     await mount();
     const keyInput = input();
