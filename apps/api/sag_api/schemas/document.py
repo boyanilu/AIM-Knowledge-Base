@@ -26,6 +26,8 @@ class IngestRequest(BaseModel):
 
 class DocumentReprocessRequest(BaseModel):
     confirmation_token: str | None = Field(default=None, min_length=32, max_length=128)
+    restart_from_original: bool = Field(default=False, strict=True)
+    retry_images_only: bool = Field(default=False, strict=True)
 
 
 class DocumentModelOut(BaseModel):

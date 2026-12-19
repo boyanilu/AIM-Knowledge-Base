@@ -218,6 +218,41 @@ async def test_snapshot_rechecks_published_images_before_capture_and_unblocks_af
     assert (await ws.history()).snapshots[0].document_count == 2
 
 
+async def test_reparse_cannot_hide_the_unfinished_publication_from_snapshot_capture(workspace):
+    ws = workspace
+    doc = await ws.publish("补图.md")
+    op = await ws.queue_operation()
+    async with ws.sessions.begin() as session:
+        current = await session.get(Document, doc.id)
+        session.add(Job(
+            source_id=doc.source_id, document_id=doc.id, type=JobType.PROCESS_DOCUMENT,
+            status=JobStatus.FAILED, payload={"replacement_job_id": new_id()},
+            image_checkpoint={
+                "phase": "image_indexing", "operation_id": doc.published_operation_id,
+                "publication_id": doc.sag_source_id, "control_revision": doc.control_revision,
+            },
+        ))
+        current.control_revision += 1
+        current.status, current.processing_stage = DocumentStatus.PENDING, "queued"
+    assert (await ws.history()).incomplete_image_documents == "补图.md"
+
+    async with ws.sessions.begin() as session:
+        current = await session.get(Document, doc.id)
+        current.status, current.processing_stage = DocumentStatus.FAILED, "parsing"
+    history = await ws.run(op)
+    assert history.operation.status == JobStatus.FAILED and not history.snapshots
+    assert "补图.md" in history.operation.error and "图片索引" in history.operation.error
+    with pytest.raises(ConflictError, match="补图.md"):
+        await ws.queue_operation(include_vectors=False)
+
+    async with ws.sessions.begin() as session:
+        current = await session.get(Document, doc.id)
+        current.published_operation_id, current.sag_source_id = new_id(), new_id()
+        current.status, current.processing_stage = DocumentStatus.READY, "ready"
+    await ws.complete()
+    assert (await ws.history()).snapshots[0].document_count == 2
+
+
 async def test_switch_retires_paused_image_work_only_on_commit(workspace, monkeypatch):
     ws = workspace
     target = await ws.complete()

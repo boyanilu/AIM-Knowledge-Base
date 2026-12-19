@@ -345,10 +345,11 @@ async def _export_documents(session: AsyncSession, source: Source) -> tuple[list
     )
     ready, pending_images = [], []
     for document in documents:
-        if document.has_incomplete_image_index:
-            pending_images.append(f"{source.name} / {document.filename}")
-        else:
+        if document.status == DocumentStatus.READY:
             ready.append(document)
+        else:
+            # The inventory includes only READY rows and incomplete image publications.
+            pending_images.append(f"{source.name} / {document.filename}")
     return ready, pending_images
 
 

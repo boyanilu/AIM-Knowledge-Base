@@ -84,7 +84,11 @@ class DocumentRestartRequiredError(ConflictError):
     ):
         self.reason = reason
         self.confirmation_token = confirmation_token
-        super().__init__("输入或处理配置已变化，或旧断点无法沿用，请确认重新处理文档", layer=layer, stage=stage)
+        message = {
+            "image_reprocessing_requested": "请确认从原文件重新解析文档，重新抽取事件与实体并生成向量",
+            "resume_input_unavailable": "无法读取原文件或其引用的资源，请恢复文件后再试",
+        }.get(reason, "输入或处理配置已变化，或旧断点无法沿用，请确认重新处理文档")
+        super().__init__(message, layer=layer, stage=stage)
 
     def to_envelope(self, *, request_id: str | None = None) -> dict:
         envelope = super().to_envelope(request_id=request_id)

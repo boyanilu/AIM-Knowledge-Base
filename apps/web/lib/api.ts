@@ -103,6 +103,10 @@ export interface UploadDocumentOptions {
   folderImportId?: string;
 }
 
+type ImageRecoveryRequest =
+  | { retry_images_only: true; restart_from_original?: never; confirmation_token?: never }
+  | { restart_from_original: true; retry_images_only?: never; confirmation_token?: string };
+
 export interface UploadDocumentResult {
   document: Doc;
   requestId?: string;
@@ -991,10 +995,10 @@ export const api = {
       body: fd,
     });
   },
-  reprocessDocument: (sid: string, did: string, confirmationToken?: string) =>
+  reprocessDocument: (sid: string, did: string, input?: string | ImageRecoveryRequest) =>
     request<BackgroundJob>(`/api/v1/sources/${sid}/documents/${did}/reprocess`, {
       method: "POST",
-      body: confirmationToken === undefined ? undefined : JSON.stringify({ confirmation_token: confirmationToken }),
+      body: JSON.stringify(typeof input === "string" ? { confirmation_token: input } : input),
     }),
   pauseDocument: (sid: string, did: string) =>
     request<BackgroundJob>(`/api/v1/sources/${sid}/documents/${did}/pause`, {

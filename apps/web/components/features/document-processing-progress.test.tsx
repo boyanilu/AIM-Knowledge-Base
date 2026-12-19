@@ -91,7 +91,7 @@ describe("document processing in existing list layouts", () => {
     expect(bar?.getAttribute("aria-label")).toBe("图片向量化进度");
     expect(bar?.getAttribute("aria-valuenow")).toBe("64");
     expect(bar?.getAttribute("aria-valuemax")).toBe("99");
-    expect(bar?.getAttribute("aria-valuetext")).toBe("64.6% · 已核验 64 / 99 张图片 · 其中复用 40 张 · 失败 0 张");
+    expect(bar?.getAttribute("aria-valuetext")).toBe("64.6% · 已核验 64 / 99 张图片 · 其中复用 40 张 · 剩余 35 张");
   });
 
   it("distinguishes a pending scan from zero eligible images and invalid counts", () => {
@@ -111,10 +111,32 @@ describe("document processing in existing list layouts", () => {
     const view = list({ ...images, status, failed_images: 1 });
     expect(view.querySelector('[data-subtask="imageEmbed"]')?.getAttribute("data-subtask-status")).toBe(status);
     expect(view.textContent).toContain("64.6%");
-    expect(view.textContent).toContain("已核验 64 / 99 张图片 · 其中复用 40 张 · 失败 1 张");
+    expect(view.textContent).toContain("已核验 64 / 99 张图片 · 其中复用 40 张 · 失败 1 张 · 剩余 34 张");
     expect(view.textContent).toContain(status === "paused" ? "待继续图片向量化" : "正文可检索，图片索引未完成");
     expect(view.querySelector(`button[title="${action}"]`)).not.toBeNull();
     expect(view.querySelector('[role="progressbar"]')).toBeNull();
+  });
+
+  it("separates a batch error from a confirmed per-image failure", () => {
+    const doc: Doc = { ...images, status: "failed", processed_images: 4, total_images: 5, reused_images: 4 };
+    const batch = list(doc);
+    expect(batch.textContent).toContain("已核验 4 / 5 张图片 · 其中复用 4 张 · 剩余 1 张");
+    expect(batch.textContent).not.toContain("失败 0 张");
+    const single = list({ ...doc, failed_images: 1 });
+    expect(single.textContent).toContain("失败 1 张");
+    expect(single.textContent).not.toContain("剩余");
+    for (const patch of [{ total_images: null }, { processed_images: 5 }, { failed_images: null }]) {
+      expect(list({ ...doc, ...patch }).textContent).not.toMatch(/失败 0 张|剩余|100%/);
+    }
+  });
+
+  it("retains the extraction fraction at the manual restart gate without an active spinner", () => {
+    const view = list({ ...base, status: "paused", progress: 43, processed_chunks: 1, total_chunks: 3 });
+    const step = view.querySelector('[data-subtask="extract"]');
+    expect(step?.getAttribute("data-subtask-status")).toBe("paused");
+    expect(step?.textContent).toContain("33.3%");
+    expect(view.textContent).toContain("已处理 1 / 3 个分块");
+    expect(view.querySelector('[aria-current="step"], [role="progressbar"]')).toBeNull();
   });
 
   // The backend now publishes 0/N as soon as extraction starts and then every
@@ -244,7 +266,7 @@ describe("document processing in existing list layouts", () => {
     expect(list(base, "normal", "en-US").textContent).toContain("Processed 8 / 20 chunks");
     const imageView = list(images, "compact", "en-US");
     expect(imageView.textContent).toContain("Image Embedding");
-    expect(imageView.textContent).toContain("Verified 64 / 99 images · 40 reused · 0 failed");
+    expect(imageView.textContent).toContain("Verified 64 / 99 images · 40 reused · 35 remaining");
     const finalizingView = list({ ...base, processing_stage: "finalizing" }, "compact", "en-US");
     expect(finalizingView.textContent).toContain("Entity Embedding");
     expect(finalizingView.textContent).not.toContain("Organizing and saving results");
@@ -509,7 +531,7 @@ describe("live document details", () => {
     }
     await act(async () => root.render(provider(<OctxExportProvider><SourceList /></OctxExportProvider>)));
     await act(async () => container.querySelector<HTMLButtonElement>('button[title="重试图片向量化"]')!.click());
-    expect(retry).toHaveBeenCalledExactlyOnceWith(source.id, images.id, undefined);
+    expect(retry).toHaveBeenCalledExactlyOnceWith(source.id, images.id, { retry_images_only: true });
     expect(container.textContent).toContain("等待后台重试");
     expect(container.textContent).toContain("64.6%");
     expect(container.querySelector('[data-subtask="parse"]')?.getAttribute("data-subtask-status")).toBe("done");

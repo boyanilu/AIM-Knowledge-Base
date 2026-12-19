@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from zleap.sag.exceptions import AIInvalidRequestError, AITransientError
+from zleap.sag.exceptions import AIError, AIInvalidRequestError, AITransientError
 
 from sag_api.core.config import Settings
 from sag_api.db.base import Base
@@ -345,11 +345,124 @@ async def test_image_retry_budget_survives_last_text_attempt(workspace, monkeypa
     await _assert_ready(ws, 5, reused=4)
 
 
+@pytest.mark.parametrize("change", ["replace", "delete", "becomes-eligible", "keeps-changing"])
+async def test_completion_rescans_earlier_batches_and_bounds_repairs(workspace, change):
+    ws = workspace
+    _figures(ws, filtered=1)
+    first = ws.images / "1.png"
+
+    def encode(batch):
+        if ws.encode.await_count == 2:
+            assert len(_rows(ws)) == 4
+            if change == "delete":
+                first.unlink()
+            elif change == "becomes-eligible":
+                (ws.images / "6.png").write_bytes(_make_png(166, 100))
+            else:
+                first.write_bytes(_make_png(211, 101))
+        if ws.encode.await_count == 3 and change == "keeps-changing":
+            (ws.images / "2.png").write_bytes(_make_png(212, 102))
+        return _vectors(batch)
+
+    ws.encode.side_effect = encode
+    await _run(ws)
+    if change in {"delete", "keeps-changing"}:
+        doc, job, _ = await _state(ws)
+        assert doc.status == DocumentStatus.FAILED and doc.has_publication and doc.progress < 100
+        assert job.status == JobStatus.FAILED and job.progress < 1
+        assert (doc.processed_images, doc.total_images) == (4, 5)
+        assert doc.failed_images == int(change == "delete")
+        assert ws.encode.await_count == (2 if change == "delete" else 3)
+        # An old vector must not rank a missing file or a new file with different bytes.
+        stale = "1.png" if change == "delete" else "2.png"
+        hits = await image_vectors.search_images(
+            ws.settings.effective_data_dir, [1.0, 1.0, 2.0, 3.0],
+            generation=ws.settings.active_vector_generation, top_k=5,
+        )
+        assert len(hits) == 4 and all(stale not in hit.image_url for hit in hits)
+        if change == "delete":
+            first.write_bytes(_make_png(214, 105))
+        ws.encode.side_effect = _vectors
+        await _resume(ws, documents.reprocess_document)
+    requested = [[item["text"] for item in call.args[0]] for call in ws.encode.await_args_list]
+    changed = "Chapter 6" if change == "becomes-eligible" else "Chapter 1"
+    assert requested[2:] == [[changed]] + ([["Chapter 2"]] if change == "keeps-changing" else [])
+    reused = 4 if change in {"delete", "keeps-changing"} else 0
+    await _assert_ready(ws, 6 if change == "becomes-eligible" else 5, reused=reused)
+    _, job, _ = await _state(ws)
+    model = image_vectors.build_multimodal_embedding_adapter(ws.settings)
+    try:
+        current = image_vectors.prepare_image_index(
+            data_dir=ws.settings.effective_data_dir, generation=ws.settings.active_vector_generation,
+            source_id="src", document_id=ws.doc_id, publication_id=job.image_checkpoint["publication_id"],
+            upload_dir=ws.settings.upload_dir, markdown=ws.parsed.read_text(encoding="utf-8"), adapter=model,
+        )
+        assert current.scan.complete and not current.pending
+    finally:
+        await model.close()
+
+
+async def test_resume_discards_missing_reused_row_and_keeps_other_images_searchable(workspace):
+    ws = workspace
+    _figures(ws)
+
+    async def pause(batch):
+        async with ws.sessions() as session:
+            await documents.pause_document(session, await session.get(Source, "src"), ws.doc_id)
+        return _vectors(batch)
+
+    ws.encode.side_effect = pause
+    await _run(ws)
+    assert len(_rows(ws)) == 4
+    (ws.images / "2.png").unlink()
+    ws.encode.side_effect = _vectors
+    await _resume(ws)
+    doc, job, _ = await _state(ws)
+    assert job.status == JobStatus.FAILED and (doc.processed_images, doc.failed_images) == (4, 1)
+    assert {row["image_path"] for row in _rows(ws)} == {"1.png", "3.png", "4.png", "5.png"}
+    assert [len(call.args[0]) for call in ws.encode.await_args_list] == [4, 1]
+
+
+@pytest.mark.parametrize("transient", [False, True])
+async def test_provider_failure_leaves_outstanding_images_distinct_from_rejections(workspace, monkeypatch, transient):
+    ws = workspace
+    _figures(ws, count=8)
+    monkeypatch.setattr(ws.queue, "_schedule_retry", Mock())
+
+    def provider(batch):
+        if batch[0]["text"] == "Chapter 5":
+            if transient:
+                raise AITransientError("private-provider-message")
+            raise AIError("private-provider-message", details={"failure_kind": "invalid_embedding_dimensions"})
+        return _vectors(batch)
+
+    ws.encode.side_effect = provider
+    await _run(ws)
+    if transient:
+        for _ in range(ws.settings.job_max_attempts - 1):
+            await ws.queue._run_job(ws.job_id)
+    doc, job, _ = await _state(ws)
+    assert doc.status == DocumentStatus.FAILED and job.status == JobStatus.FAILED
+    assert (doc.processed_images, doc.total_images, doc.failed_images) == (4, 8, 0)
+    assert ("重试次数" if transient else "维度") in doc.error
+    assert "private-provider-message" not in str((doc.error, job.error, job.image_checkpoint))
+    ws.encode.reset_mock()
+    ws.encode.side_effect = _vectors
+    await _resume(ws, documents.reprocess_document)
+    ws.encode.assert_awaited_once()
+    assert [item["text"] for item in ws.encode.await_args.args[0]] == [f"Chapter {n}" for n in range(5, 9)]
+    await _assert_ready(ws, 8, reused=4)
+
+
 @pytest.mark.parametrize("case", ["no-images", "filtered", "text-only"])
 async def test_no_image_requests_needed(workspace, case):
     ws = workspace
     if case == "text-only":
         ws.settings.embedding_model = "text-embedding-3-small"
+    elif case == "filtered":
+        # No eligible images means no vectors to validate against the table's width.
+        db = image_index_store._open_lancedb(ws.settings.effective_data_dir, ws.settings.active_vector_generation)
+        db.create_table(image_index_store.IMAGE_TABLE_NAME, schema=image_index_store.image_table_schema(2))
     _figures(ws, count=int(case == "text-only"), filtered=int(case == "filtered"))
     await _run(ws)
     ws.encode.assert_not_awaited()

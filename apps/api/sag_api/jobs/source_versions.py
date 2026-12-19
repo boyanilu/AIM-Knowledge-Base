@@ -9,6 +9,7 @@ from pathlib import Path
 
 from sqlalchemy import exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer
 
 from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, IncompleteImageIndexError, ValidationError
@@ -379,6 +380,7 @@ async def _execute(session, job, manager, owner, lost):
     await collect_staging(session, source, job.id, manager)
     current = list(await session.scalars(
         select(Document).where(Document.source_id == source.id, Document.is_active.is_(True))
+        .options(undefer(Document.has_incomplete_image_index))
         .order_by(Document.created_at, Document.id)
         .execution_options(populate_existing=True)
     ))

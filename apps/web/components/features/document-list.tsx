@@ -1,17 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { Download, FileText, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
+import { Download, FileScan, FileText, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import { ApiError } from "@/lib/api";
 import { getDiagnosticsStore } from "@/lib/diagnostics";
-import {
-  deriveDocumentActivity,
-  type DocumentAction,
-  type DocumentActivity,
-} from "@/lib/document-activity";
+import { deriveDocumentActivity, type DocumentActivity } from "@/lib/document-activity";
 import type { Doc } from "@/lib/types";
 import { formatBytes, formatTokenCount, relativeTime } from "@/lib/format";
 import { hasRecordedTokenUsage } from "@/lib/document-metadata";
@@ -23,6 +19,12 @@ import { DocumentProcessingBadge, DocumentProcessingProgress } from "@/component
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useOctxExports } from "@/components/features/octx-export-provider";
+import type { DocumentControlAction } from "@/components/features/use-source-content";
+
+function canReparse(document: Doc) {
+  return document.status === "failed" && document.processing_stage === "image_indexing"
+    && document.has_publication && document.original_file_available !== false;
+}
 
 export function DocumentList({
   sourceId,
@@ -37,7 +39,7 @@ export function DocumentList({
   sourceName: string;
   documents: Doc[];
   activities: Record<string, DocumentActivity>;
-  onAction: (document: Doc, action: DocumentAction, confirmationToken?: string) => Promise<boolean>;
+  onAction: (document: Doc, action: DocumentControlAction, confirmationToken?: string) => Promise<boolean>;
   variant?: "normal" | "compact";
   onOpenDocument?: (document: Doc) => void;
 }) {
@@ -47,16 +49,25 @@ export function DocumentList({
   const { timezone } = useApp();
   const { startDocumentExport, isSourceExporting } = useOctxExports();
   const exportRunning = isSourceExporting(sourceId);
-  const [restart, setRestart] = React.useState<{ document: Doc; token: string; reason?: string } | null>(null);
+  const [restart, setRestart] = React.useState<{
+    document: Doc; token: string; action: "reprocess" | "reparse"; changed: boolean;
+  } | null>(null);
 
-  React.useEffect(() => setRestart(null), [sourceId]);
+  React.useEffect(() => {
+    if (!restart) return;
+    const current = documents.find((doc) => doc.id === restart.document.id);
+    if (restart.document.source_id !== sourceId || !current || (restart.action === "reparse" && !canReparse(current))) {
+      setRestart(null);
+    }
+  }, [documents, restart, sourceId]);
 
-  async function perform(document: Doc, action: DocumentAction, confirmationToken?: string): Promise<boolean> {
+  async function perform(document: Doc, action: DocumentControlAction, confirmationToken?: string): Promise<boolean> {
     const images = document.processing_stage === "image_indexing";
     try {
       const applied = await onAction(document, action, confirmationToken);
       if (!applied) return false;
-      if (action === "reprocess") toast.success(t(images ? "resumed" : "requeued"));
+      if (action === "reparse") toast.success(t("requeued"));
+      else if (action === "reprocess") toast.success(t(images ? "resumed" : "requeued"));
       else if (action === "pause") toast.success(t(images ? "pausingImages" : "pausing"));
       else if (action === "resume") toast.success(t("resumed"));
       else toast.success(t("deleting"));
@@ -71,10 +82,24 @@ export function DocumentList({
       });
       return true;
     } catch (error) {
-      if (error instanceof ApiError && error.code === "document_restart_required" && error.confirmationToken) {
-        setRestart({ document, token: error.confirmationToken, reason: error.restartReason });
-        return false;
+      if (error instanceof ApiError && error.code === "document_restart_required") {
+        const changed = error.restartReason === "confirmation_target_changed" || error.restartReason === "confirmation_expired";
+        const original = error.restartReason === "image_reprocessing_requested";
+        const canConfirm = action === "reparse" ? original || changed : !images && !original;
+        if (error.confirmationToken && canConfirm) {
+          setRestart({
+            document, token: error.confirmationToken, changed,
+            action: action === "reparse" ? "reparse" : "reprocess",
+          });
+          return false;
+        }
+        if (action === "reparse" && error.restartReason === "resume_input_unavailable") {
+          setRestart(null);
+          toast.error(t("originalUnavailable"));
+          return false;
+        }
       }
+      if (action === "reparse") setRestart(null);
       const fallback =
         action === "delete"
           ? t("deleteFailed")
@@ -149,12 +174,12 @@ export function DocumentList({
             <Play className="size-4" />
           </Button>
         )}
-        {(document.status === "failed" || document.status === "ready") && (
+        {((document.status === "failed" && !images) || document.status === "ready") && (
           <Button
             variant="ghost"
             size="icon"
             className={buttonClass}
-            title={t(images && document.status === "failed" ? "retryImages" : "reprocess")}
+            title={t("reprocess")}
             disabled={activity.busy}
             onClick={() => void perform(document, "reprocess")}
           >
@@ -175,17 +200,52 @@ export function DocumentList({
     );
   }
 
+  function recoveryActions(document: Doc, activity: DocumentActivity, compact = false) {
+    if (document.status !== "failed" || document.processing_stage !== "image_indexing") return null;
+    return (
+      <div className={`flex basis-full flex-wrap items-center gap-1 ${compact ? "pb-2" : "sm:pl-12"}`}>
+        <Button
+          variant="outline"
+          size="sm"
+          className="gap-1 px-2 text-xs"
+          title={t("retryImages")}
+          disabled={activity.busy}
+          onClick={() => void perform(document, "reprocess")}
+        >
+          <RefreshCw />
+          {t("retryImages")}
+        </Button>
+        {canReparse(document) && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="gap-1 px-2 text-xs text-muted-foreground"
+            title={t("reparseOriginal")}
+            disabled={activity.busy}
+            onClick={() => void perform(document, "reparse")}
+          >
+            <FileScan />
+            {t("reparseOriginal")}
+          </Button>
+        )}
+      </div>
+    );
+  }
+
+  const reparse = restart?.action === "reparse";
   const restartDialog = <ConfirmDialog
     open={restart !== null}
     onOpenChange={(opened) => { if (!opened) setRestart(null); }}
-    title={t("restartTitle")}
-    description={t(
-      restart?.reason === "confirmation_target_changed" || restart?.reason === "confirmation_expired"
-        ? "restartChangedDescription" : "restartDescription",
-    )}
-    confirmLabel={t("restartConfirm")}
-    onConfirm={() => restart ? perform(restart.document, "reprocess", restart.token) : false}
-    destructive={false}
+    title={t(reparse ? "reparseTitle" : "restartTitle")}
+    description={reparse ? (
+      <span className="[overflow-wrap:anywhere]">
+        {restart.changed && <span className="mb-2 block font-medium">{t("reparseChanged")}</span>}
+        {t("reparseDescription", { filename: restart.document.filename })}
+      </span>
+    ) : t(restart?.changed ? "restartChangedDescription" : "restartDescription")}
+    confirmLabel={t(reparse ? "reparseOriginal" : "restartConfirm")}
+    onConfirm={() => restart ? perform(restart.document, restart.action, restart.token) : false}
+    destructive={reparse}
   />;
 
   if (variant === "compact") {
@@ -199,7 +259,7 @@ export function DocumentList({
           return (
             <div
               key={document.id}
-              className="group/document flex items-center gap-1 rounded-lg px-1 transition-colors hover:bg-muted"
+              className="group/document flex flex-wrap items-center gap-1 rounded-lg px-1 transition-colors hover:bg-muted"
             >
               <button
                 type="button"
@@ -246,6 +306,7 @@ export function DocumentList({
                 <DocumentProcessingBadge document={document} activity={activity} />
               </button>
               {actions(document, activity, true)}
+              {recoveryActions(document, activity, true)}
             </div>
           );
         })}
@@ -265,7 +326,7 @@ export function DocumentList({
           <div
             key={document.id}
             className={
-              "flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/60 max-sm:flex-wrap max-sm:justify-end max-sm:gap-y-2 "
+              "flex flex-wrap items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/60 max-sm:justify-end max-sm:gap-y-2 "
               + (index > 0 ? "border-t" : "")
             }
           >
@@ -323,6 +384,7 @@ export function DocumentList({
             </button>
             <DocumentProcessingBadge document={document} activity={activity} />
             {actions(document, activity)}
+            {recoveryActions(document, activity)}
           </div>
         );
       })}

@@ -287,6 +287,29 @@ def verify_image_rows(
     return total > len(expected)
 
 
+def delete_obsolete_image_rows(
+    data_dir: str,
+    generation: str | None,
+    source_id: str,
+    document_id: str,
+    publication_id: str | None,
+    obsolete: dict[tuple[str, str], str],
+) -> None:
+    """An incomplete scan never authorizes a sweep. Match each old fingerprint on its original asset."""
+    if not obsolete:
+        return
+    table = _existing_image_table(data_dir, generation)
+    if table is None or _FINGERPRINT not in table.schema.names:
+        return
+    scope = _publication_filter(source_id, document_id, publication_id)
+    matches = " OR ".join(
+        f"(assets_dir = {_sql_literal(directory)} AND image_path = {_sql_literal(path)} "
+        f"AND {_FINGERPRINT} = {_sql_literal(fingerprint)})"
+        for (directory, path), fingerprint in obsolete.items()
+    )
+    table.delete(f"{scope} AND ({matches})")
+
+
 def delete_stale_image_rows(
     data_dir: str,
     generation: str | None,

@@ -45,6 +45,25 @@ def test_probe_and_empty_merges_do_not_create_storage(tmp_path):
     assert not (directory / "__manifest").exists()
 
 
+def test_obsolete_input_deletion_matches_exact_revision_key_and_old_fingerprint(tmp_path):
+    scope = (str(tmp_path), *_SCOPE)
+    table = store._open_lancedb(str(tmp_path)).create_table(store.IMAGE_TABLE_NAME, schema=store.image_table_schema(2))
+    retained = [
+        _row("b.png"), _row("new.png", input_fingerprint="new"),
+        _row("a'1.png", publication="parked"), _row("a'1.png", assets_dir="other.assets"),
+        _row("a'1.png", source_id="other"), _row("a'1.png", document_id="other"),
+    ]
+    table.add([_row("a'1.png"), *retained])
+    store.delete_obsolete_image_rows(*scope[:-1], {
+        ("book.assets", "a'1.png"): "abc", ("book.assets", "new.png"): "old",
+    })
+    rows = store._open_image_table(str(tmp_path)).to_arrow().to_pylist()
+    fields = ("source_id", "document_id", "assets_dir", "image_url", "input_fingerprint")
+    assert sorted(tuple(row[k] for k in fields) for row in rows) == sorted(
+        tuple(row[k] for k in fields) for row in retained
+    )
+
+
 def test_legacy_migration_only_on_write_preserves_existing_vectors(tmp_path):
     root = str(tmp_path)
     scope = (root, *_SCOPE)

@@ -23,6 +23,7 @@ import {
 import type { BackgroundJob, Doc, Source } from "@/lib/types";
 
 type RefreshOptions = { background?: boolean };
+export type DocumentControlAction = DocumentAction | "reparse";
 
 /**
  * Shared source-detail controller for the normal page and the mini workspace.
@@ -275,17 +276,23 @@ export function useSourceContent(sourceId: string, active = true) {
     };
   }, [active, pollJobs, refresh]);
 
-  const mutateDocument = React.useCallback(async (document: Doc, action: DocumentAction, confirmationToken?: string) => {
+  const mutateDocument = React.useCallback(async (document: Doc, action: DocumentControlAction, confirmationToken?: string) => {
     const mutationSourceId = sourceId;
     refreshRequestRef.current += 1;
-    const mutation = beginDocumentMutation(document, action);
+    const mutation = beginDocumentMutation(document, action === "reparse" ? "reprocess" : action);
     setMutations((current) => ({ ...current, [document.id]: mutation }));
     try {
       let job: BackgroundJob | null = null;
       if (action === "delete") {
         job = await api.deleteDocument(mutationSourceId, document.id);
+      } else if (action === "reparse") {
+        job = await api.reprocessDocument(mutationSourceId, document.id, {
+          restart_from_original: true, confirmation_token: confirmationToken,
+        });
       } else if (action === "reprocess") {
-        job = await api.reprocessDocument(mutationSourceId, document.id, confirmationToken);
+        // A stale image-retry button must never trigger full processing if another client finished the job.
+        const imagesOnly = document.status === "failed" && document.processing_stage === "image_indexing";
+        job = await api.reprocessDocument(mutationSourceId, document.id, imagesOnly ? { retry_images_only: true } : confirmationToken);
       } else if (action === "pause") {
         job = await api.pauseDocument(mutationSourceId, document.id);
       } else {

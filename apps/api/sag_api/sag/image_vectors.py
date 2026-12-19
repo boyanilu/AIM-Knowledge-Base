@@ -19,7 +19,7 @@ import mimetypes
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
@@ -268,6 +268,7 @@ class ImageIndexPlan:
     pending: list[DocumentImageCandidate]
     dimensions: int | None
     target: ImageTarget | None = None
+    obsolete: dict[AssetKey, str] = field(default_factory=dict)
 
 
 class ImageIndexError(Exception):
@@ -319,9 +320,11 @@ def prepare_image_index(
     dimensions = getattr(getattr(adapter, "config", None), "schema_dimensions", None)
     target = (data_dir, generation, source_id, document_id, publication_id)
     existing = {}
-    if scan.candidates and dimensions:
+    # An entirely filtered, complete scan has no reusable rows. Its normal
+    # empty-plan verification handles cleanup without requiring a vector width.
+    if dimensions and scan.referenced_urls and (scan.candidates or not scan.complete):
         existing = store.reusable_fingerprints(
-            *target, dimensions, expected_urls={_key(item): item.image_url for item in scan.candidates},
+            *target, dimensions, expected_urls=scan.referenced_urls,
         )
     fingerprints, pending = {}, []
     for item in scan.candidates:
@@ -336,7 +339,8 @@ def prepare_image_index(
         fingerprints[_key(item)] = fingerprint
         if existing.get(_key(item)) != fingerprint:
             pending.append(item)
-    return ImageIndexPlan(scan, fingerprints, pending, dimensions, target)
+    obsolete = {key: old for key, old in existing.items() if old != fingerprints.get(key)}
+    return ImageIndexPlan(scan, fingerprints, pending, dimensions, target, obsolete)
 
 
 def _verified_bytes(item: DocumentImageCandidate, fingerprint: str, adapter: Any) -> bytes:
@@ -428,6 +432,19 @@ async def index_document_images(
         cached_fingerprints=cached_fingerprints, repair_only=repair_only,
         before_batch=before_batch, before_write=before_write, on_progress=on_progress,
     )
+
+
+async def discard_obsolete_images(plan: ImageIndexPlan, *, before_write: ImageGuard) -> None:
+    """Retire only previously verified rows whose own referenced inputs are no longer valid."""
+    if not plan.obsolete:
+        return
+    if plan.target is None:
+        raise ValueError("无法确认图片预检的发布版本")
+    items = list(plan.obsolete.items())
+    # Keep each SQL expression bounded, and recheck the lease before every write.
+    for start in range(0, len(items), 64):
+        await before_write()
+        await _image_io(store.delete_obsolete_image_rows, *plan.target, dict(items[start:start + 64]))
 
 
 async def verify_image_plan(

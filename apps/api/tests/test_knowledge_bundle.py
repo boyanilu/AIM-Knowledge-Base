@@ -433,7 +433,7 @@ async def test_export_lists_unfinished_images_and_rechecks_even_if_ready_ids_are
 ):
     from sag_api.core.errors import ConflictError
     from sag_api.db.models import Job, OctxTransfer
-    from sag_api.enums import DocumentStatus, JobStatus, OctxTransferStatus
+    from sag_api.enums import DocumentStatus, JobStatus, JobType, OctxTransferStatus
     from sag_api.jobs.octx_tasks import export_octx
     from sag_api.services import knowledge_bundle_export as service
 
@@ -468,7 +468,32 @@ async def test_export_lists_unfinished_images_and_rechecks_even_if_ready_ids_are
             include_vectors=True, job_queue=queue,
         )
         assert transfer.checkpoint["sources"][0]["document_ids"] == [ready.id]
-        pending.status, pending.processing_stage = DocumentStatus.EXTRACTING, "image_indexing"
+        # A replacement owns the display stage, while the published images are still incomplete.
+        previous = Job(
+            source_id=source.id, document_id=pending.id, type=JobType.PROCESS_DOCUMENT,
+            status=JobStatus.FAILED, payload={"replacement_job_id": uuid.uuid4().hex},
+            image_checkpoint={
+                "phase": "image_indexing", "operation_id": pending.published_operation_id,
+                "publication_id": pending.sag_source_id, "control_revision": pending.control_revision,
+            },
+        )
+        session.add(previous)
+        pending.control_revision += 1
+        pending.status, pending.processing_stage = DocumentStatus.PENDING, "queued"
+        # Neither ID alone is enough to associate a past checkpoint with an unrelated candidate.
+        checkpoint = previous.image_checkpoint
+        for key in ("operation_id", "publication_id"):
+            previous.image_checkpoint = {**checkpoint, key: uuid.uuid4().hex}
+            await session.flush()
+            assert await service._export_documents(session, source) == ([ready], [])
+        previous.image_checkpoint = checkpoint
+        await session.commit()
+        with pytest.raises(ConflictError, match="pending.txt"):
+            await service.create_export_transfer(
+                session, source_ids=[source.id], all_sources=False, include_originals=False,
+                include_vectors=False, job_queue=queue,
+            )
+        pending.status, pending.processing_stage = DocumentStatus.FAILED, "parsing"
         job = await session.get(Job, queue.ids[0])
         job.status = JobStatus.RUNNING
         await session.commit()

@@ -1,7 +1,7 @@
 """进程内 asyncio 任务队列 —— 随 API 进程起停。
 
 - N 个 worker 协程从队列取 job_id，加载 Job，维护状态机并分发处理器。
-- 启动时「恢复」上次残留的 QUEUED/RUNNING 任务（RUNNING 重置为 QUEUED 重跑）。
+- 启动时核对文档断点，未完成的文档任务等待手动继续。
 """
 
 from __future__ import annotations
@@ -828,6 +828,26 @@ class InProcessAsyncQueue(JobQueue):
         )
         from sag_api.services.source_version_cleanup import schedule_snapshot_cleanup
 
+        def paused_stage(document: Document, job: Job) -> str:
+            # The scheduler and PAUSED status prevent execution independently
+            # of the last observed step displayed to the user.
+            if job.image_checkpoint:
+                return "image_indexing"
+            payload = job.payload or {}
+            if job.type != JobType.PROCESS_DOCUMENT or payload.get("restart_required"):
+                return "waiting_manual"
+            stage = document.processing_stage
+            if stage in {"parsing", "chunking", "indexing", "waiting_extraction", "extracting"}:
+                return stage
+            # Queuing, retry and older restarts can replace the step. Only
+            # infer extraction from partial progress on a bound operation.
+            if (
+                stage in {"queued", "waiting_retry", "waiting_manual"} and payload.get("process_request")
+                and 0 < (document.processed_chunks or 0) < (document.total_chunks or 0)
+            ):
+                return "extracting"
+            return "waiting_manual"
+
         manual_types = {
             JobType.PROCESS_DOCUMENT, JobType.REPROCESS_DOCUMENT, JobType.DELETE_DOCUMENT, JobType.DELETE_SOURCE,
         }
@@ -893,7 +913,7 @@ class InProcessAsyncQueue(JobQueue):
                         ):
                             try:
                                 receipt = await reconcile_document_receipt(
-                                    session, source, document, job, self._engine_manager,
+                                    session, source, document, job, self._engine_manager, recover_progress=True,
                                 )
                                 if receipt == DocumentReceipt.COMPLETE:
                                     continue
@@ -924,7 +944,7 @@ class InProcessAsyncQueue(JobQueue):
                             }
                         ):
                             document.status = DocumentStatus.PAUSED
-                            document.processing_stage = "image_indexing" if job.image_checkpoint else "waiting_manual"
+                            document.processing_stage = paused_stage(document, job)
                             document.processing_run_id = None
                         await session.commit()
                     # A lost cleanup Job must not cause an orphan to be deleted automatically.
@@ -1148,7 +1168,7 @@ class InProcessAsyncQueue(JobQueue):
                 return
             except JobYielded as yielded:
                 await session.rollback()
-                job = await session.get(Job, job_id)
+                job = await session.get(Job, job_id, populate_existing=True)
                 if job is not None and job.status == JobStatus.PAUSED and job.started_at == claimed_started_at:
                     await _converge_document_paused(session, job)
                     log.info("任务已被并发暂停，忽略让行信号 job=%s", job_id)
@@ -1192,20 +1212,22 @@ class InProcessAsyncQueue(JobQueue):
                         await _pause_claimed_job(session, job, claimed_started_at)
             except JobPaused:
                 await session.rollback()
-                job = await session.get(Job, job_id)
+                job = await session.get(Job, job_id, populate_existing=True)
                 if job is not None:
                     await _pause_claimed_job(session, job, claimed_started_at)
             except DocumentRestartRequiredError as error:
                 from sag_api.services.document_service import hold_document_for_restart
 
                 await session.rollback()
-                job = await session.get(Job, job_id)
+                job = await session.get(Job, job_id, populate_existing=True)
                 if job is not None and job.status == JobStatus.RUNNING and job.started_at == claimed_started_at:
                     if await hold_document_for_restart(session, job, error):
                         log.info("文档等待确认重跑 job=%s reason=%s", job_id, error.reason)
             except Exception as e:  # noqa: BLE001
                 await session.rollback()
-                job = await session.get(Job, job_id)
+                # A handler may have committed an identity or parser checkpoint
+                # before failing. Rollback alone then leaves the old payload cached.
+                job = await session.get(Job, job_id, populate_existing=True)
                 if job is not None and job.started_at != claimed_started_at:
                     return
                 if job is not None and job.status == JobStatus.PAUSED and job.started_at == claimed_started_at:
@@ -1221,6 +1243,8 @@ class InProcessAsyncQueue(JobQueue):
                         e = DocumentImageError(e)
                     msg = e.message
                     attempts = job.image_checkpoint.get("attempts", 0) + 1
+                    if e.retryable and attempts >= settings.job_max_attempts:
+                        msg += "。已达到自动重试次数上限"
                     image_checkpoint = {**job.image_checkpoint, "attempts": attempts, "error_type": e.error_type}
                 delete_cleanup = bool(job is not None and job.type in _MAINTENANCE_JOB_TYPES)
                 retry = job is not None and (_is_retryable(e) and attempts < settings.job_max_attempts)

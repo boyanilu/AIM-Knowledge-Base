@@ -86,6 +86,21 @@ function progressCounts(completed?: number | null, total?: number | null) {
   return { completed, total };
 }
 
+function imageBreakdown(document: Doc, counts: ReturnType<typeof progressCounts>) {
+  const { failed_images: failed, reused_images: reused } = document;
+  // A failed request may not identify any bad images. Only explicit per-image
+  // failures reduce the remaining work. Reused images are already verified.
+  const unverified = counts ? counts.total - counts.completed : null;
+  const failures = failed != null && Number.isSafeInteger(failed) && failed >= 0
+    && (unverified === null || failed <= unverified) ? failed : null;
+  return {
+    reused: counts && reused != null && Number.isSafeInteger(reused) && reused > 0 && reused <= counts.completed
+      ? reused : null,
+    failed: failures,
+    remaining: unverified !== null && failures !== null ? unverified - failures : null,
+  };
+}
+
 /** Control and terminal states always win over the last recorded processing stage. */
 export function documentProcessingState(document: Doc, activity?: DocumentActivity) {
   const phase = activity?.phase ?? document.status;
@@ -109,5 +124,6 @@ export function documentProcessingState(document: Doc, activity?: DocumentActivi
   // Final verification and publication can still fail when all per-item counts match.
   const fraction = counts && counts.completed < counts.total ? counts.completed / counts.total : null;
   const showBar = (stage === "extracting" || stage === "image_indexing") && fraction !== null;
-  return { phase, stage, counts, fraction, images, showBar, subtasks };
+  const imageCounts = images ? imageBreakdown(document, counts) : null;
+  return { phase, stage, counts, fraction, images, imageCounts, showBar, subtasks };
 }

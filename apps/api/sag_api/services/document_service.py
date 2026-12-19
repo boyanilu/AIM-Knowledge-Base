@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zleap.sag.operations import OperationResult, ProcessSourceRequest
 from zleap.sag.pipeline import ChunkSetRef, EventSetRef
 
-from sag_api.core.errors import ConflictError, DocumentRestartRequiredError, NotFoundError
+from sag_api.core.errors import ConflictError, DocumentRestartRequiredError, NotFoundError, ValidationError
 from sag_api.db.base import new_id
 from sag_api.db.models import Document, Job, Source
 from sag_api.db.models.job import job_payload_matches
@@ -28,6 +28,7 @@ from sag_api.jobs.control import JobPaused
 from sag_api.jobs.scheduling import DELETE_PRIORITY, MANUAL_RECOVERY, RESUME_PRIORITY, set_scheduler
 from sag_api.sag.document_identity import processing_identity_restart_reason
 from sag_api.sag.document_vector_identity import record_document_vector_identity
+from sag_api.sag.dto import extraction_display_percent
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
 from sag_api.services.document_image_artifacts import image_checkpoint_matches
 from sag_api.services.document_image_artifacts import published_asset_image as published_asset_image
@@ -179,8 +180,6 @@ async def ingest_content(
     job_queue: JobQueue,
 ) -> Document:
     """统一写入：把文本 / 一批消息归一为文档 → 复用 ingest/extract 管线（持续写入）。"""
-    from sag_api.core.errors import ValidationError
-
     if messages:
         content = _format_messages(messages)
         filename = f"{title or f'消息-{len(messages)}条'}.md"
@@ -211,11 +210,15 @@ def _document_candidate_root(document: Document) -> Path:
 def _snapshot_document_input(document: Document, job_id: str, *, input_path: str | None = None) -> dict:
     """Keep a new attempt's raw bytes outside every prior parser cache."""
     directory = _document_candidate_root(document) / job_id
-    target = directory / (Path(document.filename).name or "upload")
+    original_path = input_path or document.storage_path
+    original = Path(original_path)
+    markdown_input = original.suffix.lower() in {".md", ".markdown"}
+    # A Markdown upload owns <stored stem>.assets. Renaming it to the display
+    # name would disconnect the copied relative references from that directory.
+    target = directory / (original.name if markdown_input else Path(document.filename).name or "upload")
     directory.mkdir(parents=True)
     digest = hashlib.sha256()
     size = 0
-    original_path = input_path or document.storage_path
     try:
         with open(original_path, "rb") as source, target.open("xb") as candidate:
             while block := source.read(64 * 1024):
@@ -224,10 +227,10 @@ def _snapshot_document_input(document: Document, job_id: str, *, input_path: str
                 size += len(block)
             candidate.flush()
             os.fsync(candidate.fileno())
-        if target.suffix.lower() in {".md", ".markdown"}:
+        if markdown_input:
             from zleap.sag.modules.load.chunking import BlockType, MarkdownBlockParser, MarkdownInputNormalizer
 
-            raw_root = Path(original_path).resolve().parent
+            raw_root = original.resolve().parent
             candidate_root = directory.resolve()
             markdown = MarkdownInputNormalizer().normalize(target.read_text(encoding="utf-8-sig"))
             for block in MarkdownBlockParser(parse_images=True).parse_blocks(markdown):
@@ -258,14 +261,47 @@ def _processing_input_path(document: Document, payload: dict) -> str:
     )
 
 
+def _require_failed_images(source: Source, document: Document, job: Job | None) -> None:
+    """A stale image retry must never fall through to the ordinary fresh-parse path."""
+    if (
+        job is None or document.status != DocumentStatus.FAILED or job.status != JobStatus.FAILED
+        or source.is_deleting or not owns_image_phase(document, job)
+        or job.payload["process_request"]["source"]["descriptor"].get("data_source_id") != source.sag_source_config_id
+    ):
+        raise ConflictError("图片任务或发布版本已变化，请刷新后重试")
+
+
+def _image_restart_conditions(source: Source, document: Document, job: Job):
+    """Fence a fresh parse to the same failed, published image operation."""
+    _require_failed_images(source, document, job)
+    if Path(_processing_input_path(document, job.payload)) != Path(document.storage_path):
+        raise ConflictError("文档原文件路径已变化，请刷新后重试")
+    if document.octx_installation_id or not Path(document.storage_path).is_file():
+        raise DocumentRestartRequiredError("resume_input_unavailable")
+    return (
+        Document.source_id.in_(select(Source.id).where(
+            Source.id == source.id, Source.is_deleting.is_(False),
+            Source.sag_source_config_id == source.sag_source_config_id,
+        )),
+        Document.processing_stage == "image_indexing",
+        Document.sag_source_id == document.sag_source_id,
+        Document.published_operation_id == document.published_operation_id,
+        Document.storage_path == document.storage_path,
+    )
+
+
 async def _restart_confirmation_error(
     session: AsyncSession, source: Source, document: Document, job: Job, engine_manager: EngineManager, reason: str,
+    *, restart_from_original: bool = False,
 ) -> DocumentRestartRequiredError:
-    """Bind confirmation to the current paused operation and exact target."""
-    if document.status == DocumentStatus.FAILED and job.status == JobStatus.FAILED:
+    """Bind confirmation to the operation and target without losing a failed image job's retry action."""
+    if not restart_from_original and document.status == DocumentStatus.FAILED and job.status == JobStatus.FAILED:
         if not await hold_document_for_restart(session, job, DocumentRestartRequiredError(reason)):
             raise ConflictError("文档或任务状态已变化，请刷新后重试")
+    expected_job = JobStatus.FAILED if restart_from_original else JobStatus.PAUSED
+    expected_document = DocumentStatus.FAILED if restart_from_original else DocumentStatus.PAUSED
     for _ in range(4):
+        publication = _image_restart_conditions(source, document, job) if restart_from_original else ()
         payload = dict(job.payload or {})
         try:
             target = await engine_manager.document_processing_identity(
@@ -278,6 +314,8 @@ async def _restart_confirmation_error(
             "operation_id": (payload.get("process_request") or {}).get("context", {}).get("operation_id"),
             **target,
         }
+        if restart_from_original:
+            binding.update(restart_from_original=True, publication_id=document.sag_source_id)
         now = datetime.now(UTC).timestamp()
         confirmation = payload.get("restart_confirmation") or {}
         if (
@@ -290,14 +328,15 @@ async def _restart_confirmation_error(
             update(Job)
             .where(
                 Job.id == job.id,
-                Job.status == JobStatus.PAUSED,
+                Job.status == expected_job,
                 job_payload_matches(session, payload),
                 Job.document_id.in_(
                     select(Document.id).where(
                         Document.id == document.id,
                         Document.is_active.is_(True),
                         Document.control_revision == document.control_revision,
-                        Document.status == DocumentStatus.PAUSED,
+                        Document.status == expected_document,
+                        *publication,
                     )
                 ),
             )
@@ -311,8 +350,9 @@ async def _restart_confirmation_error(
         await session.rollback()
         await session.refresh(document)
         await session.refresh(job)
-        if document.status != DocumentStatus.PAUSED or job.status != JobStatus.PAUSED:
+        if document.status != expected_document or job.status != expected_job:
             raise ConflictError("文档或任务状态已变化，请刷新后重试")
+        await session.refresh(source)
     raise ConflictError("文档或任务状态已变化，请刷新后重试")
 
 
@@ -324,13 +364,19 @@ async def reprocess_document(
     job_queue: JobQueue,
     engine_manager: EngineManager,
     confirmation_token: str | None = None,
+    restart_from_original: bool = False,
+    retry_images_only: bool = False,
 ) -> Job:
     """Queue a separate candidate without withdrawing the current publication."""
+    if retry_images_only and (restart_from_original or confirmation_token is not None):
+        raise ValidationError("仅重试图片向量化不能同时确认重新解析文档")
     document = await get_document(session, source, document_id)
     if document.status in {DocumentStatus.DELETING, DocumentStatus.DELETE_FAILED}:
         raise ConflictError("文档正在删除或删除失败，无法重新处理")
     confirmed_job = None
     confirmed_identity = None
+    publication = ()
+    expected_job = JobStatus.FAILED if restart_from_original else JobStatus.PAUSED
     if confirmation_token is not None:
         confirmed_job = await session.scalar(select(Job).where(
             Job.document_id == document.id,
@@ -339,7 +385,10 @@ async def reprocess_document(
         if confirmed_job is None:
             raise ConflictError("重跑确认已失效，请重新执行恢复操作")
         confirmation = confirmed_job.payload["restart_confirmation"]
-        if confirmation["job_id"] != confirmed_job.id:
+        if (
+            confirmation["job_id"] != confirmed_job.id
+            or confirmation.get("restart_from_original", False) != restart_from_original
+        ):
             raise ConflictError("重跑确认对应的任务已变化，请重新执行恢复操作")
         replacement_id = confirmed_job.payload.get("replacement_job_id")
         if replacement_id:
@@ -347,9 +396,13 @@ async def reprocess_document(
             if replacement is None or replacement.document_id != document.id:
                 raise ConflictError("重跑任务已变化，请刷新后重试")
             return replacement
+        if restart_from_original:
+            publication = _image_restart_conditions(source, document, confirmed_job)
+            if confirmation.get("publication_id") != document.sag_source_id:
+                raise ConflictError("文档发布版本已变化，请刷新后重试")
         if (
-            confirmed_job.status != JobStatus.PAUSED
-            or document.status != DocumentStatus.PAUSED
+            confirmed_job.status != expected_job
+            or (not restart_from_original and document.status != DocumentStatus.PAUSED)
             or confirmation["control_revision"] != document.control_revision
             or confirmation["operation_id"]
             != (confirmed_job.payload.get("process_request") or {}).get("context", {}).get("operation_id")
@@ -358,20 +411,36 @@ async def reprocess_document(
         if confirmation["expires_at"] <= datetime.now(UTC).timestamp():
             raise await _restart_confirmation_error(
                 session, source, document, confirmed_job, engine_manager, "confirmation_expired",
+                restart_from_original=restart_from_original,
             )
-        confirmed_identity = await engine_manager.document_processing_identity(
-            source.sag_source_config_id, _processing_input_path(document, confirmed_job.payload), source=source,
-        )
+        try:
+            confirmed_identity = await engine_manager.document_processing_identity(
+                source.sag_source_config_id, _processing_input_path(document, confirmed_job.payload), source=source,
+            )
+        except OSError:
+            raise DocumentRestartRequiredError("resume_input_unavailable") from None
         if any(confirmation.get(key) != value for key, value in confirmed_identity.items()):
             raise await _restart_confirmation_error(
                 session, source, document, confirmed_job, engine_manager, "confirmation_target_changed",
+                restart_from_original=restart_from_original,
             )
     latest = confirmed_job or await session.scalar(
         select(Job).where(Job.document_id == document.id).order_by(
             Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.PAUSED]).desc(),
+            # SQLite timestamps can tie. A retired job must never outrank its replacement by UUID.
+            (Job.payload["control_revision"].as_integer() == document.control_revision).is_(True).desc(),
             Job.created_at.desc(), Job.id.desc(),
-        )
+        ).limit(1)
     )
+    if retry_images_only:
+        _require_failed_images(source, document, latest)
+    if restart_from_original and confirmed_job is None:
+        if latest is None:
+            raise ConflictError("当前文档没有可重新解析的图片任务")
+        raise await _restart_confirmation_error(
+            session, source, document, latest, engine_manager, "image_reprocessing_requested",
+            restart_from_original=True,
+        )
     if (
         confirmed_job is None
         and document.status == DocumentStatus.FAILED
@@ -405,10 +474,16 @@ async def reprocess_document(
 
     original_status, revision = document.status, document.control_revision
     job_id = new_id()
-    artifact = await asyncio.to_thread(
-        _snapshot_document_input, document, job_id,
-        input_path=_processing_input_path(document, confirmed_job.payload) if confirmed_job else None,
-    )
+    try:
+        artifact = await asyncio.to_thread(
+            _snapshot_document_input, document, job_id,
+            input_path=_processing_input_path(document, confirmed_job.payload) if confirmed_job else None,
+        )
+    except OSError as error:
+        # A confirmed input can disappear between identity verification and copying.
+        if confirmed_job is not None and error.filename == _processing_input_path(document, confirmed_job.payload):
+            raise DocumentRestartRequiredError("resume_input_unavailable") from None
+        raise
     try:
         if confirmed_identity is not None:
             copied_identity = await engine_manager.document_processing_identity(
@@ -417,6 +492,7 @@ async def reprocess_document(
             if copied_identity != confirmed_identity:
                 raise await _restart_confirmation_error(
                     session, source, document, confirmed_job, engine_manager, "confirmation_target_changed",
+                    restart_from_original=restart_from_original,
                 )
         claimed = await session.execute(
             update(Document)
@@ -425,6 +501,7 @@ async def reprocess_document(
                 Document.is_active.is_(True),
                 Document.status == original_status,
                 Document.control_revision == revision,
+                *publication,
             )
             .values(
                 status=DocumentStatus.PENDING,
@@ -449,7 +526,8 @@ async def reprocess_document(
             current = await session.get(Document, document_id, populate_existing=True)
             if confirmed_job is not None:
                 await session.refresh(confirmed_job)
-                replacement = await session.get(Job, confirmed_job.payload.get("replacement_job_id"))
+                replacement_id = confirmed_job.payload.get("replacement_job_id")
+                replacement = await session.get(Job, replacement_id) if replacement_id else None
                 if replacement is not None and replacement.document_id == document_id:
                     shutil.rmtree(Path(artifact["path"]).parent)
                     return replacement
@@ -485,7 +563,7 @@ async def reprocess_document(
         if confirmed_job is not None:
             retired = await session.execute(update(Job).where(
                 Job.id == confirmed_job.id,
-                Job.status == JobStatus.PAUSED,
+                Job.status == expected_job,
                 job_payload_matches(session, confirmed_job.payload),
             ).values(
                 status=JobStatus.FAILED, finished_at=datetime.now(UTC), error="任务已被确认重跑的新任务替代",
@@ -662,6 +740,18 @@ class DocumentReceipt(Enum):
     COMPLETE = auto()
 
 
+def _matches_document_request(
+    source: Source, document: Document, job: Job, request: ProcessSourceRequest, result: OperationResult,
+) -> bool:
+    return (
+        result.operation_id == request.context.operation_id
+        and result.request_digest == request.context.request_digest
+        and result.data_source_id == source.sag_source_config_id == request.source.descriptor.data_source_id
+        and job.document_id == document.id and job.source_id == source.id == document.source_id
+        and result.source_id == request.source.descriptor.source_id
+    )
+
+
 async def publish_document_result(
     session: AsyncSession,
     source: Source,
@@ -681,12 +771,7 @@ async def publish_document_result(
     if (
         result.status != "succeeded"
         or result.checkpoint != "ready"
-        or result.operation_id != request.context.operation_id
-        or result.request_digest != request.context.request_digest
-        or result.data_source_id != source.sag_source_config_id
-        or request.source.descriptor.data_source_id != source.sag_source_config_id
-        or job.document_id != document.id or job.source_id != source.id or document.source_id != source.id
-        or result.source_id != request.source.descriptor.source_id
+        or not _matches_document_request(source, document, job, request, result)
     ):
         raise ConflictError("文档完成结果与持久请求不一致")
     if document.published_operation_id == result.operation_id:
@@ -781,10 +866,43 @@ async def publish_document_result(
     return True
 
 
+async def _recover_extraction_progress(
+    session: AsyncSession, source: Source, document: Document, job: Job,
+    request: ProcessSourceRequest, result: OperationResult,
+) -> None:
+    """The durable chunk checkpoint can advance between display polls and a crash."""
+    summary = result.extraction_progress or {}
+    done, total = summary.get("chunk_succeeded"), summary.get("chunk_total")
+    revision = job.payload.get("control_revision")
+    if (
+        type(done) is not int or type(total) is not int or not 0 < done < total
+        or type(revision) is not int or revision != document.control_revision
+        or job.payload.get("restart_required") or not _matches_document_request(source, document, job, request, result)
+        or document.total_chunks not in (None, total) or (document.processed_chunks or 0) >= done
+    ):
+        return
+    percent = extraction_display_percent(done, total)
+    changed = await session.execute(
+        update(Document).where(
+            Document.id == document.id, Document.control_revision == revision, Document.is_active.is_(True),
+            Document.status.in_([
+                DocumentStatus.PENDING, DocumentStatus.LOADING, DocumentStatus.EXTRACTING,
+                DocumentStatus.PAUSING, DocumentStatus.PAUSED,
+            ]),
+            Document.processing_run_id == document.processing_run_id,
+            Document.processed_chunks == document.processed_chunks, Document.total_chunks == document.total_chunks,
+        ).values(processing_stage="extracting", processed_chunks=done, total_chunks=total, progress=percent)
+    )
+    if changed.rowcount == 1:
+        await session.execute(
+            update(Job).where(Job.id == job.id, Job.status == job.status).values(progress=percent / 100)
+        )
+
+
 async def reconcile_document_receipt(
     session: AsyncSession, source: Source, document: Document, job: Job, engine_manager: EngineManager,
     *, result: OperationResult | None = None, expected_run_id: str | None = None, job_queue: JobQueue | None = None,
-    lease_lost: asyncio.Event | None = None,
+    lease_lost: asyncio.Event | None = None, recover_progress: bool = False,
 ) -> DocumentReceipt:
     """The worker, manual retry and startup all accept exactly the same durable result."""
     if job.image_checkpoint is not None:
@@ -802,6 +920,8 @@ async def reconcile_document_receipt(
         expected_run_id = document.processing_run_id
         async with engine_manager.use_concurrently(source.sag_source_config_id, source) as engine:
             result = await engine.get_operation_status(request.context.operation_id)
+        if recover_progress and result is not None and result.status != "succeeded":
+            await _recover_extraction_progress(session, source, document, job, request, result)
     if result is None or result.status != "succeeded" or result.checkpoint != "ready":
         if job.status == JobStatus.FAILED:
             retry = (job.payload or {}).get("failure_retryable")
@@ -1099,6 +1219,8 @@ async def _resume_document_job(
         # The accepted operation owns its parsed artifacts. It no longer needs
         # the original file, parser settings, or access to the SAG engine.
         expected_document_status, expected_job_status = document.status, job.status
+        # Retrying the image checkpoint invalidates an earlier full-reparse dialog.
+        payload.pop("restart_confirmation", None)
     else:
         if (
             job.type == JobType.REPROCESS_DOCUMENT

@@ -59,6 +59,8 @@ class ImageScan:
     duplicates: int = 0
     missing_files: int = 0
     invalid_paths: int = 0
+    # Keep the publication-bound keys even if a referenced file disappears.
+    referenced_urls: dict[tuple[str, str], str] = field(default_factory=dict)
 
     @property
     def complete(self) -> bool:
@@ -200,7 +202,6 @@ def scan_document_images(
     lines = markdown.split("\n")
     heading = ""
     next_line = 0
-    seen: set[tuple[str, str]] = set()
     allowed = {expected_assets_dir, legacy_asset_name(expected_assets_dir)} if expected_assets_dir is not None else None
     encoded_source = quote(source_id, safe="")
     pub_query = f"?publication={quote(publication_id, safe='')}" if publication_id else ""
@@ -214,10 +215,14 @@ def scan_document_images(
         if expected_assets_dir is not None:
             assets_dir = expected_assets_dir
         key = (assets_dir, image_path)
-        if key in seen:
+        if key in scan.referenced_urls:
             scan.duplicates += 1
             continue
-        seen.add(key)
+        image_url = (
+            f"/api/v1/sources/{encoded_source}/assets/"
+            f"{quote(assets_dir, safe='')}/images/{quote(image_path, safe='/')}{pub_query}"
+        )
+        scan.referenced_urls[key] = image_url
         path = source_asset_image_path(
             upload_dir, source_id, assets_dir, image_path, published_parent=published_parent,
         )
@@ -238,10 +243,6 @@ def scan_document_images(
             if match := _HEADING_RE.match(line):
                 heading = match[1].strip()
         next_line = ref.line_index + 1
-        image_url = (
-            f"/api/v1/sources/{encoded_source}/assets/"
-            f"{quote(assets_dir, safe='')}/images/{quote(image_path, safe='/')}{pub_query}"
-        )
         scan.candidates.append(
             DocumentImageCandidate(
                 assets_dir=assets_dir,

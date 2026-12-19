@@ -79,15 +79,24 @@ def _paused_by_user(document: Document, job: Job) -> bool:
     )
 
 
-def _scan_progress(plan: image_vectors.ImageIndexPlan) -> dict:
+def _verified_inputs(plan: image_vectors.ImageIndexPlan) -> set[tuple[image_vectors.AssetKey, str]]:
+    pending = {(item.assets_dir, item.image_path) for item in plan.pending}
+    return {(key, digest) for key, digest in plan.fingerprints.items() if key not in pending}
+
+
+def _scan_progress(
+    plan: image_vectors.ImageIndexPlan, *, initial: set[tuple[image_vectors.AssetKey, str]] | None = None,
+) -> dict:
     scan = plan.scan
     failed = scan.missing_files + scan.invalid_paths
-    reused = len(plan.fingerprints) - len(plan.pending)
+    verified = len(plan.fingerprints) - len(plan.pending)
+    # Rows written earlier in this attempt are verified, but were not reused.
+    reused = verified if initial is None else len(initial & _verified_inputs(plan))
     return {
         "manifest": hashlib.sha256(json.dumps(sorted(plan.fingerprints.items())).encode()).hexdigest(),
         "references": scan.references_found, "filtered": scan.filtered,
         "missing_files": scan.missing_files, "invalid_paths": scan.invalid_paths,
-        "total_images": len(plan.fingerprints) + failed, "processed_images": reused,
+        "total_images": len(plan.fingerprints) + failed, "processed_images": verified,
         "reused_images": reused, "failed_images": failed, "error_type": None,
     }
 
@@ -187,6 +196,12 @@ class DocumentImageError(ApiError):
 
     def __init__(self, cause: Exception):
         kind = cause.error_type if isinstance(cause, image_vectors.ImageIndexError) else type(cause).__name__
+        details = getattr(cause, "details", None)
+        if isinstance(details, dict):
+            if details.get("failure_kind") == "invalid_embedding_dimensions":
+                kind = "AIInvalidEmbeddingDimensions"
+            elif details.get("failure_kind") == "invalid_embedding_response":
+                kind = "AIInvalidEmbeddingResponse"
         self.error_type = kind
         message = {
             "ImageArtifactsUnavailable": "缺少可核验的解析工件，请恢复原解析结果后继续",
@@ -195,13 +210,18 @@ class DocumentImageError(ApiError):
             "InvalidImageEmbedding": "图片向量无效，请检查图片和模型后继续",
             "ImageIndexDimensionMismatch": "图片向量维度不匹配，请重建全部向量",
             "ImageTargetChanged": "目标向量代或配置已变化，请重建全部向量",
+            "AIInvalidEmbeddingDimensions": "模型返回的向量维度与配置不符，请检查模型和维度设置后重试",
+            "AIInvalidEmbeddingResponse": "模型返回的向量数据不完整或无效，请检查模型服务后重试",
+            "AITransientError": "图片向量服务暂时不可用，请稍后重试",
+            "AIAuthError": "图片向量服务认证失败，请检查连接设置后重试",
         }.get(kind, "请检查图片和模型服务后继续图片向量化")
         transient = isinstance(
             cause, (TimeoutError, ConnectionError, OperationalError, ServiceUnavailableError, UpstreamError),
         )
-        layer = ErrorLayer.LLM if kind.startswith("AI") or transient else ErrorLayer.STORE
+        provider = kind.startswith("AI") or (transient and not isinstance(cause, OperationalError))
         super().__init__(
-            f"正文已可检索，图片索引未完成。{message}", layer=layer, stage=ErrorStage.EMBED,
+            f"正文已可检索，图片索引未完成。{message}",
+            layer=ErrorLayer.LLM if provider else ErrorLayer.STORE, stage=ErrorStage.EMBED,
             retryable=getattr(cause, "retryable", transient),
         )
 
@@ -263,26 +283,51 @@ async def advance_document_images(
         check_writer()
         await session.commit()
 
+    async def index_and_recheck(target: Settings, adapter) -> None:
+        plan = await _prepare(session, engine_manager, source, doc, target, adapter)
+        await guard()
+        initial = _verified_inputs(plan)
+        checkpoint.update(_scan_progress(plan))
+        await _save(session, doc, job, checkpoint, claim=True)
+        check_writer()
+        await session.commit()
+        await image_vectors.discard_obsolete_images(plan, before_write=before_write)
+
+        # Batch readback proves what was written, not that the files still match.
+        # Resolve the publication again, including reused and previously filtered
+        # files. Allow one correction pass so a moving input cannot loop forever.
+        for correction in (False, True):
+            verified = await image_vectors.write_image_plan(
+                plan=plan, adapter=adapter, data_dir=target.effective_data_dir,
+                generation=target.active_vector_generation, source_id=source.id, document_id=doc.id,
+                publication_id=doc.sag_source_id,
+                before_batch=guard, before_write=before_write, on_progress=progress,
+            )
+            if not plan.scan.complete or verified != len(plan.fingerprints):
+                raise image_vectors.ImageIndexError(0, 0, "IncompleteImageReferences")
+            await guard()
+            current = await _prepare(session, engine_manager, source, doc, target, adapter)
+            await guard()
+            checkpoint.update(_scan_progress(current, initial=initial))
+            if current.scan.complete and not current.pending and current.fingerprints == plan.fingerprints:
+                return
+            await image_vectors.discard_obsolete_images(current, before_write=before_write)
+            await _save(session, doc, job, checkpoint)
+            check_writer()
+            await session.commit()
+            if not current.scan.complete:
+                raise image_vectors.ImageIndexError(0, checkpoint["failed_images"], "IncompleteImageReferences")
+            if correction:
+                raise image_vectors.ImageIndexError(0, 0, "ImageFileChanged")
+            plan = current
+
     try:
         await guard()
         target = _runtime_settings(engine_manager).model_copy(deep=True)
         adapter = image_vectors.build_multimodal_embedding_adapter(target)
         if adapter is not None:
             try:
-                plan = await _prepare(session, engine_manager, source, doc, target, adapter)
-                await guard()
-                checkpoint.update(_scan_progress(plan))
-                await _save(session, doc, job, checkpoint, claim=True)
-                await session.commit()
-                verified = await image_vectors.write_image_plan(
-                    plan=plan, adapter=adapter, data_dir=target.effective_data_dir,
-                    generation=target.active_vector_generation, source_id=source.id, document_id=doc.id,
-                    publication_id=doc.sag_source_id,
-                    before_batch=guard, before_write=before_write, on_progress=progress,
-                )
-                if not plan.scan.complete or verified != len(plan.fingerprints):
-                    raise image_vectors.ImageIndexError(0, 0, "IncompleteImageReferences")
-                checkpoint.update(processed_images=verified, failed_images=0)
+                await index_and_recheck(target, adapter)
             finally:
                 await adapter.close()
         elif checkpoint["target"]["images"]:

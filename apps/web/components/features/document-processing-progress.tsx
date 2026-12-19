@@ -36,7 +36,9 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
 }) {
   const t = useTranslations("DocumentProcessing");
   const format = useFormatter();
-  const { stage, counts, fraction, images, showBar, subtasks, phase } = documentProcessingState(document, activity);
+  const {
+    stage, counts, fraction, images, imageCounts, showBar, subtasks, phase,
+  } = documentProcessingState(document, activity);
   if (phase === "deleting") {
     // The detail panel does not derive a mutation activity object; fall back to
     // the deletion job carried on the document so the checklist follows it.
@@ -65,9 +67,9 @@ export function DocumentProcessingProgress({ document, activity, detail = false,
   ].filter(Boolean).join(" · ");
   const progressLabel = [
     countLabel,
-    images && counts && document.reused_images != null && t("reusedImages", { count: document.reused_images }),
-    images && document.failed_images != null && (counts || document.failed_images > 0)
-      && t("failedImages", { count: document.failed_images }),
+    imageCounts?.reused && t("reusedImages", { count: imageCounts.reused }),
+    imageCounts?.failed && t("failedImages", { count: imageCounts.failed }),
+    imageCounts?.remaining && t("remainingImages", { count: imageCounts.remaining }),
   ].filter(Boolean).join(" · ");
   const barWidthClass = compact ? "w-full" : "w-full max-w-xs";
 
