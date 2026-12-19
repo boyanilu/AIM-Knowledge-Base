@@ -19,7 +19,7 @@ from typing import TypeVar
 from sag_api.core.config import settings
 from sag_api.core.errors import ValidationError
 from sag_api.db.models import Document, Job
-from sag_api.parsing.mineru_artifacts import _asset_image_parts, _image_targets, assets_dir_for, legacy_asset_name
+from sag_api.parsing.mineru_artifacts import assets_dir_for, iter_asset_image_references, legacy_asset_name
 from sag_api.services.deletion_cleanup import remove_path_strict
 from sag_api.services.knowledge_bundle_export import long_path
 
@@ -75,8 +75,8 @@ def _under(root: Path, *names: str) -> Path:
     return root
 
 
-def source_upload_dir(source_id: str) -> Path:
-    return _under(Path(settings.upload_dir).resolve(), _id(source_id))
+def source_upload_dir(source_id: str, *, upload_dir: str | None = None) -> Path:
+    return _under(Path(upload_dir if upload_dir is not None else settings.upload_dir).resolve(), _id(source_id))
 
 
 def snapshot_dir(source_id: str, snapshot_id: str) -> Path:
@@ -146,20 +146,16 @@ def verify(root: Path, digest: str) -> None:
         raise ValidationError("快照文件缺失或内容已损坏，无法切换")
 
 
-def _publication_paths(
-    source_id: str, documents: list[Document], jobs: list[Job],
-) -> tuple[Path, dict[str, tuple[Path, Path | None]]]:
-    source = source_upload_dir(source_id)
-    configured = Path(os.path.abspath(settings.upload_dir)) / source_id
-    parsed_by_operation = {}
-    for job in jobs:
-        payload = job.payload or {}
-        operation = ((payload.get("process_request") or {}).get("context") or {}).get("operation_id")
-        parsed = (payload.get("parsed_artifact") or {}).get("path")
-        if operation and parsed and job.source_id in (None, source_id):
-            parsed_by_operation[job.document_id, operation] = parsed
+def publication_file_paths(
+    source: Path, configured: Path, document_id: str, storage_path: str,
+    parsed_path: str | None, installation_id: str | None,
+) -> tuple[Path, Path | None]:
+    """Validate the document layout before snapshot or image readers open any files."""
+    doc_id = _id(document_id)
 
     def owned(path: str) -> Path:
+        if not isinstance(path, str) or not path or ".." in Path(path).parts:
+            raise ValidationError("文档文件路径无效")
         absolute = Path(os.path.abspath(path))
         # The configured upload root may itself point at a mounted volume. Only
         # accept its literal and resolved spellings, never resolve below it.
@@ -170,26 +166,49 @@ def _publication_paths(
             raise ValidationError("文档文件不在当前信源目录内") from exc
         return source / relative.parent / _name(relative.name)
 
+    raw = owned(storage_path)
+    upload = raw.parent == source and raw.name.startswith(f"{doc_id}_")
+    candidate = raw.parent.parent == source / ".document-candidates" / doc_id
+    installed = installation_id and raw.parent == source / f"octx-{_id(installation_id)}"
+    if not (upload or candidate or installed):
+        raise ValidationError("文档存储路径与文档不匹配")
+    parsed = owned(parsed_path) if parsed_path is not None else None
+    if parsed is not None and parsed != raw:
+        # An imported bundle keeps the original parser name in a document child.
+        # Restored versions move this child next to the raw file.
+        restored = candidate and raw.parent.name == "version"
+        sibling = parsed.parent == raw.parent and (restored or parsed.name.startswith(raw.name + ".parsed."))
+        if not sibling and not (upload and parsed.parent == source / doc_id):
+            raise ValidationError("解析产物与已发布文档不匹配")
+    return raw, parsed
+
+
+def _publication_paths(
+    source_id: str, documents: list[Document], jobs: list[Job],
+) -> tuple[Path, dict[str, tuple[Path, Path | None]]]:
+    source = source_upload_dir(source_id)
+    configured = Path(os.path.abspath(settings.upload_dir)) / source_id
+    publications = {doc.id: doc.published_operation_id for doc in documents}
+    parsed_by_document = {}
+    for job in jobs:
+        payload = job.payload or {}
+        operation = ((payload.get("process_request") or {}).get("context") or {}).get("operation_id")
+        if not operation or operation != publications.get(job.document_id):
+            continue
+        if job.source_id not in (None, source_id) or job.document_id in parsed_by_document:
+            raise ValidationError("无法唯一确定已发布文档的解析任务")
+        parsed_by_document[job.document_id] = (payload.get("parsed_artifact") or {}).get("path")
+
     result = {}
     legacy: dict[str, list[Path]] | None = None
     for doc in documents:
         if doc.source_id != source_id or not doc.storage_path:
             raise ValidationError("快照缺少当前信源的文档文件")
-        doc_id = _id(doc.id)
-        raw = owned(doc.storage_path)
-        upload = raw.parent == source and raw.name.startswith(f"{doc_id}_")
-        candidate = raw.parent.parent == source / ".document-candidates" / doc_id
-        installed = doc.octx_installation_id and raw.parent == source / f"octx-{_id(doc.octx_installation_id)}"
-        if not (upload or candidate or installed):
-            raise ValidationError("文档存储路径与文档不匹配")
-        parsed_path = parsed_by_operation.get((doc_id, doc.published_operation_id))
-        parsed = owned(parsed_path) if parsed_path else None
-        if parsed is not None and parsed != raw:
-            # Imported bundles keep the parser output in a per-document child.
-            sibling = parsed.parent == raw.parent and (candidate or parsed.name.startswith(raw.name + ".parsed."))
-            if not sibling and not (upload and parsed.parent == source / doc_id):
-                raise ValidationError("解析产物与已发布文档不匹配")
-        elif parsed is None and upload and not doc.octx_document_id:
+        raw, parsed = publication_file_paths(
+            source, configured, doc.id, doc.storage_path,
+            parsed_by_document.get(doc.id), doc.octx_installation_id,
+        )
+        if parsed is None and raw.parent == source and not doc.octx_document_id:
             # Older uploads can have an operation ID but no parsed_artifact yet.
             if legacy is None:
                 legacy = {}
@@ -201,7 +220,7 @@ def _publication_paths(
             if len(matches) > 1:
                 raise ValidationError("旧文档存在多个解析结果，请重新处理后再创建快照")
             parsed = matches[0] if matches else None
-        result[doc_id] = raw, parsed
+        result[doc.id] = raw, parsed
     return source, result
 
 
@@ -233,8 +252,8 @@ def _check_images(parsed: Path) -> None:
     assets = Path(assets_dir_for(str(parsed)))
     names = {assets.name, legacy_asset_name(assets.name)}
     markdown = long_path(parsed).read_text(encoding="utf-8")
-    for start, end in _image_targets(markdown):
-        parts = _asset_image_parts(markdown[start:end], markdown[start - 1])
+    for reference in iter_asset_image_references(markdown):
+        parts = reference.parts
         if parts and parts[0] in names:
             image = _under(assets, "images", *parts[1].split("/"))
             if not long_path(image).is_file():
@@ -283,7 +302,7 @@ def verify_cached_files(
     document_ids: dict[str, str],
     documents: list[Document],
     jobs: list[Job],
-) -> None:
+) -> dict[str, str]:
     _validate_mapping(files, document_ids)
     source, paths = _publication_paths(source_id, documents, jobs)
     if set(paths) != set(document_ids.values()):
@@ -293,6 +312,7 @@ def verify_cached_files(
         _check_files(files[old_id], _artifacts(source, *paths[document_ids[old_id]]))
 
     _map_io(check, files)
+    return {doc_id: str(parsed) for doc_id, (_, parsed) in paths.items() if parsed is not None}
 
 
 def _restored_dir(source: Path, document_id: str) -> Path:

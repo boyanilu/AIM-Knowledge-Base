@@ -26,6 +26,9 @@ class IngestRequest(BaseModel):
 
 class DocumentReprocessRequest(BaseModel):
     confirmation_token: str | None = Field(default=None, min_length=32, max_length=128)
+    restart_from_original: bool = Field(default=False, strict=True)
+    retry_from_checkpoint: bool = Field(default=False, strict=True)
+    retry_images_only: bool = Field(default=False, strict=True)
 
 
 class DocumentModelOut(BaseModel):
@@ -55,6 +58,10 @@ class DocumentOut(BaseModel):
     processing_stage: str | None = None
     processed_chunks: int | None = None
     total_chunks: int | None = None
+    processed_images: int | None = None
+    total_images: int | None = None
+    reused_images: int | None = None
+    failed_images: int | None = None
     token_usage: int
     extraction_model: DocumentModelOut | None = None
     embedding_model: DocumentEmbeddingOut | None = Field(

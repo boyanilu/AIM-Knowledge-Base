@@ -23,6 +23,7 @@ import {
 import type { BackgroundJob, Doc, Source } from "@/lib/types";
 
 type RefreshOptions = { background?: boolean };
+export type DocumentControlAction = DocumentAction | "reparse";
 
 /**
  * Shared source-detail controller for the normal page and the mini workspace.
@@ -275,15 +276,24 @@ export function useSourceContent(sourceId: string, active = true) {
     };
   }, [active, pollJobs, refresh]);
 
-  const mutateDocument = React.useCallback(async (document: Doc, action: DocumentAction, confirmationToken?: string) => {
+  const mutateDocument = React.useCallback(async (document: Doc, action: DocumentControlAction, confirmationToken?: string) => {
     const mutationSourceId = sourceId;
     refreshRequestRef.current += 1;
-    const mutation = beginDocumentMutation(document, action);
+    const mutation = beginDocumentMutation(document, action === "reparse" ? "reprocess" : action);
     setMutations((current) => ({ ...current, [document.id]: mutation }));
     try {
       let job: BackgroundJob | null = null;
       if (action === "delete") {
         job = await api.deleteDocument(mutationSourceId, document.id);
+      } else if (action === "reparse") {
+        job = await api.reprocessDocument(mutationSourceId, document.id, {
+          restart_from_original: true, confirmation_token: confirmationToken,
+        });
+      } else if (action === "reprocess" && document.status === "failed" && !confirmationToken) {
+        // An outdated failure row must never fall through to starting a new document job.
+        job = await api.reprocessDocument(mutationSourceId, document.id,
+          document.processing_stage === "image_indexing" ? { retry_images_only: true } : { retry_from_checkpoint: true },
+        );
       } else if (action === "reprocess") {
         job = await api.reprocessDocument(mutationSourceId, document.id, confirmationToken);
       } else if (action === "pause") {

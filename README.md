@@ -140,7 +140,9 @@ The UI and services still start without model credentials. Embeddings are requir
 
 Quick setup suggests `qwen3.8-flash` for generation. Deployments without an explicit generation model retain `qwen3.6-flash`. Docker Compose defaults to DashScope's `qwen3-vl-embedding` with 2560 dimensions for text and images. Set `SAG_EMBEDDING_API_KEY` in the root `.env` to your DashScope key or configure the [embedding connection](docs/chatbot-connections.md#configuration) in Settings. Quick setup applies the selected provider's embedding preset.
 
-**Before upgrading an existing knowledge base**, retain its embedding model, endpoint, API key and dimensions. If you relied on the previous Compose defaults, first set `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`, `SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` and `SAG_EMBEDDING_DIMENSIONS=1024` in the root `.env`. To switch models or dimensions, test the new connection in **Settings → Models → Embedding** and select **Reset all knowledge-base vectors**.
+**Before upgrading an existing knowledge base**, retain its embedding model, endpoint, API key and dimensions. If you relied on the previous Compose defaults, first set `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`, `SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` and `SAG_EMBEDDING_DIMENSIONS=1024` in the root `.env`. To switch models or dimensions, test the new connection in **Settings → Models → Embedding** and select **Rebuild knowledge base vectors**.
+
+With `qwen3-vl-embedding` already configured, select **Missing image vectors only** to [repair the image index](docs/chatbot-connections.md#rebuilding-vectors) from saved parser output. Previewing this scope makes no model calls.
 
 To make the deployment configuration mandatory, set `SAG_LOCK_LLM_CONFIG=true`. SAG then shows the generation fields as locked in Settings and continues to use the `SAG_LLM_*` values. Change Docker Compose or `.env` and recreate the API container to update a locked configuration. API keys remain deployment-managed and are never returned by the Settings API.
 

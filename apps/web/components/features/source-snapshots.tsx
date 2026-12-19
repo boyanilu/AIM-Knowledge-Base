@@ -16,6 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { clientErrorMessage } from "@/i18n/client-errors";
 import { api } from "@/lib/api";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import type { SnapshotOperation, Source, SourceSnapshot, SourceSnapshots } from "@/lib/types";
@@ -250,6 +251,8 @@ export function SourceSnapshotsButton({ source, timezone, refresh, onRestored }:
   const count = open && history ? history.snapshots.length : source.snapshot_count ?? 0;
   const linked = open && history ? history.active_snapshot_id : source.active_snapshot_id;
   const disabled = submitting || pending || !!error || !!history?.busy_count;
+  const incompleteImages = history?.incomplete_image_documents;
+  const saveDisabled = disabled || !history?.ready_count || !!incompleteImages;
   const creating = panel?.kind === "create";
   const submit: Submit = async (action) => {
     const ok = await state.submit(action);
@@ -310,7 +313,7 @@ export function SourceSnapshotsButton({ source, timezone, refresh, onRestored }:
                   {count > 0 && <span className="text-xs text-muted-foreground">{t("usage", { size: formatBytes(history.total_bytes, locale) })}</span>}
                 </div>
                 <Button
-                  size="sm" disabled={disabled || !history.ready_count} aria-expanded={creating}
+                  size="sm" disabled={saveDisabled} aria-expanded={creating}
                   onClick={() => {
                     if (scroll.current) scroll.current.scrollTop = 0;
                     setPanel(creating ? null : { kind: "create" });
@@ -320,7 +323,11 @@ export function SourceSnapshotsButton({ source, timezone, refresh, onRestored }:
                 </Button>
               </div>
               {history.operation && <SnapshotStatus operation={history.operation} />}
-              {history.busy_count > 0 ? (
+              {incompleteImages ? (
+                <p role="status" className="max-h-20 overflow-y-auto break-words text-xs text-muted-foreground">
+                  {clientErrorMessage("imageIndexIncomplete", { label: incompleteImages }, locale)}
+                </p>
+              ) : history.busy_count > 0 ? (
                 <p className="text-xs text-muted-foreground">{t("busy", { count: history.busy_count })}</p>
               ) : !history.ready_count && (
                 <p className="text-xs text-muted-foreground">{t("noReady")}</p>
@@ -329,7 +336,7 @@ export function SourceSnapshotsButton({ source, timezone, refresh, onRestored }:
             <div ref={scroll} className="min-h-0 space-y-3 overflow-y-auto overscroll-contain pr-1 [@media(max-height:30rem)]:shrink-0">
               {creating && (
                 <SnapshotForm
-                  history={history} submit={submit} disabled={disabled || !history.ready_count}
+                  history={history} submit={submit} disabled={saveDisabled}
                   onCancel={() => setPanel(null)}
                 />
               )}

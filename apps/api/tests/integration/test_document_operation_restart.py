@@ -4,7 +4,8 @@ import asyncio
 
 import pytest
 from zleap.sag import DataEngine
-from zleap.sag.exceptions import StorageError
+from zleap.sag.core.ai.embedding import EmbeddingClient
+from zleap.sag.exceptions import AITransientError, StorageError
 from zleap.sag.modules.extract.saver import EventSaver
 
 from sag_api.core.db import SessionLocal
@@ -14,7 +15,7 @@ from sag_api.enums import DocumentStatus, JobStatus, JobType
 from sag_api.jobs import tasks
 from sag_api.jobs.inproc import InProcessAsyncQueue
 from sag_api.sag import EngineManager
-from sag_api.services.document_service import pause_document, read_document_lines, resume_document
+from sag_api.services.document_service import pause_document, read_document_lines, reprocess_document, resume_document
 from tests.test_document_durable_processing import admitted_document_task as admitted_document_task
 
 
@@ -139,6 +140,78 @@ async def test_two_actual_managers_pause_a_process_b_and_resume_a_without_preemp
         await second.stop()
         await manager_a.aclose_all()
         await manager_b.aclose_all()
+
+
+async def test_event_rate_limit_exhausts_retries_then_reprocess_reuses_extraction(admitted_document_task, monkeypatch):
+    session, manager, stock, models, source, document, job, _ = admitted_document_task
+    source_id, document_id, job_id, range_id = source.id, document.id, job.id, source.sag_source_config_id
+    job.status = JobStatus.QUEUED
+    await session.commit()
+    limited = True
+    event_requests = []
+    original = EmbeddingClient._create_embeddings
+    parse = DataEngine._parse
+    parsed = []
+
+    async def count_parse(engine, *args, **kwargs):
+        parsed.append(True)
+        return await parse(engine, *args, **kwargs)
+
+    async def embed(client, input_data, **kwargs):
+        texts = [input_data] if isinstance(input_data, str) else input_data
+        if any(text.startswith("Acme project ") for text in texts):
+            event_requests.append(limited)
+            if limited:
+                raise AITransientError("rate limited", details={"failure_kind": "rate_limit"})
+        return await original(client, input_data, **kwargs)
+
+    monkeypatch.setattr(EmbeddingClient, "_create_embeddings", embed)
+    monkeypatch.setattr(DataEngine, "_parse", count_parse)
+    monkeypatch.setattr("sag_api.jobs.inproc.settings.job_max_attempts", 3)
+    queue = InProcessAsyncQueue(SessionLocal, manager, concurrency=1)
+    scheduled = []
+    monkeypatch.setattr(queue, "_schedule_retry", lambda key, delay: scheduled.append(key))
+    try:
+        for _ in range(3):
+            await queue._run_job(job_id)
+        assert scheduled == [job_id, job_id]
+        await session.refresh(job)
+        await session.refresh(document)
+        assert job.status == JobStatus.FAILED and job.payload["failure_retryable"] is True
+        assert document.status == DocumentStatus.FAILED and document.processing_stage == "finalizing"
+        assert document.processed_chunks == document.total_chunks == 1
+        assert "抽取结果已保留" in document.error
+        request = job.payload["process_request"]
+        operation_id = request["context"]["operation_id"]
+        async with manager.use_concurrently(range_id) as engine:
+            receipt = await engine.get_operation_status(operation_id)
+        assert receipt.checkpoint == "extract_prepared" and receipt.retryable
+        assert len(parsed) == 1 and models.calls and event_requests
+        extraction_calls = models.calls.copy()
+    finally:
+        await queue.stop()
+        await manager.aclose_all()
+
+    limited = False
+    fresh = EngineManager(stock)
+    queue = InProcessAsyncQueue(SessionLocal, fresh, concurrency=1)
+    try:
+        async with SessionLocal() as control:
+            resumed = await reprocess_document(
+                control, await control.get(Source, source_id), document_id,
+                job_queue=queue, engine_manager=fresh, retry_from_checkpoint=True,
+            )
+            assert resumed.id == job_id and resumed.payload["process_request"] == request
+        await queue._run_job(job_id)
+        await session.refresh(document)
+        await session.refresh(job)
+        assert job.status == JobStatus.SUCCEEDED, job.error
+        assert document.status == DocumentStatus.READY and document.published_operation_id == operation_id
+        assert len(parsed) == 1 and models.calls == extraction_calls
+        assert not event_requests[-1]
+    finally:
+        await queue.stop()
+        await fresh.aclose_all()
 
 
 async def test_actual_prepared_restart_waits_for_manual_resume_without_reextracting(

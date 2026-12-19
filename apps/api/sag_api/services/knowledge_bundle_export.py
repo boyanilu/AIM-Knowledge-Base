@@ -19,11 +19,18 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, BinaryIO, TypeVar
 
 from fastapi import UploadFile
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
-from sag_api.core.errors import ConflictError, ForbiddenError, NotFoundError, ServiceUnavailableError, ValidationError
+from sag_api.core.errors import (
+    ConflictError,
+    ForbiddenError,
+    IncompleteImageIndexError,
+    NotFoundError,
+    ServiceUnavailableError,
+    ValidationError,
+)
 from sag_api.db.models import Document, Job, OctxTransfer, Source
 from sag_api.enums import (
     DocumentStatus,
@@ -322,21 +329,28 @@ async def _selected_sources(
     return [by_id[source_id] for source_id in ordered]
 
 
-async def _ready_documents(session: AsyncSession, source_id: str) -> list[Document]:
-    return list(
-        (
-            await session.scalars(
-                select(Document)
-                .where(
-                    Document.source_id == source_id,
-                    Document.is_active.is_(True),
-                    Document.status == DocumentStatus.READY,
-                    Document.sag_source_id.is_not(None),
-                )
-                .order_by(Document.created_at, Document.id)
-            )
-        ).all()
+async def _export_documents(session: AsyncSession, source: Source) -> tuple[list[Document], list[str]]:
+    # Take one inventory so a document can't move between a readiness query and
+    # a separate image check. Other unfinished uploads remain out of scope.
+    documents = await session.scalars(
+        select(Document)
+        .where(
+            Document.source_id == source.id,
+            Document.is_active.is_(True),
+            Document.sag_source_id.is_not(None),
+            or_(Document.status == DocumentStatus.READY, Document.has_incomplete_image_index),
+        )
+        .order_by(Document.created_at, Document.id)
+        .execution_options(populate_existing=True)
     )
+    ready, pending_images = [], []
+    for document in documents:
+        if document.status == DocumentStatus.READY:
+            ready.append(document)
+        else:
+            # The inventory includes only READY rows and incomplete image publications.
+            pending_images.append(f"{source.name} / {document.filename}")
+    return ready, pending_images
 
 
 async def create_export_transfer(
@@ -353,8 +367,10 @@ async def create_export_transfer(
     used_slugs: set[str] = set()
     selected: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
+    pending_images: list[str] = []
     for source in candidates:
-        documents = await _ready_documents(session, source.id)
+        documents, pending = await _export_documents(session, source)
+        pending_images.extend(pending)
         if not documents:
             skipped.append({"source_id": source.id, "name": source.name, "reason": "no_ready_documents"})
             continue
@@ -366,6 +382,8 @@ async def create_export_transfer(
                 "article_ids": [str(document.sag_source_id) for document in documents],
             }
         )
+    if pending_images:
+        raise IncompleteImageIndexError("、".join(pending_images))
     if not selected:
         raise ConflictError("no sources with READY documents are available for export")
     transfer = OctxTransfer(
@@ -749,7 +767,9 @@ async def _build_export(
         source = await session.get(Source, selection["source_id"])
         if source is None or source.is_deleting:
             raise ConflictError("an export source is no longer available")
-        documents = await _ready_documents(session, source.id)
+        documents, pending_images = await _export_documents(session, source)
+        if pending_images:
+            raise IncompleteImageIndexError("、".join(pending_images))
         by_id = {document.id: document for document in documents}
         expected_ids = list(selection["document_ids"])
         if list(by_id) != expected_ids or [str(by_id[item].sag_source_id) for item in expected_ids] != list(

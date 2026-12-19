@@ -93,13 +93,22 @@ class DashScopeEmbeddingAdapter:
 
         rows = sorted(result.embeddings, key=lambda row: row.index)
         if [row.index for row in rows] != list(range(len(items))):
-            raise AIError("DashScope returned an invalid result count or indices")
+            raise AIError(
+                "DashScope returned an invalid result count or indices",
+                details={"failure_kind": "invalid_embedding_response"},
+            )
         dimensions = self.config.schema_dimensions
         for row in rows:
             if not row.embedding or (dimensions is not None and len(row.embedding) != dimensions):
-                raise AIError("DashScope returned an invalid vector dimension")
+                raise AIError(
+                    "DashScope returned an invalid vector dimension",
+                    details={"failure_kind": "invalid_embedding_dimensions"},
+                )
             if not all(map(math.isfinite, row.embedding)):
-                raise AIError("DashScope returned a non-finite embedding")
+                raise AIError(
+                    "DashScope returned a non-finite embedding",
+                    details={"failure_kind": "invalid_embedding_response"},
+                )
         return [row.embedding for row in rows]
 
     async def close(self) -> None:

@@ -72,6 +72,10 @@ _COLUMN_UPGRADES: dict[str, dict[str, str]] = {
         "processing_stage": "VARCHAR(32)",
         "processed_chunks": "INTEGER",
         "total_chunks": "INTEGER",
+        "processed_images": "INTEGER",
+        "total_images": "INTEGER",
+        "reused_images": "INTEGER",
+        "failed_images": "INTEGER",
         "processing_run_id": "VARCHAR(32)",
         "published_operation_id": "VARCHAR(128)",
         "control_revision": "INTEGER NOT NULL DEFAULT 0",
@@ -90,6 +94,7 @@ _COLUMN_UPGRADES: dict[str, dict[str, str]] = {
         "extraction_model_json": "JSON",
         "vector_identity_json": "JSON",
     },
+    "jobs": {"image_checkpoint_json": "JSON"},
     "threads": {"archived": "BOOLEAN NOT NULL DEFAULT FALSE"},
     "messages": {
         "attachments_json": "JSON",

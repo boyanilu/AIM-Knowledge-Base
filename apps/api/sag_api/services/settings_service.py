@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -22,7 +24,7 @@ from sag_api.core.embedding_presets import QUICK_SETUP_EMBEDDINGS, EmbeddingSetu
 from sag_api.core.errors import ConfigurationError, ConflictError
 from sag_api.core.logging import get_logger
 from sag_api.core.model_providers import get_model_provider
-from sag_api.db.models import Document, Job, Setting
+from sag_api.db.models import Document, Job, OctxOperationLease, Setting
 from sag_api.enums import SEARCH_STRATEGIES, JobStatus, JobType, normalize_search_strategy
 from sag_api.schemas.system import ModelConfigUpdate
 
@@ -177,7 +179,7 @@ async def _reject_incompatible_embedding_change(
     if indexed_document_id is not None:
         raise ConflictError(
             "当前知识库已有入库文档，更换 Embedding 模型或维度会导致现有向量失效；"
-            "请在向量模型设置中使用「重置所有知识库向量」。"
+            "请在向量模型设置中使用「重建知识库向量」。"
         )
 
 
@@ -197,6 +199,17 @@ async def embedding_reset_pending(session: AsyncSession) -> bool:
     return await pending_target(session) is not None
 
 
+@asynccontextmanager
+async def document_vector_publication(session: AsyncSession, *, admitted_writer: bool):
+    """Keep a receipt's target check and SQL commit on the same side of a settings cutover."""
+    async with _MODEL_CONFIG_SAVE_LOCK:
+        # The reset already waits for admitted workers. HTTP and startup can
+        # also publish receipts, but they do not hold a processor lease.
+        if not admitted_writer and await embedding_reset_pending(session):
+            raise ConflictError("正在重建知识库向量，请在完成后继续")
+        yield
+
+
 async def wait_for_embedding_writers(session_factory: async_sessionmaker) -> None:
     """New writers check for the reset after registering RUNNING, so none can slip past this drain."""
     while True:
@@ -204,6 +217,13 @@ async def wait_for_embedding_writers(session_factory: async_sessionmaker) -> Non
             active = await session.scalar(select(Job.id).where(
                 Job.type.in_(EMBEDDING_WRITER_JOBS), Job.status == JobStatus.RUNNING,
             ).limit(1))
+            if active is None:
+                # A worker can still be releasing its lease after committing
+                # the final status. Wait for all in-flight local I/O as well.
+                active = await session.scalar(select(OctxOperationLease.resource_key).where(
+                    OctxOperationLease.resource_key.like("source:%:processor:serial"),
+                    OctxOperationLease.expires_at > datetime.now(UTC),
+                ).limit(1))
         if active is None:
             return
         await asyncio.sleep(0.25)
@@ -526,7 +546,7 @@ async def _save_model_config_locked(session: AsyncSession, patch: dict) -> dict:
     # The stock embedding connection can inherit the generation provider's endpoint and key.
     if (patch.keys() & {"embedding_model", "embedding_dimensions", "embedding_api_key", "embedding_base_url",
                         "llm_provider", "llm_base_url", "llm_api_key"}) and await embedding_reset_pending(session):
-        raise ConflictError("正在重置所有知识库向量，请等待完成后再修改模型连接。")
+        raise ConflictError("正在重建知识库向量，请等待完成后再修改模型连接。")
     await _reject_incompatible_embedding_change(session, patch)
     row = await _load_row(session)
     raw = dict(row.value) if row and isinstance(row.value, dict) else {}

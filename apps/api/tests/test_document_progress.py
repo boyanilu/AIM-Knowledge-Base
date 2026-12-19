@@ -12,24 +12,28 @@ from sag_api.db.models import Document, Job, Source
 from sag_api.enums import DocumentStatus, JobStatus, JobType
 from sag_api.jobs import tasks
 from sag_api.jobs.control import JobPaused
-from sag_api.sag.dto import extraction_display_percent
+from sag_api.sag.dto import extraction_display_percent, image_display_percent
 from tests.document_requests import UncommittedDocumentManager, controller_processing_identity, processing_parameters
 
 
 @pytest.mark.parametrize(
-    ("completed", "total", "committed", "expected"),
+    ("completed", "total", "expected"),
     [
-        (0, 2033, False, 20),
-        (811, 2033, False, 52),
-        (10, 20, False, 60),
-        (2032, 2033, False, 99),
-        (2033, 2033, False, 99),
-        (2033, 2033, True, 100),
-        (0, 0, True, 20),
+        (0, 2033, 20),
+        (811, 2033, 48),
+        (10, 20, 55),
+        (2032, 2033, 90),
+        (2033, 2033, 90),
+        (0, 0, 20),
     ],
 )
-def test_extraction_display_percent(completed, total, committed, expected):
-    assert extraction_display_percent(completed, total, committed=committed) == expected
+def test_extraction_display_percent(completed, total, expected):
+    assert extraction_display_percent(completed, total) == expected
+
+
+@pytest.mark.parametrize("verified, total, percent", [(0, 0, 95), (40, 99, 96), (98, 99, 98), (99, 99, 99)])
+def test_image_display_percent(verified, total, percent):
+    assert image_display_percent(verified, total) == percent
 
 
 @pytest.fixture
@@ -98,7 +102,7 @@ async def test_task_persists_live_percent_without_payload_writes_and_starts_extr
             await on_stage("extracting")
             assert (await read())[1:3] == (20, 0.2)
             await on_progress(811, 2033)
-            assert (await read())[1:4] == (52, 0.52, payload)
+            assert (await read())[1:4] == (48, 0.48, payload)
             await on_progress(812, 2033)  # raw count advances within the same percentage
             last_updated = (await read())[4]
             await on_progress(812, 2033)  # same count does not write again
@@ -117,15 +121,15 @@ async def test_task_persists_live_percent_without_payload_writes_and_starts_extr
                     )
                     await control.commit()
                 await on_progress(2033, 2033)
-                assert (await read())[1:4] == (52, 0.52, payload)
+                assert (await read())[1:4] == (48, 0.48, payload)
                 return None
             await on_progress(2033, 2033)
-            assert (await read())[1:4] == (99, 0.99, payload)
+            assert (await read())[1:4] == (90, 0.90, payload)
             if ending == "failure":
                 raise RuntimeError("batch failed before commit")
             if ending == "pause":
                 return None
-            # Only the public success receipt can take the task from 99 to 100.
+            # The text-only path commits after the success receipt.
             return document_receipt(bound, chunk_count=2033)
 
     async with SessionLocal() as session:
@@ -147,6 +151,6 @@ async def test_task_persists_live_percent_without_payload_writes_and_starts_extr
         ending,
         DocumentStatus.PAUSED,
     )
-    assert state[1] == {"success": 100, "control_transition": 52}.get(ending, 99)
+    assert state[1] == {"success": 100, "control_transition": 48}.get(ending, 90)
     if ending != "success":
         assert state[3] == payload

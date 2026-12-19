@@ -77,7 +77,7 @@ function validEmbeddingDimensions(value: string) {
 
 function BaseModelConfigForm() {
   const t = useTranslations("ModelConfig");
-  const { refreshCapabilities } = useApp();
+  const { capabilities, refreshCapabilities } = useApp();
   const [cfg, setCfg] = React.useState<ModelConfig | null>(null);
   const [providers, setProviders] = React.useState<ModelProviderSpec[]>([]);
   const [loadError, setLoadError] = React.useState<string | null>(null);
@@ -493,9 +493,17 @@ function BaseModelConfigForm() {
     (cfg.llm_api_key_set && is302Api(cfg.llm_base_url)) ||
     (cfg.embedding_api_key_set && is302Api(cfg.embedding_base_url));
   const embeddingUrl = embBaseUrl.trim();
-  const resetIdentityChanged = Boolean(embModel.trim()) && validEmbeddingDimensions(embDims) &&
-    (embModel.trim() !== cfg.embedding_model ||
-      embeddingIndexDimensions(embDims) !== (cfg.embedding_dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS));
+  const resetDraft = changedPatch("embedding");
+  const resetIdentityChanged = embModel.trim() !== cfg.embedding_model ||
+    embeddingIndexDimensions(embDims) !== (cfg.embedding_dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS);
+  const resetNeedsSave = !resetIdentityChanged && Object.keys(resetDraft).length > 0;
+  // Prefer the server's adapter decision. Capabilities can lag behind a model change.
+  const imageEmbeddingEnabled = (capabilities?.embedding_model === cfg.embedding_model
+    ? capabilities.image_embedding_enabled : undefined) ??
+    cfg.embedding_model.split("/").pop()?.toLowerCase().split(":")[0] === "qwen3-vl-embedding";
+  const resetBlocked = !embModel.trim() ? t("modelRequired")
+    : !validEmbeddingDimensions(embDims) ? t("dimensionsInvalid")
+    : resetNeedsSave ? t("resetSaveHint") : undefined;
   const generationUrl = cfg.llm_base_url?.trim() ?? "";
   const savedProviderSpec = providers.find(provider => provider.id === cfg.llm_provider)!;
   let embeddingAddressPlaceholder: string;
@@ -793,13 +801,10 @@ function BaseModelConfigForm() {
             {saveControls("embedding")}
           </div>
           <EmbeddingResetControl
-            disabled={testingEmbedding || saving.embedding || !resetIdentityChanged}
-            enableHint={resetIdentityChanged ? undefined : t("resetEnableHint", { dimensions: DEFAULT_EMBEDDING_DIMENSIONS })}
-            readDraft={() => {
-              const message = validate("embedding");
-              if (message) { setEmbeddingTestResult({ ok: false, message }); return null; }
-              return changedPatch("embedding");
-            }}
+            disabled={testingEmbedding || saving.embedding || Boolean(resetBlocked)}
+            enableHint={resetBlocked ?? (resetIdentityChanged ? t("resetFullHint") : undefined)}
+            allowImagesOnly={imageEmbeddingEnabled && !resetIdentityChanged && !resetNeedsSave}
+            draft={resetDraft}
             onBusy={setResettingEmbedding}
             onPublished={embeddingResetPublished}
           />

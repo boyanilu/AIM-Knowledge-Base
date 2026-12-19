@@ -71,22 +71,36 @@ the native multimodal embedding API in batches of at most 20 entries. A custom
 host must implement the same native API; an OpenAI-only gateway cannot serve
 this route.
 
-To change the embedding model or dimensions of an existing knowledge base, edit
-the values in Settings → Models → Embedding and choose **Reset all knowledge-base
-vectors**. After testing the draft connection, the app shows the recorded models
-and dimensions for confirmation. Progress appears on the same card. Searches
-use the previous index until the new one is ready. The rebuild uses existing
-chunks, events, entities, and relationships and preserves their citations.
-Allow disk space for both indexes during the reset. With pgvector or OceanBase,
-the configured vector database account needs permission to create and retire
-the separate database used for each index generation.
-
 The separate LLM inherits original tuning unless deployment variables override it:
 `SAG_CHATBOT_LLM_TEMPERATURE`, `MAX_TOKENS`, `CONTEXT_WINDOW`, `TIMEOUT_MS`,
 `MAX_RETRIES`, `STRUCTURED_OUTPUT_MODE`, and `EXTRA_BODY` (all share the
 `SAG_CHATBOT_LLM_` prefix). Blank values mean inheritance. `EXTRA_BODY` is a JSON
 object. Provider temperature restrictions still apply; vendor-specific extra body
 options are inherited only when the original and chatbot protocols match.
+
+## Rebuilding vectors
+
+Open **Settings → Models → Embedding**, select a scope and choose **Rebuild
+knowledge base vectors**. Both scopes use published documents and preserve the
+existing chunks, events, entities, relationships and citations. Neither runs OCR
+or document parsing. Provider calls after confirmation can incur charges.
+
+- **Missing image vectors only** uses the saved `qwen3-vl-embedding` connection.
+  The local preview counts image references, filtered images, reusable vectors
+  and pending work. It makes no model calls. After confirmation the app sends
+  only pending images and their headings and captions to the embedding service.
+  An image needs a new vector if the file, text or model input has changed, or
+  if its existing vector cannot be verified. Each document is merged into the
+  active image index and checked before the job moves on. Text and graph vectors
+  stay in place. Check any reported failures, restore missing parser output or
+  image files if necessary, and retry to process the remaining images.
+- **All vectors** also works with the current model. Changing the model or
+  dimensions selects this scope automatically. The preview tests the connection
+  and shows recorded models and dimensions. Search continues to use the old
+  index until the app verifies the new vectors, including eligible images for a
+  multimodal target. Allow space for both indexes. With pgvector or OceanBase,
+  the vector database account needs permission to create and retire the
+  separate database for each index generation.
 
 ## Saving and credentials
 

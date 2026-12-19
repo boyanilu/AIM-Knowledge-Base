@@ -428,6 +428,82 @@ async def test_export_freezes_ready_documents_and_writes_safe_portable_bundle(bu
 
 
 @pytest.mark.asyncio
+async def test_export_lists_unfinished_images_and_rechecks_even_if_ready_ids_are_unchanged(
+    bundle_sessions, export_worker, tmp_path, monkeypatch,
+):
+    from sag_api.core.errors import ConflictError
+    from sag_api.db.models import Job, OctxTransfer
+    from sag_api.enums import DocumentStatus, JobStatus, JobType, OctxTransferStatus
+    from sag_api.jobs.octx_tasks import export_octx
+    from sag_api.services import knowledge_bundle_export as service
+
+    storage, runner = export_worker
+    queue = Queue()
+    async with bundle_sessions() as session:
+        source, ready, pending = await _source_with_documents(session, tmp_path)
+        other, failed, _ = await _source_with_documents(session, tmp_path)
+        other.name = "Other"
+        failed.status, failed.processing_stage = DocumentStatus.FAILED, "image_indexing"
+        pending.sag_source_id, pending.published_operation_id = str(uuid.uuid4()), uuid.uuid4().hex
+        pending.status, pending.processing_stage = DocumentStatus.PAUSED, "image_indexing"
+        await session.commit()
+        async with _bundle_client(monkeypatch, session, storage) as client:
+            response = await client.post(
+                "/api/v1/knowledge-bundle/exports",
+                json={"all_sources": True, "include_originals": False, "include_vectors": False},
+            )
+        assert response.status_code == 409
+        error = response.json()["error"]
+        assert error["code"] == "image_index_incomplete" and "图片索引" in error["message"]
+        assert set(error["incomplete_image_documents"].split("、")) == {
+            "Flight Manual / pending.txt", "Other / manual.pdf",
+        }
+        assert not await session.scalar(select(OctxTransfer.id))
+
+        # A paused text candidate keeps the existing export behavior.
+        pending.processing_stage = "extracting"
+        await session.commit()
+        transfer = await service.create_export_transfer(
+            session, source_ids=[source.id], all_sources=False, include_originals=True,
+            include_vectors=True, job_queue=queue,
+        )
+        assert transfer.checkpoint["sources"][0]["document_ids"] == [ready.id]
+        # A replacement owns the display stage, while the published images are still incomplete.
+        previous = Job(
+            source_id=source.id, document_id=pending.id, type=JobType.PROCESS_DOCUMENT,
+            status=JobStatus.FAILED, payload={"replacement_job_id": uuid.uuid4().hex},
+            image_checkpoint={
+                "phase": "image_indexing", "operation_id": pending.published_operation_id,
+                "publication_id": pending.sag_source_id, "control_revision": pending.control_revision,
+            },
+        )
+        session.add(previous)
+        pending.control_revision += 1
+        pending.status, pending.processing_stage = DocumentStatus.PENDING, "queued"
+        # Neither ID alone is enough to associate a past checkpoint with an unrelated candidate.
+        checkpoint = previous.image_checkpoint
+        for key in ("operation_id", "publication_id"):
+            previous.image_checkpoint = {**checkpoint, key: uuid.uuid4().hex}
+            await session.flush()
+            assert await service._export_documents(session, source) == ([ready], [])
+        previous.image_checkpoint = checkpoint
+        await session.commit()
+        with pytest.raises(ConflictError, match="pending.txt"):
+            await service.create_export_transfer(
+                session, source_ids=[source.id], all_sources=False, include_originals=False,
+                include_vectors=False, job_queue=queue,
+            )
+        pending.status, pending.processing_stage = DocumentStatus.FAILED, "parsing"
+        job = await session.get(Job, queue.ids[0])
+        job.status = JobStatus.RUNNING
+        await session.commit()
+        with pytest.raises(ConflictError, match="pending.txt"):
+            await export_octx(session, job, engine_manager=ExportEngine())
+        assert transfer.status == OctxTransferStatus.FAILED and "图片索引" in transfer.error["message"]
+        assert not runner.build_calls and not storage.staging_dir(transfer.id).exists()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["snapshot", "build", "publish", "failure"])
 async def test_export_stops_and_removes_only_its_staging(bundle_sessions, tmp_path, monkeypatch, phase):
     from sag_api.core.errors import ConflictError, ForbiddenError

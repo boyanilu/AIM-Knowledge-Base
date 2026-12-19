@@ -336,6 +336,9 @@ async def reprocess(
             job_queue=job_queue,
             engine_manager=engine_manager,
             confirmation_token=request.confirmation_token if request else None,
+            restart_from_original=request.restart_from_original if request else False,
+            retry_from_checkpoint=request.retry_from_checkpoint if request else False,
+            retry_images_only=request.retry_images_only if request else False,
         )
     return JobOut.model_validate(job)
 

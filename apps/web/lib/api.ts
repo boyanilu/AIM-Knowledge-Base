@@ -23,6 +23,7 @@ import type {
   EmbeddingResetDraft,
   EmbeddingResetJob,
   EmbeddingResetPreview,
+  EmbeddingResetScope,
   MessagePage,
   ModelConfig,
   ModelConfigPatch,
@@ -101,6 +102,11 @@ export class ApiError extends Error {
 export interface UploadDocumentOptions {
   folderImportId?: string;
 }
+
+type DocumentRecoveryRequest =
+  | { retry_from_checkpoint: true; retry_images_only?: never; restart_from_original?: never; confirmation_token?: never }
+  | { retry_images_only: true; retry_from_checkpoint?: never; restart_from_original?: never; confirmation_token?: never }
+  | { restart_from_original: true; retry_from_checkpoint?: never; retry_images_only?: never; confirmation_token?: string };
 
 export interface UploadDocumentResult {
   document: Doc;
@@ -527,6 +533,7 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     let retryable: boolean | undefined;
     let restartReason: string | undefined;
     let confirmationToken: string | undefined;
+    let incompleteImages: string | undefined;
     try {
       const j = await res.json();
       if (j?.error) {
@@ -537,6 +544,9 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
         retryable = typeof j.error.retryable === "boolean" ? j.error.retryable : undefined;
         restartReason = typeof j.error.restart_reason === "string" ? j.error.restart_reason : undefined;
         confirmationToken = typeof j.error.confirmation_token === "string" ? j.error.confirmation_token : undefined;
+        if (code === "image_index_incomplete" && typeof j.error.incomplete_image_documents === "string") {
+          incompleteImages = j.error.incomplete_image_documents;
+        }
       } else if (j?.detail) {
         message =
           typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
@@ -561,7 +571,9 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     throw new ApiError(
       res.status,
       code,
-      serverErrorMessage(code, message, res.status),
+      incompleteImages
+        ? clientErrorMessage("imageIndexIncomplete", { label: incompleteImages })
+        : serverErrorMessage(code, message, res.status),
       requestId,
       { layer, stage, retryable, restartReason, confirmationToken },
     );
@@ -730,6 +742,10 @@ async function decideKnowledgeBundleImport(
   );
 }
 
+function embeddingResetBody(target: EmbeddingResetDraft, scope: EmbeddingResetScope, confirmationToken?: string) {
+  return JSON.stringify({ scope, target: scope === "images_only" ? {} : target, confirmation_token: confirmationToken });
+}
+
 export const api = {
   // auth / system
   authStatus: () => request<AuthStatus>("/api/v1/auth/status"),
@@ -847,13 +863,13 @@ export const api = {
       "/api/v1/system/model-config/embedding/test",
       { method: "POST", body: JSON.stringify(b ?? {}) },
     ),
-  previewEmbeddingReset: (target: EmbeddingResetDraft) =>
+  previewEmbeddingReset: (target: EmbeddingResetDraft, scope: EmbeddingResetScope = "all") =>
     request<EmbeddingResetPreview>("/api/v1/system/model-config/embedding/reset/preview", {
-      method: "POST", body: JSON.stringify({ target }), timeoutMs: null,
+      method: "POST", body: embeddingResetBody(target, scope), timeoutMs: null,
     }),
-  startEmbeddingReset: (target: EmbeddingResetDraft, confirmationToken: string) =>
+  startEmbeddingReset: (target: EmbeddingResetDraft, confirmationToken: string, scope: EmbeddingResetScope = "all") =>
     request<EmbeddingResetJob>("/api/v1/system/model-config/embedding/reset", {
-      method: "POST", body: JSON.stringify({ target, confirmation_token: confirmationToken }),
+      method: "POST", body: embeddingResetBody(target, scope, confirmationToken), timeoutMs: null,
     }),
   getEmbeddingReset: (signal?: AbortSignal) =>
     request<EmbeddingResetJob | null>("/api/v1/system/model-config/embedding/reset", { signal }),
@@ -980,10 +996,10 @@ export const api = {
       body: fd,
     });
   },
-  reprocessDocument: (sid: string, did: string, confirmationToken?: string) =>
+  reprocessDocument: (sid: string, did: string, input?: string | DocumentRecoveryRequest) =>
     request<BackgroundJob>(`/api/v1/sources/${sid}/documents/${did}/reprocess`, {
       method: "POST",
-      body: confirmationToken === undefined ? undefined : JSON.stringify({ confirmation_token: confirmationToken }),
+      body: JSON.stringify(typeof input === "string" ? { confirmation_token: input } : input),
     }),
   pauseDocument: (sid: string, did: string) =>
     request<BackgroundJob>(`/api/v1/sources/${sid}/documents/${did}/pause`, {

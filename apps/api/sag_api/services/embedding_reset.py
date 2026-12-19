@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import jwt
 from sqlalchemy import and_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.chatbot_config import EmbeddingModelDraft
@@ -27,9 +27,18 @@ from sag_api.db.models import Document, Job, OctxDocumentBinding, Setting, Sourc
 from sag_api.enums import JobStatus, JobType
 from sag_api.sag.document_vector_identity import refresh_source_vector_identity
 from sag_api.sag.embedding_probe import probe_embedding_connection
+from sag_api.sag.image_vectors import is_image_embedding_enabled
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
-from sag_api.schemas.embedding_reset import EmbeddingModel, EmbeddingUsage, ResetConfirmation, ResetPreview, ResetStatus
+from sag_api.schemas.embedding_reset import (
+    EmbeddingModel,
+    EmbeddingUsage,
+    ResetConfirmation,
+    ResetPreview,
+    ResetScope,
+    ResetStatus,
+)
 from sag_api.services import settings_service
+from sag_api.services.image_rebuild import plan_images, rebuild_images
 from sag_api.services.source_operation_service import (
     acquire_operation_lease,
     touch_source_revision,
@@ -82,12 +91,6 @@ def _target_settings(patch: dict) -> Settings:
     return target
 
 
-@dataclass(frozen=True, slots=True)
-class ImageRebuildResult:
-    indexed: int
-    failures: list[dict[str, str]]
-
-
 @dataclass
 class Inventory:
     sources: list[Source]
@@ -96,11 +99,12 @@ class Inventory:
     signature: str
     document_count: int
     partitions: dict[str, str]
-    publications: set[str]
+    publication_digests: set[str]
+    publications: dict[str, tuple[str, str, str | None]]
 
     def covered_by(self, built: Inventory) -> bool:
         """Deletes are already hidden; a newly created empty source needs no vectors."""
-        return self.publications <= built.publications and all(
+        return self.publication_digests <= built.publication_digests and all(
             built.partitions[source_id] == partition
             for source_id, partition in self.partitions.items() if source_id in built.partitions
         )
@@ -117,7 +121,8 @@ async def _inventory(session: AsyncSession) -> Inventory:
     sources = []
     inputs = {}
     partitions = {}
-    publications = set()
+    publication_digests = set()
+    publications = {}
     usage = Counter()
     signature = hashlib.sha256()
     for source, doc_id, input_id, operation, identity in rows:
@@ -129,8 +134,9 @@ async def _inventory(session: AsyncSession) -> Inventory:
             signature.update(partitions[source.id].encode())
         if doc_id is not None:
             inputs[source.id].append(input_id)
+            publications[doc_id] = (source.id, input_id, operation)
             publication = _digest([source.id, doc_id, input_id, operation, identity])
-            publications.add(publication)
+            publication_digests.add(publication)
             signature.update(publication.encode())
             model = identity if isinstance(identity, dict) else {}
             usage[model.get("model"), model.get("provider"), model.get("dimensions")] += 1
@@ -141,30 +147,47 @@ async def _inventory(session: AsyncSession) -> Inventory:
         ))
     ]
     return Inventory(
-        sources, inputs, distribution, signature.hexdigest(), sum(usage.values()), partitions, publications,
+        sources, inputs, distribution, signature.hexdigest(), sum(usage.values()), partitions,
+        publication_digests, publications,
     )
 
 
-async def preview(session: AsyncSession, user_id: str, draft: EmbeddingModelDraft) -> ResetPreview:
-    target = _target_settings(_target_patch(draft))
-    current_model = (settings.embedding_model, settings.effective_embedding_schema_dimensions)
-    if (target.embedding_model, target.effective_embedding_schema_dimensions) == current_model:
-        raise ConfigurationError("请先更改向量模型名称或维度")
-    probe = await probe_embedding_connection(target)
-    if not probe["ok"]:
-        raise ConfigurationError(probe["message"], code=probe.get("code"))
-    if probe.get("dimensions") != target.effective_embedding_schema_dimensions:
-        raise ConfigurationError("模型返回的向量维度与目标索引维度不符")
+def _reset_target(scope: ResetScope, draft: EmbeddingModelDraft) -> tuple[dict, Settings]:
+    if scope == "images_only":
+        if draft.model_fields_set:
+            raise ConfigurationError("仅补建图片向量时请先保存或撤销模型配置更改")
+        if not is_image_embedding_enabled(settings):
+            raise ConfigurationError("仅补建图片向量需要已启用的多模态向量模型")
+    patch = _target_patch(draft)
+    return patch, _target_settings(patch)
+
+
+async def preview(
+    session: AsyncSession, user_id: str, draft: EmbeddingModelDraft, *, scope: ResetScope = "all", engine_manager,
+) -> ResetPreview:
+    _, target = _reset_target(scope, draft)
+    if scope == "all":
+        probe = await probe_embedding_connection(target)
+        if not probe["ok"]:
+            raise ConfigurationError(probe["message"], code=probe.get("code"))
+        if probe.get("dimensions") != target.effective_embedding_schema_dimensions:
+            raise ConfigurationError("模型返回的向量维度与目标索引维度不符")
     inventory = await _inventory(session)
+    job_id = new_id()
+    generation = target.active_vector_generation if scope == "images_only" else job_id
+    images = await plan_images(session, engine_manager, inventory.sources, target, generation)
     token = jwt.encode({
-        "aud": _AUDIENCE, "sub": user_id, "jti": new_id(),
+        "aud": _AUDIENCE, "sub": user_id, "jti": job_id,
         "exp": datetime.now(UTC) + timedelta(minutes=10),
+        "scope": scope, "generation": target.active_vector_generation,
         "inventory": inventory.signature, "target": _target_signature(target),
+        "images": images.signature(include_pending=True),
     }, settings.secret_key, algorithm="HS256")
     return ResetPreview(
-        confirmation_token=token, target=EmbeddingModel.model_validate(configured_embedding_identity(target)),
+        scope=scope, confirmation_token=token,
+        target=EmbeddingModel.model_validate(configured_embedding_identity(target)),
         distribution=inventory.distribution, document_count=inventory.document_count,
-        source_count=len(inventory.sources),
+        source_count=len(inventory.sources), **images.summary.model_dump(),
     )
 
 
@@ -178,7 +201,8 @@ def _status(job: Job) -> ResetStatus:
 async def latest_status(session: AsyncSession) -> ResetStatus | None:
     job = await session.scalar(select(Job).where(Job.type == JobType.RESET_EMBEDDINGS).order_by(
         Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.PAUSED]).desc(),
-        Job.created_at.desc(), Job.id.desc(),
+        # SQLite's server default for created_at has only second precision.
+        Job.created_at.desc(), Job.finished_at.desc(), Job.id.desc(),
     ).limit(1))
     return _status(job) if job else None
 
@@ -187,16 +211,19 @@ async def pending_target(session: AsyncSession) -> Setting | None:
     return await session.scalar(select(Setting).where(Setting.scope == _SCOPE, Setting.key == _TARGET))
 
 
-async def confirm(session: AsyncSession, user_id: str, body: ResetConfirmation, queue: JobQueue) -> ResetStatus:
+async def confirm(
+    session: AsyncSession, user_id: str, body: ResetConfirmation, queue: JobQueue, *, engine_manager,
+) -> ResetStatus:
     try:
         claims = jwt.decode(body.confirmation_token, settings.secret_key, algorithms=["HS256"], audience=_AUDIENCE,
-                            options={"require": ["exp", "sub", "jti", "inventory", "target"]})
+                            options={"require": ["exp", "sub", "jti", "inventory", "target", "scope", "images"]})
     except jwt.InvalidTokenError:
         raise ConflictError("确认已过期或无效，请重新测试连接") from None
     if claims["sub"] != user_id:
         raise ConflictError("确认凭据与当前用户不符")
-    patch = _target_patch(body.target)
-    target = _target_settings(patch)
+    if claims["scope"] != body.scope or claims.get("generation") != settings.active_vector_generation:
+        raise ConflictError("重建范围或活动向量代已变化，请重新预览")
+    patch, target = _reset_target(body.scope, body.target)
     if not hmac.compare_digest(claims["target"], _target_signature(target)):
         raise ConflictError("目标连接已变化，请重新测试连接")
     previous = await session.get(Job, claims["jti"])
@@ -205,7 +232,13 @@ async def confirm(session: AsyncSession, user_id: str, body: ResetConfirmation, 
     inventory = await _inventory(session)
     if inventory.signature != claims["inventory"]:
         raise ConflictError("知识库内容已变化，请重新预览重置范围")
+    generation = target.active_vector_generation if body.scope == "images_only" else claims["jti"]
+    images = await plan_images(session, engine_manager, inventory.sources, target, generation)
+    if images.signature(include_pending=True) != claims["images"]:
+        raise ConflictError("待重建图片已变化，请重新预览")
     job = Job(id=claims["jti"], type=JobType.RESET_EMBEDDINGS, status=JobStatus.QUEUED, progress=0.0, payload={
+        "scope": body.scope, "generation": target.active_vector_generation, "images": claims["images"],
+        "image_manifest": images.signature(include_pending=False), **images.summary.model_dump(),
         "stage": "queued", "target": EmbeddingModel.model_validate(configured_embedding_identity(target)).model_dump(),
         "target_signature": claims["target"], "inventory": inventory.signature,
         "source_count": len(inventory.sources), "document_count": inventory.document_count,
@@ -220,74 +253,16 @@ async def confirm(session: AsyncSession, user_id: str, body: ResetConfirmation, 
         await session.rollback()
         active = await pending_target(session)
         existing = await session.get(Job, active.value["job_id"] if active else claims["jti"])
-        if existing and existing.payload.get("target_signature") == claims["target"]:
+        if (
+            existing and existing.payload.get("target_signature") == claims["target"]
+            and existing.payload.get("scope", "all") == body.scope
+            and existing.payload.get("inventory") == claims["inventory"]
+            and existing.payload.get("images") == claims["images"]
+        ):
             return _status(existing)
         raise ConflictError("已有其他向量重置任务正在运行") from None
     await queue.enqueue_durably(job.id)
     return _status(job)
-
-
-async def _rebuild_source_images(
-    session: AsyncSession,
-    engine_manager,
-    source: Source,
-    target: Settings,
-    generation: str,
-) -> ImageRebuildResult:
-    """将目标信源已发布文档的图片向量重建至候选向量代（仅多模态模型启用）。"""
-    from sag_api.sag.image_vectors import (
-        index_document_images_if_enabled,
-        is_image_embedding_enabled,
-        published_parent_for,
-    )
-
-    if not is_image_embedding_enabled(target):
-        return ImageRebuildResult(0, [])
-    get_markdown = getattr(engine_manager, "get_document_markdown", None)
-    if not callable(get_markdown):
-        return ImageRebuildResult(0, [])
-    documents = list(
-        (
-            await session.scalars(
-                select(Document)
-                .where(Document.source_id == source.id, Document.has_publication)
-                .order_by(Document.id)
-            )
-        ).all()
-    )
-    indexed = 0
-    failures: list[dict[str, str]] = []
-    for doc in documents:
-        if not doc.sag_source_id:
-            continue
-        markdown = await get_markdown(source.sag_source_config_id, doc.sag_source_id, source=source)
-        if not markdown:
-            continue
-        try:
-            indexed += await index_document_images_if_enabled(
-                settings=target,
-                source_id=source.id,
-                document_id=doc.id,
-                markdown=markdown,
-                publication_id=doc.sag_source_id,
-                data_dir=engine_manager.settings.effective_data_dir,
-                generation=generation,
-                published_parent=published_parent_for(doc.storage_path),
-            )
-        except Exception as error:  # noqa: BLE001
-            failures.append({
-                "source_id": source.id,
-                "document_id": doc.id,
-                "filename": doc.filename,
-                "error_type": type(error).__name__,
-            })
-            log.warning(
-                "图片向量重建失败，继续后续文档 source=%s doc=%s error_type=%s",
-                source.id,
-                doc.id,
-                type(error).__name__,
-            )
-    return ImageRebuildResult(indexed=indexed, failures=failures)
 
 
 async def _discard(session, engine_manager, generation: str | None) -> None:
@@ -300,11 +275,45 @@ async def _discard(session, engine_manager, generation: str | None) -> None:
         log.warning("向量索引清理失败 generation=%s error_type=%s", label, type(exc).__name__)
 
 
+async def _build_corpus(engine_manager, target: Settings, inventory: Inventory, job: Job, checkpoint) -> None:
+    from sag_api.sag.vector_reset import vector_count
+
+    sources, job_id = inventory.sources, job.id
+    total = 0
+    for source in sources:
+        total += await engine_manager.count_source_vectors(source, inventory.inputs[source.id])
+    await checkpoint(stage="building", total_vectors=total)
+    finished = job.payload.get("completed_sources", 0)
+    if not sources:
+        await engine_manager.rebuild_source_vectors(None, [], target, job_id, {}, None)
+    for index, source in enumerate(sources[finished:], start=finished):
+        completed_before = job.payload.get("finished_source_vectors", 0)
+        await checkpoint(current_source=source.name)
+
+        async def record_batch(state, base=completed_before):
+            await checkpoint(source_checkpoint=state, completed_vectors=base + state["completed_vectors"])
+
+        counts = await engine_manager.rebuild_source_vectors(
+            source, inventory.inputs[source.id], target, job_id,
+            job.payload.get("source_checkpoint") or {}, record_batch,
+        )
+        completed = completed_before + vector_count(counts)
+        await checkpoint(
+            completed_sources=index + 1,
+            finished_source_vectors=completed,
+            completed_vectors=completed,
+            source_checkpoint={},
+        )
+    if job.payload.get("completed_vectors", 0) != total:
+        raise ConflictError("已完成的向量数与预计数量不一致，请重试")
+
+
 async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queue=None) -> None:
     """Build against immutable publications; persist the index pointer and model records together."""
     from sag_api.jobs.control import JobYielded
     from sag_api.jobs.scheduling import SOURCE_BUSY
-    from sag_api.sag.vector_reset import vector_count
+
+    images_only = job.payload.get("scope") == "images_only"
 
     async with AsyncExitStack() as stack:
         try:
@@ -319,8 +328,15 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
                 if lost.is_set():
                     raise JobYielded(SOURCE_BUSY)
                 job.payload = {**job.payload, **changes}
-                if job.payload.get("total_vectors"):
-                    job.progress = min(0.99, job.payload.get("completed_vectors", 0) / job.payload["total_vectors"])
+                total = job.payload.get("total_vectors", 0) + job.payload.get("image_total", 0)
+                if total:
+                    covered = (
+                        job.payload.get("completed_vectors", 0) + job.payload.get("image_reused", 0)
+                        + job.payload.get("image_indexed", 0)
+                    )
+                    job.progress = min(0.99, covered / total)
+                elif images_only and job.payload["document_count"]:
+                    job.progress = min(0.99, job.payload.get("completed_documents", 0) / job.payload["document_count"])
                 await session.commit()
 
             await checkpoint(stage="waiting")
@@ -330,55 +346,101 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
             if pending is None or pending.value.get("job_id") != job_id:
                 raise ConflictError("重置任务的目标配置已失效，请重新测试连接")
             patch = pending.value["settings"]
-            target = _target_settings(patch)
-            if _target_signature(target) != job.payload["target_signature"]:
-                raise ConflictError("已测试的目标连接已变化，请重新测试连接")
             inventory = await _inventory(session)
             sources = inventory.sources
             frozen = job.payload.get("build_inventory")
-            if frozen is not None and inventory.signature != frozen:
-                raise ConflictError("中断期间知识库内容已变化，请重新预览重置范围")
+            if inventory.signature != (frozen or job.payload["inventory"]):
+                raise ConflictError("知识库内容已变化，请重新预览重建范围")
+            generation = job.payload.get("generation", settings.active_vector_generation)
+
+            def checked_target() -> Settings:
+                candidate = _target_settings(patch)
+                if (
+                    generation != settings.active_vector_generation
+                    or generation != engine_manager.settings.active_vector_generation
+                    or _target_signature(candidate) != job.payload["target_signature"]
+                ):
+                    raise ConflictError("活动向量代或目标连接已变化，请重新预览")
+                return candidate
+
+            target = checked_target()
+            if images_only and (patch or not is_image_embedding_enabled(target)):
+                raise ConflictError("当前配置已不支持仅补建图片向量")
+            image_generation = generation if images_only else job_id
+            if is_image_embedding_enabled(target):
+                await checkpoint(stage="scanning")
+            images = await plan_images(session, engine_manager, sources, target, image_generation)
+            manifest = images.signature(include_pending=False)
+            if job.payload.get("image_manifest", manifest) != manifest:
+                raise ConflictError("待重建图片已变化，请重新预览")
+            approved = job.payload.get("images")
+            if not frozen and approved and approved != images.signature(include_pending=True):
+                raise ConflictError("待重建图片已变化，请重新预览")
             await checkpoint(build_inventory=inventory.signature, source_count=len(sources),
-                             document_count=inventory.document_count)
+                             document_count=inventory.document_count, image_manifest=manifest)
+            if not images_only:
+                if images.summary.image_failures:
+                    raise ConflictError("图片提取不完整，已保留原有向量，请检查图片资源后重试")
+                await _build_corpus(engine_manager, target, inventory, job, checkpoint)
 
-            total = 0
-            for source in sources:
-                total += await engine_manager.count_source_vectors(source, inventory.inputs[source.id])
-            await checkpoint(stage="building", total_vectors=total)
-            finished = job.payload.get("completed_sources", 0)
-            image_indexed = int(job.payload.get("image_indexed", 0))
-            image_failures = list(job.payload.get("image_failures", []))
-            if not sources:
-                await engine_manager.rebuild_source_vectors(None, [], target, job_id, {}, None)
-            for index, source in enumerate(sources[finished:], start=finished):
-                completed_before = job.payload.get("finished_source_vectors", 0)
-                await checkpoint(current_source=source.name)
-
-                async def record_batch(state, base=completed_before):
-                    await checkpoint(source_checkpoint=state, completed_vectors=base + state["completed_vectors"])
-
-                counts = await engine_manager.rebuild_source_vectors(
-                    source, inventory.inputs[source.id], target, job_id,
-                    job.payload.get("source_checkpoint") or {}, record_batch,
+            if images.documents:
+                checked_target()
+                # A crash can occur after LanceDB commits and before the batch checkpoint.
+                # The original reusable count distinguishes these writes from pre-existing rows.
+                newly_indexed = images.summary.image_reused - job.payload.get("image_reused", 0)
+                if newly_indexed < 0:
+                    raise ConflictError("可复用的图片向量已变化，请重新预览")
+                await rebuild_images(
+                    session, engine_manager, target, image_generation, images, checkpoint=checkpoint,
+                    repair_only=images_only, previously_indexed=newly_indexed, lease_lost=lost,
                 )
-                image_result = await _rebuild_source_images(session, engine_manager, source, target, job_id)
-                image_indexed += image_result.indexed
-                image_failures.extend(image_result.failures)
-                completed = completed_before + vector_count(counts)
-                await checkpoint(
-                    completed_sources=index + 1,
-                    finished_source_vectors=completed,
-                    completed_vectors=completed,
-                    source_checkpoint={},
-                    image_indexed=image_indexed,
-                    image_failures=image_failures,
-                )
-            if job.payload.get("completed_vectors", 0) != total:
-                raise ConflictError("已完成的向量数与预计数量不一致，请重试")
+                if not images_only and images.summary.image_failures:
+                    raise ConflictError("图片向量重建不完整，已保留原有向量，请检查失败记录后重试")
             await checkpoint(stage="verifying", current_source=None)
             verified = await _inventory(session)
             if not verified.covered_by(inventory):
-                raise ConflictError("已发布的知识库已变化，请重新预览重置范围")
+                raise ConflictError("已发布的知识库已变化，请重新预览重建范围")
+            verified_plans = {}
+            if images.documents:
+                checked = await plan_images(session, engine_manager, verified.sources, target, image_generation)
+                if checked.signature(include_pending=False) != manifest:
+                    raise ConflictError("图片清单已变化，请重新预览重建范围")
+                failed = {failure.document_id for failure in images.summary.image_failures}
+                for entry in checked.documents:
+                    if entry.document.id in failed:
+                        continue
+                    if not entry.complete or not entry.plan or not entry.plan.scan.complete or entry.plan.pending:
+                        raise ConflictError("图片向量回读校验不完整，请重试")
+                    verified_plans[entry.document.id] = entry.plan
+
+            async def complete(current: Inventory):
+                from sag_api.services.document_images import reconcile_rebuilt_images
+
+                checked_target()
+                if (
+                    not images_only and is_image_embedding_enabled(target)
+                    and current.publications.keys() - verified_plans.keys()
+                ):
+                    raise ConflictError("图片向量回读校验不完整，请重试")
+                # Only an exact, verified publication can advance its original document job.
+                # The same transaction also commits the generation pointer for a full reset.
+                await reconcile_rebuilt_images(
+                    session, target=target.model_copy(update={"active_vector_generation": image_generation}),
+                    publications=current.publications,
+                    plans={key: plan for key, plan in verified_plans.items() if key in current.publications},
+                    full_reset=not images_only,
+                )
+                if lost.is_set():
+                    raise JobYielded(SOURCE_BUSY)
+                await session.delete(pending)
+                job.payload = {**job.payload, "stage": "completed"}
+                job.status, job.progress, job.error = JobStatus.SUCCEEDED, 1.0, None
+                job.finished_at = datetime.now(UTC)
+
+            if images_only:
+                await complete(verified)
+                await session.commit()
+                return
             # Release the source snapshot before storage verification and the configuration publication barriers.
             await session.commit()
             for source in verified.sources:
@@ -407,12 +469,7 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
                     update(OctxDocumentBinding).where(OctxDocumentBinding.document_id.in_(published_ids))
                     .values(content_revision=OctxDocumentBinding.content_revision + 1)
                 )
-                await session.delete(pending)
-                job.payload = {**job.payload, "stage": "completed"}
-                job.status, job.progress, job.error = JobStatus.SUCCEEDED, 1.0, None
-                job.finished_at = datetime.now(UTC)
-                if lost.is_set():
-                    raise JobYielded(SOURCE_BUSY)
+                await complete(current)
 
             await settings_service.publish_embedding_reset(
                 session, engine_manager, patch, job_id, prepare=prepare_publication,
@@ -431,7 +488,8 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
                 raise JobYielded(SOURCE_BUSY) from error
             if persisted is None:
                 raise
-            if getattr(error, "retryable", False) and persisted.attempts < settings.job_max_attempts:
+            transient = isinstance(error, (TimeoutError, ConnectionError, OperationalError))
+            if getattr(error, "retryable", transient) and persisted.attempts < settings.job_max_attempts:
                 # Keep the private target and its checkpoint for the queue's bounded retry.
                 raise ServiceUnavailableError("向量服务暂时不可用，将从已完成的批次继续重试") from None
             pending = await pending_target(session)
@@ -445,4 +503,5 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
             persisted.payload = {**persisted.payload, "failed_stage": persisted.payload.get("stage"), "stage": "failed"}
             await session.commit()
             log.warning("向量重置失败 job=%s error_type=%s", job_id, type(error).__name__)
-            await _discard(session, engine_manager, job_id)
+            if not images_only:
+                await _discard(session, engine_manager, job_id)
