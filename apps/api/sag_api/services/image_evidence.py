@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from sqlalchemy import select
@@ -16,6 +16,7 @@ from sag_api.parsing.image_captions import FigureCaption, image_captions
 from sag_api.parsing.mineru_artifacts import iter_asset_image_references, legacy_asset_name
 from sag_api.sag import EngineManager, RetrievedSection
 from sag_api.sag.image_vectors import ImageSearchHit
+from sag_api.services.chat_image_retrieval import ImageRank
 from sag_api.services.document_image_artifacts import resolve_document_image_artifacts
 
 log = get_logger("image_evidence")
@@ -31,6 +32,7 @@ class ImageEvidence:
     section: RetrievedSection | None = None
     caption_source: str | None = None
     match_kind: str = "similar"
+    routes: tuple[ImageRank, ...] = ()
 
     def _bind(
         self, captions: list[FigureCaption], origin: str, section: RetrievedSection | None = None,
@@ -212,10 +214,10 @@ def include_image_sections(
 
 def format_image_evidence(
     evidence: list[ImageEvidence], sections: list[RetrievedSection], *,
-    offset: int, mode: str, error: str | None,
+    offset: int, mode: str, error: str | None, degraded: bool = False, filtered: int = 0,
 ) -> tuple[str, dict[str, Any]]:
     numbers = {_key(s): n for n, s in enumerate(sections, offset + 1)}
-    label = "纯图检索" if mode == "image_only" else "图文融合检索"
+    labels = {"image_only": "纯图检索", "image_text": "图文融合检索"}
     lines = ["【相关知识库图片（多模态检索）】"]
     matches = []
     for rank, item in enumerate(evidence, 1):
@@ -225,7 +227,12 @@ def format_image_evidence(
         title = item.caption.title or hit.caption
         panel = item.caption.panel
         alt = (panel or title or heading or "知识库图片").replace("]", "］")
-        lines.append(f"图片候选 {rank}，{label}，相似度 {hit.score:.4f}。")
+        scores = "，".join(
+            f"{labels[entry.mode]}第 {entry.rank} 名，相似度 {entry.score:.4f}" for entry in item.routes
+        )
+        if not scores:
+            scores = f"{labels[mode]}，相似度 {hit.score:.4f}"
+        lines.append(f"图片候选 {rank}，{scores}。")
         if item.match_kind == "exact":
             lines.append("已核对图片像素，与用户提供的图片一致。")
         else:
@@ -253,12 +260,17 @@ def format_image_evidence(
             "document_id": hit.document_id, "filename": item.filename, "publication_id": hit.publication_id,
             "heading": heading, "caption": title, "panel": panel, "image_url": hit.image_url,
             "context_status": item.status, "caption_source": item.caption_source,
-            "match_kind": item.match_kind, "n": n,
+            "match_kind": item.match_kind, "n": n, "routes": [asdict(entry) for entry in item.routes],
         })
     if error:
         lines.append("图片检索未完成，无法据此判断有无匹配图片。")
+    elif degraded:
+        lines.append("部分图片检索未完成，仅能依据可用结果作答。")
     elif not matches:
-        lines.append(f"{label}没有命中当前范围内的知识库图片。")
+        if filtered:
+            lines.append("未找到足够相似的知识库图片，不能确认原图出处。")
+        else:
+            lines.append(f"{labels[mode]}没有命中当前范围内的知识库图片。")
     return "\n".join(lines), {
         "image_mode": mode, "image_count": len(matches), "image_matches": matches, "image_error": error,
     }

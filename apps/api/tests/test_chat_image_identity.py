@@ -44,23 +44,29 @@ async def test_exact_pixels_across_formats_require_current_document_and_sidecar(
     )
 
     async def check(hits):
-        return await image_identity.exact_image_ids(manager, [source], hits, str(query), upload_dir=str(tmp_path))
+        return await image_identity.compare_image_pixels(manager, [source], hits, str(query), upload_dir=str(tmp_path))
 
-    assert await check([
+    matches = await check([
         replace(hit, id="broken", image_path="broken.png"),
         replace(hit, id="different alpha", image_path="other.png"),
         replace(hit, id="stale", publication_id="prior"),
         replace(hit, id="wrong document", document_id="another"),
         replace(hit, id="wrong source", source_id="another"),
         hit,
-    ]) == {"match"}
+    ])
+    assert matches.exact == {hit} and not matches.duplicate_neighbours
+    another = replace(hit, id="unrelated", image_path="other.png")
+    repeated = replace(another, id="repeated")
+    duplicate = replace(hit, id="copy")
+    matches = await check([hit, another, duplicate, repeated])
+    assert matches.exact == {hit, duplicate} and matches.duplicate_neighbours == {repeated}
     sibling = Path(jpg).parents[2] / "sibling.assets" / "images" / "figure.jpg"
     sibling.parent.mkdir(parents=True)
     sibling.write_bytes(Path(jpg).read_bytes())
-    assert await check([replace(hit, assets_dir="sibling.assets")]) == set()
+    assert not (await check([replace(hit, assets_dir="sibling.assets")])).exact
     doc.sag_source_id = "replaced"
     await session.commit()
-    assert await check([hit]) == set()
+    assert not (await check([hit])).exact
     get_sag.assert_not_awaited()
 
 

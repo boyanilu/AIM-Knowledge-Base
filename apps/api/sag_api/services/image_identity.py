@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -22,6 +24,12 @@ log = get_logger("image_identity")
 _MAX_PIXELS = 8 * 1024 * 1024  # At most 32 MiB of RGBA samples per frame.
 
 
+@dataclass
+class PixelMatches:
+    exact: set[ImageSearchHit] = field(default_factory=set)
+    duplicate_neighbours: set[ImageSearchHit] = field(default_factory=set)
+
+
 def _pixels(path: str) -> tuple[tuple[int, int], bytes] | None:
     """Compare displayed orientation and transparency without resizing or lossy matching."""
     from PIL import Image, ImageOps
@@ -34,27 +42,28 @@ def _pixels(path: str) -> tuple[tuple[int, int], bytes] | None:
         if image.mode not in {"1", "L", "LA", "P", "RGB", "RGBA", "CMYK"}:
             return None
         ImageOps.exif_transpose(image, in_place=True)
-        return image.size, image.convert("RGBA").tobytes()
+        return image.size, hashlib.sha256(image.convert("RGBA").tobytes()).digest()
 
 
-async def exact_image_ids(
+async def compare_image_pixels(
     manager: EngineManager, sources: list[Source], hits: list[ImageSearchHit], image_path: str, *, upload_dir: str,
-) -> set[str]:
+) -> PixelMatches:
     """Check the two bounded candidate lists. Unverified hits remain similarity candidates."""
+    result = PixelMatches()
     if not image_path or not hits or not sources:
-        return set()
+        return result
     candidates = hits[:2 * DEFAULT_IMAGE_TOP_K]
     try:
         query = await asyncio.to_thread(_pixels, image_path)
         if query is None:
-            return set()
+            return result
         docs = await _published_documents(sources, {hit.document_id for hit in candidates})
     except Exception:  # Optional decoder, unreadable attachment or unavailable publication metadata.
         log.debug("无法核对上传图片，保留相似候选")
-        return set()
+        return result
 
     by_source = {source.id: source for source in sources}
-    exact = set()
+    seen = set()
     for hit in candidates:
         doc = docs.get(hit.document_id)
         if not hit.id or not hit.publication_id or doc is None:
@@ -67,8 +76,13 @@ async def exact_image_ids(
                     session, by_source[hit.source_id], hit.publication_id, hit.assets_dir, hit.image_path,
                     upload_dir=upload_dir, engine_manager=manager,
                 )
-            if path and await asyncio.to_thread(_pixels, path) == query:
-                exact.add(hit.id)
+            pixels = await asyncio.to_thread(_pixels, path) if path else None
+            if pixels == query:
+                result.exact.add(hit)
+            elif pixels in seen:
+                result.duplicate_neighbours.add(hit)
+            elif pixels is not None:
+                seen.add(pixels)
         except Exception:  # A single unavailable or malformed asset must not hide later hits.
             log.debug("无法核对候选图片，保留为相似候选")
-    return exact
+    return result

@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
     from sag_api.db.models import Agent, Source
     from sag_api.sag import EngineManager
-    from sag_api.services.image_retrieval import ImageRecall
+    from sag_api.services.chat_image_retrieval import ChatImageRecall
 
 
 @dataclass
@@ -53,7 +53,7 @@ class ToolContext:
     attachments: list[dict[str, Any]] = field(default_factory=list)
     # None keeps tool-only callers' query semantics. An empty string means image only.
     original_query: str | None = None
-    image_recall: ImageRecall | None = field(default=None, repr=False)
+    image_recall: ChatImageRecall | None = field(default=None, repr=False)
     resolve_visible_sources: Callable[[], Awaitable[list[Source]]] | None = field(default=None, repr=False)
 
     @property

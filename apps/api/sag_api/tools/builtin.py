@@ -23,8 +23,9 @@ from sag_api.enums import SEARCH_STRATEGIES, normalize_search_strategy
 from sag_api.generation import build_citations
 from sag_api.sag import RetrievedSection
 from sag_api.sag.image_vectors import is_image_embedding_enabled
+from sag_api.services.chat_image_retrieval import recall_chat_images
 from sag_api.services.image_evidence import format_image_evidence, include_image_sections, resolve_image_evidence
-from sag_api.services.image_identity import exact_image_ids
+from sag_api.services.image_identity import compare_image_pixels
 from sag_api.services.image_retrieval import ImageQuery, recall_images
 from sag_api.services.retrieval_service import (
     event_scores_from_evidence,
@@ -275,6 +276,9 @@ class SearchContextTool(Tool):
 
         image_hits = []
         image_mode = image_error = None
+        chat_recall = None
+        image_cache_hit = False
+        image_filtered = 0
         generation = getattr(runtime_settings, "active_vector_generation", None)
         mm_vector: list[float] | None = None
         if image_path and is_image_embedding_enabled(runtime_settings):
@@ -284,15 +288,21 @@ class SearchContextTool(Tool):
                 image_path=image_path, publications_by_source=image_publications,
                 generation=generation,
             )
-            primary = ctx.image_recall
-            if primary is None or primary.query != request:
-                # Model guesses cannot seed either channel of an image-only first lookup.
-                if original is not None and not request.text:
-                    query = ""
+            if original is None:
                 primary = await recall_images(runtime_settings, request)
-                if original is not None:
-                    ctx.image_recall = primary if not primary.error else None
-            if original is not None:
+            else:
+                dual = bool(request.text and runtime_settings.chat_image_dual_recall)
+                cached = ctx.image_recall
+                if cached and cached.query == request and (len(cached.routes) > 1) == dual:
+                    chat_recall = cached
+                    image_cache_hit = True
+                else:
+                    # Model guesses cannot seed either channel of an image-only first lookup.
+                    if not request.text:
+                        query = ""
+                    chat_recall = await recall_chat_images(runtime_settings, request, dual=dual)
+                    ctx.image_recall = chat_recall if not chat_recall.error else None
+                primary = chat_recall
                 image_mode = "image_text" if request.text else "image_only"
                 query = query or request.text
             mm_vector, image_hits, image_error = primary.vector, primary.hits, primary.error
@@ -373,17 +383,20 @@ class SearchContextTool(Tool):
                 ]
         evidence = []
         focused = False
-        if image_mode and image_hits:
+        if chat_recall and image_hits:
             visible_hits = filter_images_by_publication(image_hits, ctx.sources, published)
-            exact = await exact_image_ids(
+            pixels = await compare_image_pixels(
                 ctx.engine_manager, ctx.sources, visible_hits, image_path, upload_dir=runtime_settings.upload_dir,
             )
-            visible_hits.sort(key=lambda hit: hit.id not in exact)
+            visible_hits, image_filtered = chat_recall.select(
+                visible_hits, pixels, model=runtime_settings.embedding_model,
+            )
             evidence = await resolve_image_evidence(
                 ctx.engine_manager, ctx.sources, visible_hits, sections, upload_dir=runtime_settings.upload_dir,
             )
             for item in evidence:
-                if item.hit.id in exact:
+                item.routes = chat_recall.ranks[item.hit]
+                if item.hit in pixels.exact:
                     item.match_kind = "exact"
             # A title describes a candidate. Only verified pixels and a traceable original
             # justify omitting vector neighbours from the first image-only answer.
@@ -440,6 +453,8 @@ class SearchContextTool(Tool):
             if image_mode:
                 evidence = []
                 ctx.image_recall = None
+                chat_recall = None
+                image_filtered = 0
                 image_error = "generation_changed" if generation_changed else "publication_changed"
         offset = max(0, ctx.citation_offset)
         citations = build_citations(sections, source_refs, list(graph.events) if graph is not None else None)
@@ -454,8 +469,15 @@ class SearchContextTool(Tool):
         image_details = {}
         stats = outcome.stats
         if image_mode:
+            routes = chat_recall.routes if chat_recall else {}
+            degraded = not image_error and any(route["error"] for route in routes.values())
             stats = {
                 **stats,
+                "image_routes": routes,
+                "image_cache_hit": image_cache_hit,
+                "image_route_calls": 0 if image_cache_hit else len(routes),
+                "image_filtered_count": image_filtered,
+                "image_degraded": degraded,
                 "multimodal_fallback_used": fallback_used,
                 "image_only_focused": focused,
                 "image_context_count": max(0, len(sections) - text_count),
@@ -463,6 +485,7 @@ class SearchContextTool(Tool):
             }
             image_content, image_details = format_image_evidence(
                 evidence, sections, offset=offset, mode=image_mode, error=image_error,
+                degraded=degraded, filtered=image_filtered,
             )
             content = f"{image_content}\n\n{content}" if sections else image_content
         elif not image_path:
