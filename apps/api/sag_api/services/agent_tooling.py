@@ -27,6 +27,7 @@ from sag_agent import (
     ToolResult as RuntimeToolResult,
 )
 from sag_api.sag import SourceGraphInfo
+from sag_api.services.image_evidence import image_matches_current
 from sag_api.services.retrieval_service import published_document_inputs
 from sag_api.tools import ToolContext as HostToolContext
 from sag_api.tools import ToolResult as HostToolResult
@@ -176,6 +177,7 @@ def _initial_tool_choice(
     *,
     knowledge_only: bool,
     scoped: bool,
+    image_search: bool = False,
 ) -> str | dict[str, Any]:
     """Apply only high-confidence first-turn routing.
 
@@ -189,6 +191,8 @@ def _initial_tool_choice(
         return "auto"
     names = {tool.spec.name for tool in tools}
     normalized = " ".join(query.strip().split())
+    if image_search and not normalized and "search_context" in names:
+        return _named_tool_choice("search_context")
     if _DIRECT_INTENT.fullmatch(normalized):
         return "none"
     if _CLARIFICATION_FIRST_INTENT.fullmatch(normalized) or _SIMPLE_ARITHMETIC.fullmatch(normalized):
@@ -432,15 +436,21 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
         result = await host_tool.invoke(dict(arguments), host_context)
         sections = result.data.get("sections")
         graph = result.data.get("_graph")
-        if host_tool.meta.name == "search_context" and isinstance(sections, list) and sections:
-            sources_by_config = {source.sag_source_config_id: source for source in host_context.sources}
-            published = await published_document_inputs(host_context.sources)
+        image_matches = result.data.get("image_matches")
+        if name == "search_context" and isinstance(sections, list) and (sections or image_matches):
+            visible = host_context.sources
+            if result.data.get("image_mode") and host_context.resolve_visible_sources:
+                visible = await host_context.resolve_visible_sources()
+            sources_by_config = {source.sag_source_config_id: source for source in visible}
+            published = await published_document_inputs(visible)
             current = all(
                 section.source_id in published.get(section.source_config_id or "", ()) for section in sections
             ) and all(
                 item.source_id in published.get(item.source_config_id, ()) for item in (graph.events if graph else ())
             )
-            if current and "_graph" not in result.data:
+            if current and image_matches:
+                current = await image_matches_current(visible, image_matches)
+            if current and sections and "_graph" not in result.data:
                 graph_for_sections = getattr(host_context.engine_manager, "graph_for_sections", None)
                 if callable(graph_for_sections):
                     graph = await graph_for_sections(
@@ -450,9 +460,17 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
                         event_limit=max(12, len(sections)),
                         entity_limit=36,
                     )
-                    current = published == await published_document_inputs(host_context.sources)
+                    current = published == await published_document_inputs(visible)
             if not current:
-                result = HostToolResult(content="（无相关资料）", data={"section_count": 0})
+                if result.data.get("image_mode"):
+                    host_context.image_recall = None
+                    result = HostToolResult(content="图片来源已切换，请重新检索。", data={
+                        "section_count": 0, "image_mode": result.data["image_mode"],
+                        "image_error": "publication_changed",
+                        "image_matches": [], "image_count": 0,
+                    })
+                else:
+                    result = HostToolResult(content="（无相关资料）", data={"section_count": 0})
                 sections = []
                 graph = None
         citations.extend(result.citations)
@@ -480,6 +498,9 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
             for citation in result.citations[:6]
         ]
         details: dict[str, Any] = {"count": count}
+        if name == "search_context" and result.data.get("image_mode"):
+            for key in ("image_count", "image_mode", "image_matches", "image_error"):
+                details[key] = result.data[key]
         if host_tool.meta.name in _KNOWLEDGE_TOOLS:
             details["scope"] = "knowledge"
             details["sources"] = [{"id": source.id, "name": source.name} for source in host_context.sources]

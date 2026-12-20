@@ -13,8 +13,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from sag_api.db.models import Agent, Source
     from sag_api.sag import EngineManager
+    from sag_api.services.image_retrieval import ImageRecall
 
 
 @dataclass
@@ -48,6 +51,18 @@ class ToolContext:
     citation_offset: int = 0
     # 本轮用户消息附带的图片附件（含 id / media_type / path），供多模态以图搜图/图搜文使用
     attachments: list[dict[str, Any]] = field(default_factory=list)
+    # None keeps tool-only callers' query semantics. An empty string means image only.
+    original_query: str | None = None
+    image_recall: ImageRecall | None = field(default=None, repr=False)
+    resolve_visible_sources: Callable[[], Awaitable[list[Source]]] | None = field(default=None, repr=False)
+
+    @property
+    def image_path(self) -> str | None:
+        """Retrieval currently uses the first image of the current message."""
+        return next((
+            str(item["path"]) for item in self.attachments
+            if item.get("path") and str(item.get("media_type") or "").startswith("image/")
+        ), None)
 
 
 @dataclass

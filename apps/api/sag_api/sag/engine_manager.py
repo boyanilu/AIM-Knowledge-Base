@@ -31,6 +31,7 @@ from sag_api.enums import (
 from sag_api.sag.config_builder import build_engine_config
 from sag_api.sag.content_reader import ContentReader
 from sag_api.sag.dto import (
+    ChunkInfo,
     EntityInfo,
     RetrievedSection,
     SearchOutcome,
@@ -1252,6 +1253,18 @@ class EngineManager:
     ) -> list[dict]:
         return await self._content.grep_chunks(
             source_config_id, pattern, source=source, limit=limit, source_ids=source_ids
+        )
+
+    async def image_reference_chunks(
+        self,
+        source_config_id: str,
+        publication_id: str,
+        image_paths: list[str],
+        *,
+        source: Source,
+    ) -> list[ChunkInfo]:
+        return await self._content.image_reference_chunks(
+            source_config_id, publication_id, image_paths, source=source,
         )
 
     async def get_chunk(

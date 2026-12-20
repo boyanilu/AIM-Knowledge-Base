@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import re
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from sag_api.core.logging import get_logger
 from sag_api.sag.dto import (
@@ -746,6 +747,47 @@ class ContentReader:
                 }
             )
         return out
+
+    async def image_reference_chunks(
+        self,
+        source_config_id: str,
+        publication_id: str,
+        image_paths: list[str],
+        *,
+        source: Source,
+    ) -> list[ChunkInfo]:
+        """Return bounded candidates from one publication. Callers must verify full asset references."""
+        from sqlalchemy import or_, select
+        from zleap.sag.db.models import SourceChunk
+
+        names = {path.rsplit("/", 1)[-1] for path in image_paths if path}
+        if not names or not publication_id:
+            return []
+        await self._access.ensure_read_runtime({source_config_id: source})
+        terms = {spelling for name in names for spelling in (name, quote(name, safe=""))}
+        stmt = (
+            select(SourceChunk.id, SourceChunk.heading, SourceChunk.content, SourceChunk.raw_content, SourceChunk.rank)
+            .where(
+                SourceChunk.data_source_id == source_config_id,
+                SourceChunk.source_id == publication_id,
+                or_(*(
+                    column.contains(term, autoescape=True)
+                    for column in (SourceChunk.content, SourceChunk.raw_content) for term in terms
+                )),
+            )
+            .order_by(SourceChunk.rank, SourceChunk.id)
+            .limit(4 * len(names))
+        )
+        factory = await self._access.relational_session_factory(source_config_id)
+        async with factory() as session:
+            rows = (await session.execute(stmt)).all()
+        return [
+            ChunkInfo(
+                chunk_id=row.id, publication_id=publication_id, heading=row.heading or "",
+                content=row.content or "", raw_content=row.raw_content or "", rank=row.rank or 0,
+            )
+            for row in rows
+        ]
 
     async def get_chunk(
         self,

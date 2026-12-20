@@ -59,6 +59,9 @@ class ImageSearchHit:
     heading: str
     score: float
     publication_id: str | None = None
+    # Publication-relative identity for locating the original Markdown reference.
+    assets_dir: str = ""
+    image_path: str = ""
 
 
 def is_image_embedding_enabled(settings: Settings) -> bool:
@@ -230,6 +233,8 @@ def _search_rows_sync(
                 heading=str(row.get("heading") or ""),
                 score=round(score, 4),
                 publication_id=publication_id,
+                assets_dir=str(row.get("assets_dir") or ""),
+                image_path=str(row.get("image_path") or ""),
             )
         )
     return hits

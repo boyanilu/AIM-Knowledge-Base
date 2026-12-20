@@ -40,6 +40,7 @@ from sag_api.schemas.search import (
 )
 from sag_api.services.citation_preview import attach_citations
 from sag_api.services.eval.llm_judge import judge_pairwise
+from sag_api.services.image_retrieval import ImageQuery, recall_images
 from sag_api.services.retrieval_service import (
     DocumentSourceScope,
     EventScoreMap,
@@ -178,11 +179,7 @@ async def _recall_images(
 ) -> tuple[list[ImageHitOut], list[float] | None]:
     """独立图片召回通道（不与文本分数混排）；同时支持纯文搜图、图搜图与图文融合。"""
     from sag_api.core.attachments import attachment_path
-    from sag_api.sag.image_vectors import (
-        embed_query_vector,
-        is_image_embedding_enabled,
-        search_images,
-    )
+    from sag_api.sag.image_vectors import is_image_embedding_enabled
 
     configuration = getattr(engine_manager, "_settings", settings)
     image_file: str | None = None
@@ -195,33 +192,19 @@ async def _recall_images(
     elif top_k <= 0 or not is_image_embedding_enabled(configuration):
         return [], None
 
-    try:
-        query_vector = await embed_query_vector(configuration, text=query, image_path=image_file)
-    except Exception:  # noqa: BLE001 - 文本搜索的旁路图片通道失败不阻断主检索
-        if image_file is not None:
-            raise
-        log.warning("旁路图片检索向量生成失败，已跳过图片通道", exc_info=True)
-        return [], None
-
-    if query_vector is None or top_k <= 0:
-        return [], query_vector
-
-    source_name_by_id = {source.id: source.name for source in sources}
-    try:
-        hits = await search_images(
-            configuration.effective_data_dir,
-            query_vector,
+    result = await recall_images(
+        configuration,
+        ImageQuery(
+            text=query,
+            image_path=image_file,
             publications_by_source={s.id: publications.get(s.sag_source_config_id, ()) for s in sources},
             top_k=top_k,
             generation=getattr(configuration, "active_vector_generation", None),
-        )
-    except Exception:  # noqa: BLE001
-        if image_file is not None:
-            raise
-        log.warning("旁路图片检索查询失败，已跳过图片通道", exc_info=True)
-        return [], query_vector
-
-    hits = filter_images_by_publication(hits, sources, publications)
+        ),
+        strict=image_file is not None,
+    )
+    source_name_by_id = {source.id: source.name for source in sources}
+    hits = filter_images_by_publication(result.hits, sources, publications)
     return (
         [
             ImageHitOut(
@@ -237,7 +220,7 @@ async def _recall_images(
             )
             for hit in hits
         ],
-        query_vector,
+        result.vector,
     )
 
 

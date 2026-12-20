@@ -22,6 +22,9 @@ from sag_api.core.logging import get_logger
 from sag_api.enums import SEARCH_STRATEGIES, normalize_search_strategy
 from sag_api.generation import build_citations
 from sag_api.sag import RetrievedSection
+from sag_api.sag.image_vectors import is_image_embedding_enabled
+from sag_api.services.image_evidence import format_image_evidence, include_image_sections, resolve_image_evidence
+from sag_api.services.image_retrieval import ImageQuery, recall_images
 from sag_api.services.retrieval_service import (
     event_scores_from_evidence,
     filter_images_by_publication,
@@ -256,12 +259,8 @@ class SearchContextTool(Tool):
 
     async def invoke(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         query = (args.get("query") or "").strip()
-        image_paths = [
-            str(item["path"])
-            for item in (ctx.attachments or [])
-            if item.get("path") and str(item.get("media_type") or "").startswith("image/")
-        ]
-        if (not query and not image_paths) or not ctx.sources:
+        image_path = ctx.image_path
+        if (not query and not image_path) or not ctx.sources:
             return ToolResult(content="（无相关资料）", citations=[], data={"section_count": 0})
         persona = ctx.persona or {}
         runtime_settings = getattr(ctx.engine_manager, "_settings", settings)
@@ -274,32 +273,28 @@ class SearchContextTool(Tool):
         image_publications = {s.id: published.get(s.sag_source_config_id, ()) for s in ctx.sources}
 
         image_hits = []
+        image_mode = image_error = None
+        generation = getattr(runtime_settings, "active_vector_generation", None)
         mm_vector: list[float] | None = None
-        if image_paths:
-            try:
-                from sag_api.sag.image_vectors import (
-                    DEFAULT_IMAGE_TOP_K,
-                    embed_query_vector,
-                    is_image_embedding_enabled,
-                    search_images,
-                )
-
-                if is_image_embedding_enabled(runtime_settings):
-                    mm_vector = await embed_query_vector(
-                        runtime_settings,
-                        text=query,
-                        image_path=image_paths[0],
-                    )
-                    if mm_vector is not None:
-                        image_hits = await search_images(
-                            runtime_settings.effective_data_dir,
-                            mm_vector,
-                            publications_by_source=image_publications,
-                            top_k=DEFAULT_IMAGE_TOP_K,
-                            generation=getattr(runtime_settings, "active_vector_generation", None),
-                        )
-            except Exception:  # noqa: BLE001 - 多模态图片检索失败不阻断文本检索
-                log.warning("Agent 图片附件多模态检索失败，已忽略", exc_info=True)
+        if image_path and is_image_embedding_enabled(runtime_settings):
+            original = ctx.original_query
+            request = ImageQuery(
+                text=query if original is None else original.strip(),
+                image_path=image_path, publications_by_source=image_publications,
+                generation=generation,
+            )
+            primary = ctx.image_recall
+            if primary is None or primary.query != request:
+                # Model guesses cannot seed either channel of an image-only first lookup.
+                if original is not None and not request.text:
+                    query = ""
+                primary = await recall_images(runtime_settings, request)
+                if original is not None:
+                    ctx.image_recall = primary if not primary.error else None
+            if original is not None:
+                image_mode = "image_text" if request.text else "image_only"
+                query = query or request.text
+            mm_vector, image_hits, image_error = primary.vector, primary.hits, primary.error
 
         is_jev = strategy == "multi_jev"
         if query:
@@ -373,6 +368,17 @@ class SearchContextTool(Tool):
                     for section in fallback_outcome.sections
                     if section.source_id in published.get(section.source_config_id or "", ())
                 ]
+        evidence = []
+        if image_mode and image_hits:
+            evidence = await resolve_image_evidence(
+                ctx.engine_manager, ctx.sources,
+                filter_images_by_publication(image_hits, ctx.sources, published),
+                sections, upload_dir=runtime_settings.upload_dir,
+            )
+            if image_mode == "image_only" and not query and evidence and evidence[0].caption.title:
+                # For a captioned image lookup, report the linked originals. Unrelated
+                # vector neighbours can suggest contradictory names or sources.
+                sections = []
         if is_jev:
             event_scores = event_scores_from_evidence(sections)
         graph_for_sections = getattr(ctx.engine_manager, "graph_for_sections", None)
@@ -409,10 +415,17 @@ class SearchContextTool(Tool):
                 source_ids_by_config=published,
                 limit=limit,
             )
-        if published != await published_document_inputs(ctx.sources):
+        if evidence:
+            sections = include_image_sections(sections, evidence, limit=limit, is_jev=is_jev)
+        generation_changed = image_mode and generation != getattr(runtime_settings, "active_vector_generation", None)
+        if generation_changed or published != await published_document_inputs(ctx.sources):
             sections = []
             image_hits = []
             graph = None
+            if image_mode:
+                evidence = []
+                ctx.image_recall = None
+                image_error = "generation_changed" if generation_changed else "publication_changed"
         offset = max(0, ctx.citation_offset)
         citations = build_citations(sections, source_refs, list(graph.events) if graph is not None else None)
         for c in citations:
@@ -423,35 +436,33 @@ class SearchContextTool(Tool):
             list(graph.events) if graph is not None else None,
             source_refs=source_refs,
         )
-        if not image_hits and not image_paths:
+        image_details = {}
+        if image_mode:
+            image_content, image_details = format_image_evidence(
+                evidence, sections, offset=offset, mode=image_mode, error=image_error,
+            )
+            content = f"{image_content}\n\n{content}" if sections else image_content
+        elif not image_path:
             try:
-                from sag_api.sag.image_vectors import (
-                    DEFAULT_IMAGE_TOP_K,
-                    embed_query_vector,
-                    is_image_embedding_enabled,
-                    search_images,
-                )
-
                 if query and is_image_embedding_enabled(runtime_settings):
-                    img_vector = await embed_query_vector(runtime_settings, text=query)
-                    if img_vector is not None:
-                        image_hits = await search_images(
-                            runtime_settings.effective_data_dir,
-                            img_vector,
-                            publications_by_source=image_publications,
-                            top_k=DEFAULT_IMAGE_TOP_K,
+                    sidecar = await recall_images(
+                        runtime_settings,
+                        ImageQuery(
+                            text=query, image_path=None, publications_by_source=image_publications,
                             generation=getattr(runtime_settings, "active_vector_generation", None),
-                        )
+                        ),
+                    )
+                    image_hits = sidecar.hits
             except Exception:  # noqa: BLE001 - 旁路图片召回失败不阻断文本检索
                 log.warning("Agent 旁路图片检索失败，已忽略", exc_info=True)
-        if image_hits:
+        if image_hits and not image_mode:
             current = await published_document_inputs(ctx.sources)
             image_hits = (
                 filter_images_by_publication(image_hits, ctx.sources, published)
                 if current == published
                 else []
             )
-        if image_hits:
+        if image_hits and not image_mode:
             source_names = {source.id: source.name for source in ctx.sources}
             image_lines = ["【相关知识库图片（多模态检索）】"]
             for hit in image_hits:
@@ -466,6 +477,7 @@ class SearchContextTool(Tool):
             content=content,
             citations=citations,
             data={
+                **image_details,
                 "sections": sections,
                 "section_count": len(sections),
                 "lexical_count": int(outcome.stats.get("lexical_candidates") or 0),
