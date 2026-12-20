@@ -793,6 +793,8 @@ export const api = {
       redirectOnUnauthorized: false,
     }),
   capabilities: () => request<Capabilities>("/api/v1/system/capabilities"),
+  runDiagnostics: (runId: string) =>
+    request<{ run_id: string }>(`/api/v1/system/diagnostics/runs/${encodeURIComponent(runId)}`, { cache: "no-store" }),
   getSystemPreferences: () =>
     request<SystemPreferences>("/api/v1/system/preferences"),
   saveSystemPreferences: (preferences: SystemPreferences) =>

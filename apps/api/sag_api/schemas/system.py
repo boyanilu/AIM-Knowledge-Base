@@ -24,6 +24,7 @@ class BrowserError(BaseModel, extra="forbid"):
         "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "DOMException"
     ] | None = None
     location: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_.-]{1,80}\.js:\d{1,8}:\d{1,8}$")
+    run_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     status: int | None = Field(default=None, ge=400, le=599)
 
 

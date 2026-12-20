@@ -27,6 +27,7 @@ type BrowserError = {
   status?: number;
   exception?: string;
   location?: string;
+  run_id?: string;
 };
 
 const endpoint = () => `${resolveApiBase(process.env.NEXT_PUBLIC_API_BASE)}/api/v1/system/errors`;

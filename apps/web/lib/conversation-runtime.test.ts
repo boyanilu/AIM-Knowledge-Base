@@ -81,6 +81,7 @@ function persistedAnswer(): MessagePage {
     },
     {
       id: "server-assistant",
+      run_id: "run-1",
       thread_id: "thread-1",
       role: "assistant",
       content: "现在是八点",
@@ -539,6 +540,7 @@ describe("conversation runtime", () => {
 
     expect(conversations.getSessionSnapshot(first).run).toBeNull();
     expect(conversations.getSessionSnapshot(first).messages.at(-1)).toMatchObject({
+      runId: "run-1",
       content: "现在是八点",
       delivery: "persisted",
       steps: [{ kind: "answer", ms: 200 }],

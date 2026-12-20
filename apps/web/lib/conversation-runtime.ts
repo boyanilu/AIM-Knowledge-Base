@@ -75,6 +75,7 @@ export type ConversationDelivery =
 
 export interface ConversationMessage {
   id: string;
+  runId?: string;
   threadId: string | null;
   role: "user" | "assistant" | "system";
   content: string;
@@ -233,6 +234,7 @@ function normalizeMessage(message: Message): ConversationMessage {
   return {
     id: message.id,
     threadId: message.thread_id,
+    runId: message.run_id ?? undefined,
     role: message.role,
     content: message.content,
     citations: citationsFromArtifacts({ citations: message.citations }),
@@ -1069,6 +1071,7 @@ export class ConversationRuntime {
           updateMessage(current.messages, operation.assistantMessageId, (message) => ({
             ...message,
             id: assistantMessageId,
+            runId: outcome.messageId ? outcome.runId : undefined,
             // 失败/取消时保留已流出的 partial content;为空时也不再塞错误文本，
             // 错误说明改由 errorMessage 承载,与后端持久化的 (content, error) 分离一致。
             content: message.content,

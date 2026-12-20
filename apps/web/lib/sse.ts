@@ -42,6 +42,7 @@ export interface AgentEvent {
 export interface AgentRunOutcome {
   status: "completed" | "failed" | "cancelled";
   runId: string;
+  requestId?: string;
   messageId?: string;
   error?: AgentErrorPayload;
 }
@@ -82,6 +83,7 @@ function toOutcome(event: AgentEvent): AgentRunOutcome {
   return {
     status: event.type === "run.cancelled" ? "cancelled" : "failed",
     runId: event.run_id,
+    messageId: event.payload.message_id as string | undefined,
     error: error
       ? { ...error, message: serverErrorMessage(error.code, error.message) }
       : undefined,
@@ -202,16 +204,22 @@ async function streamPost(
   }
 
   let inCallback = false;
+  let runId: string | undefined;
   try {
-    return await readEvents(response.body.getReader(), (event) => {
+    const outcome = await readEvents(response.body.getReader(), (event) => {
+      runId ??= event.run_id;
       inCallback = true;
       onEvent(event);
       inCallback = false;
     });
+    return { ...outcome, requestId: requestId ?? undefined };
   } catch (error) {
     if (!signal?.aborted) {
       const code = error instanceof AgentStreamProtocolError ? "invalid_response" : "stream_interrupted";
-      void reportError({ operation: "sse", code: inCallback ? "javascript_error" : code }, requestId, error);
+      void reportError({
+        operation: "sse", code: inCallback ? "javascript_error" : code,
+        run_id: runId && /^[0-9a-f]{32}$/.test(runId) ? runId : undefined,
+      }, requestId, error);
     }
     throw error;
   }

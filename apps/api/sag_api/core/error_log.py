@@ -66,7 +66,7 @@ class ErrorLog(RotatingFileHandler):
             "status": getattr(record, "http_status", None),
             "layer": getattr(state, "error_layer", None),
             "stage": getattr(state, "error_stage", None),
-            "run_id": getattr(record, "run_id", None),
+            "run_id": getattr(record, "run_id", None) or getattr(state, "run_id", None),
             "job_id": getattr(record, "job_id", None),
         }
         browser = getattr(record, "browser_error", None)
@@ -97,7 +97,7 @@ class ErrorLog(RotatingFileHandler):
         logging.getLogger("sag.diagnostics").warning("Could not append to the error log")
 
 
-def recent_errors(user_id: str) -> list[dict]:
+def recent_errors(user_id: str, *, run_id: str | None = None) -> list[dict]:
     """Snapshot both files before parsing so readers cannot block rotation on Windows."""
     path = log_path()
     snapshots = []
@@ -107,15 +107,26 @@ def recent_errors(user_id: str) -> list[dict]:
                 snapshots.append(file.read_bytes())
             except OSError:
                 continue
+    # A run ID is plain hex. Skip unrelated lines before decoding, then verify the exact fields.
+    needle = run_id.encode() if run_id is not None else None
     entries = []
     for snapshot in snapshots:
         for line in reversed(snapshot.splitlines()):
+            if needle is not None and needle not in line:
+                continue
             try:
                 entry = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(entry, dict) and entry.pop("owner", "") in (None, user_id):
-                entries.append(entry)
-                if len(entries) == MAX_ENTRIES:
-                    return entries
+            if not isinstance(entry, dict):
+                continue
+            owner = entry.pop("owner", "")
+            if run_id is not None:
+                if owner != user_id or entry.get("run_id") != run_id:
+                    continue
+            elif owner not in (None, user_id):
+                continue
+            entries.append(entry)
+            if len(entries) == MAX_ENTRIES:
+                return entries
     return entries

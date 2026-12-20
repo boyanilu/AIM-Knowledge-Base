@@ -168,13 +168,16 @@ async def generate_stream(
                     "knowledge_only": knowledge_only,
                 },
             )
+            source_ids = [source.id for source in sources]
+            plan.run_config.update(web_enabled=not knowledge_only, source_ids=source_ids, max_turns=max_turns)
             handle = active_runtime.run(
                 definition,
+                run_id=plan.run_id,
                 history=run_messages,
                 context=host_context,
                 metadata={
                     "thread_id": thread_id,
-                    "source_ids": [source.id for source in sources],
+                    "source_ids": source_ids,
                     "source_names": [source.name for source in sources],
                     "web_enabled": not knowledge_only,
                     "knowledge_only": knowledge_only,
@@ -316,6 +319,7 @@ async def generate_stream(
                             thread_id,
                             canonical_answer,
                             canonical_citations,
+                            plan=plan,
                             steps=trace,
                             prompt_preview=frozen_prompt_preview,
                         )
@@ -344,6 +348,7 @@ async def generate_stream(
                             thread_id,
                             canonical_answer,
                             internal_citations,
+                            plan=plan,
                             steps=trace,
                             prompt_preview=frozen_prompt_preview,
                             status=status,

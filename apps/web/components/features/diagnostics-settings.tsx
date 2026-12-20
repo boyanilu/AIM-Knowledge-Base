@@ -7,6 +7,7 @@ import { toast } from "sonner";
 
 import { useApp } from "@/components/features/app-shell";
 import { SettingsRow, SettingsSection } from "@/components/features/settings-section";
+import { TurnDiagnosticsButton } from "@/components/features/turn-diagnostics-button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -112,6 +113,7 @@ export function DiagnosticsSettings() {
                   </React.Fragment>
                 ))}
               </dl>
+              {entry.run_id && <TurnDiagnosticsButton runId={entry.run_id} />}
             </details>
           ))}
         </div>

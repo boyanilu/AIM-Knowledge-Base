@@ -77,6 +77,9 @@ class MessageOut(BaseModel):
 
     id: str
     thread_id: str
+    run_id: str | None = None
+    request_id: str | None = None
+    reply_to_id: str | None = None
     role: MessageRole
     content: str
     citations: list[dict[str, Any]]

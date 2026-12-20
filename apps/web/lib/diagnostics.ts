@@ -261,14 +261,18 @@ export function getDiagnosticsStore(): DiagnosticsStore {
   return globalStore;
 }
 
-/** 下载 JSON 文件到本地。 */
 export function downloadDiagnostics(export_: DiagExport): void {
-  const json = JSON.stringify(export_, null, 2);
+  downloadJson(export_, `diagnostics-${export_.exported_at.replace(/[:.]/g, "-")}.json`);
+}
+
+/** 下载 JSON 文件到本地。 */
+export function downloadJson(data: unknown, filename: string): void {
+  const json = JSON.stringify(data, null, 2);
   const blob = new Blob([json], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `diagnostics-${export_.exported_at.replace(/[:.]/g, "-")}.json`;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

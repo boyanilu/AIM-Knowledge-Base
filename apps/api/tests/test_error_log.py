@@ -19,6 +19,7 @@ from sag_api.db.models import User
 from sag_api.main import create_app
 
 PATH = "/api/v1/system/errors"
+RUNS = "/api/v1/system/diagnostics/runs"
 
 
 @pytest.fixture
@@ -109,7 +110,8 @@ async def test_failed_connection_probe_is_recorded_once_despite_http_success(jou
         assert event["request_id"] == response.headers["X-Request-Id"]
 
 
-async def test_only_failed_stream_is_recorded_with_request_and_run_ids(journal):
+@pytest.fixture
+async def chat(journal):
     class Model:
         configured = True
         fail = False
@@ -131,18 +133,87 @@ async def test_only_failed_stream_is_recorded_with_request_and_run_ids(journal):
         agent = (await client.post("/api/v1/agents", json={"name": "probe"})).json()
         base = f"/api/v1/agents/{agent['id']}/threads"
         thread = (await client.post(base, json={})).json()
-        ask = f"{base}/{thread['id']}/ask"
-        success = await client.post(ask, json={"query": "private-question"})
-        assert "run.completed" in success.text
-        assert not error_log.log_path().exists()
-        app.state.llm.fail = True
-        result = await client.post(ask, json={"query": "private-question"})
-        assert result.status_code == 200 and "run.failed" in result.text
-        [failure] = (await client.get(PATH)).json()
-        assert failure["code"] == "run_failed" and failure["exception"] == "ValueError"
-        assert failure["request_id"] == result.headers["X-Request-Id"]
-        assert failure["run_id"] in result.text
-        assert "private-" not in error_log.log_path().read_text(encoding="utf-8")
+        yield client, f"{base}/{thread['id']}", app.state.llm
+
+
+async def test_only_failed_stream_is_recorded_with_request_and_run_ids(chat):
+    client, url, model = chat
+    # Proxies can reuse an HTTP request ID. Only the server-generated run ID identifies a turn.
+    reused = {"X-Request-Id": "repeated"}
+    success = await client.post(f"{url}/ask", headers=reused, json={"query": "private-first"})
+    assert "run.completed" in success.text
+    assert not error_log.log_path().exists()
+    model.fail = True
+    result = await client.post(
+        f"{url}/ask", headers=reused, json={"query": "private-question", "web_enabled": True},
+    )
+    assert result.status_code == 200 and "run.failed" in result.text
+    [failure] = (await client.get(PATH)).json()
+    assert failure["code"] == "run_failed" and failure["exception"] == "ValueError"
+    assert failure["request_id"] == result.headers["X-Request-Id"]
+    assert failure["run_id"] in result.text
+    assert "private-" not in error_log.log_path().read_text(encoding="utf-8")
+
+    messages = (await client.get(f"{url}/messages")).json()["items"]
+    first = next(m for m in messages if m["content"] == "private-first")
+    question = next(m for m in messages if m["content"] == "private-question")
+    answer = next(m for m in messages if m["status"] == "failed")
+    assert first["run_id"] != question["run_id"] == answer["run_id"] == failure["run_id"]
+    assert first["request_id"] == question["request_id"] == answer["request_id"] == "repeated"
+    assert answer["reply_to_id"] == question["id"]
+
+    completed = (await client.get(f"{RUNS}/{first['run_id']}")).json()
+    assert completed["answer"]["status"] == "ok"
+    assert completed["error_history"] == [] and not completed["run_config"]["web_enabled"]
+    assert "private-question" not in str(completed)
+    target = f"{RUNS}/{failure['run_id']}"
+    exported = await client.get(target)
+    assert exported.status_code == 200 and exported.headers["cache-control"] == "no-store"
+    data = exported.json()
+    assert data["run_id"] == failure["run_id"] and data["request_id"] == failure["request_id"]
+    assert data["question"]["content"] == "private-question"
+    assert data["answer"]["reply_to_id"] == data["question"]["id"] == question["id"]
+    assert data["answer"]["id"] == answer["id"]
+    for field in ("content", "status", "error", "steps", "citations", "prompt_preview"):
+        assert data["answer"][field] == answer[field]
+    assert data["run_config"]["web_enabled"] is True
+    assert data["error_history"] == [failure]
+    assert "asked_by_id" not in exported.text and "api_key" not in data["run_config"]
+
+
+async def test_run_diagnostics_requires_an_owned_pair_and_filters_sensitive_fields(chat, monkeypatch):
+    from sag_api.db.models import Message
+
+    client, url, _ = chat
+    await client.post(f"{url}/ask", json={"query": "test"})
+    history = (await client.get(f"{url}/messages")).json()["items"]
+    answer = next(m for m in history if m["role"] == "assistant")
+    target = f"{RUNS}/{answer['run_id']}"
+    async with SessionLocal() as session:
+        row = await session.get(Message, answer["id"])
+        row.steps = [{"arguments": {"query": "test", "authorization": "private-token"}}]
+        await session.commit()
+
+    other = await account()
+    report = {"operation": "sse", "code": "invalid_response", "run_id": answer["run_id"]}
+    assert (await client.post(PATH, json={**report, "run_id": "private-text"})).status_code == 422
+    reported = await client.post(PATH, json=report)
+    assert reported.status_code == 204
+    assert (await client.post(PATH, json=report, headers=other)).status_code == 204
+    # Filter by owner and run before applying the recent-history limit.
+    await client.post(PATH, json={**report, "run_id": uuid4().hex})
+    monkeypatch.setattr(error_log, "MAX_ENTRIES", 1)
+    data = (await client.get(target)).json()
+    assert data["answer"]["steps"] == [{"arguments": {"query": "test"}}]
+    [event] = data["error_history"]
+    assert event["source"] == "web" and event["run_id"] == answer["run_id"]
+    assert event["request_id"] == reported.headers["X-Request-Id"]
+    assert (await client.get(target, headers=other)).status_code == 404
+    shared = (await client.get(f"{url}/messages", headers=other)).json()["items"]
+    assert shared and all(m["run_id"] is None and m["request_id"] is None for m in shared)
+    assert (await client.get(target, headers={"Authorization": ""})).status_code == 401
+    assert (await client.delete(f"{url}/messages/{answer['reply_to_id']}")).is_success
+    assert (await client.get(target)).status_code == 404
 
 
 async def test_background_job_has_an_id_and_no_provider_message(journal, monkeypatch):

@@ -146,6 +146,7 @@ const CONVERSATION_TRANSPORT: ConversationTransport = {
   }) => {
     const store = getDiagnosticsStore();
     const startedAt = Date.now();
+    let runId: string | undefined;
     store.record("qa.ask", {
       agent_id: agentId,
       thread_id: threadId,
@@ -165,6 +166,7 @@ const CONVERSATION_TRANSPORT: ConversationTransport = {
         web_enabled: webEnabled,
       },
       (event) => {
+        runId ??= event.run_id;
         if (DIAGNOSTIC_EVENTS.has(event.type)) {
           store.record("qa.event", {
             event_type: event.type,
@@ -181,6 +183,7 @@ const CONVERSATION_TRANSPORT: ConversationTransport = {
     void promise.then((outcome) => {
       store.record(outcome.status === "completed" ? "qa.complete" : "qa.error", {
         run_id: outcome.runId,
+        request_id: outcome.requestId,
         status: outcome.status,
         message_id: outcome.messageId,
         duration_ms: Date.now() - startedAt,
@@ -191,7 +194,7 @@ const CONVERSATION_TRANSPORT: ConversationTransport = {
       });
     }).catch((reason) => {
       store.record("qa.error", {
-        run_id: "unknown",
+        run_id: runId ?? "unknown",
         status: "failed",
         duration_ms: Date.now() - startedAt,
         error_message: reason instanceof Error

@@ -36,6 +36,7 @@ import {
 } from "@/components/features/chat/conversation-transcript";
 import { PromptPreview } from "@/components/features/chat/prompt-preview";
 import { AuthImage } from "@/components/features/auth-image";
+import { TurnDiagnosticsButton } from "@/components/features/turn-diagnostics-button";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -62,6 +63,7 @@ import {
 
 function MessageActions({
   content,
+  runId,
   citations,
   createdAt,
   onRetry,
@@ -69,6 +71,7 @@ function MessageActions({
   onCitationClick,
 }: {
   content: string;
+  runId?: string;
   citations: Citation[];
   createdAt?: string;
   onRetry?: () => void;
@@ -116,6 +119,7 @@ function MessageActions({
             <TooltipContent>{t("retry")}</TooltipContent>
           </Tooltip>
         )}
+        {runId && <TurnDiagnosticsButton runId={runId} iconClassName={btn} />}
         {onDelete && (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -405,6 +409,7 @@ export function ConversationPanel({
         <>
           <MessageActions
             content={message.content}
+            runId={canMutate ? message.runId : undefined}
             citations={message.citations}
             createdAt={message.createdAt}
             onRetry={

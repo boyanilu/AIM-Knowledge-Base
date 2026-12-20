@@ -5,19 +5,20 @@ import { clearToken, setToken } from "./auth";
 import { captureException } from "./error-log";
 import { streamAgentAsk } from "./sse";
 
-function completedResponse(): Response {
+const runId = "0123456789abcdef0123456789abcdef";
+function terminalResponse(type = "run.completed"): Response {
   const event = {
     version: 1,
-    type: "run.completed",
-    run_id: "run-1",
+    type,
+    run_id: runId,
     sequence: 1,
     timestamp: "2026-07-13T00:00:00Z",
     turn: 1,
-    payload: {},
+    payload: { message_id: "answer" },
   };
-  return new Response(`event: run.completed\ndata: ${JSON.stringify(event)}\n\n`, {
+  return new Response(`event: ${type}\ndata: ${JSON.stringify(event)}\n\n`, {
     status: 200,
-    headers: { "Content-Type": "text/event-stream" },
+    headers: { "Content-Type": "text/event-stream", "X-Request-Id": "stream-id" },
   });
 }
 
@@ -34,7 +35,7 @@ describe("agent ask transport", () => {
   ])("reports a %s failure once, even if it reaches the global listener", async (stage, code) => {
     setToken("test-token");
     const failure = new TypeError("private");
-    let response = completedResponse();
+    let response = terminalResponse();
     if (stage === "reader") response = new Response(new ReadableStream({ start(c) { c.error(failure); } }));
     if (stage === "frame") response = new Response("data: invalid\n\n");
     response.headers.set("X-Request-Id", "stream-id");
@@ -48,11 +49,19 @@ describe("agent ask transport", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     const [, report] = fetch.mock.calls[1];
     expect(report.headers["X-Request-Id"]).toBe("stream-id");
-    expect(JSON.parse(report.body)).toEqual({ operation: "sse", code });
+    expect(JSON.parse(report.body)).toEqual({
+      operation: "sse", code, ...(stage === "callback" && { run_id: runId }),
+    });
+  });
+
+  it.each(["completed", "failed", "cancelled"])("links a persisted %s answer to the request and run", async (status) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(terminalResponse(`run.${status}`)));
+    const result = await streamAgentAsk("agent", "thread", { query: "test", web_enabled: false }, vi.fn());
+    expect(result).toMatchObject({ status, runId, requestId: "stream-id", messageId: "answer" });
   });
 
   it.each([false, true])("sends web_enabled=%s on every round", async (webEnabled) => {
-    const fetchMock = vi.fn().mockResolvedValue(completedResponse());
+    const fetchMock = vi.fn().mockResolvedValue(terminalResponse());
     vi.stubGlobal("fetch", fetchMock);
 
     await streamAgentAsk(

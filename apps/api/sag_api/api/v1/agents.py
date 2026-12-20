@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
@@ -232,8 +232,14 @@ async def messages(
     agent = await svc.get_agent(session, agent_id)
     thread = await svc.get_thread(session, agent.id, thread_id)
     page = await svc.list_messages_page(session, thread.id, limit=limit, cursor=cursor)
+    items = []
+    for message in page.items:
+        item = MessageOut.model_validate(message)
+        if message.asked_by_id != _user.id:
+            item.run_id = item.request_id = item.reply_to_id = None
+        items.append(item)
     return MessagePageOut(
-        items=[MessageOut.model_validate(message) for message in page.items],
+        items=items,
         next_cursor=page.next_cursor,
         has_more=page.has_more,
     )
@@ -340,6 +346,7 @@ async def ask(
     agent_id: str,
     thread_id: str,
     body: AskRequest,
+    request: Request,
     _user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     engine_manager: EngineManager = Depends(get_engine_manager),
@@ -356,10 +363,13 @@ async def ask(
         agent=agent,
         thread=thread,
         query=body.query,
+        asked_by_id=_user.id,
+        request_id=request.state.request_id,
         attachments=body.attachments,
         source_ids=body.source_ids,
         llm=llm,
     )
+    request.state.run_id = plan.run_id
     web_enabled = body.effective_web_enabled
 
     async def event_gen():
@@ -379,7 +389,7 @@ async def ask(
                 last = event
                 yield _sse(event.type, event.data)
         except Exception as e:  # noqa: BLE001
-            run_id = last.data.get("run_id", "") if last is not None else ""
+            run_id = plan.run_id
             log.exception("ask 流异常终止：%s", e, extra={"error_code": ErrorCode.STREAM_ERROR, "run_id": run_id})
             sequence = int(last.data.get("sequence", 0)) + 1 if last is not None else 0
             data = {

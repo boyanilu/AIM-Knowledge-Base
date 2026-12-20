@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from functools import lru_cache
 from ipaddress import ip_address
 from pathlib import Path
@@ -8,6 +9,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from sag_api.api.v1.chatbot import SecretSafeRoute, probe_result
 from sag_api.core.config import settings
@@ -35,7 +37,8 @@ from sag_api.schemas.system import (
     QuickModelSetupRequest,
     SystemPreferencesUpdate,
 )
-from sag_api.services import dsh_integration_service, settings_service
+from sag_api.services import agent_domain, dsh_integration_service, settings_service
+from sag_api.services.knowledge_bundle_export import sanitize_config
 
 router = APIRouter(prefix="/system", tags=["system"])
 _model_config_router = APIRouter(route_class=SecretSafeRoute)
@@ -200,11 +203,50 @@ def error_history(response: Response, user: User = Depends(_diagnostics_user)) -
     return recent_errors(user.id)
 
 
+@router.get("/diagnostics/runs/{run_id}")
+async def run_diagnostics(
+    run_id: str,
+    response: Response,
+    user: User = Depends(_diagnostics_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    agent_id, question, answer = await agent_domain.get_run_messages(session, run_id, user.id)
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "version": 1,
+        "exported_at": datetime.now(UTC),
+        "agent_id": agent_id,
+        "thread_id": question.thread_id,
+        "run_id": run_id,
+        "request_id": question.request_id,
+        "run_config": answer.run_config,
+        "question": {
+            "id": question.id,
+            "created_at": question.created_at,
+            "content": question.content,
+            "source_scope": question.source_scope,
+            "attachments": question.attachments,
+        },
+        "answer": {
+            "id": answer.id,
+            "reply_to_id": answer.reply_to_id,
+            "created_at": answer.created_at,
+            "content": answer.content,
+            "status": answer.status,
+            "error": sanitize_config(answer.error),
+            "prompt_preview": answer.prompt_preview,
+            "steps": sanitize_config(answer.steps),
+            "citations": sanitize_config(answer.citations),
+        },
+        "error_history": await run_in_threadpool(recent_errors, user.id, run_id=run_id),
+    }
+
+
 @router.post("/errors", status_code=204)
 def report_browser_error(request: Request, body: BrowserError, _user: User = Depends(_diagnostics_user)) -> Response:
     log.error(
         "Browser %s %s", body.operation, body.code,
-        extra={"browser_error": body, "http_request": request},
+        extra={"browser_error": body, "http_request": request, "run_id": body.run_id},
     )
     return Response(status_code=204 if getattr(request.state, "error_saved", False) else 503)
 
