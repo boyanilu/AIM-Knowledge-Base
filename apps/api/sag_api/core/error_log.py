@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from threading import RLock
 
 from starlette.datastructures import State
 
@@ -20,6 +21,7 @@ from sag_api.core.errors import ApiError
 request_state: ContextVar[State | None] = ContextVar("error_request_state", default=None)
 MAX_BYTES = 512 * 1024
 MAX_ENTRIES = 200
+_file_lock = RLock()
 
 
 def log_path() -> Path:
@@ -38,7 +40,8 @@ class ErrorLog(RotatingFileHandler):
         return record.name.startswith(("sag.", "sag_api.", "sag_agent."))
 
     def emit(self, record: logging.LogRecord) -> None:
-        super().emit(record)
+        with _file_lock:
+            super().emit(record)
         # Let the browser fall back to local storage if the file is unavailable.
         if hasattr(record, "browser_error") and not getattr(record, "write_failed", False):
             record.http_request.state.error_saved = True
@@ -95,15 +98,18 @@ class ErrorLog(RotatingFileHandler):
 
 
 def recent_errors(user_id: str) -> list[dict]:
-    """Read only on demand. A concurrent rollover or partial last line is harmless."""
+    """Snapshot both files before parsing so readers cannot block rotation on Windows."""
     path = log_path()
+    snapshots = []
+    with _file_lock:
+        for file in (path, path.with_suffix(".jsonl.1")):
+            try:
+                snapshots.append(file.read_bytes())
+            except OSError:
+                continue
     entries = []
-    for file in (path, path.with_suffix(".jsonl.1")):
-        try:
-            lines = file.read_bytes().splitlines()
-        except FileNotFoundError:
-            continue
-        for line in reversed(lines):
+    for snapshot in snapshots:
+        for line in reversed(snapshot.splitlines()):
             try:
                 entry = json.loads(line)
             except ValueError:

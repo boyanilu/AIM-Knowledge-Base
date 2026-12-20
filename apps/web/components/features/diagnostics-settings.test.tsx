@@ -25,7 +25,7 @@ it("loads, refreshes and filters the history without hiding errors from the diag
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const entries = [
     { ts: "2025-01-02T03:04:05Z", source: "api", operation: "GET /test", code: "http_500", request_id: "abc" },
-    { ts: "2025-01-01T03:04:05Z", source: "web", operation: "sse", code: "stream_interrupted" },
+    { ts: "2025-01-02T03:04:05Z", source: "web", operation: "sse", code: "stream_interrupted", count: 3 },
   ];
   let resolve!: (response: Response) => void;
   const fetch = vi.fn()
@@ -48,7 +48,13 @@ it("loads, refreshes and filters the history without hiding errors from the diag
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await filter(container.querySelector("time")!.textContent!);
-    expect(container.querySelectorAll("details")).toHaveLength(1);
+    const rows = container.querySelectorAll("details");
+    expect(rows).toHaveLength(2);
+    rows[1].open = true;
+    await filter("stream_interrupted");
+    expect(container.querySelector("details")).toBe(rows[1]);
+    expect(container.querySelector("details")!.open).toBe(true);
+    expect(container.textContent).toContain("×3");
     await filter("ABC");
     expect(container.querySelectorAll("details")).toHaveLength(1);
     expect(container.textContent).toContain("http_500");

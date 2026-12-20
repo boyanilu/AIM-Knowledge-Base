@@ -610,11 +610,15 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   try {
     return ct.includes("application/json") ? await res.json() : ((await res.text()) as unknown as T);
   } catch (error) {
-    if (!requestInit.signal?.aborted) {
-      const code = timeoutSignal?.aborted ? "timeout" : "invalid_response";
-      void reportError({ operation: "api", code }, res.headers.get("X-Request-Id"));
-    }
-    throw error;
+    if (requestInit.signal?.aborted) throw error;
+    const requestId = res.headers.get("X-Request-Id") ?? undefined;
+    const timedOut = timeoutSignal?.aborted;
+    const code = timedOut ? "timeout" : "invalid_response";
+    const failure = new ApiError(
+      timedOut ? 0 : res.status, code, clientErrorMessage(timedOut ? "requestTimeout" : "invalidResponse"), requestId,
+    );
+    void reportError({ operation: "api", code }, requestId, failure);
+    throw failure;
   }
 }
 

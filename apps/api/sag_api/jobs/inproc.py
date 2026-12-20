@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+from contextvars import Context
 from datetime import UTC, datetime
 
 from sqlalchemy import select, update
@@ -313,9 +314,11 @@ class InProcessAsyncQueue(JobQueue):
         current = self._maintenance.tasks.get(source_id)
         if current is not None and not current.done():
             return
+        # Shared work and its completion callback must outlive the request without retaining it.
         task = asyncio.create_task(
             self._coordinate_source_maintenance(source_id),
             name=f"sag-source-maintenance-{source_id}",
+            context=Context(),
         )
         self._maintenance.tasks[source_id] = task
 
@@ -323,7 +326,7 @@ class InProcessAsyncQueue(JobQueue):
             if self._maintenance.tasks.get(source_id) is completed:
                 self._maintenance.tasks.pop(source_id, None)
 
-        task.add_done_callback(discard)
+        task.add_done_callback(discard, context=Context())
 
     async def _record_source_maintenance_window_failure(
         self,
@@ -732,9 +735,9 @@ class InProcessAsyncQueue(JobQueue):
             except asyncio.CancelledError:
                 pass
 
-        task = asyncio.create_task(_later(), name=f"sag-retry-{job_id}")
+        task = asyncio.create_task(_later(), name=f"sag-retry-{job_id}", context=Context())
         self._retry_tasks.add(task)
-        task.add_done_callback(self._retry_tasks.discard)
+        task.add_done_callback(self._retry_tasks.discard, context=Context())
 
     async def _schedule_transfer_gc(self) -> None:
         from sag_api.services.octx_gc_service import schedule_transfer_gc

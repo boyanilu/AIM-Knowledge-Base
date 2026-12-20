@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError } from "./api";
 import { clearToken, setToken } from "./auth";
+import { captureException } from "./error-log";
 
 class FakeXMLHttpRequest {
   static instances: FakeXMLHttpRequest[] = [];
@@ -159,6 +160,24 @@ it("keeps the embedding rebuild scope and token together and omits drafts for im
     { scope: "images_only", target: {} },
     { scope: "images_only", target: {}, confirmation_token: "images-token" },
   ]);
+});
+
+it("reports an unreadable success once and preserves the request ID on ApiError", async () => {
+  setToken("test-token");
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(new Response("private-payload", {
+      headers: { "Content-Type": "application/json", "X-Request-Id": "bad-json" },
+    }))
+    .mockResolvedValue({ ok: true });
+  vi.stubGlobal("fetch", fetch);
+  const error = await api.capabilities().catch((reason) => reason);
+  expect(error).toBeInstanceOf(ApiError);
+  expect(error).toMatchObject({ code: "invalid_response", status: 200, requestId: "bad-json" });
+  captureException("promise", error);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const [, report] = fetch.mock.calls[1];
+  expect(report.headers["X-Request-Id"]).toBe("bad-json");
+  expect(JSON.parse(report.body)).toEqual({ operation: "api", code: "invalid_response" });
 });
 
 describe("uploadDocumentWithProgress", () => {

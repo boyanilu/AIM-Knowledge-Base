@@ -39,7 +39,7 @@ export function DiagnosticsSettings() {
     return () => { active = false; };
   }, [refresh]);
 
-  const rows = React.useMemo(() => history?.entries.map((entry) => {
+  const rows = React.useMemo(() => history?.entries.map((entry, index) => {
     const time = formatDateTime(entry.ts, timezone, locale);
     const details = [
       [t("requestId"), entry.request_id],
@@ -52,7 +52,8 @@ export function DiagnosticsSettings() {
     const title = [entry.status, entry.code, entry.cause !== entry.code && entry.cause, entry.exception]
       .filter(Boolean).join(" · ");
     const search = [time, t(entry.source), ...Object.values(entry)].join(" ").toLowerCase();
-    return { entry, time, title, search, details };
+    // Use the position in the original snapshot, even when timestamps collide.
+    return { key: `${entry.ts}-${index}`, entry, time, title, search, details };
   }), [history, locale, timezone, t]);
   const query = filter.trim().toLowerCase();
   const errors = rows?.filter((row) => row.search.includes(query));
@@ -93,11 +94,11 @@ export function DiagnosticsSettings() {
           <p className="border-t p-4 text-sm text-muted-foreground">{query ? t("noMatches") : t("noErrors")}</p>
         )}
         <div className="max-h-80 overflow-auto">
-          {errors?.map(({ entry, time, title, details }, index) => (
-            <details key={`${entry.ts}-${index}`} className="border-t px-4 text-sm">
+          {errors?.map(({ key, entry, time, title, details }) => (
+            <details key={key} className="border-t px-4 text-sm">
               <summary className="cursor-pointer py-3">
                 <span className="mr-2 text-xs font-medium text-muted-foreground">{t(entry.source)}</span>
-                <span className="break-all font-medium">{title}</span>
+                <span className="break-all font-medium">{title}{entry.count && ` ×${entry.count}`}</span>
                 <span className="mt-1 flex flex-wrap justify-between gap-x-2 pl-4 text-xs text-muted-foreground">
                   <span className="break-all">{entry.operation}</span>
                   <time dateTime={entry.ts}>{time}</time>

@@ -1,11 +1,13 @@
 """Error history across ordinary requests, HTTP 200 streams and browser reports."""
 
+import asyncio
 import logging
 from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi import Depends
+from starlette.datastructures import State
 
 from sag_agent import AgentRuntime, ModelChunk
 from sag_api.core import error_log
@@ -165,6 +167,27 @@ async def test_background_job_has_an_id_and_no_provider_message(journal, monkeyp
     assert "private-" not in error_log.log_path().read_text(encoding="utf-8")
 
 
+async def test_detached_queue_errors_do_not_inherit_the_request(journal, monkeypatch):
+    from sag_api.jobs.inproc import InProcessAsyncQueue
+
+    async def record(job_id):
+        logging.getLogger("sag.jobs").error("failed", extra={"job_id": job_id})
+
+    queue = InProcessAsyncQueue(SessionLocal, engine_manager=None, concurrency=0)
+    monkeypatch.setattr(queue, "_coordinate_source_maintenance", record)
+    monkeypatch.setattr(queue, "enqueue", record)
+    token = error_log.request_state.set(State({"error_owner": "first", "request_id": "private"}))
+    try:
+        queue._schedule_source_maintenance("maintenance")
+        queue._schedule_retry("retry", 0)
+    finally:
+        error_log.request_state.reset(token)
+    await asyncio.gather(*queue._maintenance.tasks.values(), *queue._retry_tasks)
+    events = error_log.recent_errors("second")
+    assert {e["job_id"] for e in events} == {"maintenance", "retry"}
+    assert all("request_id" not in e for e in events)
+
+
 def test_rotation_readback_and_partial_line(journal):
     log = logging.getLogger("sag.jobs")
     log.warning("not a failure")
@@ -176,3 +199,9 @@ def test_rotation_readback_and_partial_line(journal):
     with error_log.log_path().open("ab") as file:
         file.write(b'{"partial":')
     assert [e["job_id"] for e in error_log.recent_errors("user")] == ["2", "1"]
+
+    # An unreadable backup must not hide the current log.
+    backup = error_log.log_path().with_suffix(".jsonl.1")
+    backup.unlink()
+    backup.mkdir()
+    assert [e["job_id"] for e in error_log.recent_errors("user")] == ["2"]

@@ -159,10 +159,8 @@ async function streamPost(
     throw e;
   }
 
+  const requestId = response.headers.get("X-Request-Id");
   if (!response.ok || !response.body) {
-    if (response.ok) {
-      void reportError({ operation: "sse", code: "stream_interrupted" }, response.headers.get("X-Request-Id"));
-    }
     const durationMs = Date.now() - startMs;
     let message = clientErrorMessage("generationFailed");
     let code = "http_error";
@@ -190,20 +188,30 @@ async function streamPost(
       error_layer: layer,
       error_stage: stage,
       retryable,
-      request_id: response.headers.get("X-Request-Id") ?? undefined,
+      request_id: requestId ?? undefined,
     });
-    throw new AgentHttpError(
+    const failure = new AgentHttpError(
       serverErrorMessage(code, message, response.status),
       code,
       response.status,
     );
+    if (response.ok && !signal?.aborted) {
+      void reportError({ operation: "sse", code: "stream_interrupted" }, requestId, failure);
+    }
+    throw failure;
   }
 
+  let inCallback = false;
   try {
-    return await readEvents(response.body.getReader(), onEvent);
+    return await readEvents(response.body.getReader(), (event) => {
+      inCallback = true;
+      onEvent(event);
+      inCallback = false;
+    });
   } catch (error) {
-    if (!signal?.aborted && !(error instanceof Error && error.name === "AbortError")) {
-      void reportError({ operation: "sse", code: "stream_interrupted" }, response.headers.get("X-Request-Id"));
+    if (!signal?.aborted) {
+      const code = error instanceof AgentStreamProtocolError ? "invalid_response" : "stream_interrupted";
+      void reportError({ operation: "sse", code: inCallback ? "javascript_error" : code }, requestId, error);
     }
     throw error;
   }
