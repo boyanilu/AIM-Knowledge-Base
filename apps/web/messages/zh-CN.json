@@ -1521,6 +1521,7 @@
     "separator": "、",
     "matches": "命中内容",
     "passage": "资料片段",
+    "imageReference": "图片原文",
     "processing": "正在处理",
     "incomplete": "{count, number} 项操作未完成",
     "toolsCompleted": "完成了 {count, number} 项工具操作",

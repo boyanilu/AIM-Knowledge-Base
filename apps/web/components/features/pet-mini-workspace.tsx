@@ -609,6 +609,7 @@ export function PetMiniWorkspace({
         heading: match.heading ?? "",
         snippet: match.snippet ?? "",
         score: match.score ?? 0,
+        ...(match.score_source ? { score_source: match.score_source } : {}),
         source_id: match.source_id,
         source_name: match.source_name,
       };

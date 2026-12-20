@@ -226,6 +226,8 @@ export interface Citation {
   /** Source chunk used to locate the original passage; not rendered as event copy. */
   snippet: string;
   score: number;
+  /** A directly linked image passage has no text ranking score. */
+  score_source?: string;
   source_id: string | null;
   source_name?: string | null;
   /** Present for external tool/web references only. */
@@ -530,6 +532,7 @@ export interface MessageStep {
       heading?: string;
       snippet?: string;
       score?: number;
+      score_source?: string;
       source_id?: string | null;
       source_name?: string;
     }[];

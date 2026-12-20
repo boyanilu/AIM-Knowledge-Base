@@ -30,6 +30,7 @@ from sag_api.services.agent_domain import (
     resolve_sources,
 )
 from sag_api.services.image_evidence import image_matches_current
+from sag_api.services.retrieval_service import published_document_inputs
 from sag_api.tools import ToolContext as HostToolContext
 from sag_api.tools import ToolRegistry
 from sag_api.tools.builtin import WebSearchTool
@@ -137,12 +138,14 @@ async def generate_stream(
                     + "。问题涉及资料时必须先调用 search_context，并只依据返回证据作答。"
                 )
             image_search = False
+            image_generation = None
             if host_context.image_path and sources and "search_context" in names:
                 from sag_api.sag.image_vectors import is_image_embedding_enabled
 
                 runtime_settings = getattr(engine_manager, "_settings", settings)
                 image_search = is_image_embedding_enabled(runtime_settings)
                 if image_search:
+                    image_generation = getattr(runtime_settings, "active_vector_generation", None)
                     if not host_context.original_query:
                         scene_notes.append(
                             "本轮只上传图片，默认任务仅为以图查出处。先调用一次 search_context，query 填空字符串。"
@@ -152,10 +155,15 @@ async def generate_stream(
                     scene_notes.append(
                         "需要查图或核对资料时，search_context 自动使用本轮第一张图片和用户原文。"
                         "先核对原文图题、子图标记和出处。出处按工具给出的知识库、文档和原文章节引用，"
-                        "不要从文件名推断章名、页码或作者。证据充分就直接回答，附上"
+                        "不要从文件名推断章名、页码或署名。默认省略作者、编者和主编信息。"
+                        "只有用户明确询问署名且正文明确给出时，才逐字引用姓名和署名角色。"
+                        "用户要求按原书分析时，把原句支持的事实与仅凭图形作出的推测分开。"
+                        "证据充分就直接回答，附上"
                         "对应的正文引用 [n] 和候选的完整 Markdown 图片链接。没有正文编号时只给文档出处和链接。"
                         "只有工具核实像素一致时才可直接确认原图。相似度和候选图题不能单独证明是同一张图。"
                         "查出处时优先展示已核实的原图、图题、对应子图、图片链接及原文编号。"
+                        "若只问图名或出处且已确认，直接回答，不重复检索，不展示其他相似图或推测图中细节。"
+                        "补查时沿用已核实的图片信息，按本次工具中的对应正文编号引用补充证据。"
                         "无法确认时明确标为相似候选，"
                         "区分检索失败、没有命中和缺少说明。不得以猜测的名称排除检索结果。"
                     )
@@ -210,9 +218,16 @@ async def generate_stream(
                     matches = [
                         match for step in trace for match in step.get("details", {}).get("image_matches", [])
                     ]
-                    if matches:
+                    if matches or host_context.image_publications:
                         visible = await current_sources()
-                        if not await image_matches_current(visible, matches):
+                        generation = getattr(runtime_settings, "active_vector_generation", None)
+                        configs = {s.id: s.sag_source_config_id for s in visible}
+                        published = await published_document_inputs(visible)
+                        current = image_generation == generation and all(
+                            configs.get(source_id) == config and publication in published.get(config, ())
+                            for source_id, config, publication in host_context.image_publications
+                        )
+                        if not current or not await image_matches_current(visible, matches):
                             notice = "图片来源已变更，本次结果已失效，请重新检索。"
                             payload = {**payload, "output": notice, "image_sources_invalidated": True, "citations": []}
                             partial_answer = [notice]

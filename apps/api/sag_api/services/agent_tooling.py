@@ -281,6 +281,10 @@ def _finalize_answer_citations(
             if not candidates:
                 continue
             linked_sources = True
+            if any(item.get("context_status") == "ambiguous" for item in candidates):
+                # A later tool call found conflicting references for this URL.
+                # Neither its old number nor a generic text fallback is a safe link.
+                continue
             by_chunk = {}
             for item in candidates:
                 n = item.get("n")
@@ -483,6 +487,10 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
                         entity_limit=36,
                     )
                     current = published == await published_document_inputs(visible)
+            if current and result.data.get("image_mode"):
+                for item in [*sections, *(graph.events if graph else ())]:
+                    source = sources_by_config[item.source_config_id]
+                    host_context.image_publications.add((source.id, item.source_config_id, item.source_id))
             if not current:
                 if result.data.get("image_mode"):
                     host_context.image_recall = None
@@ -512,10 +520,12 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
                     "heading",
                     "snippet",
                     "score",
+                    "score_source",
                     "source_id",
                     "source_name",
                     "event_refs",
                 )
+                if key != "score_source" or citation.get(key) == "image_reference"
             }
             for citation in result.citations[:6]
         ]

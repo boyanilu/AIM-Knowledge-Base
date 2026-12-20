@@ -1521,6 +1521,7 @@
     "separator": ", ",
     "matches": "Matches",
     "passage": "Passage",
+    "imageReference": "Image source passage",
     "processing": "Processing",
     "incomplete": "{count, plural, one {# operation incomplete} other {# operations incomplete}}",
     "toolsCompleted": "Completed {count, plural, one {# tool operation} other {# tool operations}}",

@@ -313,6 +313,35 @@ describe("conversation runtime", () => {
     });
   });
 
+  it("preserves the image reference source during streaming, finalization and history reload", async () => {
+    const transport = new FakeTransport();
+    const conversations = runtime(transport);
+    const sessionId = conversations.forThread("thread-1");
+    const snapshot = () => conversations.getSessionSnapshot(sessionId);
+    const citation = {
+      n: 1, chunk_id: "chunk", source_id: "kb", heading: "图", snippet: "原文",
+      score: 0, score_source: "image_reference",
+    };
+    const details = { matches: [citation] };
+    const running = conversations.send(sessionId, { query: "", attachmentIds: ["image"] });
+    transport.emit(event("tool.completed", 1, {
+      tool_call_id: "lookup", name: "search_context", details, artifacts: { citations: [citation] },
+    }));
+    expect(snapshot().run?.steps[0].details).toEqual(details);
+    expect(snapshot().messages.at(-1)?.citations[0]).toMatchObject(citation);
+    transport.emit(event("run.completed", 2, { output: "图 [1]", citations: [citation] }));
+    expect(snapshot().messages.at(-1)?.citations[0]).toMatchObject(citation);
+    const saved = message("answer", "图 [1]");
+    saved.citations = [citation];
+    saved.steps = [{ kind: "tool", step: 1, name: "search_context", details }];
+    transport.historyPages.push(page([saved]));
+    transport.streamResult.resolve({ status: "completed", runId: "run-1", messageId: saved.id });
+    await running;
+    expect(snapshot().messages.at(-1)).toMatchObject({
+      delivery: "persisted", citations: [citation], steps: [{ details }],
+    });
+  });
+
   it("normalizes persisted external citations without treating them as knowledge chunks", async () => {
     const transport = new FakeTransport();
     const persisted = message("message-1", "带外部来源的历史回答");

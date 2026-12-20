@@ -83,6 +83,49 @@ class ImageEvidence:
         return bool(self.caption.title and (not self.caption.marker or self.caption.panel))
 
 
+@dataclass(frozen=True)
+class ImageLocation:
+    """Immutable publication reference. Rebuild the actual excerpt and citation on every use."""
+
+    hit: ImageSearchHit
+    caption: FigureCaption
+    caption_source: str | None
+    source_config_id: str
+    chunk_id: str | None
+    heading: str
+    rank: int
+    content: str
+
+    def restore(self, item: ImageEvidence, sections: list[RetrievedSection]) -> None:
+        item.caption, item.caption_source = self.caption, self.caption_source
+        item.status = "chunk" if self.chunk_id else "artifact"
+        if self.chunk_id:
+            item.section = RetrievedSection(
+                source_config_id=self.source_config_id, source_id=self.hit.publication_id,
+                chunk_id=self.chunk_id, heading=self.heading, rank=self.rank, content=self.content,
+                metadata={"score_source": "image_reference"},
+            )
+        # A newly retrieved text passage can resolve a document-only match,
+        # or introduce a second reference that invalidates a previous caption.
+        item.locate([s for s in sections if s.source_config_id == self.source_config_id])
+
+
+def snapshot_image_locations(evidence: list[ImageEvidence], sources: list[Source]) -> tuple[ImageLocation, ...]:
+    """Retry incomplete, conflicting or temporarily unavailable lookups next time."""
+    configs = {source.id: source.sag_source_config_id for source in sources}
+    locations = []
+    for item in evidence:
+        caption, section = item.caption, item.section
+        if item.status not in {"chunk", "artifact"} or not caption.title or (caption.marker and not caption.panel):
+            continue
+        locations.append(ImageLocation(
+            item.hit, caption, item.caption_source, configs[item.hit.source_id],
+            section.chunk_id if section else None, section.heading if section else "",
+            section.rank if section else 0, section.content if section else "",
+        ))
+    return tuple(locations)
+
+
 async def _published_documents(sources: list[Source], ids: set[str]) -> dict[str, Document]:
     if not ids:
         return {}
@@ -152,11 +195,12 @@ async def _locate_document_images(
 
 async def resolve_image_evidence(
     manager: EngineManager, sources: list[Source], hits: list[ImageSearchHit],
-    sections: list[RetrievedSection], *, upload_dir: str,
+    sections: list[RetrievedSection], *, upload_dir: str, locations: tuple[ImageLocation, ...] = (),
 ) -> list[ImageEvidence]:
     """Only a source/document/publication triple can authorize a body or artifact lookup."""
     by_source = {source.id: source for source in sources}
     docs = await _published_documents(sources, {hit.document_id for hit in hits})
+    cached = {location.hit: location for location in locations}
     grouped: dict[str, list[ImageEvidence]] = defaultdict(list)
     evidence = []
     for hit in hits:
@@ -164,7 +208,11 @@ async def resolve_image_evidence(
         if doc is None or (doc.source_id, doc.sag_source_id) != (hit.source_id, hit.publication_id):
             continue
         item = ImageEvidence(hit, by_source[hit.source_id].name, doc.filename)
-        grouped[doc.id].append(item)
+        location = cached.get(hit)
+        if location and location.source_config_id == by_source[hit.source_id].sag_source_config_id:
+            location.restore(item, sections)
+        else:
+            grouped[doc.id].append(item)
         evidence.append(item)
     for doc_id, items in grouped.items():
         doc = docs[doc_id]
@@ -206,7 +254,9 @@ def include_image_sections(
         if item.match_kind != "exact" or item.status != "chunk" or not section or _key(section) in seen:
             continue
         seen.add(_key(section))
-        result.append(section.model_copy(update={"content": _image_excerpt(section, item)}))
+        result.append(section.model_copy(update={
+            "content": _image_excerpt(section, item), "score": 0.0, "metadata": {"score_source": "image_reference"},
+        }))
         if len(result) - len(sections) >= _EXTRA_IMAGE_SECTIONS:
             break
     return result
@@ -214,12 +264,13 @@ def include_image_sections(
 
 def format_image_evidence(
     evidence: list[ImageEvidence], sections: list[RetrievedSection], *,
-    offset: int, mode: str, error: str | None, degraded: bool = False, filtered: int = 0,
+    offset: int, mode: str, error: str | None, degraded: bool = False, filtered: int = 0, compact: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     numbers = {_key(s): n for n, s in enumerate(sections, offset + 1)}
     labels = {"image_only": "纯图检索", "image_text": "图文融合检索"}
     lines = ["【相关知识库图片（多模态检索）】"]
     matches = []
+    compact = compact and any(item.match_kind == "exact" for item in evidence)
     for rank, item in enumerate(evidence, 1):
         hit = item.hit
         n = numbers.get(_key(item.section)) if item.section and item.status == "chunk" else None
@@ -227,6 +278,22 @@ def format_image_evidence(
         title = item.caption.title or hit.caption
         panel = item.caption.panel
         alt = (panel or title or heading or "知识库图片").replace("]", "］")
+        matches.append({
+            "rank": rank, "score": hit.score, "source_id": hit.source_id, "source_name": item.source_name,
+            "document_id": hit.document_id, "filename": item.filename, "publication_id": hit.publication_id,
+            "heading": heading, "caption": title, "panel": panel, "image_url": hit.image_url,
+            "context_status": item.status, "caption_source": item.caption_source,
+            "match_kind": item.match_kind, "n": n, "routes": [asdict(entry) for entry in item.routes],
+        })
+        if compact:
+            if item.match_kind == "exact":
+                reference = f"对应正文 [{n}]" if n else "无正文编号"
+                parts = ("像素一致", item.source_name, item.filename, heading, f"{title} {panel}".strip(), reference)
+                lines.append("，".join(part for part in parts if part) + "。")
+                if item.caption_source == "artifact":
+                    lines.append("原文图注由同版本解析文件提供。")
+                lines.append(f"![{alt}]({hit.image_url})")
+            continue
         scores = "，".join(
             f"{labels[entry.mode]}第 {entry.rank} 名，相似度 {entry.score:.4f}" for entry in item.routes
         )
@@ -255,13 +322,6 @@ def format_image_evidence(
         if not item.caption.title:
             lines.append("缺少可唯一核对的原文图注，请勿推测图名。")
         lines.append(f"![{alt}]({hit.image_url})")
-        matches.append({
-            "rank": rank, "score": hit.score, "source_id": hit.source_id, "source_name": item.source_name,
-            "document_id": hit.document_id, "filename": item.filename, "publication_id": hit.publication_id,
-            "heading": heading, "caption": title, "panel": panel, "image_url": hit.image_url,
-            "context_status": item.status, "caption_source": item.caption_source,
-            "match_kind": item.match_kind, "n": n, "routes": [asdict(entry) for entry in item.routes],
-        })
     if error:
         lines.append("图片检索未完成，无法据此判断有无匹配图片。")
     elif degraded:

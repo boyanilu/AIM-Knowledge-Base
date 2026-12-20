@@ -54,6 +54,9 @@ class ToolContext:
     # None keeps tool-only callers' query semantics. An empty string means image only.
     original_query: str | None = None
     image_recall: ChatImageRecall | None = field(default=None, repr=False)
+    # Shared by the adapters of this run only. Include passages beyond the six
+    # trace previews, even when no candidate image survives the display filter.
+    image_publications: set[tuple[str, str, str]] = field(default_factory=set, repr=False)
     resolve_visible_sources: Callable[[], Awaitable[list[Source]]] | None = field(default=None, repr=False)
 
     @property

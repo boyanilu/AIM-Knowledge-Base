@@ -14,6 +14,7 @@ from sag_api.services.image_retrieval import ImageQuery, ImageRecall, recall_ima
 
 if TYPE_CHECKING:
     from sag_api.core.config import Settings
+    from sag_api.services.image_evidence import ImageLocation
     from sag_api.services.image_identity import PixelMatches
 
 # A small multi-document sample separated unrelated controls from retrievable
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
 # govern visibility only, never identity, and only for the sampled encoder.
 _QWEN_FLOORS = {"image_only": 0.46, "image_text": 0.42}
 _LOOKUP_LIMIT = 2 * DEFAULT_IMAGE_TOP_K
+MAX_CHAT_IMAGE_CANDIDATES = 2 * _LOOKUP_LIMIT
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,13 @@ class ImageRank:
     mode: str
     rank: int
     score: float
+
+
+@dataclass(frozen=True)
+class ImageSelection:
+    hits: tuple[ImageSearchHit, ...]
+    exact: frozenset[ImageSearchHit]
+    filtered: int
 
 
 @dataclass
@@ -38,6 +47,10 @@ class ChatImageRecall:
     ranks: dict[ImageSearchHit, tuple[ImageRank, ...]]
     routes: dict[str, dict[str, Any]]
     error: str | None = None
+    # One object per user turn. Never cache an answer, a ranking score for a
+    # text passage, a mutable RetrievedSection or a previous tool's numbers.
+    locations: tuple[ImageLocation, ...] = field(default=(), repr=False)
+    selection: ImageSelection | None = field(default=None, repr=False)
 
     def select(
         self, visible: list[ImageSearchHit], pixels: PixelMatches, *, model: str,
@@ -46,9 +59,9 @@ class ChatImageRecall:
         floors = _QWEN_FLOORS if is_qwen_vl_embedding(model) else {}
         admitted = [
             hit for hit in visible
-            if hit in pixels.exact or any(
+            if hit not in pixels.invalid and (hit in pixels.exact or any(
                 entry.score >= floors.get(entry.mode, -math.inf) for entry in self.ranks[hit]
-            )
+            ))
         ]
         # Keep legitimate sources for an exact figure. A repeated distractor
         # should not push a visually different candidate out of the three slots.
@@ -78,7 +91,9 @@ def combine_image_routes(query: ImageQuery, results: list[tuple[ImageRecall, int
 
     # Python's stable sort keeps the original user-text route first on ties.
     ordered = sorted(ranks, key=lambda h: min(e.rank for e in ranks[h]))
-    hits = ordered[:_LOOKUP_LIMIT]
+    # Verify both shortlists before truncating. With disjoint rankings an
+    # interleaved top six would lose the fourth hit of *both* routes.
+    hits = ordered[:MAX_CHAT_IMAGE_CANDIDATES]
     vector = next((r.vector for r, _ in results if r.vector is not None), None)
     error = results[0][0].error if all(r.error for r, _ in results) else None
     return ChatImageRecall(query, vector, hits, {h: tuple(ranks[h]) for h in hits}, routes, error)

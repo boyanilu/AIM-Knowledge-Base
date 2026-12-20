@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import time
 from datetime import UTC, datetime
 from ipaddress import ip_address
 from typing import Any
@@ -23,8 +24,13 @@ from sag_api.enums import SEARCH_STRATEGIES, normalize_search_strategy
 from sag_api.generation import build_citations
 from sag_api.sag import RetrievedSection
 from sag_api.sag.image_vectors import is_image_embedding_enabled
-from sag_api.services.chat_image_retrieval import recall_chat_images
-from sag_api.services.image_evidence import format_image_evidence, include_image_sections, resolve_image_evidence
+from sag_api.services.chat_image_retrieval import ImageSelection, recall_chat_images
+from sag_api.services.image_evidence import (
+    format_image_evidence,
+    include_image_sections,
+    resolve_image_evidence,
+    snapshot_image_locations,
+)
 from sag_api.services.image_identity import compare_image_pixels
 from sag_api.services.image_retrieval import ImageQuery, recall_images
 from sag_api.services.retrieval_service import (
@@ -262,6 +268,8 @@ class SearchContextTool(Tool):
     async def invoke(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         query = (args.get("query") or "").strip()
         image_path = ctx.image_path
+        if not image_path or not ctx.sources:
+            ctx.image_recall = None
         if (not query and not image_path) or not ctx.sources:
             return ToolResult(content="（无相关资料）", citations=[], data={"section_count": 0})
         persona = ctx.persona or {}
@@ -278,6 +286,10 @@ class SearchContextTool(Tool):
         image_mode = image_error = None
         chat_recall = None
         image_cache_hit = False
+        location_cache_hit = False
+        pixel_cache_hit = False
+        compact_images = False
+        image_evidence_ms = 0
         image_filtered = 0
         generation = getattr(runtime_settings, "active_vector_generation", None)
         mm_vector: list[float] | None = None
@@ -293,6 +305,15 @@ class SearchContextTool(Tool):
             else:
                 dual = bool(request.text and runtime_settings.chat_image_dual_recall)
                 cached = ctx.image_recall
+                if cached and ctx.resolve_visible_sources:
+                    visible = await ctx.resolve_visible_sources()
+                    allowed = {(s.id, s.sag_source_config_id) for s in visible}
+                    if not all((s.id, s.sag_source_config_id) in allowed for s in ctx.sources):
+                        ctx.image_recall = None
+                        return ToolResult(content="图片来源已切换，请重新检索。", data={
+                            "section_count": 0, "image_mode": "image_text" if request.text else "image_only",
+                            "image_error": "publication_changed", "image_matches": [], "image_count": 0,
+                        })
                 if cached and cached.query == request and (len(cached.routes) > 1) == dual:
                     chat_recall = cached
                     image_cache_hit = True
@@ -384,20 +405,39 @@ class SearchContextTool(Tool):
         evidence = []
         focused = False
         if chat_recall and image_hits:
+            started = time.monotonic()
             visible_hits = filter_images_by_publication(image_hits, ctx.sources, published)
-            pixels = await compare_image_pixels(
-                ctx.engine_manager, ctx.sources, visible_hits, image_path, upload_dir=runtime_settings.upload_dir,
-            )
-            visible_hits, image_filtered = chat_recall.select(
-                visible_hits, pixels, model=runtime_settings.embedding_model,
-            )
+            selection = chat_recall.selection
+            if selection and all(hit in visible_hits for hit in selection.hits):
+                pixel_cache_hit = True
+            else:
+                pixels = await compare_image_pixels(
+                    ctx.engine_manager, ctx.sources, visible_hits, image_path, upload_dir=runtime_settings.upload_dir,
+                )
+                selected, filtered = chat_recall.select(
+                    visible_hits, pixels, model=runtime_settings.embedding_model,
+                )
+                selection = ImageSelection(tuple(selected), frozenset(pixels.exact), filtered)
+                chat_recall.selection = selection if pixels.complete else None
+            image_filtered = selection.filtered
+            locations = tuple(loc for loc in chat_recall.locations if loc.hit in selection.hits)
+            location_cache_hit = bool(locations)
             evidence = await resolve_image_evidence(
-                ctx.engine_manager, ctx.sources, visible_hits, sections, upload_dir=runtime_settings.upload_dir,
+                ctx.engine_manager, ctx.sources, list(selection.hits), sections,
+                upload_dir=runtime_settings.upload_dir, locations=locations,
             )
             for item in evidence:
                 item.routes = chat_recall.ranks[item.hit]
-                if item.hit in pixels.exact:
+                if item.hit in selection.exact:
                     item.match_kind = "exact"
+            if len(evidence) != len(selection.hits):
+                ctx.image_recall = None
+            else:
+                chat_recall.locations = snapshot_image_locations(evidence, ctx.sources)
+                compact_images = pixel_cache_hit and len(locations) == len(evidence) and (
+                    locations == chat_recall.locations
+                )
+            image_evidence_ms = round((time.monotonic() - started) * 1000)
             # A title describes a candidate. Only verified pixels and a traceable original
             # justify omitting vector neighbours from the first image-only answer.
             focused = image_mode == "image_only" and not query and any(
@@ -475,6 +515,9 @@ class SearchContextTool(Tool):
                 **stats,
                 "image_routes": routes,
                 "image_cache_hit": image_cache_hit,
+                "image_pixel_cache_hit": pixel_cache_hit,
+                "image_evidence_cache_hit": location_cache_hit,
+                "image_evidence_ms": image_evidence_ms,
                 "image_route_calls": 0 if image_cache_hit else len(routes),
                 "image_filtered_count": image_filtered,
                 "image_degraded": degraded,
@@ -486,7 +529,9 @@ class SearchContextTool(Tool):
             image_content, image_details = format_image_evidence(
                 evidence, sections, offset=offset, mode=image_mode, error=image_error,
                 degraded=degraded, filtered=image_filtered,
+                compact=compact_images,
             )
+            stats["image_card_characters"] = len(image_content)
             content = f"{image_content}\n\n{content}" if sections else image_content
         elif not image_path:
             try:

@@ -118,7 +118,11 @@ function ToolRunDetails({
                 <span className="flex min-w-0 items-center gap-1.5 text-foreground/85">
                   <span className="shrink-0 font-mono">[{match.n ?? index + 1}]</span>
                   <span className="truncate font-medium">{match.heading || t("passage")}</span>
-                  {typeof match.score === "number" && (
+                  {match.score_source === "image_reference" ? (
+                    <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
+                      {t("imageReference")}
+                    </span>
+                  ) : typeof match.score === "number" && (
                     <span className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground/70">
                       {match.score.toFixed(3)}
                     </span>

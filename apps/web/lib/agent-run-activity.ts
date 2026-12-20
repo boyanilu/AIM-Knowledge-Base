@@ -162,6 +162,7 @@ function normalizeCitation(value: unknown): Citation | null {
   };
   const sourceName = optionalText(citation.source_name);
   if (sourceName !== null) normalized.source_name = sourceName;
+  if (typeof citation.score_source === "string") normalized.score_source = citation.score_source;
   const eventRefs = normalizeEventRefs(citation.event_refs);
   if (eventRefs.length) normalized.event_refs = eventRefs;
   return normalized;
