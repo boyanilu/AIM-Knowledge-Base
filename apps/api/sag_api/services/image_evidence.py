@@ -461,9 +461,8 @@ def format_image_evidence(
         if not item.caption.title:
             lines.append("缺少可唯一核对的原文图注，请勿推测图名。")
         alt = (panel or item.caption.title or "知识库图片").replace("[", "［").replace("]", "］")
-        lines.append(f"![{alt}]({hit.image_url})")
-    if matches:
-        lines.append("采用图片时原样复制该图的 Markdown。只给出处时去掉开头的感叹号，保留该图链接。")
+        label = "图源" if item.match_kind == "exact" else "候选图源"
+        lines.append(f"{label}：![{alt}]({hit.image_url})")
     if error == "index_incomplete" and matches:
         lines.append("图片索引尚未建完，候选仅限已入库的图片，无法排除仍有其他匹配。")
     elif error:

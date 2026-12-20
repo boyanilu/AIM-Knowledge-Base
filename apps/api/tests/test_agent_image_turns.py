@@ -141,6 +141,7 @@ async def test_model_sees_only_readable_uploads_and_no_guessed_search(chat):
             assert not request.tools  # No sources in this custom agent.
             assert "第 1 张附件无法读取" in request.messages[0].content
             assert "对应第 2 张" in request.messages[0].content
+            assert "解读图片" in request.messages[0].content
             assert "无法按图核验" in request.messages[0].content
             assert [part["type"] for part in request.messages[-1].content] == ["text", "image_url"]
             raise ValueError("model does not support image input")

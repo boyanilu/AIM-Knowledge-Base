@@ -317,6 +317,8 @@ def test_first_image_lookup_precedes_text_clarification_but_respects_direct_task
     for query in ("", "查一下", "帮我查一下", "核对原书", "这张图出自哪里？", "Find the original image"):
         assert choose(query) == {"type": "function", "function": {"name": "search_context"}}
     assert choose("查一下", image=False) == "none"
+    assert choose("分析一下", image=False) == "none"
+    assert choose("分析一下") == "auto"
     assert choose("你好") == choose("只看上传图，不用检索") == "none"
     assert choose("翻译图中的文字") == "auto"
 

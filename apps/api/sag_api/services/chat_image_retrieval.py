@@ -446,11 +446,6 @@ class ChatImages:
             details["image_routes"] = self.groups[0]["routes"]
         if self.stats.get("image_to_text_failures"):
             content += "\n部分以图搜文请求失败，不能据此认定没有相关正文。"
-        if evidence:
-            content += (
-                "\n只查出处时，给出匹配程度、书名、已核实的位置和图题或子图、该图的一个链接即可。"
-                "不要附带背景、署名或其他图。同图优先选择能定位到正文的副本。"
-            )
         details["image_degraded"] = self.degraded
         details["_image_sources"] = image_evidence.image_source_records(evidence, sources)
         self.stats["image_card_characters"] = len(content)

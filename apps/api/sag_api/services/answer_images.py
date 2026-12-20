@@ -113,9 +113,9 @@ def normalize_answer(
             source_link = target.endswith("#source")
             url = target.removesuffix("#source")
             if aliases is not None or known is not None:
-                if url.startswith("#fig-"):
-                    # Only expand a card actually released to this model in this turn.
-                    url = (aliases or {}).get(url, "")
+                if url.startswith(("#fig-", r"\#fig-")):
+                    # Markdown may escape the hash. Only expand aliases issued for this turn.
+                    url = (aliases or {}).get(url.removeprefix("\\"), "")
                     source_link = True
                 if not url or _PLACEHOLDER.match(url):
                     replacements[token] = "（图源未核实）"
@@ -135,7 +135,9 @@ def normalize_answer(
                 image_count += 1
                 selected[canonical] = None
             fragment = "#source" if source_link and not token["embed"] else ""
-            if canonical + fragment != target:
+            if fragment and not token["alt"].strip():
+                replacements[token] = f"[查看图源]({canonical}{fragment})"
+            elif canonical + fragment != target:
                 start, end = token.span("target")
                 replacements[token] = line[token.start():start] + canonical + fragment + line[end:token.end()]
 

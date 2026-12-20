@@ -445,7 +445,7 @@ class SearchContextTool(Tool):
             )
         text_count = len(sections)
         if evidence:
-            explanation = any(
+            explanation = not images.request.text or any(
                 word in images.request.text.casefold()
                 for word in ("解释", "说明", "分析", "比较", "为什么", "explain", "compare")
             )

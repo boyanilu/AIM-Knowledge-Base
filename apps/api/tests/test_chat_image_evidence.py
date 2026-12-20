@@ -131,12 +131,15 @@ async def test_image_only_first_lookup_ignores_model_guess_and_reuses_original(p
         engine_manager=ctx.engine_manager, llm=Model(), tool_registry=registry, knowledge_only=True,
     )]
     assert requests[0].tool_choice == {"type": "function", "function": {"name": "search_context"}}
+    assert "解读图片" in requests[0].messages[0].content
+    assert "只问出处" not in requests[0].messages[0].content
     image_vectors.embed_query_vector.assert_awaited_once_with(
         ctx.engine_manager.settings, text="", image_path=ctx.image_path,
     )
     image_vectors.search_images.assert_awaited_once()
     assert [call.args[2] for call in builtin.retrieve_relevant_sections.await_args_list] == ["样品"]
     first = requests[1].messages[-1].content
+    assert "不要附带背景" not in first and "只给出处" not in first
     assert "](#fig-1)" in first and hit.image_url not in first
     assert "图 2-1 两类样品" in first and "(a) 蓝色样品" in first
     assert not any(text in first for text in ("未发布", "错误", "无相关资料", "无关章节"))
@@ -164,12 +167,30 @@ async def test_image_only_first_lookup_ignores_model_guess_and_reuses_original(p
         assert (citation["n"], citation["source_id"], citation["chunk_id"]) == (1, hit.source_id, "chunk-2")
 
 
+@pytest.mark.parametrize(("query", "interpret"), [
+    ("", True), ("只查原图出处", False), ("解释图中的标注，并给出出处", True),
+])
+async def test_partial_match_supplies_context_for_reading_but_never_confirms_the_origin(
+    picture, monkeypatch, query, interpret,
+):
+    ctx, doc, hit = picture
+    await _add_chunks(ctx, doc)
+    ctx.original_query = query
+    pixels = PixelMatches(kinds={hit: "partial_match"})
+    monkeypatch.setattr(image_identity, "compare_image_pixels", AsyncMock(return_value=pixels))
+    result = await builtin.SearchContextTool().invoke({"query": "改写"}, ctx)
+
+    assert [c["chunk_id"] for c in result.citations] == (["chunk-2"] if interpret else [])
+    assert "仅局部匹配" in result.content and "候选图源" in result.content
+
+
 @pytest.mark.parametrize("strategy", ["vector", "multi_jev"])
 async def test_mixed_query_preserves_user_text_and_order(picture, monkeypatch, strategy):
     ctx, doc, hit = picture
     await _add_chunks(ctx, doc)
     monkeypatch.setattr(image_identity, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
     ctx.original_query = "原始问题"
+    assert "解读图片" not in "".join(agent_service._image_guidance(ctx, image_search=True))
     ctx.persona = {"search_strategy": strategy}
     ranked = RetrievedSection(
         chunk_id="ranked", source_id=doc.sag_source_id, source_config_id=ctx.sources[0].sag_source_config_id,

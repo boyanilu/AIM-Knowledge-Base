@@ -110,6 +110,8 @@ async def test_short_model_links_are_scoped_to_emitted_cards_and_preserve_claims
     answer, citations = _finalize_answer_citations(short, refs, image_sources=context.image_sources)
     assert answer == f"正文[1]，虚构。\n[查原文]({_URL}#source) \n`![示例](#fig-1)`"
     assert [(c["n"], c["mapped"], c["chunk_id"]) for c in citations] == [(1, True, "A"), (2, False, "B")]
+    escaped = await answer_images.resolve_answer_images(r"![](\#fig-1) [](#fig-1) [](\#fig-2)", context)
+    assert escaped == f"![]({_URL}) [查看图源]({_URL}#source) （图源未核实）"
     for target in (
         "#fig-2", "https://example.invalid/placeholder#source", "https://kms.example" + _URL, "原资源URL#source",
     ):

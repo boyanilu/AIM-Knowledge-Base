@@ -61,33 +61,24 @@ def _image_guidance(context: HostToolContext, *, image_search: bool) -> list[str
         notes.append(f"第 {'、'.join(missing)} 张附件无法读取，未送入模型。说明限制并请用户重新上传，勿推测内容。")
     if len(context.attachments) > 1 and context.image_path:
         usable = "、".join(str(i) for i, path in context.image_inputs.items() if path)
-        notes.append(
-            f"本轮共 {len(context.attachments)} 张，实际可读图片按上传顺序对应第 {usable} 张。"
-            "先逐图给出查证结果或限制，再比较。不得互换图号或出处。最多内嵌三张，其余使用图源链接。"
-        )
+        notes.append(f"本轮共 {len(context.attachments)} 张，实际可读图片按上传顺序对应第 {usable} 张。")
+    if context.image_path and not context.original_query:
+        notes.append("请简要解读图片，结合关键细节说明图中主体及其关系。")
     if not image_search:
         reason = (
             "没有可用的图片附件" if not context.image_path else
             "当前范围没有可检索的知识库" if not context.sources else "未开启图片检索"
         )
-        notes.append(
-            f"{reason}，本次无法按图核验出处。不得用猜测的图片名称检索或声称已查图。"
-            "若用户另有独立文字问题，可据文字检索并说明依据。"
-        )
+        notes.append(f"{reason}，本次无法按图核验出处。勿用猜测的图名检索。")
         return notes
-    if not context.original_query:
-        notes.append(
-            "本轮只上传图片，默认仅查原图出处。先调用一次 search_context，query 填空字符串。"
-            "原图确认后只给图题、子图标记和出处，不展开推测结构或用途。"
-        )
+    if context.original_query:
+        notes.append("按用户所问作答。只问出处时，简短说明定位结果即可。")
+    else:
+        notes.append("首次按图检索时 query 留空。")
     notes.append(
-        "查图时 search_context 自动使用本轮图片和原文。只看上传图或翻译时遵从用户要求。"
-        "库图链接不含像素。严格沿用工具的匹配等级，像素一致才可称同图。局部或单幅子图不代表整图，"
-        "高度匹配也不能证明数字、标注相同。相似候选无法确认原图，用户找原图时说明限制，不罗列相似图。"
-        "区分未核验、检索失败、索引未完成和未命中，不断言库中不存在。"
-        "分清上传图可见信息和正文依据，分别核实图题、图号、子图和章节层级。文件名和路径不能证明署名或页码。"
-        "使用本轮该图的 #fig- 短链接，系统会还原地址。不要自编链接或在独立图行写编号。"
-        "解释句只引用本轮正文号 [n]。证据充分就结束检索，只有缺少具体事实才补查。"
+        "search_context 自动带图，缺少具体依据时再补查。用相关正文 [n] 解释画面，区分图中所见和推断。"
+        "说明出处时沿用工具的 Markdown 图源链接，系统会将 #fig- 短链接还原为可点击的地址。"
+        "只有像素一致才能确认原图，其他匹配注明是候选。"
     )
     return notes
 

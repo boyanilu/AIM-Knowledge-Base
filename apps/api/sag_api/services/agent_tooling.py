@@ -155,7 +155,10 @@ def _initial_tool_choice(
             return "none"
         if not normalized or (_IMAGE_LOOKUP.search(normalized) and not _DIRECT_RESPONSE_HINT.search(normalized)):
             return _named_tool_choice("search_context")
-    if _CLARIFICATION_FIRST_INTENT.fullmatch(normalized) or _SIMPLE_ARITHMETIC.fullmatch(normalized):
+    # A readable image supplies the subject of a short request such as “分析一下”.
+    if _SIMPLE_ARITHMETIC.fullmatch(normalized) or (
+        not image_search and _CLARIFICATION_FIRST_INTENT.fullmatch(normalized)
+    ):
         return "none"
     if not normalized or _DIRECT_RESPONSE_HINT.search(normalized):
         return "auto"
