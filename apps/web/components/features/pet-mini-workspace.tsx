@@ -62,14 +62,17 @@ import {
   useConversationSession,
 } from "@/components/features/chat/conversation-provider";
 import { ConversationPanel } from "@/components/features/chat/conversation-panel";
+import { ChunkView, type DetailTarget } from "@/components/features/detail-panel";
 import { CompactDocumentDetailWorkspace } from "@/components/features/document-detail-workspace";
 import { KnowledgeWorkspace } from "@/components/features/knowledge-workspace";
 import { PetHeadAvatar } from "@/components/features/pet-head-avatar";
 import { SearchPanel } from "@/components/features/search/search-panel";
 import { useSearchWorkspace } from "@/components/features/search/search-provider";
+import { imageSearchErrorKey } from "@/components/features/search/search-state";
 import { WorkspaceSectionIcon } from "@/components/features/workspace-section-icon";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
 interface MiniPanelSize {
   width: number;
@@ -106,7 +109,8 @@ interface MiniDocumentTarget {
   title: string;
 }
 
-type MiniDetailTarget = UniverseDetailTarget | MiniCitationTarget | MiniDocumentTarget;
+type MiniChunkTarget = Extract<DetailTarget, { kind: "chunk" }> & { id: string };
+type MiniDetailTarget = UniverseDetailTarget | MiniCitationTarget | MiniDocumentTarget | MiniChunkTarget;
 
 interface MiniDetailLabels {
   localKnowledge: string;
@@ -373,6 +377,7 @@ export function PetMiniWorkspace({
   const locale = useLocale();
   const t = useTranslations("PetMini");
   const nav = useTranslations("Navigation");
+  const search = useTranslations("Search");
   const detailLabels = React.useMemo<MiniDetailLabels>(() => ({
     localKnowledge: t("detail.localKnowledge"),
     knowledgeNode: t("detail.knowledgeNode"),
@@ -537,6 +542,17 @@ export function PetMiniWorkspace({
     [openDetail],
   );
 
+  const openImageSource = React.useCallback(
+    (target: DetailTarget) => {
+      if (target.kind === "document") {
+        openDetail({ kind: "document", id: target.documentId, source_id: target.sourceId, title: target.title ?? "" });
+      } else {
+        openDetail({ ...target, id: `${target.sourceId}:${target.chunkId}:${target.imageUrl ?? ""}` });
+      }
+    },
+    [openDetail],
+  );
+
   const openActivityDocument = React.useCallback(
     (item: ActivityItem) => {
       if (!item.source_id) return;
@@ -557,13 +573,20 @@ export function PetMiniWorkspace({
 
   const onSearchComplete = React.useCallback(
     (result: SearchResponse) => {
+      const imageError = imageSearchErrorKey(result.stats.image_error);
+      if (imageError && !result.sections.length && !result.images?.length) {
+        character.fail(search(imageError));
+        return;
+      }
       character.complete(
         result.sections.length
           ? t("search.found", { count: result.sections.length })
-          : t("search.noEvidence"),
+          : result.images?.length
+            ? search("imageResults", { count: result.images.length })
+            : t("search.noEvidence"),
       );
     },
-    [character, t],
+    [character, search, t],
   );
 
   const onSearchError = React.useCallback(
@@ -577,7 +600,14 @@ export function PetMiniWorkspace({
   );
 
   const openAnswerCitation = React.useCallback(
-    (citation: Citation, message: ConversationMessage) => {
+    (citation: Citation, message: ConversationMessage, imageUrl?: string) => {
+      if (imageUrl && citation.source_id && citation.chunk_id) {
+        openImageSource({
+          kind: "chunk", sourceId: citation.source_id, chunkId: citation.chunk_id, imageUrl,
+          heading: citation.heading, sourceName: citation.source_name ?? undefined,
+        });
+        return;
+      }
       const node = message.universeActivation?.nodes.find(
         (item) =>
           item.kind === "event" &&
@@ -597,7 +627,7 @@ export function PetMiniWorkspace({
         citation,
       });
     },
-    [openDetail],
+    [openDetail, openImageSource],
   );
 
   const openAnswerToolMatch = React.useCallback(
@@ -645,7 +675,7 @@ export function PetMiniWorkspace({
         detailPatchRef.current.delete(oldest);
       }
       const target = detailTargetRef.current;
-      if (!target || target.kind === "citation" || target.kind === "document") return;
+      if (!target || target.kind === "citation" || target.kind === "document" || target.kind === "chunk") return;
       const patchDetail = detailFromGraphPatch(patch, target, detailLabels);
       if (!patchDetail) return;
       setDetail((current) => current
@@ -694,7 +724,7 @@ export function PetMiniWorkspace({
       setDetailError("");
       return;
     }
-    if (detailTarget.kind === "citation" || detailTarget.kind === "document") {
+    if (detailTarget.kind === "citation" || detailTarget.kind === "document" || detailTarget.kind === "chunk") {
       setDetail(null);
       setDetailError("");
       setDetailLoading(false);
@@ -872,7 +902,9 @@ export function PetMiniWorkspace({
     [conversationRuntime],
   );
 
+  const targetImageUrl = detailTarget?.kind === "chunk" ? detailTarget.imageUrl : undefined;
   React.useEffect(() => {
+    if (targetImageUrl) return;
     const frame = window.requestAnimationFrame(() => {
       const viewport = panelRef.current?.querySelector<HTMLElement>(
         "[data-radix-scroll-area-viewport]",
@@ -880,7 +912,7 @@ export function PetMiniWorkspace({
       viewport?.scrollTo({ top: 0 });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [detailTarget?.id, detailTarget?.kind, workspaceSection]);
+  }, [detailTarget?.id, detailTarget?.kind, targetImageUrl, workspaceSection]);
 
   const changeSection = (section: WorkspaceSection) => {
     onPanelViewChange("workspace");
@@ -1016,6 +1048,8 @@ export function PetMiniWorkspace({
               {detail?.label ??
                 (detailTarget.kind === "document"
                   ? detailTarget.title
+                  : detailTarget.kind === "chunk"
+                    ? detailTarget.heading || detailTarget.sourceName || t("detail.citationTitle")
                   : detailTarget.kind === "citation"
                     ? detailTarget.citation.heading || detailTarget.citation.source_name || t("detail.citationTitle")
                     : t("detail.nodeTitle"))}
@@ -1178,6 +1212,7 @@ export function PetMiniWorkspace({
               onSearchCancel={onSearchCancel}
               onEventClick={openSearchEvent}
               onCitationClick={openSearchCitation}
+              onImageClick={openImageSource}
             />
           </div>
         </div>
@@ -1315,9 +1350,14 @@ export function PetMiniWorkspace({
                     initial={{ opacity: 0, x: 10 }}
                     animate={{ opacity: 1, x: 0 }}
                     exit={{ opacity: 0, x: -10 }}
-                    className="p-4"
+                    // Radix sizes its inner table to the widest Markdown block unless isolated.
+                    className={cn("p-4", detailTarget.kind === "chunk" && "[contain:inline-size] [overflow-wrap:anywhere]")}
                   >
-                  {detailTarget.kind === "citation" ? (
+                  {detailTarget.kind === "chunk" ? (
+                    <TooltipProvider>
+                      <ChunkView target={detailTarget} />
+                    </TooltipProvider>
+                  ) : detailTarget.kind === "citation" ? (
                     <MiniCitationDetail citation={detailTarget.citation} />
                   ) : detailLoading && !detail ? (
                     <div className="flex h-52 items-center justify-center gap-2 text-xs text-muted-foreground">

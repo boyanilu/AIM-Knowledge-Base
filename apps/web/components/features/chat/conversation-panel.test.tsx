@@ -11,7 +11,7 @@ import { ConversationPanel } from "./conversation-panel";
 
 const state = vi.hoisted(() => ({
   snapshot: null as ConversationSessionSnapshot | null,
-  send: vi.fn(), activate: vi.fn(), ensureHistory: vi.fn(), setInput: vi.fn(),
+  send: vi.fn(), retry: vi.fn(), activate: vi.fn(), ensureHistory: vi.fn(), setInput: vi.fn(),
   sources: [] as Source[],
 }));
 vi.mock("next-intl", () => ({
@@ -24,16 +24,20 @@ vi.mock("@/components/features/app-shell", () => ({
 vi.mock("./conversation-provider", () => ({
   useConversationSession: () => state.snapshot,
   useConversationRuntime: () => ({
-    activate: state.activate, ensureHistory: state.ensureHistory, send: state.send,
+    activate: state.activate, ensureHistory: state.ensureHistory, send: state.send, retry: state.retry,
     getIndexSnapshot: () => ({ activeRunSessionId: null }),
     getSessionSnapshot: () => ({ run: {} }),
   }),
-  useConversationComposer: () => ({
-    input: "Unsent draft", scoped: [{ id: "composer-source", name: "Composer selection" }],
-    images: [], webEnabled: false, setInput: state.setInput,
-    setImages: vi.fn(), setScoped: vi.fn(), setWebEnabled: vi.fn(),
-  }),
+  useConversationComposer: function useComposer() {
+    const [historyImage, setHistoryImage] = React.useState();
+    return {
+      input: "Unsent draft", scoped: [{ id: "composer-source", name: "Composer selection" }],
+      images: [], webEnabled: false, setInput: state.setInput, historyImage, setHistoryImage,
+      setImages: vi.fn(), setScoped: vi.fn(), setWebEnabled: vi.fn(),
+    };
+  },
 }));
+vi.mock("@/components/features/auth-image", () => ({ AuthImage: ({ id }: { id: string }) => <span>{id}</span> }));
 vi.mock("@/lib/api", () => ({ api: { listSources: async () => state.sources } }));
 vi.mock("@/components/features/detail-panel", () => ({ useDetailPanel: () => ({ open: vi.fn() }) }));
 vi.mock("@/components/features/markdown-content", () => ({
@@ -49,6 +53,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.sources = [];
   state.send.mockResolvedValue({});
+  state.retry.mockResolvedValue({});
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
@@ -66,6 +71,35 @@ afterEach(async () => {
 });
 
 describe("retry source scope", () => {
+  it("continues only the chosen user image with this turn's scope and never silently retries it as text", async () => {
+    const user: ConversationMessage = {
+      id: "question", threadId: "thread-1", role: "user", content: "Original question",
+      citations: [], attachments: [{ id: "first" }, { id: "second" }], steps: [],
+      createdAt: "2026-07-12T00:00:00Z", delivery: "persisted", sourceScope: [{ id: "old", name: "Old" }],
+    };
+    state.snapshot = {
+      sessionId: "session-1", agentId: "agent-1", threadId: "thread-1", error: null, run: null,
+      history: { status: "ready", requestId: 0, hasMore: false, nextCursor: null, error: null },
+      messages: [user, { ...user, id: "answer", role: "assistant", content: "An answer", attachments: [] }],
+    };
+    await act(async () => root.render(<ConversationPanel
+      sessionId="session-1" avatarNode={null} heroNode={null} emptyTitle="Chat" emptyHint="Ask"
+    />));
+    const choices = [...container.querySelectorAll("button")].filter((button) => button.textContent === english.Conversation.askAboutImage);
+    expect(choices).toHaveLength(2);
+    await act(async () => choices[1].click());
+    expect(state.send).not.toHaveBeenCalled();
+    await act(async () => container.querySelector<HTMLButtonElement>('button[title="Send"]')!.click());
+    expect(state.send).toHaveBeenCalledWith("session-1", {
+      query: "Unsent draft", sourceScope: [{ id: "composer-source", name: "Composer selection" }],
+      webEnabled: false, attachmentIds: ["second"], historyMessageId: "question",
+    });
+    expect(container.textContent).not.toContain(english.Conversation.selectedHistoryImage);
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Ask again with the original images"]')!.click());
+    expect(state.retry).toHaveBeenCalledWith("session-1", "answer");
+    expect(state.send).toHaveBeenCalledTimes(1);
+  });
+
   it("excludes deleting sources from mentions while keeping the composer selection", async () => {
     state.sources = ["active", "paused", "error", "deleting", "delete_failed"].map((status) => ({
       id: status, name: status, description: "", source_type: "document", connector_kind: "file_upload",

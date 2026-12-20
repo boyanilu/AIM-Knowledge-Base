@@ -29,7 +29,7 @@ from sag_api.enums import (
     normalize_search_strategy,
 )
 from sag_api.sag.config_builder import build_engine_config
-from sag_api.sag.content_reader import ContentReader
+from sag_api.sag.content_reader import ContentReader, ImageReferenceChunks
 from sag_api.sag.dto import (
     ChunkInfo,
     EntityInfo,
@@ -1032,6 +1032,21 @@ class EngineManager:
             source_ids_by_config=source_ids_by_config,
         )
 
+    async def search_chunk_vectors_by_vector(
+        self,
+        targets: list[tuple[str, Source | None]],
+        query_vector: list[float],
+        *,
+        query_label: str = "",
+        top_k: int,
+        requested_sources: int,
+        source_ids_by_config: dict[str, tuple[str, ...]] | None = None,
+    ) -> SearchOutcome:
+        return await self._search.search_chunk_vectors_by_vector(
+            targets, query_vector, query_label=query_label, top_k=top_k, requested_sources=requested_sources,
+            source_ids_by_config=source_ids_by_config,
+        )
+
     async def search_event_scores(
         self,
         query: str,
@@ -1262,7 +1277,7 @@ class EngineManager:
         image_paths: list[str],
         *,
         source: Source,
-    ) -> list[ChunkInfo]:
+    ) -> ImageReferenceChunks:
         return await self._content.image_reference_chunks(
             source_config_id, publication_id, image_paths, source=source,
         )
@@ -1274,7 +1289,7 @@ class EngineManager:
         *,
         source_ids: tuple[str, ...] | None = None,
         source: Source | None = None,
-    ):
+    ) -> ChunkInfo | None:
         return await self._content.get_chunk(source_config_id, chunk_id, source_ids=source_ids, source=source)
 
     async def release(self, source_config_id: str) -> None:

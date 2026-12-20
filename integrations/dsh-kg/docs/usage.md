@@ -66,6 +66,17 @@ For the exported-file route, run the command in that file's directory or replace
 
 Use the same profile and `DSH_HOME` throughout. For a custom profile, replace `web` consistently in every command.
 
+### Headless limitations
+
+The default Headless profile in DSH `0.3.0-rc.3` disables the `credentials` service required by local mode. In that case, the session has no KG tools even if `doctor` connects successfully. If this profile may use DSH credentials, enable the existing entry in `$DSH_HOME/profiles/headless/cordis.patch.yml`. The plugin leaves this choice to you.
+
+```yaml
+- id: credentials
+  disabled: false
+```
+
+The Headless command line accepts text tasks only and provides no graphical citation preview. Image search requires a host that accepts attachments in the current user message, such as Desktop or Web.
+
 ## Tools in local mode
 
 The plugin registers these 12 tools. Knowledge-base and document operations check the capabilities advertised by the connected KG before calling their endpoints.
@@ -91,6 +102,10 @@ For uploads, text ingestion and document operations, specify the target knowledg
 
 Answers can cite the text returned by `kg_search` directly. Local keyword hits may be excerpts. `kg_read` can recover omitted text or links within the same chunk. If the user requests a read, the tool truncates the output, or an excerpt lacks a specific detail needed for the answer, pass the exact `evidence_ref` and use the returned offset only as needed. For a missing passage elsewhere, search for that specific detail. A `hasMore` flag means more results matched. Stop once the evidence answers the question. Deployments with image embeddings also return image hits, each carrying its caption, heading, source name, and original image URL.
 
+When you ask to search by image and KG advertises `knowledge.search.image`, local mode sends the selected image and the original text of the current user message to the connected KG. The text may be empty. Search one still PNG, JPEG, WebP or GIF per call. The server accepts up to 10 MiB and 8,388,608 pixels. DSH attachment limits also apply. Paths, URLs, earlier attachments and tool results cannot supply the input.
+
+Image hits can be cited on their own. Matching uses the attachment stored by DSH, which may resize or transcode images. The `matchKind` field distinguishes identical pixels (`exact`), close copies (`near_duplicate`), a matching region (`partial_match`), similar candidates (`similar`) and unverified hits (`unverified`). An image mapped to a unique chunk shares that passage's citation. Otherwise use the available document citation. An `imageError` means the search was incomplete. It cannot establish that the image is absent.
+
 In DSH Desktop and Web, `kg_search` and `kg_read` include a ready-to-copy `figure_markdown` for available illustrations. The model chooses which images help explain the answer and where to place them. Citing a passage alone displays no images.
 
 The plugin resolves selected images from this turn's results through the existing connector and saves them as DSH attachments. Panels with a shared title stay together. Click the caption to open the source. No extra search, chunk read, document preview or model request is needed.
@@ -115,7 +130,8 @@ The Web agent can select a strategy through a persona or global JEV settings. As
 
 | `kg_search` argument | Selection |
 | --- | --- |
-| `query` | Required, nonblank. The local API accepts up to 4,000 characters. Include the subject, conditions, proper names and exact identifiers. Distinctive wording from a hit can guide follow-up searches. |
+| `query` | Required and nonblank for text search. The local API accepts up to 4,000 characters. Include the subject, conditions, proper names and exact identifiers. Distinctive wording from a hit can guide follow-up searches. |
+| `image_index` (local) | One-based image number in the current user message. The plugin uses the original user text and ignores `query`. Use a separate text search for rewritten terms. |
 | `source_ids` (local) | Supply up to 256 selected KB IDs in a nonempty array. Use `kg_list_sources` to resolve a named KB before searching. Put book titles in `query`. Omit this array only for unrestricted KB scope. |
 | `strategy` (local) | Prefer `vector` for semantic Q&A. Use `multi_es_fast` for lexical entity matching and multi-hop events without LLM reranking, `multi` for relationship expansion with LLM reranking, or `multi_jev` for configured JEV scoring. Both `multi_es_fast` and `multi_jev` require lexical search support. |
 | `namespaces` (embedded) | Array of configured namespace IDs. Omit to search all configured namespaces. |
@@ -159,6 +175,7 @@ Each row shows a separate call. Replace `src-demo` with a `sources[].id` from `k
 | Request | Tool | JSON arguments |
 | --- | --- | --- |
 | Find a passage by title and topic | `kg_search` | `{"query":"Engineering Drawing section line direction","strategy":"vector"}` |
+| Locate the second attached image in one KB | `kg_search` | `{"image_index":2,"source_ids":["src-demo"]}` |
 | Search the selected KB for axial elongation | `kg_search` | `{"query":"uniform bar axial elongation","source_ids":["src-demo"],"strategy":"vector","limit":8}` |
 | Search for the independent relation in the same turn | `kg_search` | `{"query":"circular shaft angle of twist","source_ids":["src-demo"],"strategy":"vector","limit":8}` |
 | Read the first 500 characters of a requested hit | `kg_read` | `{"evidence_ref":"<evidence_ref>","offset":0,"max_chars":500}` |

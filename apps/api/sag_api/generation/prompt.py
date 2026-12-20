@@ -236,10 +236,53 @@ def build_messages(
     return messages
 
 
+def prepare_image_input(query: str, attachments: list[dict[str, Any]]) -> tuple[str | list[dict], list[dict]]:
+    """Keep the visual input and the retrieval paths in the same upload order."""
+    import base64
+    from io import BytesIO
+    from pathlib import Path
+
+    from sag_api.sag.image_candidates import read_image_bytes
+
+    try:
+        from PIL import Image
+    except ImportError:
+        Image = None
+
+    content: list[dict] = [{"type": "text", "text": query}]
+    checked = []
+    for index, attachment in enumerate(attachments, 1):
+        item = {**attachment, "input_index": index}
+        checked.append(item)
+        path = item.get("path")
+        if not path:
+            item["path"] = None
+            continue
+        if Image is None:
+            item.update(path=None, decoder_unavailable=True)
+            continue
+        try:
+            data = read_image_bytes(str(Path(path).absolute()))
+            with Image.open(BytesIO(data), formats=("PNG", "JPEG", "WEBP", "GIF")) as image:
+                mime = Image.MIME[image.format]
+                if item.get("media_type", mime) != mime:
+                    raise ValueError("图片类型与文件内容不符")
+                image.verify()
+        except (OSError, ValueError, SyntaxError, EOFError, KeyError, Image.DecompressionBombError):
+            item["path"] = None
+            continue
+        item["media_type"] = mime
+        encoded = base64.b64encode(data).decode("ascii")
+        content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}})
+    if len(content) == 1:
+        return query or "（本轮图片无法读取）", checked
+    return content, checked
+
+
 def build_agent_messages(
     name: str,
     persona: dict[str, Any],
-    query: str,
+    query: str | list[dict],
     *,
     history: list[dict[str, str]] | None = None,
     language: str = "zh",
@@ -261,28 +304,12 @@ def build_agent_messages(
     empty_response = (persona.get("empty_response") or "").strip()
     if empty_response:
         parts.append(f"若检索后仍无相关资料，用这句话回应：「{empty_response}」")
-    messages: list[dict[str, str]] = [{"role": "system", "content": "\n\n".join(parts)}]
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "\n\n".join(parts)}]
     if history:
         messages.extend(history)
-    user_text = query
-    if attachments:
-        # 视觉输入：OpenAI 兼容 content parts（图片读盘转 data URL；历史轮仅保留文本）
-        import base64
-
-        content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
-        for att in attachments:
-            path, media_type = att.get("path"), att.get("media_type", "image/png")
-            if not path:
-                continue
-            try:
-                with open(path, "rb") as f:
-                    b64 = base64.b64encode(f.read()).decode()
-            except OSError:
-                continue
-            content.append({"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{b64}"}})
-        messages.append({"role": "user", "content": content})
-    else:
-        messages.append({"role": "user", "content": user_text})
+    if attachments and isinstance(query, str):
+        query, _ = prepare_image_input(query, attachments)
+    messages.append({"role": "user", "content": query})
     return messages
 
 

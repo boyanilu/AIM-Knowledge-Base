@@ -213,7 +213,15 @@ async function streamPost(
   };
 
   while (true) {
-    const { done, value } = await reader.read();
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await reader.read();
+    } catch (error) {
+      // A closed socket after a complete terminal frame cannot invalidate that answer.
+      if (terminal) return terminal;
+      throw error;
+    }
+    const { done, value } = chunk;
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     let separator = buffer.match(/\r?\n\r?\n/);
@@ -239,6 +247,7 @@ export function streamAgentAsk(
   body: {
     query: string;
     attachments?: string[];
+    history_message_id?: string;
     source_ids?: string[];
     knowledge_only?: boolean;
     web_enabled: boolean;

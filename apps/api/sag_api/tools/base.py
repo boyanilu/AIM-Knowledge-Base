@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
     from sag_api.db.models import Agent, Source
     from sag_api.sag import EngineManager
-    from sag_api.services.chat_image_retrieval import ChatImageRecall
+    from sag_api.services.chat_image_retrieval import ImageTurn
 
 
 @dataclass
@@ -53,19 +53,29 @@ class ToolContext:
     attachments: list[dict[str, Any]] = field(default_factory=list)
     # None keeps tool-only callers' query semantics. An empty string means image only.
     original_query: str | None = None
-    image_recall: ChatImageRecall | None = field(default=None, repr=False)
+    image_turn: ImageTurn | None = field(default=None, repr=False)
+    image_generation: str | None = None
+    image_sources: list[dict] = field(default_factory=list, repr=False)
+    image_section_numbers: dict[tuple[str, str, str], list[int]] = field(default_factory=dict, repr=False)
+    image_links: dict[str, str] = field(default_factory=dict, repr=False)
     # Shared by the adapters of this run only. Include passages beyond the six
     # trace previews, even when no candidate image survives the display filter.
-    image_publications: set[tuple[str, str, str]] = field(default_factory=set, repr=False)
+    image_publications: set[tuple[str, str, str, str, str | None]] = field(default_factory=set, repr=False)
     resolve_visible_sources: Callable[[], Awaitable[list[Source]]] | None = field(default=None, repr=False)
 
     @property
+    def image_inputs(self) -> dict[int, str | None]:
+        """Keep the user's numbering even when an attachment cannot be read."""
+        return {
+            item.get("input_index") or i: str(item["path"]) if item.get("path") else None
+            for i, item in enumerate(self.attachments, 1)
+            if str(item.get("media_type") or "").startswith("image/")
+        }
+
+    @property
     def image_path(self) -> str | None:
-        """Retrieval currently uses the first image of the current message."""
-        return next((
-            str(item["path"]) for item in self.attachments
-            if item.get("path") and str(item.get("media_type") or "").startswith("image/")
-        ), None)
+        """First readable image for callers that accept just one attachment."""
+        return next((path for path in self.image_inputs.values() if path), None)
 
 
 @dataclass

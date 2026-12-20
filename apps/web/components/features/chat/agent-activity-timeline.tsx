@@ -4,8 +4,9 @@ import * as React from "react";
 import { Check, ChevronDown, ChevronRight, X } from "lucide-react";
 import { useTranslations } from "next-intl";
 
-import type { MessageStep } from "@/lib/types";
+import type { Citation, MessageStep } from "@/lib/types";
 import { toolScope } from "@/lib/agent-run-activity";
+import { indexImageSources } from "@/lib/image-source";
 import { cn } from "@/lib/utils";
 import { Spinner } from "@/components/ui/spinner";
 import { RetrievalStatus } from "@/components/features/retrieval-status";
@@ -25,6 +26,8 @@ export type AgentActivityMatch = NonNullable<
 
 export interface AgentActivityTimelineProps {
   steps: readonly AgentActivityStep[];
+  /** Only final citations can confirm which images the answer used. */
+  citations?: readonly Citation[];
   collapsed?: boolean;
   onToggle?: () => void;
   onMatchClick?: (match: AgentActivityMatch, step: AgentActivityStep) => void;
@@ -57,18 +60,96 @@ function elapsedFor(step: AgentActivityStep, now: number) {
   return 0;
 }
 
+function positiveNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function ImageRunDetails({ details, citations }: {
+  details: NonNullable<MessageStep["details"]>;
+  citations?: readonly Citation[];
+}) {
+  const t = useTranslations("AgentActivity");
+  const matchLabel = useTranslations("ImageMatch");
+  const matches = Array.isArray(details.image_matches) ? details.image_matches.filter(Boolean) : [];
+  const inputs = Array.isArray(details.image_inputs)
+    ? details.image_inputs.filter((item) => positiveNumber(item?.input_index)) : [];
+  if (!inputs.length && !matches.length && !details.image_mode && !details.image_error
+    && !details.image_routes && details.image_count === undefined) return null;
+  const groups = inputs.length ? inputs : [{
+    input_index: undefined,
+    count: details.image_count ?? matches.length,
+    error: details.image_error,
+    routes: details.image_routes,
+  }];
+  const sources = citations && indexImageSources(citations);
+
+  return groups.map(({ input_index: index, count, error, routes }) => {
+    const candidates = matches.filter((item) => !index || item.input_index === index).map((item) => {
+      const located = !item.context_status || item.context_status === "chunk";
+      const source = located && item.image_url && sources?.get(item.image_url);
+      const used = source && source.refs.some((ref) => ref.input_index === item.input_index)
+        && (!item.source_id || source.citation.source_id === item.source_id)
+        && (!item.chunk_id || source.citation.chunk_id === item.chunk_id);
+      return { item, used, number: used ? source.citation.n : located ? item.n : null };
+    });
+    const adopted = new Set(candidates.filter(({ used }) => used).map(({ item }) => item.image_url));
+    const routeEntries = Object.entries(routes ?? {}).filter(([mode, route]) =>
+      (mode === "image_only" || mode === "image_text") && route && Number.isFinite(route.count),
+    );
+    return (
+      <div key={index ?? "single"} className="mt-2 space-y-1 border-t pt-2">
+        <div className="flex flex-wrap gap-x-3 font-medium text-foreground/80">
+          {index && <span>{t("imageInput", { index })}</span>}
+          {routeEntries.map(([mode, route]) => (
+            <span key={mode}>
+              {t("imageRoute", { mode, count: route.count })}
+              {route.error && ` · ${t("imageError", { reason: route.error })}`}
+            </span>
+          ))}
+          <span>{t("imageCandidates", { count: Number.isFinite(count) ? count : candidates.length })}</span>
+          {sources && <span>{t("imageCited", { count: adopted.size })}</span>}
+        </div>
+        {error && !routeEntries.some(([, route]) => route.error === error)
+          && <div>{t("imageError", { reason: error })}</div>}
+        {candidates.map(({ item, number }, position) => {
+          const kind = item.match_kind;
+          const match = kind === "exact" || kind === "near_duplicate" || kind === "partial_match"
+            || kind === "similar" ? kind : "unverified";
+          const description = [item.source_name, item.filename, item.heading, item.caption, item.panel]
+            .filter((part) => typeof part === "string" && part).join(" · ");
+          const reason = typeof item.reason === "string" ? item.reason.replace(/^query_/, "") : "";
+          return (
+            <div key={position} className="break-words">
+              {positiveNumber(number) && <span className="mr-1 font-mono">[{number}]</span>}
+              <span className="text-foreground/85">{matchLabel(match)}</span>
+              {description && ` · ${description}`}
+              {reason && (match === "unverified" || reason === "caption_conflict")
+                && ` · ${t("imageVerification", { reason })}`}
+              {item.context_status !== "chunk" && !positiveNumber(number) && ` · ${t("imageLocation", {
+                status: item.context_status || "unavailable",
+              })}`}
+            </div>
+          );
+        })}
+      </div>
+    );
+  });
+}
+
 function ToolRunDetails({
   step,
+  citations,
   onMatchClick,
 }: {
   step: AgentActivityStep;
+  citations?: readonly Citation[];
   onMatchClick?: AgentActivityTimelineProps["onMatchClick"];
 }) {
   const t = useTranslations("AgentActivity");
   const details = step.details;
   const entries = Object.entries(step.arguments ?? {});
   const scope = toolScope(step);
-  const matches = details?.matches ?? [];
+  const matches = Array.isArray(details?.matches) ? details.matches.slice(0, 6) : [];
   const hasHeader = entries.length > 0 || scope.kind !== null;
 
   return (
@@ -96,6 +177,8 @@ function ToolRunDetails({
         </dl>
       )}
 
+      {details && <ImageRunDetails details={details} citations={citations} />}
+
       {matches.length > 0 && (
         <div className={cn("space-y-1.5", hasHeader && "mt-2 border-t pt-2")}>
           <div className="font-medium text-foreground/70">{t("matches")}</div>
@@ -116,7 +199,7 @@ function ToolRunDetails({
                 )}
               >
                 <span className="flex min-w-0 items-center gap-1.5 text-foreground/85">
-                  <span className="shrink-0 font-mono">[{match.n ?? index + 1}]</span>
+                  {positiveNumber(match.n) && <span className="shrink-0 font-mono">[{match.n}]</span>}
                   <span className="truncate font-medium">{match.heading || t("passage")}</span>
                   {match.score_source === "image_reference" ? (
                     <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
@@ -137,7 +220,7 @@ function ToolRunDetails({
         </div>
       )}
 
-      {details?.output_preview && (
+      {details?.output_preview && !details.image_mode && (
         <div className={cn("whitespace-pre-wrap break-words", hasHeader && "mt-2 border-t pt-2")}>
           {details.output_preview}
         </div>
@@ -148,6 +231,7 @@ function ToolRunDetails({
 
 export function AgentActivityTimeline({
   steps,
+  citations,
   collapsed: collapsedProp,
   onToggle,
   onMatchClick,
@@ -252,6 +336,7 @@ export function AgentActivityTimeline({
               step.kind === "tool" &&
               (Boolean(step.arguments && Object.keys(step.arguments).length) ||
                 Boolean(step.details?.matches?.length) ||
+                Boolean(step.details?.image_mode || step.details?.image_matches?.length) ||
                 Boolean(toolScope(step).kind) ||
                 Boolean(step.details?.sources?.length) ||
                 Boolean(step.details?.output_preview));
@@ -333,6 +418,8 @@ export function AgentActivityTimeline({
                           {step.name === "search_context" && typeof step.count === "number"
                             ? t("retrieved", { count: step.count })
                             : ""}
+                          {typeof step.details?.image_count === "number"
+                            && `${t("imageCandidates", { count: step.details.image_count })} · `}
                           {formatDuration(elapsed)}
                         </>
                       )}
@@ -351,6 +438,7 @@ export function AgentActivityTimeline({
                 {expanded && (
                   <ToolRunDetails
                     step={step}
+                    citations={citations}
                     onMatchClick={onMatchClick}
                   />
                 )}

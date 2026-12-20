@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import quote
 
 from sag_api.core.logging import get_logger
@@ -31,6 +31,13 @@ if TYPE_CHECKING:
     from sag_api.sag.engine_access import EngineAccess
 
 log = get_logger("sag")
+
+_IMAGE_REFERENCE_LIMIT = 64
+
+
+class ImageReferenceChunks(NamedTuple):
+    chunks: list[ChunkInfo]
+    complete: bool
 
 
 class ContentReader:
@@ -755,45 +762,53 @@ class ContentReader:
         image_paths: list[str],
         *,
         source: Source,
-    ) -> list[ChunkInfo]:
-        """Prioritize full relative paths before the bound. Callers verify parsed asset identity."""
+    ) -> ImageReferenceChunks:
+        """Return one bounded page and whether it covers all possible references."""
         from sqlalchemy import case, or_, select
         from zleap.sag.db.models import SourceChunk
 
         paths = {path for path in image_paths if path}
         if not paths or not publication_id:
-            return []
+            return ImageReferenceChunks([], True)
         await self._access.ensure_read_runtime({source_config_id: source})
+
+        columns = (SourceChunk.content, SourceChunk.raw_content)
 
         def mentions(values: set[str]):
             terms = {spelling for value in values for spelling in (value, quote(value, safe="/"))}
             return or_(*(
-                column.contains(term, autoescape=True)
-                for column in (SourceChunk.content, SourceChunk.raw_content) for term in sorted(terms)
+                column.contains(term, autoescape=True) for column in columns for term in sorted(terms)
             ))
 
-        # Older Markdown may escape only part of the target. Keep filename
-        # matches as a bounded fallback, behind the canonical path spellings.
+        # A partially percent-encoded filename may match neither spelling.
+        # HTML can also use character references, even in the /images/ separator.
+        # Only the Markdown parser in the caller can prove an exact reference.
+        possible = or_(
+            mentions({path.rsplit("/", 1)[-1] for path in paths}),
+            *(column.like("%/images/%!%%", escape="!") for column in columns),
+            *(column.ilike("%<img%&%") for column in columns),
+        )
         stmt = (
             select(SourceChunk.id, SourceChunk.heading, SourceChunk.content, SourceChunk.raw_content, SourceChunk.rank)
             .where(
                 SourceChunk.data_source_id == source_config_id,
                 SourceChunk.source_id == publication_id,
-                mentions({path.rsplit("/", 1)[-1] for path in paths}),
+                possible,
             )
             .order_by(case((mentions(paths), 0), else_=1), SourceChunk.rank, SourceChunk.id)
-            .limit(min(64, 8 * len(paths)))
+            .limit(_IMAGE_REFERENCE_LIMIT + 1)
         )
         factory = await self._access.relational_session_factory(source_config_id)
         async with factory() as session:
             rows = (await session.execute(stmt)).all()
-        return [
+        chunks = [
             ChunkInfo(
                 chunk_id=row.id, publication_id=publication_id, heading=row.heading or "",
                 content=row.content or "", raw_content=row.raw_content or "", rank=row.rank or 0,
             )
-            for row in rows
+            for row in rows[:_IMAGE_REFERENCE_LIMIT]
         ]
+        return ImageReferenceChunks(chunks, len(rows) <= _IMAGE_REFERENCE_LIMIT)
 
     async def get_chunk(
         self,
@@ -847,6 +862,7 @@ class ContentReader:
             chunk_id=row.id,
             publication_id=row.source_id,
             raw_content=raw,
+            original_raw_content=row.raw_content if raw != row.raw_content else None,
             source_span=span,
             heading=(row.heading or "").strip(),
             content=(row.content or row.raw_content or "").strip(),

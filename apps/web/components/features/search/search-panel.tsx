@@ -33,7 +33,7 @@ import type {
   Source,
 } from "@/lib/types";
 import { useApp } from "@/components/features/app-shell";
-import { useDetailPanel } from "@/components/features/detail-panel";
+import { useDetailPanel, type DetailTarget } from "@/components/features/detail-panel";
 import {
   useSearchWorkspace,
   type SearchContentView,
@@ -43,6 +43,7 @@ import {
   ActivityTimeline,
   ResultList,
   SearchHistoryList,
+  SearchImageStatus,
   SearchImageStrip,
   SearchScanning,
   SearchSummaryCard,
@@ -97,6 +98,7 @@ export interface SearchPanelProps {
   onActivityClick?: (item: ActivityItem) => void;
   onEventClick?: (event: SearchEvent, result: SearchResponse) => void;
   onCitationClick?: (citation: Citation, result: SearchResponse) => void;
+  onImageClick?: (target: DetailTarget) => void;
   className?: string;
 }
 
@@ -119,6 +121,7 @@ export function SearchPanel({
   onActivityClick,
   onEventClick,
   onCitationClick,
+  onImageClick,
   className,
 }: SearchPanelProps) {
   const t = useTranslations("Search");
@@ -309,8 +312,8 @@ export function SearchPanel({
   function changeStrategy(value: SearchStrategy) {
     if (value === search.strategy) return;
     search.setStrategy(value);
-    const activeQuery = search.query.trim() || search.lastQuery;
-    if ((search.result !== null || search.busy) && activeQuery) {
+    const activeQuery = search.query.trim() || (search.imageAttachment ? "" : search.lastQuery);
+    if ((search.result !== null || search.busy) && (activeQuery || search.imageAttachment)) {
       void executeSearch({
         query: activeQuery,
         strategy: value,
@@ -341,14 +344,15 @@ export function SearchPanel({
     () => search.result?.sections.map(sectionCitation) ?? [],
     [search.result],
   );
-  const resultStatus =
-    search.phase === "loading-more"
-      ? t("loadingMoreEvidence")
-      : search.busy && search.result === null
-        ? t("retrievingEvidence")
-        : search.result
-          ? t("selectedEvidence", { count: search.result.sections.length })
-          : "";
+  const sectionCount = search.result?.sections.length ?? 0;
+  const imageCount = search.result?.images?.length ?? 0;
+  let resultStatus = "";
+  if (search.phase === "loading-more") resultStatus = t("loadingMoreEvidence");
+  else if (search.busy && !search.result) resultStatus = t("retrievingEvidence");
+  else if (imageCount && !sectionCount) resultStatus = t("imageResults", { count: imageCount });
+  else if (search.result && (sectionCount || !search.result.stats.image_error)) {
+    resultStatus = t("selectedEvidence", { count: sectionCount + imageCount });
+  }
   const currentSortLabel =
     resultSort === "relevance" ? t("sortRelevance") : t("sortTime");
   const nextSortLabel =
@@ -691,6 +695,7 @@ export function SearchPanel({
           )}
         >
           <RetrievalStatus stats={search.result.stats} requestedStrategy={search.lastStrategy} />
+          <SearchImageStatus error={search.result.stats.image_error} />
           <div className="flex items-center justify-between gap-3 px-1">
             <h2 className="flex items-center gap-2 text-sm font-medium">
               {t("results")}
@@ -787,7 +792,7 @@ export function SearchPanel({
             </div>
           )}
           {search.result.images && search.result.images.length > 0 && (
-            <SearchImageStrip images={search.result.images} compact={compact} />
+            <SearchImageStrip images={search.result.images} compact={compact} onImageClick={onImageClick} />
           )}
           {activeView === "graph" && search.result.events.length > 0 ? (
             <div className="min-h-[360px] flex-1">

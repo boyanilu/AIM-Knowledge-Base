@@ -60,18 +60,25 @@ describe('local KG citations', () => {
     const { host, http, manager, index, cache, connection } = setup()
     http.mockResolvedValueOnce(Response.json({
       query: '课本', stats: {}, sections: [{ ...chunk, rank: 1, score: 0.9 }],
-      images: [{ id: 'image', document_id: 'doc', source_id: 'kb', image_url: asset, citation }],
+      images: [
+        { id: 'image', document_id: 'doc', source_id: 'kb', image_url: asset, chunk_id: 'ch', context_status: 'ambiguous', citation },
+        { id: 'located', document_id: 'doc', source_id: 'kb', image_url: asset, chunk_id: 'ch', context_status: 'chunk', citation },
+        { id: 'unrelated', document_id: 'different', source_id: 'kb', image_url: asset, citation },
+      ],
     })).mockResolvedValueOnce(Response.json({ ...chunk, content: chunk.content + '\n\n![](' + asset + ')' }))
     const search = createSearchTool(manager, config, host.link)
     const args = { query: '课本' }
     const result = await search.execute(args, exec)
     expect(validateJsonSchemaValue(search.output.schema, result)).toEqual([])
-    const { evidences: [evidence], images: [image] } = result as {
-      evidences: [{ citationHref: string; evidenceRef: string }]; images: [{ citationHref: string }]
+    const { evidences: [evidence], images: [image, located, unrelated] } = result as {
+      evidences: [{ citationHref: string; evidenceRef: string }]; images: [{ citationHref: string }, { citationHref: string }, object]
     }
     expect(evidence.citationHref).toMatch(/^\.\/\.aim-citations\/c_[\w-]{22}\.aimref$/)
     expect(image.citationHref).toBeTruthy()
     expect(image.citationHref).not.toEqual(evidence.citationHref)
+    expect(image).not.toHaveProperty('chunkId')
+    expect(located).toMatchObject({ citationHref: evidence.citationHref, chunkId: 'ch' })
+    expect(unrelated).not.toHaveProperty('citationHref')
     const citePage = vi.fn(host.link)
     const read = createReadTool(manager, config, citePage)
     const input = { evidence_ref: evidence.evidenceRef, max_chars: chunk.content.length }
@@ -91,6 +98,8 @@ describe('local KG citations', () => {
     await expect(stat(cache)).rejects.toMatchObject({ code: 'ENOENT' })
     expect((await host.fetch(request(image.citationHref))).ok).toBe(true)
     expect(String(http.mock.lastCall?.[0])).toContain('/sources/kb/documents/doc/citation-preview?')
+    expect((await host.fetch(request(located.citationHref))).ok).toBe(true)
+    expect(String(http.mock.lastCall?.[0])).toContain(`/sources/kb/chunks/ch/preview?revision=${revision}`)
     expect(await host.link(connection, undefined, hit)).toEqual({})
     connection.capabilities.capabilities.pop()
     expect(await host.link(connection, sessionId, hit)).toEqual({})

@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Event
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
@@ -646,7 +646,9 @@ async def test_search_context_tool_uses_image_attachment(tmp_path: Path, monkeyp
             return_value=SearchOutcome(query="", sections=[section], stats={"candidates": 1})
         )
     )
-    engine_manager = SimpleNamespace(_settings=runtime_settings, _search=fake_search)
+    engine_manager = SimpleNamespace(
+        _settings=runtime_settings, search_chunk_vectors_by_vector=fake_search.search_chunk_vectors_by_vector,
+    )
     source = SimpleNamespace(id="src-1", name="导弹总体设计", sag_source_config_id="cfg-1")
     ctx = ToolContext(
         engine_manager=engine_manager,
@@ -788,6 +790,88 @@ def test_first_concurrent_image_table_creation_keeps_both_documents(tmp_path: Pa
     assert db.open_table(store.IMAGE_TABLE_NAME).count_rows() == 2
 
 
+def test_image_hits_require_finite_distance_and_matching_local_asset(monkeypatch):
+    from sag_api.sag import image_vectors
+
+    row = {
+        "id": "id", "document_id": "doc", "source_id": "src", "assets_dir": "book.assets", "image_path": "figure.png",
+        "image_url": "/api/v1/sources/src/assets/book.assets/images/figure.png?publication=book",
+    }
+    table = MagicMock()
+    table.search.return_value.metric.return_value.limit.return_value.to_list.return_value = [
+        row, *[{**row, "_distance": d} for d in (None, "invalid", float("inf"), float("-inf"), float("nan"))],
+        {**row, "_distance": 0, "source_id": "other"},
+        {**row, "_distance": 0, "image_url": row["image_url"] + "&publication=other"},
+        {**row, "_distance": 0, "image_path": "wrong.png"},
+        {**row, "_distance": 0.125},
+    ]
+    monkeypatch.setattr(image_vectors, "_open_image_table", lambda *_: table)
+    hit, = image_vectors._search_rows_sync("data", [1.0], top_k=12)
+    assert hit.score == 0.875 and hit.asset_key == ("src", "doc", "book", "book.assets", "figure.png")
+
+
+async def test_image_fingerprint_recovers_only_missing_visible_copies_at_real_scores(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    from sag_api.sag import image_vectors
+
+    settings = Settings(
+        _env_file=None, embedding_model="qwen3-vl-embedding", embedding_dimensions=2,
+        embedding_base_url="https://dashscope.aliyuncs.com/api/v1",
+    )
+    adapter = image_vectors.build_multimodal_embedding_adapter(settings)
+    image = tmp_path / "query.png"
+    image.write_bytes(_make_png(320, 240))
+    other = _make_png(240, 240)
+
+    def row(name, vector, *, publication="live", original=True):
+        path = f"{name}.png"
+        item = SimpleNamespace(heading="Chapter", caption=f"Figure {name}")
+        fingerprint = image_vectors._fingerprint(item, image.read_bytes() if original else other, adapter)
+        return {
+            "id": f"doc:{path}", "source_id": "src", "document_id": "doc", "assets_dir": "book.assets",
+            "image_path": path,
+            "image_url": f"/api/v1/sources/src/assets/book.assets/images/{path}?publication={publication}",
+            "heading": item.heading, "caption": item.caption, "vector": vector, "input_fingerprint": fingerprint,
+        }
+
+    rows = [
+        *[row(str(i), [10, i], original=False) for i in range(6)],
+        row("one", [3, 4]), row("two", [5, 12]), row("three", [0, 1]),
+        row("hidden", [1, 0], publication="parked"),
+    ]
+    generation = uuid4().hex
+    db = store._open_lancedb(str(tmp_path), generation)
+    table = db.create_table(store.IMAGE_TABLE_NAME, data=rows, schema=store.image_table_schema(2))
+    version = table.version
+    kwargs = dict(
+        data_dir=str(tmp_path), query_vector=[1.0, 0.0], publications_by_source={"src": ("live",)},
+        top_k=6, generation=generation, settings=settings,
+    )
+    baseline = await search_images(**kwargs)
+    assert [h.image_path for h in baseline] == [f"{i}.png" for i in range(6)]
+    supplemented = await search_images(**kwargs, image_path=str(image))
+    assert supplemented[:4] == baseline[:4]
+    assert [(h.image_path, h.score, h.recall_origin) for h in supplemented[4:]] == [
+        ("one.png", 0.6, "fingerprint"), ("two.png", 0.3846, "fingerprint"),
+    ]
+    # An in-list copy leaves the entire original ranking untouched, even with other visible copies.
+    larger = {**kwargs, "top_k": 7}
+    assert await search_images(**larger, image_path=str(image)) == await search_images(**larger)
+    assert await search_images(**kwargs, image_path=str(tmp_path / "missing.png")) == baseline
+    stale = settings.model_copy(update={"embedding_max_tokens": settings.embedding_max_tokens + 1})
+    assert await search_images(**{**kwargs, "settings": stale}, image_path=str(image)) == baseline
+    legacy = store._open_lancedb(str(tmp_path))
+    schema = table.schema.remove(table.schema.get_field_index("input_fingerprint"))
+    old_rows = [{k: r[k] for k in schema.names} for r in rows]
+    old = legacy.create_table(store.IMAGE_TABLE_NAME, data=old_rows, schema=schema)
+    assert await search_images(**{**kwargs, "generation": None}, image_path=str(image)) == baseline
+    assert "input_fingerprint" not in old.schema.names
+    monkeypatch.setattr(image_vectors, "_MAX_FINGERPRINT_ROWS", 8)
+    assert await search_images(**kwargs, image_path=str(image)) == baseline
+    assert table.version == version
+
+
 def test_image_hits_are_filtered_by_current_publication():
     from sag_api.sag.image_vectors import ImageSearchHit
     from sag_api.services.retrieval_service import filter_images_by_publication
@@ -814,14 +898,18 @@ def test_image_hits_are_filtered_by_current_publication():
 @pytest.mark.asyncio
 async def test_global_search_discards_images_when_publication_changes(monkeypatch):
     from sag_api.api.v1 import search as search_routes
+    from sag_api.sag.image_vectors import ImageSearchHit
     from sag_api.schemas.search import GlobalSearchRequest, ImageHitOut
+    from sag_api.services.image_retrieval import ImageQuery, ImageRecall
+    from sag_api.services.retrieval_service import PublicationSnapshot
 
     source = SimpleNamespace(id="src", name="Manual", sag_source_config_id="cfg")
-    old_image = ImageHitOut(
-        id="old", source_id="src", source_name="Manual", document_id="doc",
+    old_hit = ImageSearchHit(
+        id="old", source_id="src", document_id="doc", publication_id="old",
         image_url="/api/v1/sources/src/assets/book.assets/images/old.png?publication=old",
         caption="Old", heading="Manual", score=0.9,
     )
+    old_image = ImageHitOut.model_validate(old_hit, from_attributes=True)
     section = RetrievedSection(
         chunk_id="chunk-old", heading="Old", content="Old evidence", score=0.9,
         rank=1, source_config_id="cfg", source_id="old",
@@ -829,14 +917,20 @@ async def test_global_search_discards_images_when_publication_changes(monkeypatc
     monkeypatch.setattr(search_routes, "search_source_candidates", AsyncMock(return_value=[source]))
     monkeypatch.setattr(
         search_routes,
-        "published_document_inputs",
-        AsyncMock(side_effect=[{"cfg": ("old",)}, {"cfg": ("new",)}]),
+        "publication_snapshot",
+        AsyncMock(side_effect=[PublicationSnapshot({"cfg": (pub,)}, frozenset()) for pub in ("old", "new")]),
     )
     monkeypatch.setattr(
         search_routes,
         "_recall_images",
-        AsyncMock(return_value=([old_image], [1.0, 0.0])),
+        AsyncMock(return_value=ImageRecall(
+            ImageQuery("q", "query.png", {"src": ("old",)}, None), hits=[old_hit], vector=[1.0, 0.0],
+        )),
     )
+    monkeypatch.setattr(
+        search_routes.image_retrieval, "image_index_problem", AsyncMock(return_value="index_incomplete"),
+    )
+    monkeypatch.setattr(search_routes, "_search_images", AsyncMock(return_value=[old_image]))
     monkeypatch.setattr(
         search_routes,
         "_retrieve_search_evidence",
@@ -854,3 +948,4 @@ async def test_global_search_discards_images_when_publication_changes(monkeypatc
 
     assert prepared.response.sections == []
     assert prepared.response.images == []
+    assert prepared.response.stats["image_error"] == "publication_changed"

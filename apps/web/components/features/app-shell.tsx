@@ -131,6 +131,7 @@ const CONVERSATION_TRANSPORT: ConversationTransport = {
     threadId,
     query,
     attachmentIds,
+    historyMessageId,
     sourceIds,
     knowledgeOnly,
     webEnabled,
@@ -153,6 +154,7 @@ const CONVERSATION_TRANSPORT: ConversationTransport = {
       {
         query,
         attachments: attachmentIds,
+        history_message_id: historyMessageId,
         source_ids: sourceIds,
         knowledge_only: knowledgeOnly === true || !webEnabled,
         web_enabled: webEnabled,

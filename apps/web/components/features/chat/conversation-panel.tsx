@@ -65,6 +65,7 @@ function MessageActions({
   citations,
   createdAt,
   onRetry,
+  retryImages,
   onDelete,
   onCitationClick,
 }: {
@@ -72,6 +73,7 @@ function MessageActions({
   citations: Citation[];
   createdAt?: string;
   onRetry?: () => void;
+  retryImages?: boolean;
   onDelete?: () => void;
   onCitationClick?: (citation: Citation) => void;
 }) {
@@ -109,11 +111,11 @@ function MessageActions({
         {onRetry && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <button type="button" onClick={onRetry} className={btn} aria-label={t("answerAgain")}>
+              <button type="button" onClick={onRetry} className={btn} aria-label={t(retryImages ? "retryImages" : "answerAgain")}>
                 <RotateCcw className="size-3.5" />
               </button>
             </TooltipTrigger>
-            <TooltipContent>{t("retry")}</TooltipContent>
+            <TooltipContent>{t(retryImages ? "retryImages" : "retry")}</TooltipContent>
           </Tooltip>
         )}
         {onDelete && (
@@ -158,7 +160,7 @@ export interface ConversationPanelProps {
   beforeMessages?: React.ReactNode;
   /** 来自图谱等外部入口的显式草稿；相同 id 只应用一次。 */
   draftPrompt?: { id: number; text: string } | null;
-  onCitationClick?: (citation: Citation, message: ConversationMessage) => void;
+  onCitationClick?: (citation: Citation, message: ConversationMessage, imageUrl?: string) => void;
   onToolMatchClick?: (
     match: AgentActivityMatch,
     step: AgentActivityStep,
@@ -197,6 +199,8 @@ export function ConversationPanel({
     setInput,
     images,
     setImages,
+    historyImage,
+    setHistoryImage,
     scoped,
     setScoped,
     webEnabled,
@@ -328,9 +332,9 @@ export function ConversationPanel({
   }, [active, sessionId, setInput]);
 
   const handleTranscriptCitation = React.useCallback(
-    (citation: Citation, message: ConversationMessage) => {
+    (citation: Citation, message: ConversationMessage, imageUrl?: string) => {
       if (onCitationClick) {
-        onCitationClick(citation, message);
+        onCitationClick(citation, message, imageUrl);
         return;
       }
       if (!citation.chunk_id || !citation.source_id) return;
@@ -340,7 +344,7 @@ export function ConversationPanel({
         chunkId: citation.chunk_id,
         heading: citation.heading ?? undefined,
         sourceName: citation.source_name ?? undefined,
-        eventRefs: citation.event_refs,
+        ...(imageUrl ? { imageUrl } : { eventRefs: citation.event_refs }),
       });
     },
     [detailPanel, onCitationClick],
@@ -373,15 +377,37 @@ export function ConversationPanel({
       message.attachments.length ? (
         <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
           {message.attachments.map((attachment, index) => (
-            <AuthImage
-              key={attachment.id ?? index}
-              id={attachment.id}
-              className="max-h-40 max-w-56 rounded-lg border object-cover shadow-soft"
-            />
+            <div key={`${index}:${attachment.id}`} className="flex min-w-0 flex-col items-center gap-1">
+              <AuthImage
+                id={attachment.id}
+                alt={t("inputImage", { index: index + 1 })}
+                className="max-h-40 max-w-full rounded-lg border object-contain shadow-soft sm:max-w-56"
+              />
+              {message.attachments.length > 1 && (
+                <span className="text-xs text-muted-foreground">{t("inputImage", { index: index + 1 })}</span>
+              )}
+              {message.delivery === "persisted" && attachment.id && (!attachment.media_type || attachment.media_type.startsWith("image/")) && (
+                <button
+                  type="button"
+                  disabled={streaming || submitting}
+                  onClick={() => {
+                    if (images.length) {
+                      toast.error(t("removeNewImages"));
+                      return;
+                    }
+                    setHistoryImage({ messageId: message.id, attachmentId: attachment.id, index: index + 1 });
+                    textareaRef.current?.focus();
+                  }}
+                  className="rounded-md px-2 py-1 text-xs text-primary hover:bg-primary/10 disabled:opacity-50"
+                >
+                  {t("askAboutImage")}
+                </button>
+              )}
+            </div>
           ))}
         </div>
       ) : null,
-    [],
+    [images.length, setHistoryImage, streaming, submitting, t],
   );
 
   const deleteTranscriptMessage = React.useCallback(
@@ -407,11 +433,20 @@ export function ConversationPanel({
             content={message.content}
             citations={message.citations}
             createdAt={message.createdAt}
-            onRetry={
-              canMutate && previousUser?.content
-                ? () => sendRef.current(previousUser.content, previousUser.sourceScope)
-                : undefined
-            }
+            retryImages={!!previousUser?.attachments.length}
+            onRetry={canMutate && previousUser
+              ? previousUser.attachments.length
+                ? () => {
+                    followOutputRef.current = true;
+                    setStepsCollapsed(false);
+                    void runtime.retry(sessionId, message.id).catch((error) => {
+                      toast.error(error instanceof Error ? error.message : t("historyImageUnavailable"));
+                    });
+                  }
+                : previousUser.content
+                  ? () => sendRef.current(previousUser.content, previousUser.sourceScope)
+                  : undefined
+              : undefined}
             onDelete={
               canMutate && message.delivery === "persisted"
                 ? () => void deleteTranscriptMessage(message.id)
@@ -425,7 +460,7 @@ export function ConversationPanel({
         </>
       );
     },
-    [deleteTranscriptMessage, handleTranscriptCitation, showPromptPreview, streaming],
+    [deleteTranscriptMessage, handleTranscriptCitation, runtime, sessionId, showPromptPreview, streaming, t],
   );
 
   const transcriptLive = session.run
@@ -498,6 +533,10 @@ export function ConversationPanel({
     if (!files) return;
     const incoming = Array.from(files).filter((f) => f.type.startsWith("image/"));
     if (!incoming.length) return;
+    if (historyImage) {
+      toast.error(t("removeHistoryImage"));
+      return;
+    }
     setImages((prev) => {
       const room = MAX_IMAGES - prev.length;
       const accepted = incoming.slice(0, Math.max(0, room));
@@ -519,11 +558,20 @@ export function ConversationPanel({
     });
   }
 
-  async function send(text?: string, sourceScope?: MessageSourceScope[] | null) {
+  async function send(text?: string, sourceScope?: MessageSourceScope[] | null, fromComposer = false) {
     const query = (text ?? input).trim();
     const pendingImages = images;
+    const selectedImage = fromComposer ? historyImage : undefined;
     const selectedScope = (sourceScope ?? scoped).map((source) => ({ ...source }));
-    if ((!query && pendingImages.length === 0) || uploadingRef.current) return;
+    if ((!query && pendingImages.length === 0 && !selectedImage) || uploadingRef.current) return;
+    if (selectedImage && (pendingImages.length || !messages.some((message) =>
+      message.role === "user" && message.id === selectedImage.messageId
+      && message.attachments[selectedImage.index - 1]?.id === selectedImage.attachmentId
+    ))) {
+      setHistoryImage();
+      toast.error(t("historyImageUnavailable"));
+      return;
+    }
     if (!capabilities?.llm_configured) {
       toast.error(t("modelNotConfigured"));
       getDiagnosticsStore().record("error", {
@@ -546,7 +594,8 @@ export function ConversationPanel({
       runtime.activate(sessionId);
       const request = runtime.send(sessionId, {
         query,
-        attachmentIds: uploaded.map((item) => item.id),
+        attachmentIds: selectedImage ? [selectedImage.attachmentId] : uploaded.map((item) => item.id),
+        ...(selectedImage ? { historyMessageId: selectedImage.messageId } : {}),
         sourceScope: selectedScope,
         webEnabled,
       });
@@ -560,6 +609,7 @@ export function ConversationPanel({
       setInput("");
       imagesRef.current = [];
       setImages([]);
+      if (selectedImage) setHistoryImage();
       pendingImages.forEach((image) => URL.revokeObjectURL(image.url));
       setStepsCollapsed(false);
       followOutputRef.current = true;
@@ -636,7 +686,7 @@ export function ConversationPanel({
       window.requestAnimationFrame(() => {
         const valueAfter = textareaRef.current?.value;
         if (valueAfter === undefined) return;
-        if (shouldSubmitAfterEnter(valueBefore, valueAfter)) send(valueAfter);
+        if (shouldSubmitAfterEnter(valueBefore, valueAfter)) send(valueAfter, undefined, true);
       });
     }
   }
@@ -782,9 +832,18 @@ export function ConversationPanel({
               <span>{t("dropImageHint")}</span>
             </div>
           )}
+          {historyImage && (
+            <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
+              <AuthImage key={historyImage.attachmentId} id={historyImage.attachmentId} className="size-14 rounded-md border object-contain" />
+              <span>{t("selectedHistoryImage", { index: historyImage.index })}</span>
+              <button type="button" aria-label={t("removeImage")} onClick={() => setHistoryImage()} className="rounded-full p-1 hover:bg-muted">
+                <X className="size-4" />
+              </button>
+            </div>
+          )}
           {images.length > 0 && (
             <div className="flex flex-wrap gap-2 px-1">
-              {images.map((img) => (
+              {images.map((img, index) => (
                 <div key={img.url} className="group/thumb relative">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
@@ -792,6 +851,7 @@ export function ConversationPanel({
                     alt={img.file.name}
                     className="size-14 rounded-md border object-cover"
                   />
+                  {images.length > 1 && <span className="absolute bottom-0.5 left-0.5 rounded bg-background/90 px-1 text-xs">{index + 1}</span>}
                   <button
                     type="button"
                     onClick={() => removeImage(img.url)}
@@ -948,7 +1008,7 @@ export function ConversationPanel({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="start">
                   <DropdownMenuItem
-                    disabled={images.length >= MAX_IMAGES}
+                    disabled={!!historyImage || images.length >= MAX_IMAGES}
                     onClick={() => fileRef.current?.click()}
                   >
                     <ImagePlus className="size-4" />
@@ -1056,8 +1116,8 @@ export function ConversationPanel({
             ) : (
               <Button
                 size="icon"
-                onClick={() => send()}
-                disabled={submitting || (!input.trim() && images.length === 0)}
+                onClick={() => send(undefined, undefined, true)}
+                disabled={submitting || (!input.trim() && images.length === 0 && !historyImage)}
                 title={t("send")}
                 className="size-8 rounded-full shadow-none disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
               >

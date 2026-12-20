@@ -212,6 +212,14 @@ export interface CitationEventRef {
   start_time?: string | null;
 }
 
+export interface ImageCitationRef {
+  /** Canonical, publication-bound resource URL. */
+  image_url: string;
+  match_kind: string;
+  /** One-based position in the current message. */
+  input_index?: number;
+}
+
 export interface Citation {
   n: number;
   /** Missing on legacy messages; legacy citations are internal knowledge references. */
@@ -223,6 +231,7 @@ export interface Citation {
   summary?: string;
   /** Real extracted events associated with this knowledge chunk, ordered by relevance. */
   event_refs?: CitationEventRef[];
+  image_refs?: ImageCitationRef[];
   /** Source chunk used to locate the original passage; not rendered as event copy. */
   snippet: string;
   score: number;
@@ -515,6 +524,8 @@ export interface Thread {
   updated_at: string;
 }
 
+type ImageRoutes = Record<string, { count: number; error?: string | null }>;
+
 export interface MessageStep {
   kind: "thinking" | "tool" | "answer";
   step: number;
@@ -526,6 +537,28 @@ export interface MessageStep {
     count?: number;
     scope?: "knowledge" | "internet";
     sources?: { id?: string; name?: string }[];
+    image_mode?: string;
+    image_count?: number;
+    image_error?: string | null;
+    image_routes?: ImageRoutes;
+    image_inputs?: { input_index: number; count: number; error: string | null; routes?: ImageRoutes }[];
+    image_matches?: {
+      rank?: number;
+      input_index?: number;
+      image_url?: string;
+      match_kind?: string;
+      n?: number | null;
+      context_status?: string;
+      chunk_id?: string;
+      reason?: string;
+      heading?: string;
+      caption?: string;
+      filename?: string;
+      panel?: string;
+      source_id?: string;
+      source_name?: string;
+      routes?: { mode: string; rank: number }[];
+    }[];
     matches?: {
       n?: number;
       chunk_id?: string | null;
@@ -666,6 +699,10 @@ export interface ImageHit {
   source_name?: string | null;
   document_id: string;
   image_url: string;
+  chunk_id?: string | null;
+  match_kind?: string | null;
+  context_status?: string | null;
+  reason?: string | null;
   caption: string;
   heading: string;
   score: number;

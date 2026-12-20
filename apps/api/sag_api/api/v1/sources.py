@@ -20,11 +20,12 @@ from sag_api.db.models import Document, Job, Source, SourceSnapshot, User
 from sag_api.enums import JobStatus, JobType
 from sag_api.jobs import JobQueue
 from sag_api.mcp.server import MCP_TOOL_DETAILS, MCP_TOOL_NAMES
+from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
 from sag_api.sag import EngineManager
 from sag_api.schemas.chunk import CitationPreview
 from sag_api.schemas.job import JobOut
 from sag_api.schemas.source import ConnectorOut, SourceCreate, SourceEmbeddingOut, SourceOut, SourceUpdate
-from sag_api.services.citation_preview import PreviewView, citation_chunk, citation_preview
+from sag_api.services.citation_preview import PreviewView, citation_chunk, citation_preview, image_chunk_content
 from sag_api.services.source_service import (
     create_source,
     delete_source,
@@ -154,20 +155,21 @@ async def get_chunk(
     session: AsyncSession = Depends(get_session),
     engine_manager: EngineManager = Depends(get_engine_manager),
     request: Request = None,
+    image_url: str | None = None,
 ) -> dict:
-    """引用溯源：读取某分块的完整原文。"""
+    """读取原文分块，可指定本块内同一发布版本的图片。"""
     source = await get_source(session, source_id)
+    connector = request is not None and request.state.auth_kind == "connector"
     chunk, target = await citation_chunk(
-        session, source, chunk_id, engine_manager,
-        include_citation=request is not None and request.state.auth_kind == "connector",
+        session, source, chunk_id, engine_manager, include_citation=connector or image_url is not None,
     )
-    from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
-
     payload = chunk.model_dump()
-    if target:
+    if connector and target:
         payload["citation"] = target.descriptor().model_dump()
-    if isinstance(payload.get("content"), str):
-        payload["content"] = rewrite_api_image_links(payload["content"], source.id, chunk.publication_id)
+    if image_url is not None:
+        payload["content"] = await image_chunk_content(session, source, engine_manager, chunk, target, image_url)
+    else:
+        payload["content"] = rewrite_api_image_links(chunk.content, source.id, chunk.publication_id)
     return {**payload, "source_id": source.id, "source_name": source.name}
 
 

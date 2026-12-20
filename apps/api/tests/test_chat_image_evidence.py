@@ -13,7 +13,7 @@ from sag_api.core.db import SessionLocal
 from sag_api.db.models import Document
 from sag_api.parsing.image_captions import FigureCaption, image_captions
 from sag_api.sag import RetrievedSection, SearchOutcome, image_vectors
-from sag_api.services import agent_service, chat_image_retrieval, image_evidence
+from sag_api.services import agent_service, chat_image_retrieval, image_evidence, image_identity
 from sag_api.services.agent_domain import AskPlan
 from sag_api.services.agent_tooling import _adapt_tool, _finalize_answer_citations
 from sag_api.services.document_image_artifacts import DocumentImageArtifacts
@@ -58,6 +58,14 @@ async def picture(publication_body, monkeypatch):
     )
     monkeypatch.setattr(image_vectors, "embed_query_vector", AsyncMock(return_value=[1.0, 0.0]))
     monkeypatch.setattr(image_vectors, "search_images", AsyncMock(return_value=[hit]))
+    monkeypatch.setattr(image_vectors, "image_index_available", lambda *args: True)
+
+    async def pixels(manager, sources, hits, *args, **kwargs):
+        # This fixture supplies index rows, not real files. Keep actual publication validation.
+        docs = await image_evidence._published_documents(sources, {h.document_id for h in hits})
+        return PixelMatches(invalid={h for h in hits if h.document_id not in docs}, documents=docs)
+
+    monkeypatch.setattr(image_identity, "compare_image_pixels", AsyncMock(side_effect=pixels))
     empty = SearchOutcome(query="", sections=[])
     monkeypatch.setattr(manager._search, "search_chunk_vectors_by_vector", AsyncMock(return_value=empty))
     monkeypatch.setattr(builtin, "retrieve_relevant_sections", AsyncMock(return_value=empty))
@@ -89,7 +97,7 @@ async def _add_chunks(ctx, doc):
 async def test_image_only_first_lookup_ignores_model_guess_and_reuses_original(picture, monkeypatch, change):
     ctx, doc, hit = picture
     await _add_chunks(ctx, doc)
-    monkeypatch.setattr(builtin, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
+    monkeypatch.setattr(image_identity, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
     visible = AsyncMock(return_value=ctx.sources)
     monkeypatch.setattr(agent_service, "resolve_sources", visible)
     unrelated = RetrievedSection(
@@ -129,7 +137,8 @@ async def test_image_only_first_lookup_ignores_model_guess_and_reuses_original(p
     image_vectors.search_images.assert_awaited_once()
     assert [call.args[2] for call in builtin.retrieve_relevant_sections.await_args_list] == ["样品"]
     first = requests[1].messages[-1].content
-    assert hit.image_url in first and "图 2-1 两类样品" in first and "(a) 蓝色样品" in first
+    assert "](#fig-1)" in first and hit.image_url not in first
+    assert "图 2-1 两类样品" in first and "(a) 蓝色样品" in first
     assert not any(text in first for text in ("未发布", "错误", "无相关资料", "无关章节"))
     details = [e.data["payload"]["details"] for e in events if e.type == "tool.completed"]
     # The supplemental search keeps its vector fallback in slot 2, before the image reference.
@@ -138,7 +147,7 @@ async def test_image_only_first_lookup_ignores_model_guess_and_reuses_original(p
     assert "score_source" not in details[1]["matches"][0]
     assert details[1]["matches"][1]["score_source"] == "image_reference"
     assert "对应正文 [3]" in requests[2].messages[-1].content
-    builtin.compare_image_pixels.assert_awaited_once()
+    image_identity.compare_image_pixels.assert_awaited_once()
     assert details[1]["retrieval_stats"]["multimodal_fallback_used"]
     assert [m["chunk_id"] for m in details[1]["matches"]] == ["neighbour", "chunk-2"]
     assert all(d["image_mode"] == "image_only" and d["image_count"] == 1 for d in details)
@@ -159,7 +168,7 @@ async def test_image_only_first_lookup_ignores_model_guess_and_reuses_original(p
 async def test_mixed_query_preserves_user_text_and_order(picture, monkeypatch, strategy):
     ctx, doc, hit = picture
     await _add_chunks(ctx, doc)
-    monkeypatch.setattr(builtin, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
+    monkeypatch.setattr(image_identity, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
     ctx.original_query = "原始问题"
     ctx.persona = {"search_strategy": strategy}
     ranked = RetrievedSection(
@@ -182,7 +191,7 @@ async def test_mixed_query_preserves_user_text_and_order(picture, monkeypatch, s
 async def test_cached_locations_rebuild_passages_scores_and_numbers_per_call(picture, monkeypatch):
     ctx, doc, hit = picture
     ctx.original_query = "找图和原文"
-    monkeypatch.setattr(builtin, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
+    monkeypatch.setattr(image_identity, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
     config = ctx.sources[0].sag_source_config_id
     ranked = RetrievedSection(
         chunk_id="ranked", source_id=doc.sag_source_id, source_config_id=config, heading="图例",
@@ -211,16 +220,16 @@ async def test_cached_locations_rebuild_passages_scores_and_numbers_per_call(pic
     assert third.data["sections"] == [refreshed]
     assert third.data["image_matches"][0]["n"] == 9 and "本轮更新" in third.content
     assert third.citations[0]["score"] == 0.6 and "score_source" not in third.citations[0]
-    assert image_vectors.embed_query_vector.await_count == builtin.compare_image_pixels.await_count == 1
+    assert image_vectors.embed_query_vector.await_count == image_identity.compare_image_pixels.await_count == 1
 
 
 async def test_new_conflicting_reference_invalidates_cached_location(picture, monkeypatch):
     ctx, doc, hit = picture
     await _add_chunks(ctx, doc)
-    monkeypatch.setattr(builtin, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
+    monkeypatch.setattr(image_identity, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
     tool = builtin.SearchContextTool()
     first = await tool.invoke({"query": ""}, ctx)
-    assert first.data["image_matches"][0]["n"] == 1 and ctx.image_recall.locations
+    assert first.data["image_matches"][0]["n"] == 1 and ctx.image_turn.recalls[ctx.image_path].locations
     other = RetrievedSection(
         chunk_id="another", source_id=doc.sag_source_id, source_config_id=ctx.sources[0].sag_source_config_id,
         content=_GROUP.replace("蓝色", "另一种"), score=0.9,
@@ -229,7 +238,7 @@ async def test_new_conflicting_reference_invalidates_cached_location(picture, mo
     second = await tool.invoke({"query": "补查"}, ctx)
     match, = second.data["image_matches"]
     assert match["context_status"] == "ambiguous" and match["n"] is None
-    assert not ctx.image_recall.locations and "蓝色" not in second.content
+    assert not ctx.image_turn.recalls[ctx.image_path].locations and "蓝色" not in second.content
     assert "缺少可唯一核对" in second.content
 
 
@@ -238,16 +247,16 @@ async def test_permission_revoked_before_reuse_drops_locations_and_skips_retriev
     await _add_chunks(ctx, doc)
     tool = builtin.SearchContextTool()
     await tool.invoke({"query": ""}, ctx)
-    assert ctx.image_recall.locations
+    assert ctx.image_turn.recalls[ctx.image_path].locations
     ctx.resolve_visible_sources = AsyncMock(return_value=[])
     result = await tool.invoke({"query": "换个关键词"}, ctx)
-    assert ctx.image_recall is None and not result.citations and not result.data["image_matches"]
+    assert not ctx.image_turn.recalls and not result.citations and not result.data["image_matches"]
     assert hit.image_url not in result.content and result.data["image_error"] == "publication_changed"
     builtin.retrieve_relevant_sections.assert_not_awaited()
     image_vectors.embed_query_vector.assert_awaited_once()
 
 
-@pytest.mark.parametrize("change", ["hidden", "replaced", "generation"])
+@pytest.mark.parametrize("change", ["hidden", "replaced", "republished", "generation"])
 async def test_terminal_rechecks_image_to_text_even_when_all_pictures_filtered(picture, monkeypatch, change):
     ctx, doc, hit = picture
     visible = AsyncMock(return_value=ctx.sources)
@@ -280,7 +289,10 @@ async def test_terminal_rechecks_image_to_text_even_when_all_pictures_filtered(p
             else:
                 async with SessionLocal() as session:
                     current = await session.get(Document, doc.id)
-                    current.sag_source_id = "replaced"
+                    if change == "republished":
+                        current.published_operation_id = "new-operation"
+                    else:
+                        current.sag_source_id = "replaced"
                     await session.commit()
             yield ModelChunk(text_delta="旧来源 [8]", finish_reason="stop")
 
@@ -301,7 +313,7 @@ async def test_partial_cache_retries_only_missing_figure_without_losing_the_orig
     await _add_chunks(ctx, doc)
     second_hit = replace(hit, id="unbound", image_path="other.png", image_url="/other.png")
     image_vectors.search_images.return_value = [hit, second_hit]
-    monkeypatch.setattr(builtin, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
+    monkeypatch.setattr(image_identity, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
     monkeypatch.setattr(
         image_evidence, "resolve_document_image_artifacts", AsyncMock(return_value=DocumentImageArtifacts()),
     )
@@ -309,14 +321,14 @@ async def test_partial_cache_retries_only_missing_figure_without_losing_the_orig
     monkeypatch.setattr(ctx.engine_manager, "image_reference_chunks", locate)
     tool = builtin.SearchContextTool()
     first = await tool.invoke({"query": ""}, ctx)
-    assert len(ctx.image_recall.locations) == 1
+    assert len(ctx.image_turn.recalls[ctx.image_path].locations) == 1
     second = await tool.invoke({"query": "补查"}, ctx)
     assert first.data["image_count"] == second.data["image_count"] == 2
     assert second.data["retrieval_stats"]["image_evidence_cache_hit"]
     assert second.data["retrieval_stats"]["image_pixel_cache_hit"]
     assert [h["context_status"] for h in second.data["image_matches"]] == ["chunk", "unmatched"]
     assert locate.await_args.args[2] == [f"{_ASSETS}/images/other.png"]
-    builtin.compare_image_pixels.assert_awaited_once()
+    image_identity.compare_image_pixels.assert_awaited_once()
 
 
 async def test_invalid_documents_do_not_consume_visible_image_slots(picture):
@@ -337,12 +349,12 @@ async def test_unresolved_image_retries_binding_on_supplemental_lookup(picture, 
     )
     tool = builtin.SearchContextTool()
     await tool.invoke({"query": ""}, ctx)
-    assert not ctx.image_recall.locations
+    assert not ctx.image_turn.recalls[ctx.image_path].locations
     await _add_chunks(ctx, doc)
     result = await tool.invoke({"query": "查图号"}, ctx)
     assert result.data["retrieval_stats"]["image_cache_hit"]
     assert not result.data["retrieval_stats"]["image_evidence_cache_hit"]
-    assert "蓝色样品" in result.content and ctx.image_recall.locations
+    assert "蓝色样品" in result.content and ctx.image_turn.recalls[ctx.image_path].locations
 
 
 @pytest.mark.parametrize("score", [0.01, 0.46, 0.99])
@@ -377,17 +389,35 @@ async def test_verify_six_before_showing_three_without_extra_embedding(picture, 
     query_results = [replace(hit, id=str(i), image_path=f"{i}.png") for i in range(5)]
     target = replace(hit, score=0.1)
     image_vectors.search_images.return_value = [*query_results, target]
-    monkeypatch.setattr(builtin, "compare_image_pixels", AsyncMock(return_value=PixelMatches({target})))
+    monkeypatch.setattr(image_identity, "compare_image_pixels", AsyncMock(return_value=PixelMatches({target})))
     result = await builtin.SearchContextTool().invoke({"query": "改写"}, ctx)
     image_vectors.embed_query_vector.assert_awaited_once_with(
         ctx.engine_manager.settings, text=original, image_path=ctx.image_path,
     )
     assert image_vectors.search_images.await_args.kwargs["top_k"] == 6
-    assert len(builtin.compare_image_pixels.await_args.args[2]) == 6
+    assert len(image_identity.compare_image_pixels.await_args.args[2]) == 6
     matches = result.data["image_matches"]
     assert len(matches) == 3 and matches[0]["match_kind"] == "exact"
     assert matches[0]["rank"] == 1 and matches[0]["routes"][0]["rank"] == 6
     assert matches[0]["n"] == 1 and "蓝色样品" in result.content
+
+
+async def test_exact_copies_prefer_a_citable_block_even_with_one_card(picture, monkeypatch):
+    ctx, doc, hit = picture
+    await _add_chunks(ctx, doc)
+    copy = replace(hit, id="copy", image_path="copy.png", image_url=hit.image_url.replace(_PATH, "copy.png"))
+    artifact = DocumentImageArtifacts("![](test%20book.assets/images/copy.png)", expected_assets_dir=_ASSETS)
+    monkeypatch.setattr(image_evidence, "resolve_document_image_artifacts", AsyncMock(return_value=artifact))
+    monkeypatch.setattr(image_identity, "compare_image_pixels", AsyncMock(return_value=PixelMatches({copy, hit})))
+    query = ImageQuery("", ctx.image_path, {hit.source_id: (doc.sag_source_id,)}, None)
+    published = {ctx.sources[0].sag_source_config_id: (doc.sag_source_id,)}
+    for limit in (1, 2):
+        recall = chat_image_retrieval.combine_image_routes(query, [(ImageRecall(query, hits=[copy, hit]), 1)])
+        items = await chat_image_retrieval.resolve_image_candidates(
+            ctx.engine_manager, ctx.sources, recall, [], published=published, limit=limit,
+        )
+        assert [(item.hit.id, item.status) for item in items] == [("image", "chunk"), ("copy", "artifact")][:limit]
+        assert items[0].routes[0].rank == 2
 
 
 async def test_dual_routes_keep_user_text_and_provenance_without_mixing_scores(picture, monkeypatch):
@@ -395,7 +425,7 @@ async def test_dual_routes_keep_user_text_and_provenance_without_mixing_scores(p
     await _add_chunks(ctx, doc)
     ctx.engine_manager.settings.chat_image_dual_recall = True
     ctx.original_query = "图号是什么？"
-    monkeypatch.setattr(builtin, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
+    monkeypatch.setattr(image_identity, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
     image_vectors.embed_query_vector.side_effect = [[1.0], [2.0]]
     other = replace(hit, id="other", image_path="different.png", score=0.60)
     copy = replace(hit, id="copy", image_path="copy.png", score=0.42)
@@ -412,6 +442,7 @@ async def test_dual_routes_keep_user_text_and_provenance_without_mixing_scores(p
         {"mode": "image_text", "rank": 1, "score": 0.60}, {"mode": "image_only", "rank": 2, "score": 0.98},
     ]
     assert c["score"] == 0.42
+    assert "相似度" not in first.content and "0.9800" not in first.content
     assert first.data["retrieval_stats"]["image_route_calls"] == 2
     assert second.data["retrieval_stats"]["image_route_calls"] == 0
     assert second.data["retrieval_stats"]["image_cache_hit"]
@@ -484,7 +515,7 @@ async def test_dual_route_failures_keep_other_images_and_text(picture, failures)
     assert {k for k, v in stats["image_routes"].items() if v["error"]} == failures
     if len(failures) == 2:
         assert not result.data["image_matches"] and result.data["image_error"] == "embedding"
-        assert ctx.image_recall is None
+        assert ctx.image_turn.recalls[ctx.image_path].error == "embedding"
     else:
         assert stats["image_degraded"] and not result.data["image_error"]
         assert "部分图片检索未完成" in result.content and hit.image_url in result.content
@@ -492,14 +523,15 @@ async def test_dual_route_failures_keep_other_images_and_text(picture, failures)
 
 async def test_optional_channel_timeout_does_not_swallow_cancellation(monkeypatch):
     query = ImageQuery("用户提问", "upload.png", {}, None)
-    settings = SimpleNamespace(agent_tool_timeout_seconds=0.05)
+    settings = SimpleNamespace(agent_tool_timeout_seconds=0.05, effective_data_dir="")
 
-    async def recall(settings, request):
-        if not request.text:
+    async def embed(settings, *, text, image_path):
+        if not text:
             await asyncio.Event().wait()
-        return ImageRecall(request, vector=[1.0])
+        return [1.0]
 
-    monkeypatch.setattr(chat_image_retrieval, "recall_images", recall)
+    monkeypatch.setattr(image_vectors, "embed_query_vector", embed)
+    monkeypatch.setattr(image_vectors, "search_images", AsyncMock(return_value=[]))
     result = await chat_image_retrieval.recall_chat_images(settings, query, dual=True)
     assert not result.error and result.routes["image_only"]["error"] == "timeout"
     task = asyncio.create_task(chat_image_retrieval.recall_chat_images(settings, replace(query, text=""), dual=True))
@@ -530,21 +562,45 @@ async def test_figure_budget_preserves_order_duplicate_numbers_and_nearby_prose(
     assert [m["n"] for m in details["image_matches"]] == [11, 12, 13, None]
 
 
+async def test_navigation_hints_never_become_a_figure_legend(picture):
+    _, _, hit = picture
+    hit = replace(hit, heading="较近的\n小标题", caption="索引中的\n说明")
+    item = image_evidence.ImageEvidence(hit, "书库", "讲义 (修订版)\n第二章.pdf", match_kind="exact")
+    for compact in (False, True):
+        text, details = image_evidence.format_image_evidence(
+            [item], [], offset=0, mode="image_only", error=None, compact=compact,
+        )
+        assert "文件名（仅供定位）：讲义 (修订版) 第二章.pdf" in text
+        assert "附近标题（层级未核实）：较近的 小标题" in text
+        assert f"![知识库图片]({hit.image_url})" in text and "请勿推测图名" in text
+        assert "原文图题" not in text
+        match, = details["image_matches"]
+        assert (match["filename"], match["heading"], match["caption"]) == (item.filename, hit.heading, hit.caption)
+
+
 def test_displayed_image_keeps_its_source_beyond_the_uncited_top_three():
     url = "/api/v1/sources/book/assets/chapter.assets/images/p.jpg?publication=p"
     refs = [{"n": i, "source_id": "book", "chunk_id": str(i)} for i in range(1, 10)]
-    image = {"n": 9, "source_id": "book", "image_url": url}
+    image = {
+        "source_id": "book", "source_config_id": "cfg", "publication_id": "p", "chunk_id": "9",
+        "image_url": url, "context_status": "chunk", "match_kind": "similar", "citation": refs[-1],
+    }
     answer = f"![样品]({url})"
-    _, citations = _finalize_answer_citations(answer, refs, image_matches=[image])
+
+    def finalize(text, sources):
+        return _finalize_answer_citations(
+            text, refs, image_sources=sources, image_section_numbers={("cfg", "p", "9"): [9]},
+        )
+
+    canonical, citations = finalize(answer + " [1]", [image])
+    assert canonical == answer
     assert [(c["n"], c["mapped"]) for c in citations] == [(9, False)]
-    _, citations = _finalize_answer_citations(answer + " [9]", refs, image_matches=[image])
+    assert citations[0]["image_refs"] == [{"image_url": url, "match_kind": "similar"}]
+    _, citations = finalize("样品说明 [9]。\n" + answer, [image])
     assert [(c["n"], c["mapped"]) for c in citations] == [(9, True)]
-    _, citations = _finalize_answer_citations(answer, refs, image_matches=[{**image, "n": None}])
-    assert not citations
-    conflict = {**image, "n": None, "context_status": "ambiguous"}
-    _, citations = _finalize_answer_citations(answer, refs, image_matches=[image, conflict])
-    assert not citations
-    _, citations = _finalize_answer_citations(answer + " [1]", refs, image_matches=[image, conflict])
+    conflict = {**image, "chunk_id": None, "context_status": "ambiguous"}
+    assert finalize(answer, [image, conflict])[1] == []
+    _, citations = finalize(answer + "\n说明 [1]", [image, conflict])
     assert [citation["n"] for citation in citations] == [1]
 
 
@@ -604,7 +660,7 @@ async def test_text_only_keeps_original_sidecar_and_text_routing(picture):
     result = await builtin.SearchContextTool().invoke({"query": "改写"}, ctx)
     assert builtin.retrieve_relevant_sections.await_args.args[2] == "改写"
     assert image_vectors.embed_query_vector.await_args.kwargs == {"text": "改写", "image_path": None}
-    assert "image_mode" not in result.data and ctx.image_recall is None
+    assert "image_mode" not in result.data and ctx.image_turn is None
     assert result.content == (
         f"（无相关资料）\n\n【相关知识库图片（多模态检索）】\n- ![样品说明]({hit.image_url})"
         f"（来源：{ctx.sources[0].name}）"
@@ -629,3 +685,196 @@ async def test_primary_lookup_resets_when_publication_or_generation_changes(pict
     assert image_vectors.embed_query_vector.await_count == 3
     assert all(call.kwargs["text"] == "" for call in image_vectors.embed_query_vector.await_args_list)
     assert not last.citations and not last.data["image_count"] and hit.image_url not in last.content
+
+
+@pytest.mark.parametrize("reason", ["disabled", "attachment_unavailable", "no_publications"])
+async def test_missing_image_capability_never_replaces_image_only_with_a_guess(picture, reason):
+    ctx, _, _ = picture
+    if reason == "disabled":
+        ctx.engine_manager.settings.embedding_model = "text-only"
+    elif reason == "attachment_unavailable":
+        ctx.attachments[0].pop("path")
+    else:
+        ctx.sources = []
+    tool = builtin.SearchContextTool()
+    result = await tool.invoke({"query": "猜测是某型号"}, ctx)
+    assert result.data["image_error"] == reason and not result.citations
+    await tool.invoke({"query": "换一个猜测"}, ctx)
+    builtin.retrieve_relevant_sections.assert_not_awaited()
+    image_vectors.embed_query_vector.assert_not_awaited()
+    if ctx.sources:
+        ctx.original_query = "说明应力的单位"
+        result = await tool.invoke({"query": "无关猜测"}, ctx)
+        assert result.data["image_error"] == reason
+        assert builtin.retrieve_relevant_sections.await_args.args[2] == ctx.original_query
+
+
+async def test_dual_retry_reuses_success_and_vector_and_merges_by_asset(picture):
+    ctx, doc, hit = picture
+    await _add_chunks(ctx, doc)
+    ctx.original_query = "核对图源"
+    ctx.engine_manager.settings.chat_image_dual_recall = True
+    image_vectors.embed_query_vector.side_effect = [[1.0], [2.0]]
+    other_row = replace(hit, id="different-row", score=0.85)
+    image_vectors.search_images.side_effect = [[hit], OSError("temporary"), [other_row]]
+    tool = builtin.SearchContextTool()
+    first = await tool.invoke({"query": "样品"}, ctx)
+    assert first.data["image_degraded"] and not first.data["image_error"]
+    second = await tool.invoke({"query": "图题"}, ctx)
+    assert not second.data["image_degraded"] and second.data["retrieval_stats"]["image_route_calls"] == 1
+    match, = second.data["image_matches"]
+    assert [r["score"] for r in match["routes"]] == [0.81, 0.85]
+    third = await tool.invoke({"query": "图号"}, ctx)
+    assert third.data["retrieval_stats"]["image_route_calls"] == 0
+    assert image_vectors.embed_query_vector.await_count == 2
+    assert [call.args[1] for call in image_vectors.search_images.await_args_list] == [[1.0], [2.0], [2.0]]
+
+
+@pytest.mark.parametrize("failure,expected", [(OSError(), 2), (FileNotFoundError(), 1), (ValueError(), 1)])
+async def test_failed_initial_image_does_not_allow_guesses_or_unbounded_retries(picture, failure, expected):
+    ctx, _, _ = picture
+    image_vectors.embed_query_vector.side_effect = failure
+    for text in ("猜词", "另一个猜测", "再次搜索"):
+        result = await builtin.SearchContextTool().invoke({"query": text}, ctx)
+        assert not result.citations
+    assert image_vectors.embed_query_vector.await_count == expected
+    builtin.retrieve_relevant_sections.assert_not_awaited()
+    image_vectors.search_images.assert_not_awaited()
+
+
+async def test_partial_route_failure_does_not_repeat_a_verified_lookup(picture, monkeypatch):
+    ctx, doc, hit = picture
+    await _add_chunks(ctx, doc)
+    ctx.original_query = "核对"
+    ctx.engine_manager.settings.chat_image_dual_recall = True
+    image_vectors.embed_query_vector.side_effect = [[1.0], OSError()]
+    monkeypatch.setattr(image_identity, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
+    for text in ("原图", "图题"):
+        result = await builtin.SearchContextTool().invoke({"query": text}, ctx)
+        assert result.data["image_degraded"]
+    assert image_vectors.embed_query_vector.await_count == 2
+    image_vectors.search_images.assert_awaited_once()
+
+
+async def test_image_index_diagnostics_check_the_published_scope(picture, monkeypatch):
+    ctx, doc, hit = picture
+    image_vectors.search_images.return_value = []
+    monkeypatch.setattr(image_vectors, "image_index_available", lambda *args: False)
+    result = await builtin.SearchContextTool().invoke({"query": ""}, ctx)
+    assert result.data["image_error"] == "index_unavailable" and "没有命中" not in result.content
+    async with SessionLocal() as session:
+        current = await session.get(Document, doc.id)
+        current.processing_stage = "image_indexing"
+        await session.commit()
+    ctx.original_query = "查图"
+    result = await builtin.SearchContextTool().invoke({"query": ""}, ctx)
+    assert result.data["image_error"] == "index_incomplete" and "尚未建完" in result.content
+    ctx.original_query = "当前相似图"
+    image_vectors.search_images.return_value = [hit]
+    weak = await builtin.SearchContextTool().invoke({"query": ""}, ctx)
+    assert weak.data["image_error"] == "index_incomplete" and weak.data["image_count"] == 1
+    assert "候选仅限已入库" in weak.content
+
+
+async def test_image_to_text_failure_preserves_the_other_input_and_figure(picture):
+    ctx, doc, _ = picture
+    await _add_chunks(ctx, doc)
+    ctx.attachments.append({"media_type": "image/png", "path": "/private/2.png"})
+    passage = RetrievedSection(
+        source_config_id=ctx.sources[0].sag_source_config_id, source_id=doc.sag_source_id,
+        chunk_id="independent", content="独立段落", score=0.91,
+    )
+    ctx.engine_manager._search.search_chunk_vectors_by_vector.side_effect = [
+        TimeoutError(), SearchOutcome(query="", sections=[passage]),
+    ]
+    result = await builtin.SearchContextTool().invoke({"query": ""}, ctx)
+    assert result.data["image_degraded"] and result.data["retrieval_stats"]["image_to_text_failures"] == 1
+    assert "以图搜文请求失败" in result.content and "独立段落" in result.content
+    assert [m["input_index"] for m in result.data["image_matches"]] == [1, 2]
+
+
+async def test_four_inputs_are_bounded_and_share_location_but_keep_their_own_results(picture, monkeypatch):
+    ctx, doc, hit = picture
+    await _add_chunks(ctx, doc)
+    ctx.attachments = [{"media_type": "image/png", "path": f"/private/{i}"} for i in range(4)]
+    ctx.engine_manager.settings.chat_image_dual_recall = True
+    active = maximum = 0
+    locate = AsyncMock(wraps=ctx.engine_manager.image_reference_chunks)
+    monkeypatch.setattr(ctx.engine_manager, "image_reference_chunks", locate)
+
+    async def vector(settings, *, image_path, text):
+        nonlocal active, maximum
+        assert text == ""
+        active += 1
+        maximum = max(active, maximum)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return [float(image_path[-1])]
+
+    async def by_vector(directory, vector, **kwargs):
+        assert kwargs["top_k"] == 3
+        return [replace(hit, id=str(vector), score=0.75 + vector[0] / 20)]
+
+    async def passages(targets, vector, *, top_k, **kwargs):
+        assert top_k == 2
+        return SearchOutcome(query="", sections=[
+            RetrievedSection(
+                chunk_id=f"{int(vector[0])}-{i}", content="普通段落", source_id=doc.sag_source_id,
+                source_config_id=ctx.sources[0].sag_source_config_id, score=0.7,
+            ) for i in range(top_k)
+        ])
+
+    image_vectors.embed_query_vector.side_effect = vector
+    image_vectors.search_images.side_effect = by_vector
+    ctx.engine_manager._search.search_chunk_vectors_by_vector.side_effect = passages
+    result = await builtin.SearchContextTool().invoke({"query": "模型猜词", "top_k": 7}, ctx)
+    assert maximum == 2 and image_vectors.embed_query_vector.await_count == 4
+    assert [s.chunk_id for s in result.data["sections"]] == ["0-0", "1-0", "2-0", "3-0", "0-1", "1-1", "2-1"]
+    assert [g["input_index"] for g in result.data["image_inputs"]] == [1, 2, 3, 4]
+    assert [m["input_index"] for m in result.data["image_matches"]] == [1, 2, 3, 4]
+    assert [s["chunk_id"] for s in result.data["_image_sources"]] == ["chunk-2"] * 4
+    assert result.data["image_count"] == 4 and "/private" not in result.content
+    locate.assert_awaited_once()
+
+
+async def test_duplicate_image_input_reuses_work_without_hiding_failed_input(picture):
+    ctx, doc, hit = picture
+    await _add_chunks(ctx, doc)
+    ctx.attachments = [*ctx.attachments, {"media_type": "image/png"}, *ctx.attachments]
+    ctx.original_query = "比较图例"
+    ctx.engine_manager.settings.chat_image_dual_recall = True
+    result = await builtin.SearchContextTool().invoke({"query": "图例"}, ctx)
+    image_vectors.embed_query_vector.assert_awaited_once()
+    image_identity.compare_image_pixels.assert_awaited_once()
+    assert image_vectors.search_images.await_args.kwargs["top_k"] == 4
+    assert [g["error"] for g in result.data["image_inputs"]] == [None, "attachment_unavailable", None]
+    assert result.data["image_degraded"] and "第 2 张图" in result.content
+    assert [m["input_index"] for m in result.data["image_matches"]] == [1, 3]
+    _, refs = _finalize_answer_citations(
+        f"[查看图源]({hit.image_url}#source)", result.citations, image_sources=result.data["_image_sources"],
+    )
+    assert [m["input_index"] for m in refs[0]["image_refs"]] == [1, 3]
+
+
+async def test_repeated_image_lookup_does_not_consume_new_numbers_or_block_text(picture):
+    ctx, doc, _ = picture
+    await _add_chunks(ctx, doc)
+    ctx.original_query = "核对图题"
+    tool = builtin.SearchContextTool()
+    await tool.invoke({"query": "F  标记"}, ctx)
+    same = await tool.invoke({"query": " f 标记 "}, ctx)
+    assert same.data["retrieval_stats"]["repeated_query"] and not same.citations
+    builtin.retrieve_relevant_sections.assert_awaited_once()
+    for text in ("补查一", "补查二"):
+        await tool.invoke({"query": text}, ctx)
+    builtin.retrieve_relevant_sections.return_value = SearchOutcome(query="公式", sections=[
+        RetrievedSection(
+            chunk_id="extra", source_config_id=ctx.sources[0].sag_source_config_id, source_id=doc.sag_source_id,
+            content="补充的公式", score=0.95,
+        ),
+    ])
+    new = await tool.invoke({"query": "公式"}, ctx)
+    assert new.data["retrieval_stats"]["image_search_stopped"] and "补充的公式" in new.content
+    assert new.data["image_mode"] == "image_text" and not new.data["image_matches"]
+    image_vectors.embed_query_vector.assert_awaited_once()
+    image_identity.compare_image_pixels.assert_awaited_once()

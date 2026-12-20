@@ -16,11 +16,19 @@ from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, NotFoundError, ValidationError
 from sag_api.db.models import Document, Job, OctxInstallation, Source
 from sag_api.enums import DocumentStatus, OctxInstallationStatus
-from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
+from sag_api.parsing.image_captions import image_captions
+from sag_api.parsing.mineru_artifacts import (
+    iter_asset_image_references,
+    legacy_asset_name,
+    parse_source_asset_url,
+    rewrite_api_image_links,
+    source_asset_url,
+)
 from sag_api.parsing.text import TextDecodingError, decode_text_bytes, normalize_newlines
 from sag_api.sag import ChunkInfo, EngineManager, RetrievedSection
 from sag_api.schemas.chunk import CitationDocument, CitationLocation, CitationPreview
 from sag_api.schemas.search import SearchResponse
+from sag_api.services.document_image_artifacts import published_image_assets, resolve_published_asset_path
 from sag_api.services.outline_service import markdown_heading_lines, normalize_heading
 from sag_api.services.retrieval_service import get_published_chunk
 
@@ -137,6 +145,80 @@ async def citation_chunk(
         session, source.id, and_(Document.sag_source_id == chunk.publication_id, _PARTITION == partition),
     )
     return chunk, target
+
+
+def _image_chunk_markdown(
+    chunk: ChunkInfo, source_id: str, assets_dir: str, image_path: str, image_url: str,
+) -> str:
+    """Only an actual embedded image can supply a preview, never a filename in prose."""
+    allowed = {assets_dir, legacy_asset_name(assets_dir)}
+    raw = chunk.original_raw_content or chunk.raw_content
+    for body in (chunk.content, raw):
+        ref = next((
+            ref for ref in iter_asset_image_references(body)
+            if ref.parts and ref.parts[0] in allowed and ref.parts[1] == image_path
+        ), None)
+        if ref is None:
+            continue
+        visible = rewrite_api_image_links(
+            chunk.content, source_id, chunk.publication_id, expected_assets_dir=assets_dir,
+        )
+        if body == chunk.content and not ref.html:
+            # Old index entries may still point at the authorized legacy spelling.
+            canonical = source_asset_url(source_id, chunk.publication_id, assets_dir, image_path)
+            return visible if canonical == image_url else visible.replace(canonical, image_url)
+        # The web renderer does not render raw HTML tables. Expose only the
+        # verified marker and its caption, never the entire original raw field.
+        alt = " ".join(ref.alt.split())[:240].replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+        parts = [f"![{alt}]({image_url})"]
+        if body != chunk.content:
+            caption = image_captions(body, assets_dir, image_path)[0]
+            parts.extend((caption.title, caption.panel))
+        parts.append(visible)
+        return "\n\n".join(part for part in parts if part)
+    raise NotFoundError("原文分块不包含该图片")
+
+
+async def image_chunk_content(
+    session: AsyncSession, source: Source, engine: EngineManager, chunk: ChunkInfo,
+    target: CitationTarget | None, image_url: str,
+) -> str:
+    """Validate the same local resource as the image route before displaying it in a chunk."""
+    parts = parse_source_asset_url(image_url)
+    # Retained text may still be read. The asset endpoint only serves active
+    # publications; never borrow a matching identifier from a different partition.
+    if (
+        target is None or not target.document.has_publication or not parts or not parts[1]
+        or parts[:2] != (source.id, chunk.publication_id) or source_asset_url(*parts) != image_url
+    ):
+        raise NotFoundError("图片与引用的文档版本不符")
+    _, publication, assets_dir, image_path = parts
+    info = target.descriptor()
+    storage_path = target.document.storage_path
+    artifacts = await published_image_assets(
+        session, source, publication, upload_dir=settings.upload_dir, engine_manager=engine,
+    )
+    expected = artifacts.expected_assets_dir
+    if not expected or assets_dir not in (expected, legacy_asset_name(expected)):
+        raise NotFoundError("引用的图片资源不存在或已过期")
+    content = _image_chunk_markdown(chunk, source.id, expected, image_path, image_url)
+
+    def check_file() -> None:
+        path = resolve_published_asset_path(artifacts, source, assets_dir, image_path, upload_dir=settings.upload_dir)
+        if path:
+            with Path(path).open("rb") as stream:
+                if stream.read(1):
+                    return
+        raise NotFoundError("引用的图片资源不可用")
+
+    try:
+        await asyncio.to_thread(check_file)
+    except OSError as exc:
+        raise NotFoundError("引用的图片资源不可用") from exc
+    current = await _target(session, source.id, and_(Document.id == info.document_id, Document.has_publication))
+    if current.descriptor().revision != info.revision or current.document.storage_path != storage_path:
+        raise NotFoundError("引用的图片版本已变更")
+    return content
 
 
 def locate_chunk(markdown: str, chunk: ChunkInfo | None) -> CitationLocation:

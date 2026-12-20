@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, unquote_plus
 
 from sag_api.core.errors import UpstreamError
 
@@ -373,6 +373,58 @@ def _normalize_image_rel_path(image_path: str) -> str | None:
     return image_path
 
 
+def source_asset_url(source_id: str, publication_id: str | None, assets_dir: str, image_path: str) -> str:
+    """Encode an already validated local image reference for the published asset endpoint."""
+    query = f"?publication={quote(publication_id, safe='')}" if publication_id else ""
+    return (
+        f"/api/v1/sources/{quote(source_id, safe='')}/assets/{quote(assets_dir, safe='')}/"
+        f"images/{quote(image_path, safe='/')}{query}"
+    )
+
+
+def parse_source_asset_url(url: str) -> tuple[str, str | None, str, str] | None:
+    """Parse a local API image link once. Callers must still check publication ownership."""
+    match = re.fullmatch(
+        r"/api/v1/sources/([^/?#]+)/assets/([^/?#]+)/images/([^?#]+)(?:\?publication=([^&#?]+))?", url,
+    )
+    if not match or re.search(r"[\x00-\x20\x7f]|%(?![\da-fA-F]{2})", url):
+        return None
+    source, directory, path, publication = match.groups()
+    try:
+        source, directory, path = (unquote(part, errors="strict") for part in (source, directory, path))
+        if publication:
+            publication = unquote_plus(publication, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if (
+        not _valid_single_segment(source) or not _valid_single_segment(directory)
+        or not directory.endswith(ASSETS_SUFFIX) or not _normalize_image_rel_path(path)
+        or re.search(r"[\x00-\x1f\x7f]", source + directory + path + (publication or ""))
+    ):
+        return None
+    return source, publication, directory, path
+
+
+def iter_api_image_references(markdown: str) -> Iterator[tuple[str, str]]:
+    """Yield complete local image links in rewritten tool passages, including HTML tables."""
+    for token in _image_targets(markdown):
+        if not token.complete:
+            continue
+        url = markdown[token.start:token.end]
+        if token.delimiter in {"'", '"', "="}:
+            url = unescape(url)
+        if parse_source_asset_url(url) is not None:
+            yield token.alt, url
+
+
+def shorten_image_links(markdown: str, links: dict[str, str]) -> str:
+    """Apply per-turn aliases only to complete image targets, including HTML table cells."""
+    def resolve(target: str, delimiter: str) -> str | None:
+        return links.get(unescape(target) if delimiter in {"'", '"', "="} else target)
+
+    return _rewrite_images(markdown, resolve)
+
+
 def checked_image_stat(path: Path) -> os.stat_result:
     """Revalidate an already confined absolute path before opening the file."""
     try:
@@ -462,6 +514,8 @@ class AssetImageReference:
     line_index: int
     alt: str
     parts: tuple[str, str] | None
+    html: bool = False
+    offset: int = field(default=0, compare=False)
 
 
 def iter_asset_image_references(markdown: str, *, include_unrewritten: bool = False) -> Iterator[AssetImageReference]:
@@ -477,7 +531,7 @@ def iter_asset_image_references(markdown: str, *, include_unrewritten: bool = Fa
             continue
         line_index += markdown.count("\n", previous, token.start)
         previous = token.start
-        yield AssetImageReference(line_index, token.alt, parts)
+        yield AssetImageReference(line_index, token.alt, parts, token.delimiter in {"'", '"', "="}, token.start)
 
 
 def references_asset_directory(markdown: str, assets_dir: str) -> bool:
@@ -485,20 +539,20 @@ def references_asset_directory(markdown: str, assets_dir: str) -> bool:
     return any(ref.parts and ref.parts[0] in spellings for ref in iter_asset_image_references(markdown))
 
 
-def rewrite_api_image_links(markdown: str, source_id: str, publication_id: str | None = None) -> str:
+def rewrite_api_image_links(
+    markdown: str, source_id: str, publication_id: str | None = None, *, expected_assets_dir: str | None = None,
+) -> str:
     """把解析缓存里的相对图片路径 ``<xxx>.assets/images/<file>`` 改写为可鉴权访问的 API 路径。"""
     if not markdown or not _valid_single_segment(source_id):
         return markdown
-    encoded_source = quote(source_id, safe="")
-    query = f"?publication={quote(publication_id, safe='')}" if publication_id else ""
+    alias = legacy_asset_name(expected_assets_dir) if expected_assets_dir else None
 
     def resolve(target: str, delimiter: str) -> str | None:
         parts = _asset_image_parts(target, delimiter)
         if parts is None:
             return None
-        encoded_assets = quote(parts[0], safe="")
-        encoded_image = quote(parts[1], safe="/")
-        return f"/api/v1/sources/{encoded_source}/assets/{encoded_assets}/images/{encoded_image}{query}"
+        directory = expected_assets_dir if expected_assets_dir and parts[0] == alias else parts[0]
+        return source_asset_url(source_id, publication_id, directory, parts[1])
 
     return _rewrite_images(markdown, resolve)
 

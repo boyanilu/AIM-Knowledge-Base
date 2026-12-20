@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { streamAgentAsk } from "./sse";
+import { AgentStreamProtocolError, streamAgentAsk } from "./sse";
 
 function terminalResponse(type = "run.completed", payload = {}): Response {
   const event = {
@@ -23,6 +23,34 @@ afterEach(() => {
 });
 
 describe("agent ask transport", () => {
+  it("sends only explicitly selected history attachments with the current source scope", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(terminalResponse());
+    vi.stubGlobal("fetch", fetchMock);
+    const body = {
+      query: "compare", web_enabled: false, attachments: ["b", "a"],
+      history_message_id: "user-original", source_ids: ["new-scope"],
+    };
+    await streamAgentAsk("agent", "thread", body, vi.fn());
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(body);
+  });
+
+  it("keeps a complete terminal frame when the next socket read fails", async () => {
+    const frame = await terminalResponse("run.cancelled", {
+      message_id: "saved", partial_output: "", citations: [],
+    }).arrayBuffer();
+    const read = vi.fn().mockResolvedValueOnce({ done: false, value: new Uint8Array(frame) })
+      .mockRejectedValueOnce(new Error("offline"));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => ({ read }) } }));
+    await expect(streamAgentAsk("agent", "thread", { query: "q", web_enabled: false }, vi.fn()))
+      .resolves.toMatchObject({ status: "cancelled", messageId: "saved" });
+  });
+
+  it("still rejects a stream that ends before any terminal frame", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(terminalResponse("message.delta", { delta: "draft" })));
+    await expect(streamAgentAsk("agent", "thread", { query: "q", web_enabled: false }, vi.fn()))
+      .rejects.toBeInstanceOf(AgentStreamProtocolError);
+  });
+
   it.each(["failed", "cancelled"])("retains the persisted message ID for %s runs", async (status) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
       terminalResponse(`run.${status}`, { message_id: "saved-answer" }),

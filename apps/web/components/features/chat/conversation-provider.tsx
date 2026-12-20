@@ -32,6 +32,7 @@ export interface ConversationComposerSnapshot {
   input: string;
   scoped: ConversationComposerScope[];
   images: ConversationComposerImage[];
+  historyImage?: { messageId: string; attachmentId: string; index: number };
   webEnabled: boolean;
 }
 
@@ -271,6 +272,12 @@ export function useConversationComposer(sessionId: string) {
     },
     [sessionId, store],
   );
+  const setHistoryImage = React.useCallback(
+    (historyImage?: ConversationComposerSnapshot["historyImage"]) => {
+      store.update(sessionId, (current) => ({ ...current, historyImage }));
+    },
+    [sessionId, store],
+  );
   const setWebEnabled = React.useCallback<React.Dispatch<React.SetStateAction<boolean>>>(
     (next) => {
       store.update(sessionId, (current) => ({
@@ -282,5 +289,5 @@ export function useConversationComposer(sessionId: string) {
     [sessionId, store],
   );
 
-  return { ...draft, setInput, setScoped, setImages, setWebEnabled };
+  return { ...draft, setInput, setScoped, setImages, setHistoryImage, setWebEnabled };
 }

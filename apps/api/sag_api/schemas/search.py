@@ -1,21 +1,30 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, Json, model_validator
 
 from sag_api.enums import SearchStrategy
 from sag_api.schemas.chunk import CitationDocument
 from sag_api.schemas.insight import EntityOut, GraphRelationOut
 
 
-class SearchRequest(BaseModel):
+class _SearchOptions(BaseModel):
     query: str = Field(default="", max_length=4000)
-    image_attachment_id: str | None = Field(default=None, max_length=200)
     strategy: SearchStrategy | None = None
     top_k: int | None = Field(default=None, ge=1, le=50)
     image_top_k: int = Field(default=3, ge=0, le=10)
+
+
+class ConnectorImageSearchRequest(_SearchOptions, extra="forbid"):
+    """Only multipart search fields. The required image is scoped to this request."""
+
+    source_ids: Json[Annotated[list[str], Field(min_length=1, max_length=256)]] | None = None
+
+
+class SearchRequest(_SearchOptions):
+    image_attachment_id: str | None = Field(default=None, max_length=200)
     include_ranked_candidates: bool = False
 
     @model_validator(mode="after")
@@ -25,23 +34,11 @@ class SearchRequest(BaseModel):
         return self
 
 
-class GlobalSearchRequest(BaseModel):
+class GlobalSearchRequest(SearchRequest):
     """工作空间级搜索：默认有界候选分区，可传 source_ids 收窄（如 @某信源）。"""
 
-    query: str = Field(default="", max_length=4000)
-    image_attachment_id: str | None = Field(default=None, max_length=200)
     source_ids: list[str] | None = Field(default=None, max_length=256)
-    top_k: int | None = Field(default=None, ge=1, le=50)
-    image_top_k: int = Field(default=3, ge=0, le=10)
-    strategy: SearchStrategy | None = None
     save_exploration: bool = False
-    include_ranked_candidates: bool = False
-
-    @model_validator(mode="after")
-    def _require_query_or_image(self) -> GlobalSearchRequest:
-        if not self.query.strip() and not (self.image_attachment_id and self.image_attachment_id.strip()):
-            raise ValueError("query 或 image_attachment_id 至少提供一项")
-        return self
 
 
 class ImageHitOut(BaseModel):
@@ -54,6 +51,10 @@ class ImageHitOut(BaseModel):
     heading: str = ""
     score: float = 0.0
     publication_id: str | None = Field(default=None, exclude=True)
+    chunk_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    match_kind: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    context_status: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     citation: CitationDocument | None = Field(default=None, exclude_if=lambda value: value is None)
 
 

@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from math import ceil
 from typing import Any
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from sag_agent import (
     AgentEvent as RuntimeEvent,
@@ -27,11 +27,22 @@ from sag_agent import (
     ToolResult as RuntimeToolResult,
 )
 from sag_api.sag import SourceGraphInfo
+from sag_api.services.answer_images import (
+    bind_image_citations,
+    image_references_from_markdown,
+    normalize_answer,
+    record_image_result,
+    repair_answer_image_urls,
+)
+from sag_api.services.answer_images import (
+    resolve_answer_images as resolve_answer_images,
+)
 from sag_api.services.image_evidence import image_matches_current
-from sag_api.services.retrieval_service import published_document_inputs
+from sag_api.services.retrieval_service import publication_snapshot, published_document_inputs
 from sag_api.tools import ToolContext as HostToolContext
 from sag_api.tools import ToolResult as HostToolResult
 
+_repair_answer_image_urls = repair_answer_image_urls
 _KNOWLEDGE_TOOLS = ["search_context", "get_entity"]
 _WEB_TOOLS = ["web_search", "open_webpage"]
 _ALWAYS_TOOLS = ["get_time"]
@@ -94,71 +105,17 @@ _RESEARCH_TOOL = re.compile(
     re.IGNORECASE,
 )
 
-_CITATION_REFERENCE = re.compile(r"\[(\d+)](?!\()")
+_IMAGE_LOOKUP = re.compile(
+    r"查一?下|查图|搜图|找图|查[找询]|核[对实]|相似图|图号|图题|子图|原图|原书|出处|出自|来源|知识库|检索|"
+    r"\b(?:look up|search|source|find|verify|figure number|original image)\b", re.IGNORECASE,
+)
+_IMAGE_ONLY_VIEW = re.compile(
+    r"只(?:看|根据|依据|分析|描述|识别|读).{0,8}(?:图|附件)|(?:不[要用必需]?|无需|别)(?:访问|查|搜|检索|调用)"
+    r"|\b(?:translate|image only|without search|do not search)\b", re.IGNORECASE,
+)
 _ANSWER_URL = re.compile(r"https?://[^\s<>\"'`，。；：！？、（）【】《》]+", re.IGNORECASE)
 _MAX_EXTERNAL_CITATIONS = 12
 _URL_TRAILING_PUNCTUATION = ".,;:!?)]}，。；：！？、"
-_ANSWER_MARKDOWN_IMAGE = re.compile(r"!\[([^\]]*)\]\((<[^>\n]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)")
-_SOURCE_ASSET_PATH = re.compile(r"/api/v1/sources/([^/]+)/assets/[^/]+/images/(.+)\Z")
-
-
-def _source_asset_parts(url: str) -> tuple[str, str] | None:
-    match = _SOURCE_ASSET_PATH.fullmatch(urlsplit(url).path)
-    if match is None:
-        return None
-    source_id, image_path = match.groups()
-    return unquote(source_id), unquote(image_path).rsplit("/", 1)[-1]
-
-
-def _image_label(value: str) -> str:
-    return "".join(value.split()).casefold()
-
-
-def _image_references_from_markdown(markdown: str) -> list[dict[str, str]]:
-    references: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    for match in _ANSWER_MARKDOWN_IMAGE.finditer(markdown):
-        alt = match.group(1).strip()
-        target = match.group(2)
-        url = target[1:-1] if target.startswith("<") and target.endswith(">") else target
-        if _source_asset_parts(url) is None or (alt, url) in seen:
-            continue
-        seen.add((alt, url))
-        references.append({"alt": alt, "url": url})
-    return references
-
-
-def _repair_answer_image_urls(answer: str, references: list[dict[str, str]]) -> str:
-    if not references:
-        return answer
-    valid_urls = {reference["url"] for reference in references}
-    by_label: dict[str, set[str]] = {}
-    by_file: dict[tuple[str, str], set[str]] = {}
-    for reference in references:
-        url = reference["url"]
-        parts = _source_asset_parts(url)
-        if parts is None:
-            continue
-        by_label.setdefault(_image_label(reference["alt"]), set()).add(url)
-        by_file.setdefault(parts, set()).add(url)
-
-    def replace(match: re.Match[str]) -> str:
-        alt = match.group(1)
-        raw_target = match.group(2)
-        target = raw_target[1:-1] if raw_target.startswith("<") and raw_target.endswith(">") else raw_target
-        if target in valid_urls:
-            return match.group(0)
-        parts = _source_asset_parts(target)
-        if parts is None:
-            return match.group(0)
-        candidates = by_label.get(_image_label(alt), set())
-        if len(candidates) != 1:
-            candidates = by_file.get(parts, set())
-        if len(candidates) == 1:
-            return f"![{alt}]({next(iter(candidates))})"
-        return alt
-
-    return _ANSWER_MARKDOWN_IMAGE.sub(replace, answer)
 
 
 def _tool_supports_research(tool: AgentTool) -> bool:
@@ -191,10 +148,13 @@ def _initial_tool_choice(
         return "auto"
     names = {tool.spec.name for tool in tools}
     normalized = " ".join(query.strip().split())
-    if image_search and not normalized and "search_context" in names:
-        return _named_tool_choice("search_context")
     if _DIRECT_INTENT.fullmatch(normalized):
         return "none"
+    if image_search and "search_context" in names:
+        if _IMAGE_ONLY_VIEW.search(normalized):
+            return "none"
+        if not normalized or (_IMAGE_LOOKUP.search(normalized) and not _DIRECT_RESPONSE_HINT.search(normalized)):
+            return _named_tool_choice("search_context")
     if _CLARIFICATION_FIRST_INTENT.fullmatch(normalized) or _SIMPLE_ARITHMETIC.fullmatch(normalized):
         return "none"
     if not normalized or _DIRECT_RESPONSE_HINT.search(normalized):
@@ -239,78 +199,31 @@ def _finalize_answer_citations(
     answer: str,
     citations: list[dict[str, Any]],
     *,
-    image_matches: list[dict[str, Any]] | None = None,
+    image_sources: list[dict[str, Any]] | None = None,
+    image_section_numbers: dict[tuple[str, str, str], list[int]] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Return one canonical answer whose numeric citations are all clickable.
-
-    Model-invented or non-traceable numbers are removed. When grounded search
-    evidence exists but the model forgot claim markers, return a small set of
-    explicitly non-claim-mapped structured sources without modifying the answer.
-    """
-
-    traceable: dict[int, dict[str, Any]] = {}
-    for citation in citations:
-        number = citation.get("n")
-        if (
-            isinstance(number, int)
-            and not isinstance(number, bool)
-            and citation.get("chunk_id")
-            and citation.get("source_id")
-        ):
-            traceable[number] = citation
-
-    used: list[int] = []
-
-    def replace_reference(match: re.Match[str]) -> str:
-        number = int(match.group(1))
-        if number not in traceable:
-            return ""
-        if number not in used:
-            used.append(number)
-        return match.group(0)
-
-    canonical = _CITATION_REFERENCE.sub(replace_reference, answer).strip()
-    canonical = re.sub(r"[ \t]+([，。！？；：,.!?;:])", r"\1", canonical)
-    explicitly_mapped = set(used)
-    linked_sources = False
-    if image_matches:
-        # Image sections may follow a full text Top K. A displayed URL identifies a
-        # source, but a missing inline marker does not imply a claim-level citation.
-        for ref in _image_references_from_markdown(canonical):
-            candidates = [m for m in image_matches if m.get("image_url") == ref["url"]]
-            if not candidates:
-                continue
-            linked_sources = True
-            if any(item.get("context_status") == "ambiguous" for item in candidates):
-                # A later tool call found conflicting references for this URL.
-                # Neither its old number nor a generic text fallback is a safe link.
-                continue
-            by_chunk = {}
-            for item in candidates:
-                n = item.get("n")
-                citation = traceable.get(n)
-                if citation and citation["source_id"] == item["source_id"]:
-                    key = (citation["source_id"], citation["chunk_id"])
-                    by_chunk.setdefault(key, n)
-            if len(by_chunk) == 1:
-                key, n = next(iter(by_chunk.items()))
-                if not any((traceable[i]["source_id"], traceable[i]["chunk_id"]) == key for i in used):
-                    used.append(n)
-    if canonical and traceable and not used and not linked_sources:
-        used = list(traceable)[:3]
-    normalized = []
-    for number in used:
-        citation = dict(traceable[number])
-        mapped = number in explicitly_mapped
-        citation.update(
-            {
-                "kind": "internal",
-                "mapped": mapped,
-                "claim_level": "claim" if mapped else "run",
-            }
+    """Assign used image sources only after removing fabricated and image-only claim markers."""
+    issued = {
+        item["n"]: item for item in citations if type(item.get("n")) is int and item["n"] > 0
+    }
+    known = {n: item for n, item in issued.items() if item.get("source_id") and item.get("chunk_id")}
+    urls = (item["image_url"] for item in image_sources) if image_sources is not None else None
+    canonical, explicit, selected = normalize_answer(answer, urls, known)
+    canonical = re.sub(r"[ \t]+([，。！？；：,.?;:]|!(?!\[))", r"\1", canonical.strip("\r\n").rstrip())
+    used = list(explicit)
+    if selected:
+        bind_image_citations(
+            selected, image_sources or [], image_section_numbers or {}, known, used, max(issued, default=0) + 1,
         )
-        normalized.append(citation)
-    return canonical, normalized
+    elif image_sources is None and canonical and not used:
+        used = list(known)[:3]
+    return canonical, [
+        {
+            **known[n], "kind": "internal", "mapped": n in explicit,
+            "claim_level": "claim" if n in explicit else "run",
+        }
+        for n in used
+    ]
 
 
 def _normalize_external_url(value: Any) -> str | None:
@@ -434,10 +347,12 @@ def _enabled_tool_names(agent, *, has_sources: bool = False, knowledge_only: boo
 def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict]) -> AgentTool:
     name = host_tool.meta.name
     timeout_seconds = None
+    knowledge_search = False
     if name == "search_context":
         from sag_api.core.config import MAX_JEV_RANKING_TIMEOUT_SECONDS, settings
-        from sag_api.tools.builtin import knowledge_search_strategy
+        from sag_api.tools.builtin import SearchContextTool, knowledge_search_strategy
 
+        knowledge_search = isinstance(host_tool, SearchContextTool)
         configuration = getattr(host_context.engine_manager, "_settings", settings)
         strategy = knowledge_search_strategy(host_context.persona, configuration)
         # Keep this run's mode stable while the model prepares the tool call.
@@ -462,18 +377,26 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
         result = await host_tool.invoke(dict(arguments), host_context)
         sections = result.data.get("sections")
         graph = result.data.get("_graph")
-        image_matches = result.data.get("image_matches")
+        image_matches = [*(result.data.get("image_matches") or ()), *(result.data.get("_image_sources") or ())]
+        image_references = (
+            image_references_from_markdown(result.content)
+            if knowledge_search and "/api/v1/sources/" in result.content else []
+        )
+        image_mode = result.data.get("image_mode")
         if name == "search_context" and isinstance(sections, list) and (sections or image_matches):
             visible = host_context.sources
-            if result.data.get("image_mode") and host_context.resolve_visible_sources:
+            if image_mode and host_context.resolve_visible_sources:
                 visible = await host_context.resolve_visible_sources()
             sources_by_config = {source.sag_source_config_id: source for source in visible}
-            published = await published_document_inputs(visible)
+            snapshot = await publication_snapshot(visible) if image_mode else None
+            published = snapshot.inputs if snapshot else await published_document_inputs(visible)
             current = all(
                 section.source_id in published.get(section.source_config_id or "", ()) for section in sections
             ) and all(
                 item.source_id in published.get(item.source_config_id, ()) for item in (graph.events if graph else ())
             )
+            if current and snapshot and host_context.image_turn and host_context.image_turn.scope:
+                current = snapshot == host_context.image_turn.scope
             if current and image_matches:
                 current = await image_matches_current(visible, image_matches)
             if current and sections and "_graph" not in result.data:
@@ -487,16 +410,23 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
                         entity_limit=36,
                     )
                     current = published == await published_document_inputs(visible)
-            if current and result.data.get("image_mode"):
-                for item in [*sections, *(graph.events if graph else ())]:
-                    source = sources_by_config[item.source_config_id]
-                    host_context.image_publications.add((source.id, item.source_config_id, item.source_id))
+            generation_changed = (
+                image_mode and host_context.resolve_visible_sources is not None
+                and host_context.image_generation != getattr(configuration, "active_vector_generation", None)
+            )
+            if generation_changed:
+                current = False
+            if current and knowledge_search and snapshot:
+                host_context.image_publications.update(snapshot.revisions)
+                record_image_result(host_context, result, sources_by_config, image_references)
             if not current:
-                if result.data.get("image_mode"):
-                    host_context.image_recall = None
+                image_references = []
+                if image_mode:
+                    if host_context.image_turn:
+                        host_context.image_turn.clear()
                     result = HostToolResult(content="图片来源已切换，请重新检索。", data={
-                        "section_count": 0, "image_mode": result.data["image_mode"],
-                        "image_error": "publication_changed",
+                        "section_count": 0, "image_mode": image_mode,
+                        "image_error": "generation_changed" if generation_changed else "publication_changed",
                         "image_matches": [], "image_count": 0,
                     })
                 else:
@@ -530,9 +460,13 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
             for citation in result.citations[:6]
         ]
         details: dict[str, Any] = {"count": count}
-        if name == "search_context" and result.data.get("image_mode"):
-            for key in ("image_count", "image_mode", "image_matches", "image_error"):
-                details[key] = result.data[key]
+        if name == "search_context" and image_mode:
+            for key in (
+                "image_count", "image_mode", "image_matches", "image_error", "image_inputs",
+                "image_routes", "image_degraded",
+            ):
+                if key in result.data:
+                    details[key] = result.data[key]
         if host_tool.meta.name in _KNOWLEDGE_TOOLS:
             details["scope"] = "knowledge"
             details["sources"] = [{"id": source.id, "name": source.name} for source in host_context.sources]
@@ -540,11 +474,10 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
             details["scope"] = "internet"
         if matches:
             details["matches"] = matches
-        elif result.content:
+        elif result.content and not image_mode:
             details["output_preview"] = result.content[:800]
         artifacts: dict[str, Any] = {"citations": result.citations}
-        image_references = _image_references_from_markdown(result.content)
-        if image_references:
+        if image_references and not image_mode:
             artifacts["image_references"] = image_references
         retrieval_stats = result.data.get("retrieval_stats")
         if host_tool.meta.name == "search_context" and isinstance(retrieval_stats, dict):

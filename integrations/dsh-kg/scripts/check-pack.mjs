@@ -35,7 +35,7 @@ const entries = listing.split(/\r?\n/u).filter(Boolean)
 const required = [
   'package/package.json', 'package/lib/index.js', 'package/lib/index.d.ts', 'package/lib/cli.js',
   'package/lib/dsh-kg-cli.js', 'package/cordis.patch.yml', 'package/lib/client.js',
-  'package/lib/local/citations.js', 'package/lib/local/preview.js',
+  'package/lib/local/citations.js', 'package/lib/local/preview.js', 'package/lib/tools/search-image.js',
   'package/lib/connection/editor.js', 'package/locale/zh.json', 'package/locale/en.json',
   'package/runtime/pyproject.toml', 'package/runtime/uv.lock',
   'package/runtime/src/dsh_kg_runtime/__main__.py', 'package/scripts/setup-runtime.mjs',
