@@ -12,6 +12,21 @@ from sag_api.core.responses import ResponsesProviderId
 from sag_api.enums import SearchStrategy
 
 
+class BrowserError(BaseModel, extra="forbid"):
+    """Only diagnostic metadata may enter the server log from the browser."""
+
+    operation: Literal["window", "promise", "react", "api", "chat", "sse", "search", "upload"]
+    code: Literal[
+        "javascript_error", "unhandled_rejection", "render_error", "network", "timeout",
+        "http_error", "stream_interrupted", "invalid_response", "model_not_configured",
+    ]
+    exception: Literal[
+        "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "DOMException"
+    ] | None = None
+    location: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_.-]{1,80}\.js:\d{1,8}:\d{1,8}$")
+    status: int | None = Field(default=None, ge=400, le=599)
+
+
 class QuickModelSetupRequest(BaseModel):
     api_key: str = Field(min_length=1, max_length=500)
     embedding_provider: EmbeddingSetupProvider = "302"

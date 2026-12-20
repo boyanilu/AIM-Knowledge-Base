@@ -605,7 +605,7 @@ async def synthesize_search_answer(
     try:
         answer = await llm.complete(messages)
     except Exception as error:  # noqa: BLE001
-        log.warning("搜索答案生成失败，回退证据摘要：%s", error)
+        log.error("搜索答案生成失败，回退证据摘要", extra={"error_code": "search_answer_failed", "failure": error})
         return fallback
     return _validated_answer(answer, evidence_count) or fallback
 
@@ -637,7 +637,7 @@ async def stream_synthesize_search_answer(
     except asyncio.CancelledError:
         raise
     except Exception as error:  # noqa: BLE001
-        log.warning("搜索答案流生成失败，回退证据摘要：%s", error)
+        log.error("搜索答案流生成失败，回退证据摘要", extra={"error_code": "search_answer_failed", "failure": error})
         yield SearchAnswerUpdate(kind="completed", text=fallback)
         return
 

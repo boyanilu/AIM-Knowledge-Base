@@ -1,0 +1,178 @@
+"""Error history across ordinary requests, HTTP 200 streams and browser reports."""
+
+import logging
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import Depends
+
+from sag_agent import AgentRuntime, ModelChunk
+from sag_api.core import error_log
+from sag_api.core.db import SessionLocal, init_db
+from sag_api.core.deps import get_current_user
+from sag_api.core.errors import ConfigurationError
+from sag_api.core.security import create_access_token
+from sag_api.db.models import User
+from sag_api.main import create_app
+
+PATH = "/api/v1/system/errors"
+
+
+@pytest.fixture
+def journal(tmp_path, monkeypatch):
+    monkeypatch.setattr(error_log, "log_path", lambda: tmp_path / "errors.jsonl")
+    handler = error_log.ErrorLog()
+    monkeypatch.setattr(logging.getLogger(), "handlers", [handler])
+    yield handler
+    handler.close()
+
+
+async def account():
+    async with SessionLocal() as session:
+        user = User(email=f"{uuid4().hex}@test.local", password_hash="unused")
+        session.add(user)
+        await session.commit()
+        return {"Authorization": f"Bearer {create_access_token(user.id)}"}
+
+
+async def test_authenticated_history_is_scoped_and_does_not_copy_inputs(journal):
+    await init_db()
+    app = create_app()
+
+    @app.get("/probe/{value}")
+    async def probe(value: str, user=Depends(get_current_user)):
+        if value == "fail":
+            raise RuntimeError("private-exception")
+        raise ConfigurationError(value)
+
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        first, second = await account(), await account()
+        assert (await client.get(PATH)).status_code == 401
+        assert (await client.post(PATH, json={})).status_code == 401
+        assert (await client.get(PATH, headers=first)).json() == []
+        response = await client.get("/probe/private-input?q=private-query", headers=first)
+        assert response.status_code == 400
+        failure = await client.get("/probe/fail", headers=first)
+        assert failure.status_code == 500
+        assert failure.headers["X-Request-Id"] == failure.json()["error"]["request_id"]
+        report = {"operation": "window", "code": "javascript_error", "location": "app.js:2:4"}
+        invalid = await client.post(PATH, headers=first, json={**report, "message": "private-text"})
+        assert invalid.status_code == 422
+        assert (await client.post(PATH, headers=first, json=report)).status_code == 204
+        assert (await client.get(PATH, headers=second)).json() == []
+        result = await client.get(PATH, headers=first)
+        assert result.headers["cache-control"] == "no-store"
+        browser, validation, crash, domain = result.json()
+        assert (browser["source"], browser["trace"]) == ("web", ["app.js:2:4"])
+        assert validation["status"] == 422
+        assert crash["request_id"] == failure.json()["error"]["request_id"]
+        assert crash["exception"] == "RuntimeError" and "probe" in crash["trace"][-1]
+        assert domain["request_id"] == response.headers["X-Request-Id"]
+        assert domain["operation"] == "GET /probe/{value}"
+        assert (domain["code"], domain["stage"]) == ("configuration_error", "config")
+        assert "owner" not in result.text
+        raw = error_log.log_path().read_text(encoding="utf-8")
+        assert "private-" not in raw and first["Authorization"] not in raw
+
+
+async def test_unwritable_log_preserves_http_errors_and_signals_browser_fallback(journal, monkeypatch):
+    def unwritable():
+        raise OSError("disk full")
+
+    monkeypatch.setattr(journal, "_open", unwritable)
+    await init_db()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test", headers=await account(),
+    ) as client:
+        assert (await client.get("/unknown")).status_code == 404
+        report = {"operation": "react", "code": "render_error"}
+        assert (await client.post(PATH, json=report)).status_code == 503
+        assert (await client.get(PATH)).json() == []
+
+
+async def test_failed_connection_probe_is_recorded_once_despite_http_success(journal, monkeypatch):
+    from sag_api.core.config import settings
+
+    monkeypatch.setattr(settings, "llm_api_key", "")
+    await init_db()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test", headers=await account(),
+    ) as client:
+        response = await client.post("/api/v1/system/model-config/test")
+        assert response.status_code == 200 and response.json()["ok"] is False
+        [event] = (await client.get(PATH)).json()
+        assert event["operation"] == "sag.probe.llm"
+        assert event["request_id"] == response.headers["X-Request-Id"]
+
+
+async def test_only_failed_stream_is_recorded_with_request_and_run_ids(journal):
+    class Model:
+        configured = True
+        fail = False
+
+        async def stream_turn(self, request, cancellation):
+            yield ModelChunk(text_delta="private-answer")
+            if self.fail:
+                raise ValueError("private-provider-message")
+
+    await init_db()
+    app = create_app()
+    app.state.engine_manager = object()
+    app.state.llm = Model()
+    headers = await account()
+    async with AgentRuntime() as runtime, httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers,
+    ) as client:
+        app.state.agent_runtime = runtime
+        agent = (await client.post("/api/v1/agents", json={"name": "probe"})).json()
+        base = f"/api/v1/agents/{agent['id']}/threads"
+        thread = (await client.post(base, json={})).json()
+        ask = f"{base}/{thread['id']}/ask"
+        success = await client.post(ask, json={"query": "private-question"})
+        assert "run.completed" in success.text
+        assert not error_log.log_path().exists()
+        app.state.llm.fail = True
+        result = await client.post(ask, json={"query": "private-question"})
+        assert result.status_code == 200 and "run.failed" in result.text
+        [failure] = (await client.get(PATH)).json()
+        assert failure["code"] == "run_failed" and failure["exception"] == "ValueError"
+        assert failure["request_id"] == result.headers["X-Request-Id"]
+        assert failure["run_id"] in result.text
+        assert "private-" not in error_log.log_path().read_text(encoding="utf-8")
+
+
+async def test_background_job_has_an_id_and_no_provider_message(journal, monkeypatch):
+    from sag_api.db.models import Job
+    from sag_api.enums import JobStatus, JobType
+    from sag_api.jobs.inproc import InProcessAsyncQueue
+    from sag_api.jobs.tasks import TASK_HANDLERS
+
+    async def fail(*args, **kwargs):
+        raise ValueError("private-provider-message")
+
+    await init_db()
+    async with SessionLocal() as session:
+        job = Job(type=JobType.PROCESS_DOCUMENT, status=JobStatus.QUEUED)
+        session.add(job)
+        await session.commit()
+        job_id = job.id
+    monkeypatch.setitem(TASK_HANDLERS, JobType.PROCESS_DOCUMENT, fail)
+    await InProcessAsyncQueue(SessionLocal, engine_manager=None, concurrency=0)._run_job(job_id)
+    [event] = error_log.recent_errors("user")
+    assert (event["job_id"], event["code"], event["exception"]) == (job_id, "job_failed", "ValueError")
+    assert "private-" not in error_log.log_path().read_text(encoding="utf-8")
+
+
+def test_rotation_readback_and_partial_line(journal):
+    log = logging.getLogger("sag.jobs")
+    log.warning("not a failure")
+    assert not error_log.log_path().exists()
+    journal.maxBytes = 1
+    for n in range(3):
+        log.error("private-message", extra={"job_id": str(n), "error_code": "job_failed"})
+    journal.close()
+    with error_log.log_path().open("ab") as file:
+        file.write(b'{"partial":')
+    assert [e["job_id"] for e in error_log.recent_errors("user")] == ["2", "1"]

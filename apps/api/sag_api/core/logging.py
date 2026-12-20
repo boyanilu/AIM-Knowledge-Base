@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import contextvars
 import logging
+import re
 import sys
 import uuid
 
@@ -11,10 +11,9 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.types import ASGIApp
 
-_CONFIGURED = False
+from sag_api.core.error_log import ErrorLog, request_state
 
-# 当前请求的追踪 id，供日志与错误处理引用
-request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
+_CONFIGURED = False
 
 
 def configure_logging(level: str = "INFO") -> None:
@@ -32,11 +31,16 @@ def configure_logging(level: str = "INFO") -> None:
     root = logging.getLogger()
     root.setLevel(level)
     root.handlers = [handler]
+    try:
+        root.addHandler(ErrorLog())
+    except OSError:
+        root.warning("Error log unavailable, continuing with console logging")
     # 降低第三方噪音，并禁止模型客户端在 DEBUG 模式输出完整提示词/正文。
     for noisy in (
         "httpx",
         "httpcore",
         "openai",
+        "sse_starlette.sse",
         "lancedb",
         "aiosqlite",
         "LiteLLM",
@@ -56,7 +60,8 @@ class _RequestIdFilter(logging.Filter):
     """把当前请求 id 注入每条日志记录，未在请求上下文时为 '-'。"""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        record.request_id = request_id_var.get()
+        state = getattr(getattr(record, "http_request", None), "state", None) or request_state.get()
+        record.request_id = getattr(state, "request_id", "-")
         return True
 
 
@@ -67,12 +72,21 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
 
     async def dispatch(self, request: Request, call_next):
-        rid = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
-        token = request_id_var.set(rid)
+        rid = request.headers.get("x-request-id", "")
+        if not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,64}", rid):
+            rid = uuid.uuid4().hex[:16]
         request.state.request_id = rid
+        token = request_state.set(request.state)
         try:
             response = await call_next(request)
+            if response.status_code >= 400:
+                status = response.status_code
+                code = getattr(request.state, "error_code", f"http_{status}")
+                get_logger("http").error(
+                    "HTTP %d %s", status, code,
+                    extra={"http_request": request, "http_status": status, "error_code": code},
+                )
         finally:
-            request_id_var.reset(token)
+            request_state.reset(token)
         response.headers["X-Request-Id"] = rid
         return response

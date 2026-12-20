@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { toolArgumentsPreview } from "@/lib/agent-run-activity";
 import { api } from "@/lib/api";
 import { getDiagnosticsStore } from "@/lib/diagnostics";
+import { reportError } from "@/lib/error-log";
 import type { ConversationMessage } from "@/lib/conversation-runtime";
 import { parsePetDraft, PET_DRAFT_EVENT, PET_DRAFT_KEY } from "@/lib/pet-events";
 import { formatTokenCount, relativeTime } from "@/lib/format";
@@ -526,6 +527,7 @@ export function ConversationPanel({
     if ((!query && pendingImages.length === 0) || uploadingRef.current) return;
     if (!capabilities?.llm_configured) {
       toast.error(t("modelNotConfigured"));
+      void reportError({ operation: "chat", code: "model_not_configured" });
       getDiagnosticsStore().record("error", {
         context: "conversation.send",
         error_message: "Model not configured",

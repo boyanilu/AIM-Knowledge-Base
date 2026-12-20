@@ -379,8 +379,8 @@ async def ask(
                 last = event
                 yield _sse(event.type, event.data)
         except Exception as e:  # noqa: BLE001
-            log.exception("ask 流异常终止：%s", e)
             run_id = last.data.get("run_id", "") if last is not None else ""
+            log.exception("ask 流异常终止：%s", e, extra={"error_code": ErrorCode.STREAM_ERROR, "run_id": run_id})
             sequence = int(last.data.get("sequence", 0)) + 1 if last is not None else 0
             data = {
                 "version": 1,

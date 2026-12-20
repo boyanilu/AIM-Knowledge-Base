@@ -1,6 +1,7 @@
 import { resolveApiBase } from "./api-base";
 import { getToken, redirectExpiredSession } from "./auth";
 import { getDiagnosticsStore } from "./diagnostics";
+import { reportError } from "./error-log";
 import { generateUuidV4 } from "./uuid";
 import { readClientLocale } from "../i18n/client";
 import { clientErrorMessage, serverErrorMessage } from "../i18n/client-errors";
@@ -294,6 +295,9 @@ async function streamGlobalSearch(
   }
   if (!response.ok || !response.body) {
     clearStreamTimeout();
+    if (response.ok) {
+      void reportError({ operation: "search", code: "stream_interrupted" }, response.headers.get("X-Request-Id"));
+    }
     let code = "search_stream_error";
     let message = response.statusText || clientErrorMessage("searchFailed");
     try {
@@ -311,6 +315,7 @@ async function streamGlobalSearch(
       path: "/api/v1/search/stream",
       duration_ms: Date.now() - searchStartMs,
       status: response.status,
+      request_id: response.headers.get("X-Request-Id") ?? undefined,
       error_code: code,
       error_message: message,
     });
@@ -436,12 +441,18 @@ async function streamGlobalSearch(
     if (completed) await cancelReader();
   } catch (error) {
     await cancelReader();
-    if (timeoutReason) throw timeoutError();
+    if (timeoutReason) {
+      void reportError({ operation: "search", code: "timeout" }, response.headers.get("X-Request-Id"));
+      throw timeoutError();
+    }
     if (error instanceof DOMException && error.name === "AbortError") {
       throw new ApiError(0, "aborted", clientErrorMessage("cancelled"));
     }
     if (signal?.aborted)
       throw new ApiError(0, "aborted", clientErrorMessage("cancelled"));
+    if (!(error instanceof ApiError) || error.code === "invalid_search_stream") {
+      void reportError({ operation: "search", code: "stream_interrupted" }, response.headers.get("X-Request-Id"));
+    }
     throw error;
   } finally {
     clearStreamTimeout();
@@ -449,6 +460,7 @@ async function streamGlobalSearch(
   }
 
   if (!completed) {
+    void reportError({ operation: "search", code: "stream_interrupted" }, response.headers.get("X-Request-Id"));
     throw new ApiError(
       0,
       "search_stream_incomplete",
@@ -595,9 +607,15 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
 
   if (res.status === 204) return undefined as T;
   const ct = res.headers.get("content-type") || "";
-  return ct.includes("application/json")
-    ? res.json()
-    : ((await res.text()) as unknown as T);
+  try {
+    return ct.includes("application/json") ? await res.json() : ((await res.text()) as unknown as T);
+  } catch (error) {
+    if (!requestInit.signal?.aborted) {
+      const code = timeoutSignal?.aborted ? "timeout" : "invalid_response";
+      void reportError({ operation: "api", code }, res.headers.get("X-Request-Id"));
+    }
+    throw error;
+  }
 }
 
 function isRetryableOctxExportStartError(error: unknown): error is ApiError {
@@ -954,20 +972,25 @@ export const api = {
       };
       xhr.upload.onload = () => onUploadComplete?.();
       xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300)
-          resolve({
-            document: JSON.parse(xhr.responseText),
-            requestId: xhr.getResponseHeader("X-Request-Id") ?? undefined,
-          });
-        else {
+        let requestId = xhr.getResponseHeader("X-Request-Id") ?? undefined;
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve({ document: JSON.parse(xhr.responseText), requestId });
+          } catch {
+            void reportError({ operation: "upload", code: "invalid_response" }, requestId);
+            reject(new ApiError(xhr.status, "invalid_response", clientErrorMessage("uploadFailed"), requestId));
+          }
+        } else {
           let msg = clientErrorMessage("uploadFailed");
-          let requestId: string | undefined;
           try {
             const error = JSON.parse(xhr.responseText)?.error;
             msg = error?.message ?? msg;
-            requestId = error?.request_id;
+            requestId = error?.request_id ?? requestId;
           } catch {
             /* noop */
+          }
+          if (!requestId && xhr.status >= 400) {
+            void reportError({ operation: "upload", code: "http_error", status: xhr.status });
           }
           reject(
             new ApiError(
@@ -979,10 +1002,12 @@ export const api = {
           );
         }
       };
-      xhr.onerror = () =>
+      xhr.onerror = () => {
+        void reportError({ operation: "upload", code: "network" });
         reject(
           new ApiError(0, "network_error", clientErrorMessage("uploadNetwork")),
         );
+      };
       const fd = new FormData();
       fd.append("file", file);
       xhr.send(fd);

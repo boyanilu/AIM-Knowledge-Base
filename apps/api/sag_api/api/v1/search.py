@@ -651,10 +651,10 @@ async def global_search_stream(
             # model stream, not be reported as a failed search.
             raise
         except ApiError as error:
-            log.warning("搜索流异常终止：%s", error.message)
+            log.error("搜索流异常终止", extra={"error_code": error.code, "failure": error})
             yield _sse("error", error.to_envelope()["error"])
         except Exception as error:  # noqa: BLE001
-            log.exception("搜索流未处理异常：%s", error)
+            log.exception("搜索流未处理异常：%s", error, extra={"error_code": ErrorCode.STREAM_ERROR})
             yield _sse(
                 "error",
                 {"code": ErrorCode.STREAM_ERROR, "message": "搜索生成意外中断"},

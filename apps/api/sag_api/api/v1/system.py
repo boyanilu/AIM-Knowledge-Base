@@ -9,10 +9,11 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sag_api.api.v1.chatbot import SecretSafeRoute
+from sag_api.api.v1.chatbot import SecretSafeRoute, probe_result
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal, get_session
 from sag_api.core.deps import get_current_user, get_current_user_or_connector
+from sag_api.core.error_log import recent_errors
 from sag_api.core.errors import ApiError, ConflictError, ForbiddenError
 from sag_api.core.logging import get_logger
 from sag_api.core.model_providers import model_provider_catalog
@@ -28,6 +29,7 @@ from sag_api.schemas.dsh_integration import (
     DshUploadCapability,
 )
 from sag_api.schemas.system import (
+    BrowserError,
     DeepSeekQuickModelSetupRequest,
     ModelConfigUpdate,
     QuickModelSetupRequest,
@@ -184,6 +186,27 @@ def _capabilities(*, current: bool = False) -> dict:
 async def health() -> dict:
     """存活探针：进程在跑即 200（不触碰依赖）。"""
     return {"status": "ok"}
+
+
+def _diagnostics_user(request: Request, user: User = Depends(get_current_user)) -> User:
+    if request.state.auth_kind != "jwt":
+        raise ForbiddenError()
+    return user
+
+
+@router.get("/errors")
+def error_history(response: Response, user: User = Depends(_diagnostics_user)) -> list[dict]:
+    response.headers["Cache-Control"] = "no-store"
+    return recent_errors(user.id)
+
+
+@router.post("/errors", status_code=204)
+def report_browser_error(request: Request, body: BrowserError, _user: User = Depends(_diagnostics_user)) -> Response:
+    log.error(
+        "Browser %s %s", body.operation, body.code,
+        extra={"browser_error": body, "http_request": request},
+    )
+    return Response(status_code=204 if getattr(request.state, "error_saved", False) else 503)
 
 
 @router.get("/ready")
@@ -488,13 +511,13 @@ async def test_model_config(
             try:
                 active = type(settings).model_validate(active.model_dump())
             except ValueError:
-                return {
+                return probe_result("llm", {
                     "ok": False,
                     "message": "Invalid Responses configuration; check endpoint, API version and reasoning options",
-                }
+                })
         llm = LLMClient(active)
     if not llm.configured:
-        return {"ok": False, "message": "尚未配置 API Key"}
+        return probe_result("llm", {"ok": False, "message": "尚未配置 API Key"})
     completion = {"ok": False}
     structured = {"ok": False, "mode": active.llm_structured_output_mode}
     try:
@@ -516,11 +539,11 @@ async def test_model_config(
         "llm_bad_request": "Generation request rejected; check provider, endpoint, model and structured output mode",
         "llm_unavailable": "Generation service unavailable; check endpoint, rate limits and server availability",
     }
-    return {
+    return probe_result("llm", {
         "ok": False, "problem_code": code,
         "message": messages.get(code, "Generation response failed local validation or connection testing"),
         "completion": completion, "structured": structured,
-    }
+    })
 
 
 @_model_config_router.post("/model-config/jev/test")
@@ -536,7 +559,7 @@ async def test_jev_model_config(
         if updates.get("jev_endpoint", settings.jev_endpoint) != settings.jev_endpoint:
             updates["jev_api_key"] = None
     active = type(settings).model_validate({**settings.model_dump(), **updates})
-    return (await probe_jev_connection(active)).model_dump()
+    return probe_result("jev", (await probe_jev_connection(active)).model_dump())
 
 
 router.include_router(_model_config_router)

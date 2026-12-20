@@ -1,6 +1,7 @@
 import { API_BASE } from "./api";
 import { getToken } from "./auth";
 import { getDiagnosticsStore } from "./diagnostics";
+import { reportError } from "./error-log";
 import { readClientLocale } from "../i18n/client";
 import { clientErrorMessage, serverErrorMessage } from "../i18n/client-errors";
 
@@ -159,6 +160,9 @@ async function streamPost(
   }
 
   if (!response.ok || !response.body) {
+    if (response.ok) {
+      void reportError({ operation: "sse", code: "stream_interrupted" }, response.headers.get("X-Request-Id"));
+    }
     const durationMs = Date.now() - startMs;
     let message = clientErrorMessage("generationFailed");
     let code = "http_error";
@@ -195,7 +199,20 @@ async function streamPost(
     );
   }
 
-  const reader = response.body.getReader();
+  try {
+    return await readEvents(response.body.getReader(), onEvent);
+  } catch (error) {
+    if (!signal?.aborted && !(error instanceof Error && error.name === "AbortError")) {
+      void reportError({ operation: "sse", code: "stream_interrupted" }, response.headers.get("X-Request-Id"));
+    }
+    throw error;
+  }
+}
+
+async function readEvents(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  onEvent: (event: AgentEvent) => void,
+): Promise<AgentRunOutcome> {
   const decoder = new TextDecoder();
   let buffer = "";
   let terminal: AgentRunOutcome | null = null;

@@ -283,7 +283,7 @@ class InProcessAsyncQueue(JobQueue):
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - durable row remains recoverable
-            log.exception("持久化任务首次派发失败，转后台重排 job=%s", job_id)
+            log.exception("持久化任务首次派发失败，转后台重排 job=%s", job_id, extra={"job_id": job_id})
             self._schedule_retry(job_id, 0.0)
 
     def begin_source_maintenance(self, source_id: str, job_id: str) -> None:
@@ -462,6 +462,7 @@ class InProcessAsyncQueue(JobQueue):
                             )
                             await asyncio.sleep(delay)
                 else:
+                    log.error("建立信源维护窗口失败", extra={"error_code": "maintenance_failed", "failure": error})
                     self._maintenance.ready.discard(source_id)
 
                 try:
@@ -715,7 +716,7 @@ class InProcessAsyncQueue(JobQueue):
                     except asyncio.CancelledError:
                         raise
                     except Exception:  # noqa: BLE001 - durable row needs dispatch
-                        log.exception("延迟重排入队失败，后台重试 job=%s", job_id)
+                        log.exception("延迟重排入队失败，后台重试 job=%s", job_id, extra={"job_id": job_id})
                         await asyncio.sleep(retry_delay)
                         retry_delay = min(max(retry_delay * 2, 0.0), 60.0)
             except asyncio.CancelledError:
@@ -1014,7 +1015,7 @@ class InProcessAsyncQueue(JobQueue):
                     raise
                 log.info("worker#%d 已取消 job=%s", idx, job_id)
             except Exception:  # noqa: BLE001
-                log.exception("worker#%d 处理 job=%s 异常", idx, job_id)
+                log.exception("worker#%d 处理 job=%s 异常", idx, job_id, extra={"job_id": job_id})
             finally:
                 self._queue.task_done()
 
@@ -1104,7 +1105,7 @@ class InProcessAsyncQueue(JobQueue):
 
             handler = TASK_HANDLERS.get(job.type)
             if handler is None:
-                await session.execute(
+                failed = await session.execute(
                     update(Job)
                     .where(
                         Job.id == job_id,
@@ -1118,6 +1119,8 @@ class InProcessAsyncQueue(JobQueue):
                     )
                 )
                 await session.commit()
+                if failed.rowcount:
+                    log.error("未知任务类型 job=%s", job_id, extra={"error_code": "unknown_job", "job_id": job_id})
                 return
 
             claimed_type = job.type
@@ -1288,13 +1291,14 @@ class InProcessAsyncQueue(JobQueue):
                         retry_delay_to_schedule = delay
                         retry_source_maintenance = claimed_type in _MAINTENANCE_JOB_TYPES
                         release_source_maintenance = bool(delete_cleanup and claimed_source_id)
-                        log.warning(
+                        log.error(
                             "任务可重试 job=%s（第 %d/%d 次），%.1fs 后重排：%s",
                             job_id,
                             attempts,
                             settings.job_max_attempts,
                             delay,
                             msg,
+                            extra={"error_code": "job_retry", "job_id": job_id, "failure": e},
                         )
                     else:
                         failure_values = {"status": JobStatus.FAILED, "error": msg, "finished_at": _now()}
@@ -1327,12 +1331,14 @@ class InProcessAsyncQueue(JobQueue):
                             if source is not None:
                                 source.status = SourceStatus.DELETE_FAILED
                             release_source_maintenance = bool(claimed_source_id)
-                        log.warning(
-                            "任务失败 job=%s（尝试 %d 次）：%s",
-                            job_id,
-                            attempts,
-                            msg,
-                        )
+                        if failure_values["status"] == JobStatus.FAILED:
+                            log.error(
+                                "任务失败 job=%s（尝试 %d 次）：%s",
+                                job_id,
+                                attempts,
+                                msg,
+                                extra={"error_code": "job_failed", "job_id": job_id, "failure": e},
+                            )
             if claimed_type in _MAINTENANCE_JOB_TYPES and claimed_source_id:
                 # Cleanup may already have committed its terminal state with
                 # the record deletion, including before a late lease-exit error.

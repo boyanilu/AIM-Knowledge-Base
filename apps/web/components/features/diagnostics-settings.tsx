@@ -1,13 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { Download, FileText, ShieldCheck, Trash2 } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { Download, FileText, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import { useApp } from "@/components/features/app-shell";
 import { SettingsRow, SettingsSection } from "@/components/features/settings-section";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -17,18 +17,50 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { loadErrors } from "@/lib/error-log";
+import { formatDateTime } from "@/lib/format";
 
 export function DiagnosticsSettings() {
   const t = useTranslations("Diagnostics");
-  const { diagnostics } = useApp();
+  const locale = useLocale();
+  const { diagnostics, timezone } = useApp();
+  const [history, setHistory] = React.useState<Awaited<ReturnType<typeof loadErrors>>>();
+  const [filter, setFilter] = React.useState("");
+  const [refresh, setRefresh] = React.useState(0);
   const [exporting, setExporting] = React.useState(false);
   const [clearOpen, setClearOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    let active = true;
+    setHistory(undefined);
+    void loadErrors().then((next) => { if (active) setHistory(next); });
+    return () => { active = false; };
+  }, [refresh]);
+
+  const rows = React.useMemo(() => history?.entries.map((entry) => {
+    const time = formatDateTime(entry.ts, timezone, locale);
+    const details = [
+      [t("requestId"), entry.request_id],
+      [t("runId"), entry.run_id],
+      [t("jobId"), entry.job_id],
+      [t("stage"), [entry.layer, entry.stage].filter(Boolean).join(" / ")],
+      [t("trace"), entry.trace?.join("\n")],
+      [t("version"), entry.version],
+    ].filter(([, value]) => value);
+    const title = [entry.status, entry.code, entry.cause !== entry.code && entry.cause, entry.exception]
+      .filter(Boolean).join(" · ");
+    const search = [time, t(entry.source), ...Object.values(entry)].join(" ").toLowerCase();
+    return { entry, time, title, search, details };
+  }), [history, locale, timezone, t]);
+  const query = filter.trim().toLowerCase();
+  const errors = rows?.filter((row) => row.search.includes(query));
 
   const handleExport = async () => {
     setExporting(true);
     try {
-      await diagnostics.downloadLogs();
+      await diagnostics.downloadLogs(history?.entries);
       toast.success(t("exportSuccess"));
     } catch {
       toast.error(t("exportFailed"));
@@ -47,6 +79,42 @@ export function DiagnosticsSettings() {
 
   return (
     <div className="flex flex-col gap-6">
+      <SettingsSection title={t("errorsTitle")} description={t("errorsDescription")}>
+        <div className="flex items-center gap-2 p-3">
+          <Input type="search" value={filter} onChange={(e) => setFilter(e.target.value)}
+            aria-label={t("filter")} placeholder={t("filter")} />
+          <Button variant="outline" size="sm" disabled={!history} onClick={() => setRefresh((n) => n + 1)}>
+            {history ? <RefreshCw className="size-4" /> : <Spinner />}
+            {history ? t("refresh") : t("loading")}
+          </Button>
+        </div>
+        {history?.offline && <p role="status" className="px-4 pb-3 text-sm text-muted-foreground">{t("offline")}</p>}
+        {errors?.length === 0 && (
+          <p className="border-t p-4 text-sm text-muted-foreground">{query ? t("noMatches") : t("noErrors")}</p>
+        )}
+        <div className="max-h-80 overflow-auto">
+          {errors?.map(({ entry, time, title, details }, index) => (
+            <details key={`${entry.ts}-${index}`} className="border-t px-4 text-sm">
+              <summary className="cursor-pointer py-3">
+                <span className="mr-2 text-xs font-medium text-muted-foreground">{t(entry.source)}</span>
+                <span className="break-all font-medium">{title}</span>
+                <span className="mt-1 flex flex-wrap justify-between gap-x-2 pl-4 text-xs text-muted-foreground">
+                  <span className="break-all">{entry.operation}</span>
+                  <time dateTime={entry.ts}>{time}</time>
+                </span>
+              </summary>
+              <dl className="mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-md bg-muted p-3 text-xs">
+                {(details.length ? details : [["UTC", entry.ts]]).map(([key, value]) => (
+                  <React.Fragment key={key}>
+                    <dt className="text-muted-foreground">{key}</dt>
+                    <dd className="whitespace-pre-wrap break-all font-mono">{value}</dd>
+                  </React.Fragment>
+                ))}
+              </dl>
+            </details>
+          ))}
+        </div>
+      </SettingsSection>
       <SettingsSection title={t("title")} description={t("description")}>
         <SettingsRow title={t("statsTitle")} description={t("statsDescription")}>
           <div className="flex flex-col gap-3">
@@ -69,7 +137,6 @@ export function DiagnosticsSettings() {
         >
           <Alert>
             <ShieldCheck className="size-4" />
-            <AlertTitle>{t("privacyTitle")}</AlertTitle>
             <AlertDescription>{t("noSecrets")}</AlertDescription>
           </Alert>
         </SettingsRow>
@@ -88,7 +155,7 @@ export function DiagnosticsSettings() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 border-t pt-4">
-          <Button type="button" onClick={handleExport} disabled={exporting}>
+          <Button type="button" onClick={handleExport} disabled={exporting || !history}>
             {exporting ? <Spinner /> : <Download className="size-4" />}
             {exporting ? t("exporting") : t("exportButton")}
           </Button>

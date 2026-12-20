@@ -162,6 +162,21 @@ it("keeps the embedding rebuild scope and token together and omits drafts for im
 });
 
 describe("uploadDocumentWithProgress", () => {
+  it("rejects malformed success responses and reports the request ID without the upload contents", async () => {
+    setToken("test-token");
+    setResponse({ status: 201, body: "private-payload", headers: { "X-Request-Id": "upload-1" } });
+    vi.stubGlobal("XMLHttpRequest", FakeXMLHttpRequest);
+    const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(
+      api.uploadDocumentWithProgress("source-1", new File(["private"], "private.txt"), () => {}),
+    ).rejects.toMatchObject({ code: "invalid_response", requestId: "upload-1" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [, request] = fetch.mock.calls[0];
+    expect(request.headers["X-Request-Id"]).toBe("upload-1");
+    expect(JSON.parse(request.body)).toEqual({ operation: "upload", code: "invalid_response" });
+  });
+
   it("returns the document and request ID while sending the supplied folder import batch ID", async () => {
     vi.stubGlobal("XMLHttpRequest", FakeXMLHttpRequest);
 
