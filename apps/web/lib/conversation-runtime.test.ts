@@ -631,6 +631,75 @@ describe("conversation runtime", () => {
     await running;
   });
 
+  it.each(["completed", "failed", "cancelled"] as const)(
+    "drops streamed image evidence as soon as a %s run invalidates its sources",
+    async (status) => {
+      vi.useFakeTimers();
+      const transport = new FakeTransport();
+      const conversations = runtime(transport);
+      const sessionId = conversations.forThread("thread-1", { activate: true });
+      const snapshot = () => conversations.getSessionSnapshot(sessionId);
+      const running = conversations.send(sessionId, { query: "", attachmentIds: ["image"] });
+      transport.emit(event("tool.completed", 1, {
+        name: "search_context",
+        tool_call_id: "lookup",
+        details: { count: 1, output_preview: "旧图" },
+        artifacts: { citations: [{
+          n: 1, chunk_id: "chunk", source_id: "kb", heading: "图", snippet: "原文", score: 0,
+        }] },
+      }));
+      transport.emit(event("message.delta", 2, { delta: "已显示 [1]" }));
+      await vi.advanceTimersByTimeAsync(50);
+      expect(snapshot().messages.at(-1)?.content).toBe("已显示 [1]");
+      expect(snapshot().messages.at(-1)?.citations).toHaveLength(1);
+      expect(snapshot().run?.steps.find((step) => step.kind === "tool")?.details?.output_preview).toBe("旧图");
+      transport.emit(event("message.delta", 3, { delta: "缓冲的旧内容" }));
+      const notice = "图片来源已变更，请重新检索。";
+      transport.emit(event(`run.${status}`, 4, {
+        image_sources_invalidated: true,
+        ...(status === "completed" ? { output: notice } : { partial_output: notice }),
+        prompt_preview: "旧提示",
+        citations: [],
+      }));
+      expect(snapshot().run?.steps).toEqual([]);
+      expect(snapshot().messages.at(-1)).toMatchObject({
+        content: notice, citations: [], promptPreview: undefined,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(snapshot().messages.at(-1)?.content).toBe(notice);
+
+      const messageId = status === "completed" ? undefined : "saved-answer";
+      if (status === "failed") {
+        transport.historyPages.push(page([{ ...message("saved-answer", "已保存的失效提示"), status }]));
+      } else if (status === "cancelled") {
+        vi.spyOn(transport, "listMessages").mockRejectedValueOnce(new Error("离线"));
+      }
+      transport.streamResult.resolve({ status, runId: "run-1", messageId });
+      await running;
+      expect(snapshot().messages.at(-1)).toMatchObject({
+        content: status === "failed" ? "已保存的失效提示" : notice, citations: [], steps: [],
+      });
+    },
+  );
+
+  it.each(["failed", "cancelled"] as const)(
+    "keeps partial text if a %s run has no persisted message ID or tool steps",
+    async (status) => {
+      const transport = new FakeTransport();
+      const conversations = runtime(transport);
+      const sessionId = conversations.forThread("thread-1");
+      const running = conversations.send(sessionId, { query: "普通文字问题" });
+      transport.emit(event("message.delta", 1, { delta: "部分回答" }));
+      transport.emit(event(`run.${status}`, 2, { partial_output: "" }));
+      transport.streamResult.resolve({ status, runId: "run-1" });
+      await running;
+      expect(transport.historyCursors).toEqual([]);
+      expect(conversations.getSessionSnapshot(sessionId).messages.at(-1)).toMatchObject({
+        content: "部分回答", delivery: status,
+      });
+    },
+  );
+
   it("unifies approval and stop while rejecting stale or duplicate events", async () => {
     vi.useFakeTimers();
     const transport = new FakeTransport();

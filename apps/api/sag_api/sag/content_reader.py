@@ -756,27 +756,33 @@ class ContentReader:
         *,
         source: Source,
     ) -> list[ChunkInfo]:
-        """Return bounded candidates from one publication. Callers must verify full asset references."""
-        from sqlalchemy import or_, select
+        """Prioritize full relative paths before the bound. Callers verify parsed asset identity."""
+        from sqlalchemy import case, or_, select
         from zleap.sag.db.models import SourceChunk
 
-        names = {path.rsplit("/", 1)[-1] for path in image_paths if path}
-        if not names or not publication_id:
+        paths = {path for path in image_paths if path}
+        if not paths or not publication_id:
             return []
         await self._access.ensure_read_runtime({source_config_id: source})
-        terms = {spelling for name in names for spelling in (name, quote(name, safe=""))}
+
+        def mentions(values: set[str]):
+            terms = {spelling for value in values for spelling in (value, quote(value, safe="/"))}
+            return or_(*(
+                column.contains(term, autoescape=True)
+                for column in (SourceChunk.content, SourceChunk.raw_content) for term in sorted(terms)
+            ))
+
+        # Older Markdown may escape only part of the target. Keep filename
+        # matches as a bounded fallback, behind the canonical path spellings.
         stmt = (
             select(SourceChunk.id, SourceChunk.heading, SourceChunk.content, SourceChunk.raw_content, SourceChunk.rank)
             .where(
                 SourceChunk.data_source_id == source_config_id,
                 SourceChunk.source_id == publication_id,
-                or_(*(
-                    column.contains(term, autoescape=True)
-                    for column in (SourceChunk.content, SourceChunk.raw_content) for term in terms
-                )),
+                mentions({path.rsplit("/", 1)[-1] for path in paths}),
             )
-            .order_by(SourceChunk.rank, SourceChunk.id)
-            .limit(4 * len(names))
+            .order_by(case((mentions(paths), 0), else_=1), SourceChunk.rank, SourceChunk.id)
+            .limit(min(64, 8 * len(paths)))
         )
         factory = await self._access.relational_session_factory(source_config_id)
         async with factory() as session:

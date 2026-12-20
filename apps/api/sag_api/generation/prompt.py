@@ -350,6 +350,8 @@ def build_citations(
             "source_id": ref.get("id"),
             "source_name": ref.get("name"),
         }
+        if s.metadata.get("score_source") == "image_reference":
+            citation["score_source"] = "image_reference"
         event_key = ((s.source_config_id or "").strip(), (s.chunk_id or "").strip())
         matched_events = event_refs.get(event_key, [])[:3]
         if matched_events:

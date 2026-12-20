@@ -146,7 +146,7 @@ async def generate_stream(
                     if not host_context.original_query:
                         scene_notes.append(
                             "本轮只上传图片，默认任务仅为以图查出处。先调用一次 search_context，query 填空字符串。"
-                            "若候选已有原文图题和对应出处，结束检索，只展示最相关的一张图片及其图题、"
+                            "若已核对像素一致且有原文图题和出处，结束检索，只展示该图及其图题、"
                             "对应子图和出处。无需列出其余候选，也不要展开分析结构、用途。"
                         )
                     scene_notes.append(
@@ -154,7 +154,9 @@ async def generate_stream(
                         "先核对原文图题、子图标记和出处。出处按工具给出的知识库、文档和原文章节引用，"
                         "不要从文件名推断章名、页码或作者。证据充分就直接回答，附上"
                         "对应的正文引用 [n] 和候选的完整 Markdown 图片链接。没有正文编号时只给文档出处和链接。"
-                        "相似度仅用于排序。无法确认时展示最相关的候选并说明不确定之处，"
+                        "只有工具核实像素一致时才可直接确认原图。相似度和候选图题不能单独证明是同一张图。"
+                        "查出处时优先展示已核实的原图、图题、对应子图、图片链接及原文编号。"
+                        "无法确认时明确标为相似候选，"
                         "区分检索失败、没有命中和缺少说明。不得以猜测的名称排除检索结果。"
                     )
             run_messages = _append_current_scene(list(plan.messages), scene_notes)
@@ -199,6 +201,7 @@ async def generate_stream(
 
             async for event in handle:
                 payload = event.payload
+                matches = []
                 if image_search and event.type in (
                     EventType.RUN_COMPLETED, EventType.RUN_FAILED, EventType.RUN_CANCELLED,
                 ):
@@ -211,8 +214,10 @@ async def generate_stream(
                         visible = await current_sources()
                         if not await image_matches_current(visible, matches):
                             notice = "图片来源已变更，本次结果已失效，请重新检索。"
-                            payload = {**payload, "output": notice}
+                            payload = {**payload, "output": notice, "image_sources_invalidated": True, "citations": []}
                             partial_answer = [notice]
+                            frozen_prompt_preview = ""
+                            matches = []
                             citations.clear()
                             image_references.clear()
                             external_references.clear()
@@ -325,6 +330,7 @@ async def generate_stream(
                     canonical_answer, internal_citations = _finalize_answer_citations(
                         repaired_answer,
                         citations,
+                        image_matches=matches,
                     )
                     external_start = (
                         max(
@@ -368,6 +374,7 @@ async def generate_stream(
                     canonical_answer, internal_citations = _finalize_answer_citations(
                         repaired_partial,
                         citations,
+                        image_matches=matches,
                     )
                     error_payload = payload.get("error") if isinstance(payload, Mapping) else None
                     status = MessageStatus.CANCELLED if event.type == EventType.RUN_CANCELLED else MessageStatus.FAILED

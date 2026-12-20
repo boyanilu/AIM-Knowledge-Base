@@ -13,7 +13,7 @@ from sag_api.core.db import SessionLocal
 from sag_api.core.logging import get_logger
 from sag_api.db.models import Document, Source
 from sag_api.parsing.image_captions import FigureCaption, image_captions
-from sag_api.parsing.mineru_artifacts import legacy_asset_name
+from sag_api.parsing.mineru_artifacts import iter_asset_image_references, legacy_asset_name
 from sag_api.sag import EngineManager, RetrievedSection
 from sag_api.sag.image_vectors import ImageSearchHit
 from sag_api.services.document_image_artifacts import resolve_document_image_artifacts
@@ -29,24 +29,56 @@ class ImageEvidence:
     status: str = "unmatched"
     caption: FigureCaption = FigureCaption()
     section: RetrievedSection | None = None
+    caption_source: str | None = None
+    match_kind: str = "similar"
+
+    def _bind(
+        self, captions: list[FigureCaption], origin: str, section: RetrievedSection | None = None,
+    ) -> None:
+        """Supplement a unique reference without moving its existing citation."""
+        if not captions or self.status == "ambiguous":
+            return
+        if len(captions) != 1 or (
+            section and self.section and self.section.chunk_id != section.chunk_id
+        ):
+            self.section = None
+            self.status = "ambiguous"
+            self.caption, self.caption_source = FigureCaption(), None
+            return
+        self.section = self.section or section
+        self.status = "chunk" if self.section else "artifact"
+        old, new = self.caption, captions[0]
+        if any(
+            left and right and left.split() != right.split()
+            for left, right in ((old.title, new.title), (old.marker, new.marker), (old.panel, new.panel))
+        ):
+            # The path still identifies the chunk, but the descriptions disagree.
+            self.caption, self.caption_source = FigureCaption(), None
+            self.status = "ambiguous"
+            return
+        if (new.title and not old.title) or (new.panel and not old.panel):
+            self.caption_source = origin
+        self.caption = FigureCaption(old.title or new.title, old.panel or new.panel, old.marker or new.marker)
 
     def locate(self, candidates: list[RetrievedSection], raw: dict[str, str] | None = None) -> bool:
-        matches = []
+        """Stop when complete or ambiguous. A path by itself still needs a caption lookup."""
         for section in candidates:
-            texts = [section.content]
-            if raw and section.chunk_id and (original := raw.get(section.chunk_id)) and original != section.content:
-                texts.append(original)
-            for text in texts:
-                captions = image_captions(text, self.hit.assets_dir, self.hit.image_path)
-                if captions:
-                    matches.extend((section, caption) for caption in captions)
-                    break
-        if len(matches) == 1:
-            self.section, self.caption = matches[0]
-            self.status = "chunk"
-        elif matches:
-            self.status = "ambiguous"
-        return bool(matches)
+            if not section.chunk_id or section.source_id != self.hit.publication_id:
+                continue
+            captions = image_captions(section.content, self.hit.assets_dir, self.hit.image_path)
+            original = raw.get(section.chunk_id) if raw else None
+            raw_captions = []
+            if original and original != section.content:
+                raw_captions = image_captions(original, self.hit.assets_dir, self.hit.image_path)
+                # For a new direct reference, keep the fuller original if it
+                # contains this image. _bind never replaces an existing text hit.
+                if raw_captions and (not captions or len(original) > len(section.content)):
+                    section = section.model_copy(update={"content": original})
+            self._bind(captions, "chunk", section)
+            self._bind(raw_captions, "raw", section)
+            if self.status == "ambiguous":
+                return True
+        return bool(self.caption.title and (not self.caption.marker or self.caption.panel))
 
 
 async def _published_documents(sources: list[Source], ids: set[str]) -> dict[str, Document]:
@@ -84,13 +116,12 @@ async def _locate_document_images(
     if not missing:
         return
     try:
-        chunks = await manager.image_reference_chunks(
-            config, publication, [item.hit.image_path for item in missing], source=source,
-        )
+        paths = [f"{item.hit.assets_dir}/images/{item.hit.image_path}" for item in missing]
+        chunks = await manager.image_reference_chunks(config, publication, paths, source=source)
         candidates = [
             RetrievedSection(
                 source_config_id=config, source_id=publication, chunk_id=chunk.chunk_id,
-                heading=chunk.heading, rank=chunk.rank, content=chunk.content or chunk.raw_content,
+                heading=chunk.heading, rank=chunk.rank, content=chunk.content,
                 metadata={"score_source": "image_reference"},
             )
             for chunk in chunks if chunk.chunk_id and chunk.publication_id == publication
@@ -109,15 +140,12 @@ async def _locate_document_images(
             if not expected or item.hit.assets_dir not in {expected, legacy_asset_name(expected)}:
                 continue
             captions = await asyncio.to_thread(image_captions, artifact.markdown, expected, item.hit.image_path)
-            if len(captions) == 1:
-                item.caption = captions[0]
-                item.status = "artifact"
-            elif captions:
-                item.status = "ambiguous"
+            item._bind(captions, "artifact")
     except Exception:  # noqa: BLE001 - do not discard an independent image hit
         log.warning("图片解析件读取失败", exc_info=True)
         for item in missing:
-            item.status = "unavailable"
+            if item.status == "unmatched":
+                item.status = "unavailable"
 
 
 async def resolve_image_evidence(
@@ -146,24 +174,40 @@ def _key(section: RetrievedSection) -> tuple[str | None, str | None, str | None]
     return section.source_config_id, section.source_id, section.chunk_id
 
 
+_EXTRA_IMAGE_SECTIONS = 2
+_IMAGE_WINDOW = 1000
+
+
+def _image_excerpt(section: RetrievedSection, item: ImageEvidence) -> str:
+    """Keep actual prose near the figure, never substitute a caption read from another artifact."""
+    body = section.content
+    if len(body) <= _IMAGE_WINDOW:
+        return body
+    dirs = {item.hit.assets_dir, legacy_asset_name(item.hit.assets_dir)}
+    for ref in iter_asset_image_references(body):
+        if ref.parts and ref.parts[0] in dirs and ref.parts[1] == item.hit.image_path:
+            lines = body.split("\n")
+            position = sum(len(line) + 1 for line in lines[:ref.line_index])
+            start = max(0, min(position - _IMAGE_WINDOW // 3, len(body) - _IMAGE_WINDOW))
+            return body[start:start + _IMAGE_WINDOW]
+    return body[:_IMAGE_WINDOW]
+
+
 def include_image_sections(
-    sections: list[RetrievedSection], evidence: list[ImageEvidence], *, limit: int, is_jev: bool,
+    sections: list[RetrievedSection], evidence: list[ImageEvidence],
 ) -> list[RetrievedSection]:
-    """Keep JEV's ordered list intact. Direct image references have no text ranking score."""
-    existing = {_key(s): s for s in sections}
-    direct = {}
+    """Append bounded figure context after the final text ranking in every strategy."""
+    result = list(sections)
+    seen = {_key(s) for s in sections}
     for item in evidence:
         section = item.section
-        if section is None:
+        if item.match_kind != "exact" or item.status != "chunk" or not section or _key(section) in seen:
             continue
-        key = _key(section)
-        if key not in existing:
-            excerpt = "\n".join(filter(None, (item.caption.title, item.caption.panel)))
-            section = section.model_copy(update={"content": excerpt or section.content[:600]})
-        direct.setdefault(key, existing.get(key, section))
-    if is_jev:
-        return sections + [s for key, s in direct.items() if key not in existing]
-    return [*direct.values(), *(s for s in sections if _key(s) not in direct)][:limit]
+        seen.add(_key(section))
+        result.append(section.model_copy(update={"content": _image_excerpt(section, item)}))
+        if len(result) - len(sections) >= _EXTRA_IMAGE_SECTIONS:
+            break
+    return result
 
 
 def format_image_evidence(
@@ -176,12 +220,16 @@ def format_image_evidence(
     matches = []
     for rank, item in enumerate(evidence, 1):
         hit = item.hit
-        n = numbers.get(_key(item.section)) if item.section else None
+        n = numbers.get(_key(item.section)) if item.section and item.status == "chunk" else None
         heading = hit.heading or (item.section.heading if item.section else "")
         title = item.caption.title or hit.caption
         panel = item.caption.panel
         alt = (panel or title or heading or "知识库图片").replace("]", "］")
         lines.append(f"图片候选 {rank}，{label}，相似度 {hit.score:.4f}。")
+        if item.match_kind == "exact":
+            lines.append("已核对图片像素，与用户提供的图片一致。")
+        else:
+            lines.append("仅作相似图片候选，尚未确认是用户提供的原图。")
         lines.append(f"知识库：{item.source_name}，文档文件名：{item.filename}")
         if heading:
             lines.append(f"原文章节：{heading}")
@@ -191,18 +239,21 @@ def format_image_evidence(
             lines.append(f"索引说明：{hit.caption}")
         if panel:
             lines.append(f"对应子图：{panel}")
+        if item.caption_source == "artifact" and item.section:
+            lines.append("图注由同一发布版本的解析文件补充，正文编号指向图片所在段落。")
         if n:
             lines.append(f"对应正文 [{n}]")
         elif item.status == "artifact":
             lines.append("图注来自该文档的发布解析件，无正文编号。")
         if not item.caption.title:
-            lines.append("缺少可唯一核对的原文图注，仅作相似图片候选。")
+            lines.append("缺少可唯一核对的原文图注，请勿推测图名。")
         lines.append(f"![{alt}]({hit.image_url})")
         matches.append({
             "rank": rank, "score": hit.score, "source_id": hit.source_id, "source_name": item.source_name,
             "document_id": hit.document_id, "filename": item.filename, "publication_id": hit.publication_id,
             "heading": heading, "caption": title, "panel": panel, "image_url": hit.image_url,
-            "context_status": item.status, "n": n,
+            "context_status": item.status, "caption_source": item.caption_source,
+            "match_kind": item.match_kind, "n": n,
         })
     if error:
         lines.append("图片检索未完成，无法据此判断有无匹配图片。")

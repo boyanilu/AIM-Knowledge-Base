@@ -71,16 +71,18 @@ const terminalTypes = new Set<AgentEventType>([
 
 function toOutcome(event: AgentEvent): AgentRunOutcome {
   const error = event.payload.error as AgentErrorPayload | undefined;
+  const messageId = typeof event.payload.message_id === "string" ? event.payload.message_id : undefined;
   if (event.type === "run.completed") {
     return {
       status: "completed",
       runId: event.run_id,
-      messageId: event.payload.message_id as string | undefined,
+      messageId,
     };
   }
   return {
     status: event.type === "run.cancelled" ? "cancelled" : "failed",
     runId: event.run_id,
+    messageId,
     error: error
       ? { ...error, message: serverErrorMessage(error.code, error.message) }
       : undefined,

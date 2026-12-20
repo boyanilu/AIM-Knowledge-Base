@@ -830,12 +830,36 @@ export class ConversationRuntime {
 
     const snapshot = this.getSessionSnapshot(operation.sessionId);
     if (!snapshot.run || snapshot.run.requestId !== operation.requestId) return;
-    const nextSteps = reduceAgentRunSteps(snapshot.run.steps, event, this.now());
+    const interrupted = event.type === "run.failed" || event.type === "run.cancelled";
+    const invalidated = (event.type === "run.completed" || interrupted)
+      && event.payload.image_sources_invalidated === true;
+    const canonicalOutput = event.type === "run.completed" && typeof event.payload.output === "string"
+      ? event.payload.output
+      : null;
+    const nextSteps = invalidated ? [] : reduceAgentRunSteps(snapshot.run.steps, event, this.now());
     let messages = snapshot.messages;
     let pendingApproval = snapshot.run.pendingApproval;
     let error = snapshot.error;
 
-    if (event.type === "run.started") {
+    if (invalidated || canonicalOutput !== null) {
+      if (operation.flushTimer) clearTimeout(operation.flushTimer);
+      operation.flushTimer = null;
+      operation.pendingTokens = "";
+    }
+
+    if (invalidated) {
+      // Drop stale evidence immediately, even if history cannot be refreshed.
+      const notice = event.payload.output ?? event.payload.partial_output;
+      pendingApproval = null;
+      messages = updateMessage(messages, operation.assistantMessageId, (message) => ({
+        ...message,
+        content: typeof notice === "string" ? notice : "",
+        citations: [],
+        steps: [],
+        promptPreview: undefined,
+        universeActivation: undefined,
+      }));
+    } else if (event.type === "run.started") {
       if (Array.isArray(event.payload.source_scope)) {
         messages = updateMessage(messages, operation.userMessageId, (message) => ({
           ...message,
@@ -858,14 +882,6 @@ export class ConversationRuntime {
         }));
       }
     } else if (event.type === "run.completed") {
-      const canonicalOutput = typeof event.payload.output === "string"
-        ? event.payload.output
-        : null;
-      if (canonicalOutput !== null) {
-        if (operation.flushTimer) clearTimeout(operation.flushTimer);
-        operation.flushTimer = null;
-        operation.pendingTokens = "";
-      }
       const citations = citationsFromArtifacts({ citations: event.payload.citations });
       const hasCanonicalCitations = Array.isArray(event.payload.citations);
       if (
@@ -921,7 +937,8 @@ export class ConversationRuntime {
       } catch {
         // Universe projection is a secondary consumer of the conversation run.
       }
-    } else if (event.type === "run.failed" || event.type === "run.cancelled") {
+    }
+    if (interrupted) {
       const failure = objectValue(event.payload.error);
       error =
         event.type === "run.cancelled"

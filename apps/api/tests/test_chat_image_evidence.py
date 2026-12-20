@@ -14,7 +14,7 @@ from sag_api.parsing.image_captions import FigureCaption, image_captions
 from sag_api.sag import RetrievedSection, SearchOutcome, image_vectors
 from sag_api.services import agent_service, image_evidence
 from sag_api.services.agent_domain import AskPlan
-from sag_api.services.agent_tooling import _adapt_tool
+from sag_api.services.agent_tooling import _adapt_tool, _finalize_answer_citations
 from sag_api.services.document_image_artifacts import DocumentImageArtifacts
 from sag_api.tools import ToolContext, builtin, registry
 from tests.test_document_published_content import publication_body as publication_body
@@ -86,6 +86,7 @@ async def _add_chunks(ctx, doc):
 async def test_image_only_first_lookup_ignores_model_guess_and_reuses_original(picture, monkeypatch, source_removed):
     ctx, doc, hit = picture
     await _add_chunks(ctx, doc)
+    monkeypatch.setattr(builtin, "exact_image_ids", AsyncMock(return_value={hit.id}))
     visible = AsyncMock(return_value=ctx.sources)
     monkeypatch.setattr(agent_service, "resolve_sources", visible)
     unrelated = RetrievedSection(
@@ -126,7 +127,10 @@ async def test_image_only_first_lookup_ignores_model_guess_and_reuses_original(p
     assert hit.image_url in first and "图 2-1 两类样品" in first and "(a) 蓝色样品" in first
     assert not any(text in first for text in ("未发布", "错误", "无相关资料", "无关章节"))
     details = [e.data["payload"]["details"] for e in events if e.type == "tool.completed"]
-    assert [d["image_matches"][0]["n"] for d in details] == [1, 2]
+    # The supplemental search keeps its vector fallback in slot 2, before the image reference.
+    assert [d["image_matches"][0]["n"] for d in details] == [1, 3]
+    assert details[1]["retrieval_stats"]["multimodal_fallback_used"]
+    assert [m["chunk_id"] for m in details[1]["matches"]] == ["neighbour", "chunk-2"]
     assert all(d["image_mode"] == "image_only" and d["image_count"] == 1 for d in details)
     assert details[0]["count"] == 1
     assert details[0]["image_matches"][0]["context_status"] == "chunk"
@@ -134,16 +138,19 @@ async def test_image_only_first_lookup_ignores_model_guess_and_reuses_original(p
     answer = events[-1].data["payload"]
     if source_removed:
         assert "失效" in answer["output"] and not answer["citations"]
+        assert answer["image_sources_invalidated"] and not answer["prompt_preview"]
     else:
         citation, = answer["citations"]
         assert (citation["n"], citation["source_id"], citation["chunk_id"]) == (1, hit.source_id, "chunk-2")
 
 
-async def test_mixed_query_preserves_user_text_and_jev_order(picture):
+@pytest.mark.parametrize("strategy", ["vector", "multi_jev"])
+async def test_mixed_query_preserves_user_text_and_order(picture, monkeypatch, strategy):
     ctx, doc, hit = picture
     await _add_chunks(ctx, doc)
+    monkeypatch.setattr(builtin, "exact_image_ids", AsyncMock(return_value={hit.id}))
     ctx.original_query = "原始问题"
-    ctx.persona = {"search_strategy": "multi_jev"}
+    ctx.persona = {"search_strategy": strategy}
     ranked = RetrievedSection(
         chunk_id="ranked", source_id=doc.sag_source_id, source_config_id=ctx.sources[0].sag_source_config_id,
         content="已排序的文字证据", score=0.78,
@@ -152,12 +159,64 @@ async def test_mixed_query_preserves_user_text_and_jev_order(picture):
     result = await builtin.SearchContextTool().invoke({"query": "改写", "top_k": 1}, ctx)
     assert image_vectors.embed_query_vector.await_args.kwargs["text"] == "原始问题"
     assert builtin.retrieve_relevant_sections.await_args.args[2] == "改写"
-    builtin.recall_event_scores.assert_not_awaited()
+    assert builtin.recall_event_scores.await_count == int(strategy != "multi_jev")
     assert result.data["image_mode"] == "image_text"
     assert [c["chunk_id"] for c in result.citations] == ["ranked", "chunk-2"]
     assert [c["score"] for c in result.citations] == [0.78, 0.0]
+    assert result.citations[1]["score_source"] == "image_reference"
     assert result.data["image_matches"][0]["score"] == hit.score
     assert result.content.index("对应正文 [2]") < result.content.index("已排序的文字证据")
+
+
+async def test_caption_does_not_prove_identity_or_suppress_image_to_text(picture):
+    ctx, doc, hit = picture
+    await _add_chunks(ctx, doc)
+    image_vectors.search_images.return_value = [replace(hit, score=0.01)]
+    ctx.engine_manager._search.search_chunk_vectors_by_vector.return_value = SearchOutcome(
+        query="", sections=[RetrievedSection(
+            chunk_id="kept", source_id=doc.sag_source_id, source_config_id=ctx.sources[0].sag_source_config_id,
+            content="独立召回的正文", score=0.72,
+        )],
+    )
+    result = await builtin.SearchContextTool().invoke({"query": "猜测"}, ctx)
+    assert [s.chunk_id for s in result.data["sections"]] == ["kept"]
+    assert not result.data["retrieval_stats"]["image_only_focused"]
+    assert "独立召回的正文" in result.content
+    assert result.data["image_matches"][0]["match_kind"] == "similar"
+
+
+async def test_figure_budget_preserves_order_duplicate_numbers_and_nearby_prose(picture):
+    ctx, doc, hit = picture
+
+    def section(i):
+        return RetrievedSection(
+            chunk_id=str(i), source_id=doc.sag_source_id, source_config_id=ctx.sources[0].sag_source_config_id,
+            content="开头" * 650 + "\n" + _GROUP + "\n这里是需要的分析说明。" + "末尾" * 500, score=i / 20,
+        )
+
+    ranked = [section(i) for i in range(8)]
+    evidence = [
+        image_evidence.ImageEvidence(hit, "source", "file", status="chunk", section=s, match_kind="exact")
+        for s in [ranked[-1], section(8), section(9), section(10)]
+    ]
+    result = image_evidence.include_image_sections(ranked, evidence)
+    assert result[:8] == ranked and [s.chunk_id for s in result[8:]] == ["8", "9"]
+    assert all(len(s.content) <= 1000 and "分析说明" in s.content for s in result[8:])
+    _, details = image_evidence.format_image_evidence(evidence, result, offset=3, mode="image_text", error=None)
+    assert [m["n"] for m in details["image_matches"]] == [11, 12, 13, None]
+
+
+def test_displayed_image_keeps_its_source_beyond_the_uncited_top_three():
+    url = "/api/v1/sources/book/assets/chapter.assets/images/p.jpg?publication=p"
+    refs = [{"n": i, "source_id": "book", "chunk_id": str(i)} for i in range(1, 10)]
+    image = {"n": 9, "source_id": "book", "image_url": url}
+    answer = f"![样品]({url})"
+    _, citations = _finalize_answer_citations(answer, refs, image_matches=[image])
+    assert [(c["n"], c["mapped"]) for c in citations] == [(9, False)]
+    _, citations = _finalize_answer_citations(answer + " [9]", refs, image_matches=[image])
+    assert [(c["n"], c["mapped"]) for c in citations] == [(9, True)]
+    _, citations = _finalize_answer_citations(answer, refs, image_matches=[{**image, "n": None}])
+    assert not citations
 
 
 @pytest.mark.parametrize("change", ["switch", "hidden"])

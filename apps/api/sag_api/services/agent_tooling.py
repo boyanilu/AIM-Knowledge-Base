@@ -238,6 +238,8 @@ def _append_current_scene(
 def _finalize_answer_citations(
     answer: str,
     citations: list[dict[str, Any]],
+    *,
+    image_matches: list[dict[str, Any]] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Return one canonical answer whose numeric citations are all clickable.
 
@@ -270,7 +272,27 @@ def _finalize_answer_citations(
     canonical = _CITATION_REFERENCE.sub(replace_reference, answer).strip()
     canonical = re.sub(r"[ \t]+([，。！？；：,.!?;:])", r"\1", canonical)
     explicitly_mapped = set(used)
-    if canonical and traceable and not used:
+    linked_sources = False
+    if image_matches:
+        # Image sections may follow a full text Top K. A displayed URL identifies a
+        # source, but a missing inline marker does not imply a claim-level citation.
+        for ref in _image_references_from_markdown(canonical):
+            candidates = [m for m in image_matches if m.get("image_url") == ref["url"]]
+            if not candidates:
+                continue
+            linked_sources = True
+            by_chunk = {}
+            for item in candidates:
+                n = item.get("n")
+                citation = traceable.get(n)
+                if citation and citation["source_id"] == item["source_id"]:
+                    key = (citation["source_id"], citation["chunk_id"])
+                    by_chunk.setdefault(key, n)
+            if len(by_chunk) == 1:
+                key, n = next(iter(by_chunk.items()))
+                if not any((traceable[i]["source_id"], traceable[i]["chunk_id"]) == key for i in used):
+                    used.append(n)
+    if canonical and traceable and not used and not linked_sources:
         used = list(traceable)[:3]
     normalized = []
     for number in used:

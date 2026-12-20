@@ -24,6 +24,7 @@ from sag_api.generation import build_citations
 from sag_api.sag import RetrievedSection
 from sag_api.sag.image_vectors import is_image_embedding_enabled
 from sag_api.services.image_evidence import format_image_evidence, include_image_sections, resolve_image_evidence
+from sag_api.services.image_identity import exact_image_ids
 from sag_api.services.image_retrieval import ImageQuery, recall_images
 from sag_api.services.retrieval_service import (
     event_scores_from_evidence,
@@ -350,6 +351,7 @@ class SearchContextTool(Tool):
             if section.source_id in published.get(section.source_config_id or "", ())
         ]
         # 图文混合提问时，若文本关键词未命中任何正文块，回退用多模态向量补召回相关正文块
+        fallback_used = False
         if not sections and mm_vector is not None and query:
             search_reader = getattr(ctx.engine_manager, "_search", None)
             if search_reader is not None and callable(
@@ -363,21 +365,33 @@ class SearchContextTool(Tool):
                     requested_sources=len(ctx.sources),
                     source_ids_by_config=published,
                 )
+                fallback_used = True
                 sections = [
                     section
                     for section in fallback_outcome.sections
                     if section.source_id in published.get(section.source_config_id or "", ())
                 ]
         evidence = []
+        focused = False
         if image_mode and image_hits:
-            evidence = await resolve_image_evidence(
-                ctx.engine_manager, ctx.sources,
-                filter_images_by_publication(image_hits, ctx.sources, published),
-                sections, upload_dir=runtime_settings.upload_dir,
+            visible_hits = filter_images_by_publication(image_hits, ctx.sources, published)
+            exact = await exact_image_ids(
+                ctx.engine_manager, ctx.sources, visible_hits, image_path, upload_dir=runtime_settings.upload_dir,
             )
-            if image_mode == "image_only" and not query and evidence and evidence[0].caption.title:
-                # For a captioned image lookup, report the linked originals. Unrelated
-                # vector neighbours can suggest contradictory names or sources.
+            visible_hits.sort(key=lambda hit: hit.id not in exact)
+            evidence = await resolve_image_evidence(
+                ctx.engine_manager, ctx.sources, visible_hits, sections, upload_dir=runtime_settings.upload_dir,
+            )
+            for item in evidence:
+                if item.hit.id in exact:
+                    item.match_kind = "exact"
+            # A title describes a candidate. Only verified pixels and a traceable original
+            # justify omitting vector neighbours from the first image-only answer.
+            focused = image_mode == "image_only" and not query and any(
+                item.match_kind == "exact" and item.status == "chunk" and item.section and item.caption.title
+                for item in evidence
+            )
+            if focused:
                 sections = []
         if is_jev:
             event_scores = event_scores_from_evidence(sections)
@@ -415,8 +429,9 @@ class SearchContextTool(Tool):
                 source_ids_by_config=published,
                 limit=limit,
             )
+        text_count = len(sections)
         if evidence:
-            sections = include_image_sections(sections, evidence, limit=limit, is_jev=is_jev)
+            sections = include_image_sections(sections, evidence)
         generation_changed = image_mode and generation != getattr(runtime_settings, "active_vector_generation", None)
         if generation_changed or published != await published_document_inputs(ctx.sources):
             sections = []
@@ -437,7 +452,15 @@ class SearchContextTool(Tool):
             source_refs=source_refs,
         )
         image_details = {}
+        stats = outcome.stats
         if image_mode:
+            stats = {
+                **stats,
+                "multimodal_fallback_used": fallback_used,
+                "image_only_focused": focused,
+                "image_context_count": max(0, len(sections) - text_count),
+                "text_context_count": min(len(sections), text_count),
+            }
             image_content, image_details = format_image_evidence(
                 evidence, sections, offset=offset, mode=image_mode, error=image_error,
             )
@@ -485,7 +508,7 @@ class SearchContextTool(Tool):
                 "candidate_count": int(outcome.stats.get("candidates") or len(sections)),
                 "event_count": len(graph.events) if graph is not None else 0,
                 "event_candidates": len(event_scores),
-                "retrieval_stats": outcome.stats,
+                "retrieval_stats": stats,
                 "_graph": graph,
             },
         )
