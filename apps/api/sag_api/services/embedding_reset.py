@@ -325,7 +325,7 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
             ))
         except ConflictError as error:
             raise JobYielded(SOURCE_BUSY) from error
-        job_id = job.id
+        job_id, claim_revision = job.id, job.claim_revision
         try:
             async def checkpoint(**changes):
                 if lost.is_set():
@@ -485,7 +485,7 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
             # Record and clean up only a failed candidate; the publication transaction can already be committed.
             await session.rollback()
             persisted = await session.get(Job, job_id, populate_existing=True)
-            if persisted and persisted.status == JobStatus.SUCCEEDED:
+            if persisted and (persisted.claim_revision != claim_revision or persisted.status == JobStatus.SUCCEEDED):
                 return
             if lost.is_set():
                 raise JobYielded(SOURCE_BUSY) from error

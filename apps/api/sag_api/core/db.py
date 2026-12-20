@@ -94,7 +94,7 @@ _COLUMN_UPGRADES: dict[str, dict[str, str]] = {
         "extraction_model_json": "JSON",
         "vector_identity_json": "JSON",
     },
-    "jobs": {"image_checkpoint_json": "JSON"},
+    "jobs": {"image_checkpoint_json": "JSON", "claim_revision": "INTEGER NOT NULL DEFAULT 0"},
     "threads": {"archived": "BOOLEAN NOT NULL DEFAULT FALSE"},
     "messages": {
         "attachments_json": "JSON",

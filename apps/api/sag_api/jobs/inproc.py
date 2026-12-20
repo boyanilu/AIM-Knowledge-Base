@@ -126,6 +126,8 @@ async def _mark_document_queued(session, job) -> None:
 
 async def _converge_document_paused(session, job) -> None:
     """Finish a won pause transition without overwriting a concurrent resume."""
+    from sag_api.db.models import Job
+
     if job.type != JobType.PROCESS_DOCUMENT or not job.document_id:
         return
     # A lost processing lease can pause the job before the receipt transaction
@@ -135,12 +137,18 @@ async def _converge_document_paused(session, job) -> None:
     ]
     await session.execute(
         update(Document)
-        .where(*_document_attempt(job), Document.status.in_(statuses))
+        .where(
+            *_document_attempt(job), Document.status.in_(statuses),
+            select(Job.id).where(
+                Job.id == job.id, Job.claim_revision == job.claim_revision,
+                Job.status.in_([JobStatus.RUNNING, JobStatus.PAUSED]),
+            ).exists(),
+        )
         .values(status=DocumentStatus.PAUSED, processing_run_id=None, error=None)
     )
 
 
-async def _pause_claimed_job(session, job, started_at: datetime) -> None:
+async def _pause_claimed_job(session, job) -> None:
     from sag_api.db.models import Job
 
     paused = await session.execute(
@@ -148,7 +156,7 @@ async def _pause_claimed_job(session, job, started_at: datetime) -> None:
         .where(
             Job.id == job.id,
             Job.status.in_([JobStatus.RUNNING, JobStatus.PAUSED]),
-            Job.started_at == started_at,
+            Job.claim_revision == job.claim_revision,
         )
         .values(status=JobStatus.PAUSED, finished_at=None, error=None)
     )
@@ -242,13 +250,13 @@ class InProcessAsyncQueue(JobQueue):
                             await session.commit()
                             return
                     if job.type in _MAINTENANCE_JOB_TYPES and job.source_id:
-                        self.begin_source_maintenance(job.source_id, job.id)
-                        job.payload = set_scheduler(
-                            job.payload,
-                            blocked_reason=DELETE_WAITING_SOURCE,
-                        )
-                        await session.commit()
                         source_id = job.source_id
+                        if self._maintenance.dispatched.get(source_id) == job_id:
+                            return
+                        self.begin_source_maintenance(source_id, job_id)
+                        if job.status == JobStatus.QUEUED:
+                            job.payload = set_scheduler(job.payload, blocked_reason=DELETE_WAITING_SOURCE)
+                            await session.commit()
                         if source_id in self._maintenance.ready:
                             await self._dispatch_next_maintenance(source_id)
                         else:
@@ -501,8 +509,6 @@ class InProcessAsyncQueue(JobQueue):
         if registered_dispatched is not None:
             query_ids.add(registered_dispatched)
         close_empty_window = False
-        job_id: str | None = None
-        priority = DELETE_PRIORITY
         async with self._session_factory() as session:
             live_jobs = list(
                 (
@@ -567,15 +573,19 @@ class InProcessAsyncQueue(JobQueue):
                     return
                 job.payload = set_scheduler(job.payload, blocked_reason=None)
                 priority = get_priority(job.payload)
-                await session.commit()
                 job_id = job.id
+                # Both enqueue() and the coordinator may dispatch. Reserve the
+                # source before the next await, but publish only after commit.
+                self._maintenance.dispatched[source_id] = job_id
+                try:
+                    await session.commit()
+                    await self._queue.put((priority, next(self._enqueue_sequence), job_id))
+                except BaseException:
+                    if self._maintenance.dispatched.get(source_id) == job_id:
+                        self._maintenance.dispatched.pop(source_id, None)
+                    raise
         if close_empty_window:
             await self._close_source_maintenance(source_id)
-            return
-        if job_id is None:
-            return
-        self._maintenance.dispatched[source_id] = job_id
-        await self._queue.put((priority, next(self._enqueue_sequence), job_id))
 
     async def _close_source_maintenance(self, source_id: str) -> None:
         if source_id in self._maintenance.closing:
@@ -1084,12 +1094,14 @@ class InProcessAsyncQueue(JobQueue):
             is_resume = bool(payload.pop("resume_requested", False))
             payload.pop("failure_retryable", None)
             previous_attempts = job.attempts
+            claim_revision = job.claim_revision + 1
             claim = await session.execute(
                 update(Job)
-                .where(Job.id == job_id, Job.status == JobStatus.QUEUED)
+                .where(Job.id == job_id, Job.status == JobStatus.QUEUED, Job.claim_revision == job.claim_revision)
                 .values(
                     payload=payload,
                     status=JobStatus.RUNNING,
+                    claim_revision=claim_revision,
                     started_at=_now(),
                     finished_at=None,
                     attempts=max(job.attempts, 1) if is_resume else job.attempts + 1,
@@ -1100,19 +1112,19 @@ class InProcessAsyncQueue(JobQueue):
             await session.commit()
             if claim.rowcount != 1:
                 return
-            await session.refresh(job)
-            claimed_started_at = job.started_at
+            # Keep our original revision across commits and rollbacks. A refresh by ID
+            # alone could pick up a replacement worker's claim.
+            claimed = (Job.id == job_id, Job.claim_revision == claim_revision)
+            current_claim = select(Job).where(*claimed).execution_options(populate_existing=True)
+            running = update(Job).where(*claimed, Job.status == JobStatus.RUNNING)
+            job = await session.scalar(current_claim)
+            if job is None or job.status != JobStatus.RUNNING:
+                return
 
             handler = TASK_HANDLERS.get(job.type)
             if handler is None:
                 failed = await session.execute(
-                    update(Job)
-                    .where(
-                        Job.id == job_id,
-                        Job.status == JobStatus.RUNNING,
-                        Job.started_at == claimed_started_at,
-                    )
-                    .values(
+                    running.values(
                         status=JobStatus.FAILED,
                         error=f"未知任务类型：{job.type}",
                         finished_at=_now(),
@@ -1148,14 +1160,7 @@ class InProcessAsyncQueue(JobQueue):
                     # Only a verified image completion transaction can finish this job.
                     raise JobPaused()
                 succeeded = await session.execute(
-                    update(Job)
-                    .where(
-                        Job.id == job_id,
-                        Job.status == JobStatus.RUNNING,
-                        Job.started_at == claimed_started_at,
-                        Job.image_checkpoint.is_(None),
-                    )
-                    .values(
+                    running.where(Job.image_checkpoint.is_(None)).values(
                         status=JobStatus.SUCCEEDED,
                         progress=1.0,
                         finished_at=_now(),
@@ -1171,8 +1176,8 @@ class InProcessAsyncQueue(JobQueue):
                 return
             except JobYielded as yielded:
                 await session.rollback()
-                job = await session.get(Job, job_id, populate_existing=True)
-                if job is not None and job.status == JobStatus.PAUSED and job.started_at == claimed_started_at:
+                job = await session.scalar(current_claim)
+                if job is not None and job.status == JobStatus.PAUSED:
                     await _converge_document_paused(session, job)
                     log.info("任务已被并发暂停，忽略让行信号 job=%s", job_id)
                 elif job is not None:
@@ -1183,11 +1188,7 @@ class InProcessAsyncQueue(JobQueue):
                     )
                     if busy and is_resume:
                         payload["resume_requested"] = True
-                    release = update(Job).where(
-                        Job.id == job_id,
-                        Job.status == JobStatus.RUNNING,
-                        Job.started_at == claimed_started_at,
-                    )
+                    release = running
                     if job.type == JobType.PROCESS_DOCUMENT:
                         # A pause may win after the worker decides to yield. Never
                         # leave a PAUSING document attached to a blocked QUEUED job.
@@ -1212,35 +1213,35 @@ class InProcessAsyncQueue(JobQueue):
                             yielded.reason,
                         )
                     elif job.type == JobType.PROCESS_DOCUMENT:
-                        await _pause_claimed_job(session, job, claimed_started_at)
+                        await _pause_claimed_job(session, job)
             except JobPaused:
                 await session.rollback()
-                job = await session.get(Job, job_id, populate_existing=True)
+                job = await session.scalar(current_claim)
                 if job is not None:
-                    await _pause_claimed_job(session, job, claimed_started_at)
+                    await _pause_claimed_job(session, job)
             except DocumentRestartRequiredError as error:
                 from sag_api.services.document_service import hold_document_for_restart
 
                 await session.rollback()
-                job = await session.get(Job, job_id, populate_existing=True)
-                if job is not None and job.status == JobStatus.RUNNING and job.started_at == claimed_started_at:
+                job = await session.scalar(current_claim)
+                if job is not None and job.status == JobStatus.RUNNING:
                     if await hold_document_for_restart(session, job, error):
                         log.info("文档等待确认重跑 job=%s reason=%s", job_id, error.reason)
             except Exception as e:  # noqa: BLE001
                 await session.rollback()
                 # A handler may have committed an identity or parser checkpoint
                 # before failing. Rollback alone then leaves the old payload cached.
-                job = await session.get(Job, job_id, populate_existing=True)
-                if job is not None and job.started_at != claimed_started_at:
+                job = await session.scalar(current_claim)
+                if job is None:
                     return
-                if job is not None and job.status == JobStatus.PAUSED and job.started_at == claimed_started_at:
+                if job.status == JobStatus.PAUSED:
                     await _converge_document_paused(session, job)
                     log.info("任务已被并发暂停，忽略 handler 失败 job=%s", job_id)
                     await session.commit()
                     return
                 msg = getattr(e, "message", None) or str(e)
-                attempts = job.attempts if job is not None else settings.job_max_attempts
-                image_failure = job is not None and job.image_checkpoint is not None
+                attempts = job.attempts
+                image_failure = job.image_checkpoint is not None
                 if image_failure:
                     if not isinstance(e, DocumentImageError):
                         e = DocumentImageError(e)
@@ -1249,9 +1250,9 @@ class InProcessAsyncQueue(JobQueue):
                     if e.retryable and attempts >= settings.job_max_attempts:
                         msg += "。已达到自动重试次数上限"
                     image_checkpoint = {**job.image_checkpoint, "attempts": attempts, "error_type": e.error_type}
-                delete_cleanup = bool(job is not None and job.type in _MAINTENANCE_JOB_TYPES)
-                retry = job is not None and (_is_retryable(e) and attempts < settings.job_max_attempts)
-                if job is not None and job.status == JobStatus.RUNNING:
+                delete_cleanup = job.type in _MAINTENANCE_JOB_TYPES
+                retry = _is_retryable(e) and attempts < settings.job_max_attempts
+                if job.status == JobStatus.RUNNING:
                     if retry:
                         # This control CAS takes the document write lock before
                         # requeueing. A won deletion/retirement cannot be undone.
@@ -1267,15 +1268,7 @@ class InProcessAsyncQueue(JobQueue):
                             retry_values["image_checkpoint"] = image_checkpoint
                         elif not delete_cleanup:
                             retry_values["progress"] = 0.0
-                        retry_update = await session.execute(
-                            update(Job)
-                            .where(
-                                Job.id == job_id,
-                                Job.status == JobStatus.RUNNING,
-                                Job.started_at == claimed_started_at,
-                            )
-                            .values(**retry_values)
-                        )
+                        retry_update = await session.execute(running.values(**retry_values))
                         if not retry_update.rowcount:
                             await session.rollback()
                             return
@@ -1302,11 +1295,7 @@ class InProcessAsyncQueue(JobQueue):
                         )
                     else:
                         failure_values = {"status": JobStatus.FAILED, "error": msg, "finished_at": _now()}
-                        failure_transition = update(Job).where(
-                            Job.id == job_id,
-                            Job.status == JobStatus.RUNNING,
-                            Job.started_at == claimed_started_at,
-                        )
+                        failure_transition = running
                         if job.type == JobType.PROCESS_DOCUMENT and job.document_id:
                             if not await _record_document_failure(session, job, e, msg):
                                 await _converge_document_paused(session, job)
@@ -1342,9 +1331,7 @@ class InProcessAsyncQueue(JobQueue):
             if claimed_type in _MAINTENANCE_JOB_TYPES and claimed_source_id:
                 # Cleanup may already have committed its terminal state with
                 # the record deletion, including before a late lease-exit error.
-                completed = await session.scalar(select(Job.id).where(
-                    Job.id == job_id, Job.status == JobStatus.SUCCEEDED, Job.started_at == claimed_started_at,
-                ))
+                completed = await session.scalar(select(Job.id).where(*claimed, Job.status == JobStatus.SUCCEEDED))
                 release_source_maintenance = release_source_maintenance or completed is not None
             await session.commit()
             if retry_delay_to_schedule is not None:

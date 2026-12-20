@@ -830,7 +830,7 @@ async def publish_document_result(
         update(Job)
         .where(
             Job.id == job.id,
-            Job.started_at == job.started_at,
+            Job.claim_revision == job.claim_revision,
             Job.status == expected_job_status if expected_job_status is not None
             else Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.PAUSED]),
             job_payload_matches(session, job.payload),
@@ -914,9 +914,11 @@ async def _recover_extraction_progress(
     ):
         return
     percent = extraction_display_percent(done, total)
+    claimed_job = (Job.id == job.id, Job.status == job.status, Job.claim_revision == job.claim_revision)
     changed = await session.execute(
         update(Document).where(
             Document.id == document.id, Document.control_revision == revision, Document.is_active.is_(True),
+            select(Job.id).where(*claimed_job).exists(),
             Document.status.in_([
                 DocumentStatus.PENDING, DocumentStatus.LOADING, DocumentStatus.EXTRACTING,
                 DocumentStatus.PAUSING, DocumentStatus.PAUSED,
@@ -927,7 +929,7 @@ async def _recover_extraction_progress(
     )
     if changed.rowcount == 1:
         await session.execute(
-            update(Job).where(Job.id == job.id, Job.status == job.status).values(progress=percent / 100)
+            update(Job).where(*claimed_job).values(progress=percent / 100)
         )
 
 
@@ -1045,7 +1047,7 @@ async def _commit_document_job_transition(
         Job.document_id == document.id,
         Job.type == job.type,
         Job.status == expected_job_status,
-        Job.started_at == job.started_at,
+        Job.claim_revision == job.claim_revision,
     )
     if "payload" in job_values:
         job_transition = job_transition.where(job_payload_matches(session, job.payload))

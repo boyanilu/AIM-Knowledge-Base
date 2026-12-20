@@ -441,7 +441,8 @@ async def test_sigkill_real_queue_restarts_with_manual_gate_and_preserved_chunks
                 input_id = bound["source"]["descriptor"]["source_id"]
                 first_signature = models.calls[0]
                 original.kill()
-                assert await asyncio.to_thread(original.wait, timeout=5) == -9
+                # Popen.kill() uses TerminateProcess with exit code 1 on Windows.
+                assert await asyncio.to_thread(original.wait, timeout=5) == (1 if os.name == "nt" else -9)
                 models.release.set()
                 before_startup_http = list(http_calls)
                 fresh = spawn("recover")
