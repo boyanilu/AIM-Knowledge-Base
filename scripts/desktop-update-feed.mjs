@@ -31,7 +31,7 @@ export async function buildManualFeed({ assetsDir, repository, tag }) {
   };
   const platforms = {
     'latest-mac.yml': [`SAG-${version}-mac-arm64.zip`, `SAG-${version}-mac-arm64.dmg`],
-    'latest.yml': [`SAG-Setup-${version}-win-x64.exe`],
+    'latest.yml': [`AIM-Knowledge-Base-Setup-${version}-win-x64.exe`],
   };
   const result = {};
   for (const [name, filenames] of Object.entries(platforms)) {

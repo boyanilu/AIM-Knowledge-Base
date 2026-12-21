@@ -26,6 +26,7 @@ import { Slider } from "@/components/ui/slider";
 import { Spinner } from "@/components/ui/spinner";
 import { api, ApiError } from "@/lib/api";
 import { isLlmConfigLocked } from "@/lib/model-config-lock";
+import { AIM_DESKTOP } from "@/lib/branding";
 import { mineruProviderBaseUrl } from "@/lib/mineru-config";
 import { getDiagnosticsStore } from "@/lib/diagnostics";
 import type {
@@ -998,7 +999,7 @@ function BaseModelConfigForm() {
                   : mineruProvider === "302" ? "https://api.302ai.cn" : "https://mineru.net/api/v4"}
               />
               <FieldDescription id="mineru-url-description" className="[overflow-wrap:anywhere]">
-                {selfHosted ? t("mineruSelfHostedHint")
+                {selfHosted ? t(AIM_DESKTOP ? "mineruDesktopHint" : "mineruSelfHostedHint")
                   : mineruProvider === "302" ? t("mineru302Pricing") : t("mineruOfficialPricing")}
               </FieldDescription>
               {mineruProvider === "302" && canReuse302Key && !hasMineruKey && (

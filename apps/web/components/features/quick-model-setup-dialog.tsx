@@ -46,19 +46,30 @@ const EMBEDDING_PRESETS = {
   "302": {
     labelKey: "embedding302Provider",
     model: "Qwen/Qwen3-Embedding-4B",
+    dimensions: 1024,
     keyUrl: "https://dash.302.ai/",
   },
   zhipu: {
     labelKey: "embeddingZhipuProvider",
     model: "embedding-3",
+    dimensions: 1024,
     keyUrl: "https://docs.bigmodel.cn/cn/api/introduction",
   },
   bailian: {
     labelKey: "embeddingBailianProvider",
     model: "text-embedding-v4",
+    dimensions: 1024,
+    keyUrl: "https://help.aliyun.com/zh/model-studio/get-api-key",
+  },
+  bailian_vl: {
+    labelKey: "embeddingBailianProvider",
+    model: "qwen3-vl-embedding",
+    dimensions: 2560,
     keyUrl: "https://help.aliyun.com/zh/model-studio/get-api-key",
   },
 } as const;
+
+const EMPTY_EMBEDDING_KEYS = { "302": "", zhipu: "", bailian: "", bailian_vl: "" };
 
 export function QuickModelSetupDialog({
   open,
@@ -68,8 +79,11 @@ export function QuickModelSetupDialog({
   const t = useTranslations("QuickSetup");
   const [provider, setProvider] = React.useState<SetupProvider>("302");
   const [apiKeys, setApiKeys] = React.useState({ "302": "", deepseek: "" });
-  const [embeddingProvider, setEmbeddingProvider] = React.useState<QuickSetupEmbeddingProvider>("302");
-  const [embeddingApiKeys, setEmbeddingApiKeys] = React.useState({ "302": "", zhipu: "", bailian: "" });
+  const desktop = process.env.NEXT_PUBLIC_AIM_DESKTOP === "1";
+  const [embeddingProvider, setEmbeddingProvider] = React.useState<QuickSetupEmbeddingProvider>(
+    desktop ? "bailian_vl" : "302",
+  );
+  const [embeddingApiKeys, setEmbeddingApiKeys] = React.useState(EMPTY_EMBEDDING_KEYS);
   const [showKey, setShowKey] = React.useState(false);
   const [showEmbeddingKey, setShowEmbeddingKey] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
@@ -134,7 +148,7 @@ export function QuickModelSetupDialog({
         ? await api.quickSetupDeepSeek(key, embeddingKey, embeddingProvider === "302" ? undefined : embeddingProvider)
         : await api.quickSetup302(key, needsEmbeddingKey ? { provider: embeddingProvider, apiKey: embeddingKey } : undefined);
       setApiKeys({ "302": "", deepseek: "" });
-      setEmbeddingApiKeys({ "302": "", zhipu: "", bailian: "" });
+      setEmbeddingApiKeys(EMPTY_EMBEDDING_KEYS);
       setShowKey(false);
       setShowEmbeddingKey(false);
       onConfigured(result.capabilities);
@@ -198,10 +212,12 @@ export function QuickModelSetupDialog({
                 selectorId: "quick-setup-embedding-provider",
                 selectorValue: embeddingProvider,
                 onSelect: (value: string) => selectEmbeddingProvider(value as QuickSetupEmbeddingProvider),
-                options: (Object.keys(EMBEDDING_PRESETS) as QuickSetupEmbeddingProvider[]).map((value) => ({
-                  value,
-                  label: `${t(EMBEDDING_PRESETS[value].labelKey)} · ${t("embeddingValue", { model: EMBEDDING_PRESETS[value].model })}`,
-                })),
+                options: (Object.keys(EMBEDDING_PRESETS) as QuickSetupEmbeddingProvider[])
+                  .filter((value) => desktop || value !== "bailian_vl")
+                  .map((value) => {
+                    const { labelKey, model, dimensions } = EMBEDDING_PRESETS[value];
+                    return { value, label: `${t(labelKey)} · ${t("embeddingValue", { model, dimensions })}` };
+                  }),
                 showKeyField: needsEmbeddingKey,
                 ref: embeddingInputRef,
                 label: t("embeddingApiKeyLabel", { provider: embeddingProviderLabel }),
@@ -209,7 +225,7 @@ export function QuickModelSetupDialog({
                 onChange: (value: string) => setEmbeddingApiKeys((keys) => ({ ...keys, [embeddingProvider]: value })),
                 visible: showEmbeddingKey,
                 toggle: () => setShowEmbeddingKey((value) => !value),
-                help: embeddingProvider === "bailian" ? t("bailianKeyDescription") : t("embeddingKeyDescription"),
+                help: embeddingPreset.labelKey === "embeddingBailianProvider" ? t("bailianKeyDescription") : t("embeddingKeyDescription"),
                 link: embeddingPreset.keyUrl,
                 linkLabel: t("getEmbeddingKey", { provider: embeddingProviderLabel }),
               },

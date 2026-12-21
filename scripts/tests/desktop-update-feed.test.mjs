@@ -10,7 +10,7 @@ import { dshPackages } from '../dsh-release-assets.mjs';
 const root = new URL('../../', import.meta.url);
 const script = new URL('../desktop-update-feed.mjs', import.meta.url);
 const repository = 'boyanilu/AIM-Knowledge-Base';
-const installers = ['SAG-0.0.4-mac-arm64.zip', 'SAG-0.0.4-mac-arm64.dmg', 'SAG-Setup-0.0.4-win-x64.exe'];
+const installers = ['SAG-0.0.4-mac-arm64.zip', 'SAG-0.0.4-mac-arm64.dmg', 'AIM-Knowledge-Base-Setup-0.0.4-win-x64.exe'];
 
 function builder(env) {
   return spawnSync(process.execPath, ['-e', 'console.log(JSON.stringify(require("./apps/desktop/electron-builder.config.cjs").publish))'], {
@@ -71,7 +71,7 @@ test('invalid targets, empty or incomplete payloads fail before publication', as
     await assert.rejects(buildManualFeed({ assetsDir: dir, repository, tag }), /Expected stable/);
   }
   await assert.rejects(buildManualFeed({ assetsDir: dir, repository: '../SAG', tag: 'v0.0.4' }), /Invalid GitHub/);
-  await writeFile(path.join(dir, 'SAG-Setup-0.0.4-win-x64.exe'), '');
+  await writeFile(path.join(dir, 'AIM-Knowledge-Base-Setup-0.0.4-win-x64.exe'), '');
   await assert.rejects(buildManualFeed({ assetsDir: dir, repository, tag: 'v0.0.4' }), /empty release payload/);
 });
 

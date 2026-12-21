@@ -176,6 +176,15 @@ jobs:
       - name: Build unsigned Windows release
         working-directory: apps/desktop
         run: npm run package:win
+      - name: Verify Windows install, update and data retention
+        working-directory: apps/desktop
+        run: npm run test:windows-installer
+      - name: Verify packaged Windows API startup and shutdown
+        working-directory: apps/desktop
+        run: npm run test:windows-backend
+      - name: Verify Windows Web resources and branding
+        working-directory: apps/desktop
+        run: npm run test:packaged-web -- release/win-unpacked
       - name: Verify Windows installer and update metadata
         shell: pwsh
         env:

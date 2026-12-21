@@ -17,7 +17,7 @@ export function describeUpdaterError(error: unknown): UpdaterErrorPresentation {
     return {
       kind: "signature-mismatch",
       title: "无法自动更新",
-      message: "当前安装的 SAG 无法验证正式更新包的签名。",
+      message: "当前应用无法验证正式更新包的签名。",
       detail:
         "这通常发生在从本地测试版升级到正式签名版时。"
         + "请从官方发布页下载最新版并覆盖安装一次；现有数据不会被删除，"
@@ -30,7 +30,7 @@ export function describeUpdaterError(error: unknown): UpdaterErrorPresentation {
   return {
     kind: "generic",
     title: "更新失败",
-    message: "SAG 未能完成自动更新。",
+    message: "应用未能完成自动更新。",
     detail: errorMessage || "未知错误，请导出诊断日志后重试。",
   };
 }

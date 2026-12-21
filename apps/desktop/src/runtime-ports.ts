@@ -29,5 +29,5 @@ export async function resolveApiPort(host: string, preferredPort: number, webPor
     });
     if (port && port !== webPort) return port;
   }
-  throw new Error("无法为本机 API 分配空闲端口，请重试 SAG 并检查日志。");
+  throw new Error("无法为本机 API 分配空闲端口，请重试应用并检查日志。");
 }

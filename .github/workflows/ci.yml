@@ -39,8 +39,16 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
       - run: npm ci
-      - name: 安装图片策略回归所需 Web 依赖
+      - name: 安装桌面回归测试所需 Web 依赖
         run: npm ci --prefix ../web
+      - name: 验证 Windows Desktop 模式的模型设置和 MinerU 提示
+        working-directory: apps/web
+        env:
+          NEXT_PUBLIC_AIM_DESKTOP: "1"
+        run: >-
+          npm run test:unit --
+          components/features/quick-model-setup-dialog.test.tsx
+          components/features/model-config-form.test.tsx
       - run: npm test
       - run: npm run typecheck
       - run: npm run build

@@ -283,14 +283,17 @@ async def test_deepseek_quick_setup_requires_both_keys_and_respects_deployment_c
 @pytest.mark.asyncio
 @pytest.mark.parametrize("generation", ["302", "deepseek"])
 @pytest.mark.parametrize(
-    ("embedding", "model", "base_url"),
+    ("embedding", "model", "base_url", "dimensions"),
     [
-        ("302", "Qwen/Qwen3-Embedding-4B", "https://api.302ai.cn/v1"),
-        ("zhipu", "embedding-3", "https://open.bigmodel.cn/api/paas/v4"),
-        ("bailian", "text-embedding-v4", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+        ("302", "Qwen/Qwen3-Embedding-4B", "https://api.302ai.cn/v1", 1024),
+        ("zhipu", "embedding-3", "https://open.bigmodel.cn/api/paas/v4", 1024),
+        ("bailian", "text-embedding-v4", "https://dashscope.aliyuncs.com/compatible-mode/v1", 1024),
+        ("bailian_vl", "qwen3-vl-embedding", "https://dashscope.aliyuncs.com/compatible-mode/v1", 2560),
     ],
 )
-async def test_quick_setup_persists_selected_embedding_and_its_own_key(generation, embedding, model, base_url):
+async def test_quick_setup_persists_selected_embedding_and_its_own_key(
+    generation, embedding, model, base_url, dimensions,
+):
     from sqlalchemy import delete, select
 
     from sag_api.core.db import SessionLocal
@@ -323,12 +326,12 @@ async def test_quick_setup_persists_selected_embedding_and_its_own_key(generatio
                 config = response.json()["config"]
                 assert config["embedding_model"] == model
                 assert config["embedding_base_url"] == base_url
-                assert config["embedding_dimensions"] == 1024
+                assert config["embedding_dimensions"] == dimensions
                 runtime_settings = app.state.knowledge_runtime._settings
                 assert runtime_settings.embedding_api_key == embedding_key
                 assert runtime_settings.llm_api_key == generation_key
                 assert runtime_settings.embedding_model == model
-                assert runtime_settings.effective_embedding_request_dimensions == 1024
+                assert runtime_settings.effective_embedding_request_dimensions == dimensions
                 if generation == "302":
                     assert runtime_settings.mineru_api_key == generation_key
                 async with SessionLocal() as session:
@@ -361,7 +364,7 @@ async def test_quick_setup_rejects_missing_or_unknown_embedding_credentials_befo
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
             headers = await _register(client, "embedding-validation@t.com")
             for generation in ("302", "deepseek"):
-                for embedding in ("zhipu", "bailian"):
+                for embedding in ("zhipu", "bailian", "bailian_vl"):
                     for missing_key in ({}, {"embedding_api_key": "   "}, {"embedding_api_key": None}):
                         response = await client.post(
                             f"/api/v1/system/model-setup/{generation}", headers=headers,

@@ -1,16 +1,21 @@
 import createNextIntlPlugin from "next-intl/plugin";
 
 const withNextIntl = createNextIntlPlugin("./i18n/request.ts");
+const windowsDesktop = process.env.SAG_DESKTOP_BUILD === "true" && process.platform === "win32";
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
   output: "standalone",
+  // Both the server-rendered layout and browser use the same desktop identity.
+  env: {
+    NEXT_PUBLIC_AIM_DESKTOP: windowsDesktop ? "1" : "0",
+  },
   // Packaged Desktop resources are signed and must stay immutable at runtime.
   // The image optimizer writes to distDir/cache/images; serve bundled images directly.
   images: { unoptimized: process.env.SAG_DESKTOP_BUILD === "true" },
-  // Keep development HMR artifacts isolated from `next build` output.
-  distDir: process.env.NODE_ENV === "development" ? ".next-dev" : ".next",
+  // Keep simultaneous desktop and ordinary Web dev servers from overwriting HMR chunks.
+  distDir: process.env.NODE_ENV === "development" ? (windowsDesktop ? ".next-dev-aim" : ".next-dev") : ".next",
   eslint: { ignoreDuringBuilds: true },
   async redirects() {
     // v0.3 客户端形态：旧路由 → 新 IA
