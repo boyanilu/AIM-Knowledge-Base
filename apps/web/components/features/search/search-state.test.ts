@@ -196,6 +196,31 @@ describe("search lifecycle", () => {
     expect(completed.result?.summary).toBe("最终回答");
   });
 
+  it("drops streamed text and images when the completed result revokes a publication", () => {
+    const partial = appendSearchSummary(receiveSearchResult(readyState(), {
+      ...response("问题", ""),
+      images: [{
+        id: "img", source_id: "s", document_id: "d", caption: "图", heading: "章节",
+        image_url: "/api/v1/sources/s/assets/d.assets/images/a.jpg?publication=p", score: 1,
+      }],
+    }), "临时回答");
+    const revoked = {
+      ...response("问题", "", 0),
+      images: [],
+      stats: { image_error: "publication_changed" },
+    };
+    const completed = completeSearchLifecycle(partial, revoked, {
+      key: "key", query: "问题", strategy: "vector", topK: 12, hasMore: false,
+    });
+    expect(completed.result).toEqual(revoked);
+    expect(appendSearchSummary(completed, "迟到的文本")).toBe(completed);
+  });
+
+  it("avoids a pending summary for pure image searches or responses with no text evidence", () => {
+    expect(receiveSearchResult(readyState(), response("", "")).summaryStreaming).toBe(false);
+    expect(receiveSearchResult(readyState(), response("问题", "", 0)).summaryStreaming).toBe(false);
+  });
+
   it("rolls a failed load-more back to the complete committed snapshot", () => {
     const committed = readyState();
     const loading = beginSearchLifecycle(committed, {

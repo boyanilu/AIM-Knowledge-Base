@@ -22,4 +22,13 @@ describe("serverErrorMessage", () => {
     expect(serverErrorMessage("error", "信息源不存在", 404, "en-US"))
       .toBe("The requested resource was not found");
   });
+
+  it.each([
+    ["image_input_unsupported", "Select a vision model"],
+    ["image_decoder_unavailable", "image decoder is unavailable"],
+    ["history_image_unavailable", "Upload it again"],
+    ["history_image_forbidden", "you uploaded in this conversation"],
+  ])("preserves image-specific recovery instructions for %s", (code, hint) => {
+    expect(serverErrorMessage(code, "请求失败", 422, "en-US")).toContain(hint);
+  });
 });

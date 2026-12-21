@@ -317,20 +317,38 @@ async def resolve_document_image_artifacts(
         return DocumentImageArtifacts()
 
 
-async def published_asset_image(
-    session: AsyncSession, source: Source, publication: str | None, assets_dir: str, image_path: str,
-    *, upload_dir: str, engine_manager: EngineManager,
-) -> str | None:
-    """Only serve the same publication and sidecar that the indexer can use."""
+async def published_image_assets(
+    session: AsyncSession, source: Source, publication: str | None, *,
+    upload_dir: str, engine_manager: EngineManager, legacy_id: str | None = None,
+) -> DocumentImageArtifacts:
+    """Resolve the sidecar once per publication without reading the usual parsed Markdown."""
     try:
-        artifacts = await _resolve(
-            session, engine_manager, source, publication, upload_dir=upload_dir, legacy_id=assets_dir.partition("_")[0],
+        return await _resolve(
+            session, engine_manager, source, publication, upload_dir=upload_dir, legacy_id=legacy_id,
         )
     except (ValidationError, ValueError, OSError):
-        return None
+        return DocumentImageArtifacts()
+
+
+def resolve_published_asset_path(
+    artifacts: DocumentImageArtifacts, source: Source, assets_dir: str, image_path: str, *, upload_dir: str,
+) -> str | None:
+    """Check each file even when several hits share the same verified directory."""
     expected = artifacts.expected_assets_dir
     if not expected or assets_dir not in (expected, legacy_asset_name(expected)):
         return None
     return resolve_source_asset_image(
         upload_dir, source.id, expected, image_path, published_parent=artifacts.published_parent,
     )
+
+
+async def published_asset_image(
+    session: AsyncSession, source: Source, publication: str | None, assets_dir: str, image_path: str,
+    *, upload_dir: str, engine_manager: EngineManager,
+) -> str | None:
+    """Only serve the same publication and sidecar that the indexer can use."""
+    artifacts = await published_image_assets(
+        session, source, publication, upload_dir=upload_dir,
+        engine_manager=engine_manager, legacy_id=assets_dir.partition("_")[0],
+    )
+    return resolve_published_asset_path(artifacts, source, assets_dir, image_path, upload_dir=upload_dir)

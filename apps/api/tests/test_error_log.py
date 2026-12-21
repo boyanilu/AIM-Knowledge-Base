@@ -192,6 +192,9 @@ async def test_run_diagnostics_requires_an_owned_pair_and_filters_sensitive_fiel
     async with SessionLocal() as session:
         row = await session.get(Message, answer["id"])
         row.steps = [{"arguments": {"query": "test", "authorization": "private-token"}}]
+        question = await session.get(Message, answer["reply_to_id"])
+        attachment = {"id": f"{uuid4().hex}.png", "media_type": "image/png"}
+        question.attachments = [{**attachment, "owner_id": question.asked_by_id}]
         await session.commit()
 
     other = await account()
@@ -204,6 +207,7 @@ async def test_run_diagnostics_requires_an_owned_pair_and_filters_sensitive_fiel
     await client.post(PATH, json={**report, "run_id": uuid4().hex})
     monkeypatch.setattr(error_log, "MAX_ENTRIES", 1)
     data = (await client.get(target)).json()
+    assert data["question"]["attachments"] == [attachment]
     assert data["answer"]["steps"] == [{"arguments": {"query": "test"}}]
     [event] = data["error_history"]
     assert event["source"] == "web" and event["run_id"] == answer["run_id"]

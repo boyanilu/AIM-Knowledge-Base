@@ -108,9 +108,7 @@ _GUIDANCE = {
         "不要把该事实写成已确认。\n"
         "- 证据中的数学公式必须保留 LaTeX：行内公式使用 \\(...\\)，独立公式使用 \\[...\\]；"
         "不要用反引号或 Markdown 代码块包裹公式，不要删除公式定界符。\n"
-        "- 若 search_context 返回的证据或「相关知识库图片（多模态检索）」中包含与当前问题直接相关的"
-        "知识库图片（形如 `![说明](/api/v1/sources/...)`），请按原样直接嵌入最相关的 1–3 张 Markdown 图片展示给用户，"
-        "不要改写图片 URL，也不要只用文字提及“见图X-X”而省略图片。\n"
+        "- 展示与问题直接相关的知识库图片时，沿用工具返回的 Markdown 图片。注明出处也可用同一地址的普通链接。\n"
         "- 输出前检查：是否回答了真实目标，关键事实是否足够新且有来源，日期与数字是否准确，"
         "引用是否能打开，是否明确了仍存在的不确定性。"
     ),
@@ -157,9 +155,8 @@ _GUIDANCE = {
         "source can be formed, state the evidence gap instead of presenting the claim as confirmed.\n"
         "- Preserve LaTeX from evidence: use \\(...\\) for inline math and \\[...\\] for display math. Never wrap math "
         "in backticks or Markdown code fences, and never remove its math delimiters.\n"
-        "- When search_context returns relevant knowledge-base images (`![caption](/api/v1/sources/...)`), embed the "
-        "most relevant 1-3 Markdown images verbatim in your answer instead of only referencing the figure number "
-        "in text; never alter or invent image URLs.\n"
+        "- Use the tool's Markdown to show directly relevant knowledge-base images. "
+        "For attribution, you can also link to the same URL.\n"
         "- Before finishing, verify that the real goal was answered, evidence is fresh enough, dates and numbers "
         "are accurate, citations open, and remaining uncertainty is explicit."
     ),
@@ -236,10 +233,53 @@ def build_messages(
     return messages
 
 
+def prepare_image_input(query: str, attachments: list[dict[str, Any]]) -> tuple[str | list[dict], list[dict]]:
+    """Keep the visual input and the retrieval paths in the same upload order."""
+    import base64
+    from io import BytesIO
+    from pathlib import Path
+
+    from sag_api.sag.image_candidates import read_image_bytes
+
+    try:
+        from PIL import Image
+    except ImportError:
+        Image = None
+
+    content: list[dict] = [{"type": "text", "text": query}]
+    checked = []
+    for index, attachment in enumerate(attachments, 1):
+        item = {**attachment, "input_index": index}
+        checked.append(item)
+        path = item.get("path")
+        if not path:
+            item["path"] = None
+            continue
+        if Image is None:
+            item.update(path=None, decoder_unavailable=True)
+            continue
+        try:
+            data = read_image_bytes(str(Path(path).absolute()))
+            with Image.open(BytesIO(data), formats=("PNG", "JPEG", "WEBP", "GIF")) as image:
+                mime = Image.MIME[image.format]
+                if item.get("media_type", mime) != mime:
+                    raise ValueError("图片类型与文件内容不符")
+                image.verify()
+        except (OSError, ValueError, SyntaxError, EOFError, KeyError, Image.DecompressionBombError):
+            item["path"] = None
+            continue
+        item["media_type"] = mime
+        encoded = base64.b64encode(data).decode("ascii")
+        content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}})
+    if len(content) == 1:
+        return query or "（本轮图片无法读取）", checked
+    return content, checked
+
+
 def build_agent_messages(
     name: str,
     persona: dict[str, Any],
-    query: str,
+    query: str | list[dict],
     *,
     history: list[dict[str, str]] | None = None,
     language: str = "zh",
@@ -261,28 +301,12 @@ def build_agent_messages(
     empty_response = (persona.get("empty_response") or "").strip()
     if empty_response:
         parts.append(f"若检索后仍无相关资料，用这句话回应：「{empty_response}」")
-    messages: list[dict[str, str]] = [{"role": "system", "content": "\n\n".join(parts)}]
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "\n\n".join(parts)}]
     if history:
         messages.extend(history)
-    user_text = query
-    if attachments:
-        # 视觉输入：OpenAI 兼容 content parts（图片读盘转 data URL；历史轮仅保留文本）
-        import base64
-
-        content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
-        for att in attachments:
-            path, media_type = att.get("path"), att.get("media_type", "image/png")
-            if not path:
-                continue
-            try:
-                with open(path, "rb") as f:
-                    b64 = base64.b64encode(f.read()).decode()
-            except OSError:
-                continue
-            content.append({"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{b64}"}})
-        messages.append({"role": "user", "content": content})
-    else:
-        messages.append({"role": "user", "content": user_text})
+    if attachments and isinstance(query, str):
+        query, _ = prepare_image_input(query, attachments)
+    messages.append({"role": "user", "content": query})
     return messages
 
 
@@ -350,6 +374,8 @@ def build_citations(
             "source_id": ref.get("id"),
             "source_name": ref.get("name"),
         }
+        if s.metadata.get("score_source") == "image_reference":
+            citation["score_source"] = "image_reference"
         event_key = ((s.source_config_id or "").strip(), (s.chunk_id or "").strip())
         matched_events = event_refs.get(event_key, [])[:3]
         if matched_events:

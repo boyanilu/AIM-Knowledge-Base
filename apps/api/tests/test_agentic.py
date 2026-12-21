@@ -305,6 +305,24 @@ def test_high_confidence_social_intents_disable_tools(query):
     )
 
 
+def test_first_image_lookup_precedes_text_clarification_but_respects_direct_tasks():
+    async def execute(arguments, context):
+        return ToolResult(content="ok")
+
+    tools = (AgentTool(ToolSpec(name="search_context", description="检索知识库"), execute),)
+
+    def choose(query, image=True):
+        return _initial_tool_choice(query, tools, knowledge_only=False, scoped=False, image_search=image)
+
+    for query in ("", "查一下", "帮我查一下", "核对原书", "这张图出自哪里？", "Find the original image"):
+        assert choose(query) == {"type": "function", "function": {"name": "search_context"}}
+    assert choose("查一下", image=False) == "none"
+    assert choose("分析一下", image=False) == "none"
+    assert choose("分析一下") == "auto"
+    assert choose("你好") == choose("只看上传图，不用检索") == "none"
+    assert choose("翻译图中的文字") == "auto"
+
+
 def test_answer_citations_are_canonical_and_traceable():
     citations = [
         {"n": 1, "chunk_id": "chunk-1", "source_id": "source-1", "heading": "一"},

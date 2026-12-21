@@ -73,17 +73,18 @@ const terminalTypes = new Set<AgentEventType>([
 
 function toOutcome(event: AgentEvent): AgentRunOutcome {
   const error = event.payload.error as AgentErrorPayload | undefined;
+  const messageId = typeof event.payload.message_id === "string" ? event.payload.message_id : undefined;
   if (event.type === "run.completed") {
     return {
       status: "completed",
       runId: event.run_id,
-      messageId: event.payload.message_id as string | undefined,
+      messageId,
     };
   }
   return {
     status: event.type === "run.cancelled" ? "cancelled" : "failed",
     runId: event.run_id,
-    messageId: event.payload.message_id as string | undefined,
+    messageId,
     error: error
       ? { ...error, message: serverErrorMessage(error.code, error.message) }
       : undefined,
@@ -244,7 +245,15 @@ async function readEvents(
   };
 
   while (true) {
-    const { done, value } = await reader.read();
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await reader.read();
+    } catch (error) {
+      // A closed socket after a complete terminal frame cannot invalidate that answer.
+      if (terminal) return terminal;
+      throw error;
+    }
+    const { done, value } = chunk;
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     let separator = buffer.match(/\r?\n\r?\n/);
@@ -270,6 +279,7 @@ export function streamAgentAsk(
   body: {
     query: string;
     attachments?: string[];
+    history_message_id?: string;
     source_ids?: string[];
     knowledge_only?: boolean;
     web_enabled: boolean;

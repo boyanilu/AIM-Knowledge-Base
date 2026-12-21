@@ -23,7 +23,9 @@ from sag_api.db.models import Source, User
 from sag_api.generation import LLMClient
 from sag_api.mcp.server import MCP_TOOL_DETAILS, MCP_TOOL_NAMES
 from sag_api.sag.engine_manager import EngineManager
+from sag_api.sag.image_vectors import is_image_embedding_enabled
 from sag_api.sag.jev_probe import probe_jev_connection
+from sag_api.schemas.agent import MessageOut
 from sag_api.schemas.dsh_integration import (
     DshCapabilityDescriptor,
     DshConnectionDescriptor,
@@ -131,8 +133,11 @@ def _dsh_urls(request: Request) -> tuple[str, str]:
 
 def _dsh_capability_descriptor(state: dsh_integration_service.DshIntegrationState) -> DshCapabilityDescriptor:
     """Project persisted source selection without exposing the connector credential."""
+    capabilities = list(DSH_CAPABILITIES)
+    if is_image_embedding_enabled(settings):
+        capabilities.append("knowledge.search.image")
     return DshCapabilityDescriptor(
-        capabilities=list(DSH_CAPABILITIES),
+        capabilities=capabilities,
         upload=DshUploadCapability(
             maxMb=settings.max_upload_mb,
             extensions=sorted(extension.lstrip(".") for extension in settings.allowed_upload_exts),
@@ -157,7 +162,6 @@ def _dsh_connection_descriptor(
 
 
 def _capabilities(*, current: bool = False) -> dict:
-    from sag_api.sag.image_vectors import is_image_embedding_enabled
     from sag_api.services.chatbot_service import manager, operation
 
     snapshot = None if current else operation.get()
@@ -225,7 +229,7 @@ async def run_diagnostics(
             "created_at": question.created_at,
             "content": question.content,
             "source_scope": question.source_scope,
-            "attachments": question.attachments,
+            "attachments": MessageOut.public_attachments(question.attachments),
         },
         "answer": {
             "id": answer.id,

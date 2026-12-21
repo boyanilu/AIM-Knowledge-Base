@@ -39,6 +39,11 @@ const messages = {
     queryOrAttachmentRequired: "问题或附件至少提供一项",
     conversationCreateFailed: "创建会话失败",
     connectionInterrupted: "连接中断",
+    imageAnswerUnconfirmed: "图片回答尚未定稿。请稍后刷新对话，查看已保存的回答。",
+    imageInputUnsupported: "当前问答模型不支持图片输入，请切换视觉模型。",
+    imageDecoderUnavailable: "缺少图片解码组件，暂时无法处理图片。",
+    historyImageUnavailable: "历史图片已过期或无法读取，请重新上传。",
+    historyImageForbidden: "请选择本会话中自己上传的历史图片。",
     userRejected: "用户拒绝执行",
     messageMissing: "消息不存在",
     originalQuestionMissing: "找不到原始问题",
@@ -111,6 +116,11 @@ const messages = {
     queryOrAttachmentRequired: "Provide a question or at least one attachment",
     conversationCreateFailed: "Failed to create conversation",
     connectionInterrupted: "Connection interrupted",
+    imageAnswerUnconfirmed: "The image answer could not be confirmed. Refresh the conversation later to check for a saved answer.",
+    imageInputUnsupported: "This model cannot process images. Select a vision model and try again.",
+    imageDecoderUnavailable: "Images cannot be processed because the image decoder is unavailable.",
+    historyImageUnavailable: "The saved image has expired or cannot be read. Upload it again.",
+    historyImageForbidden: "Choose an image you uploaded in this conversation.",
     userRejected: "User rejected the action",
     messageMissing: "Message not found",
     originalQuestionMissing: "Original question not found",
@@ -183,7 +193,11 @@ export function serverErrorMessage(
 
   const normalizedCode = (code ?? "").toLowerCase();
   let key: ClientErrorKey = "serverRequestFailed";
-  if (normalizedCode.includes("not_found") || status === 404) key = "serverNotFound";
+  if (normalizedCode === "image_input_unsupported") key = "imageInputUnsupported";
+  else if (normalizedCode === "image_decoder_unavailable") key = "imageDecoderUnavailable";
+  else if (normalizedCode === "history_image_unavailable") key = "historyImageUnavailable";
+  else if (normalizedCode === "history_image_forbidden") key = "historyImageForbidden";
+  else if (normalizedCode.includes("not_found") || status === 404) key = "serverNotFound";
   else if (normalizedCode.includes("conflict") || status === 409) key = "serverConflict";
   else if (normalizedCode.includes("unauthorized") || status === 401) key = "serverUnauthorized";
   else if (normalizedCode.includes("forbidden") || status === 403) key = "serverForbidden";

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentEvent, AgentEventType, AgentRunOutcome } from "./sse";
+import { AgentStreamProtocolError, type AgentEvent, type AgentEventType, type AgentRunOutcome } from "./sse";
 import type { Message, MessagePage, UniverseActivation } from "./types";
 import {
   ConversationBusyError,
@@ -72,6 +72,7 @@ function persistedAnswer(): MessagePage {
     {
       id: "server-user",
       thread_id: "thread-1",
+      run_id: "run-1",
       role: "user",
       content: "现在几点",
       citations: [],
@@ -82,6 +83,7 @@ function persistedAnswer(): MessagePage {
     {
       id: "server-assistant",
       run_id: "run-1",
+      reply_to_id: "server-user",
       thread_id: "thread-1",
       role: "assistant",
       content: "现在是八点",
@@ -311,6 +313,39 @@ describe("conversation runtime", () => {
           promptPreview: "【系统指令】\n规则\n\n【当前问题】\n问题",
         },
       ],
+    });
+  });
+
+  it("preserves the image reference source during streaming, finalization and history reload", async () => {
+    const transport = new FakeTransport();
+    const conversations = runtime(transport);
+    const sessionId = conversations.forThread("thread-1");
+    const snapshot = () => conversations.getSessionSnapshot(sessionId);
+    const citation = {
+      n: 1, chunk_id: "chunk", source_id: "kb", heading: "图", snippet: "原文",
+      score: 0, score_source: "image_reference",
+      image_refs: [{
+        image_url: "/api/v1/sources/kb/assets/doc.assets/images/fig.png?publication=pub",
+        match_kind: "exact",
+      }],
+    };
+    const details = { matches: [citation] };
+    const running = conversations.send(sessionId, { query: "", attachmentIds: ["image"] });
+    transport.emit(event("tool.completed", 1, {
+      tool_call_id: "lookup", name: "search_context", details, artifacts: { citations: [citation] },
+    }));
+    expect(snapshot().run?.steps[0].details).toEqual(details);
+    expect(snapshot().messages.at(-1)?.citations[0]).toMatchObject(citation);
+    transport.emit(event("run.completed", 2, { output: "图 [1]", citations: [citation] }));
+    expect(snapshot().messages.at(-1)?.citations[0]).toMatchObject(citation);
+    const saved = message("answer", "图 [1]");
+    saved.citations = [citation];
+    saved.steps = [{ kind: "tool", step: 1, name: "search_context", details }];
+    transport.historyPages.push(page([saved]));
+    transport.streamResult.resolve({ status: "completed", runId: "run-1", messageId: saved.id });
+    await running;
+    expect(snapshot().messages.at(-1)).toMatchObject({
+      delivery: "persisted", citations: [citation], steps: [{ details }],
     });
   });
 
@@ -631,6 +666,228 @@ describe("conversation runtime", () => {
     transport.historyPages.push(page());
     transport.streamResult.resolve({ status: "completed", runId: "run-1" });
     await running;
+  });
+
+  it.each(["completed", "failed", "cancelled"] as const)(
+    "drops streamed image evidence as soon as a %s run invalidates its sources",
+    async (status) => {
+      vi.useFakeTimers();
+      const transport = new FakeTransport();
+      const conversations = runtime(transport);
+      const sessionId = conversations.forThread("thread-1", { activate: true });
+      const snapshot = () => conversations.getSessionSnapshot(sessionId);
+      const running = conversations.send(sessionId, { query: "", attachmentIds: ["image"] });
+      transport.emit(event("tool.completed", 1, {
+        name: "search_context",
+        tool_call_id: "lookup",
+        details: { count: 1, output_preview: "旧图" },
+        artifacts: { citations: [{
+          n: 1, chunk_id: "chunk", source_id: "kb", heading: "图", snippet: "原文", score: 0,
+        }] },
+      }));
+      transport.emit(event("message.delta", 2, { delta: "已显示 [1]" }));
+      await vi.advanceTimersByTimeAsync(50);
+      expect(snapshot().messages.at(-1)?.content).toBe("已显示 [1]");
+      expect(snapshot().messages.at(-1)?.citations).toHaveLength(1);
+      expect(snapshot().run?.steps.find((step) => step.kind === "tool")?.details?.output_preview).toBe("旧图");
+      transport.emit(event("message.delta", 3, { delta: "缓冲的旧内容" }));
+      const notice = "图片来源已变更，请重新检索。";
+      transport.emit(event(`run.${status}`, 4, {
+        image_sources_invalidated: true,
+        ...(status === "completed" ? { output: notice } : { partial_output: notice }),
+        prompt_preview: "旧提示",
+        citations: [],
+      }));
+      expect(snapshot().run?.steps).toEqual([]);
+      expect(snapshot().messages.at(-1)).toMatchObject({
+        content: notice, citations: [], promptPreview: undefined,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(snapshot().messages.at(-1)?.content).toBe(notice);
+
+      const messageId = status === "completed" ? undefined : "saved-answer";
+      if (status === "failed") {
+        transport.historyPages.push(page([{ ...message("saved-answer", "已保存的失效提示"), status }]));
+      } else if (status === "cancelled") {
+        vi.spyOn(transport, "listMessages").mockRejectedValueOnce(new Error("离线"));
+      }
+      transport.streamResult.resolve({ status, runId: "run-1", messageId });
+      await running;
+      expect(snapshot().messages.at(-1)).toMatchObject({
+        content: status === "failed" ? "已保存的失效提示" : notice, citations: [], steps: [],
+      });
+    },
+  );
+
+  it.each(["failed", "cancelled"] as const)(
+    "keeps partial text if a %s run has no persisted message ID or tool steps",
+    async (status) => {
+      const transport = new FakeTransport();
+      const conversations = runtime(transport);
+      const sessionId = conversations.forThread("thread-1");
+      const running = conversations.send(sessionId, { query: "普通文字问题" });
+      transport.emit(event("message.delta", 1, { delta: "部分回答" }));
+      transport.emit(event(`run.${status}`, 2, { partial_output: "" }));
+      transport.streamResult.resolve({ status, runId: "run-1" });
+      await running;
+      expect(transport.historyCursors).toEqual([]);
+      expect(conversations.getSessionSnapshot(sessionId).messages.at(-1)).toMatchObject({
+        content: "部分回答", delivery: status,
+      });
+    },
+  );
+
+  it.each(["failed", "cancelled"] as const)(
+    "replaces visible and buffered previews with the %s partial and final citations",
+    async (status) => {
+      vi.useFakeTimers();
+      const transport = new FakeTransport();
+      const conversations = runtime(transport);
+      const sessionId = conversations.forThread("thread-1");
+      const running = conversations.send(sessionId, { query: "", attachmentIds: ["image"] });
+      const original = { n: 7, chunk_id: "draft", source_id: "kb", heading: "", snippet: "", score: 0 };
+      const ref = {
+        image_url: "/api/v1/sources/kb/assets/book.assets/images/a.png?publication=pub",
+        match_kind: "similar", input_index: 1,
+      };
+      const citations = status === "failed" ? [{ ...original, n: 2, chunk_id: "real", image_refs: [ref] }] : [];
+      const partial_output = status === "failed" ? "原图 [2]" : "";
+      transport.emit(event("run.started", 0, { citations: [original] }));
+      transport.emit(event("message.delta", 1, { delta: "候选 [7]" }));
+      await vi.advanceTimersByTimeAsync(50);
+      transport.emit(event("message.delta", 2, { delta: "等待刷新" }));
+      transport.emit(event(`run.${status}`, 3, { partial_output, citations }));
+      const answer = () => conversations.getSessionSnapshot(sessionId).messages.at(-1);
+      expect(answer()).toMatchObject({ content: partial_output, citations });
+      await vi.advanceTimersByTimeAsync(100);
+      transport.streamResult.resolve({ status, runId: "run-1" });
+      await running;
+      expect(answer()).toMatchObject({ content: partial_output, citations, delivery: status });
+    },
+  );
+
+  it("does not join partial image links from separate assistant messages or tool output", async () => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    const conversations = runtime(transport);
+    const sessionId = conversations.forThread("thread-1");
+    const running = conversations.send(sessionId, { query: "核对", attachmentIds: ["image"] });
+    transport.emit(event("message.delta", 1, { delta: "![图片](" }));
+    await vi.advanceTimersByTimeAsync(50);
+    transport.emit(event("message.delta", 2, { delta: "/api/" }));
+    transport.emit(event("message.completed", 3, { message: { role: "assistant" }, has_tool_calls: true }));
+    const answer = () => conversations.getSessionSnapshot(sessionId).messages.at(-1);
+    expect(answer()?.content).toBe("");
+    transport.emit(event("message.delta", 4, { delta: "discard this preamble" }));
+    transport.emit(event("message.started", 5, { role: "assistant" }, 2));
+    transport.emit(event("message.delta", 6, { role: "tool", delta: "private" }, 2));
+    transport.emit(event("message.delta", 7, { role: "assistant", delta: "image.png)" }, 2));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(answer()?.content).toBe("image.png)");
+    transport.emit(event("run.completed", 8, { output: "done", citations: [] }, 2));
+    transport.streamResult.resolve({ status: "completed", runId: "run-1" });
+    await running;
+  });
+
+  it.each(["stream error", "missing answer", "different reply", "stopped", "recovered"])(
+    "discards unconfirmed image evidence and only restores a saved reply for the same question (%s)",
+    async (scenario) => {
+      vi.useFakeTimers();
+      const transport = new FakeTransport();
+      const conversations = runtime(transport);
+      const sessionId = conversations.forThread("thread-1");
+      const running = conversations.send(sessionId, { query: "图", attachmentIds: ["image"] });
+      const state = () => conversations.getSessionSnapshot(sessionId);
+      transport.emit(event("run.started", 0, { user_message_id: "server-user" }));
+      transport.emit(event("tool.completed", 1, {
+        name: "search_context", tool_call_id: "tool", details: { image_count: 1 },
+        artifacts: { citations: [
+          { n: 1, chunk_id: "chunk", source_id: "kb", heading: "", snippet: "临时", score: 0 },
+        ] },
+      }));
+      transport.emit(event("message.delta", 2, { delta: "临时图源 [1]" }));
+      await vi.advanceTimersByTimeAsync(50);
+      transport.emit(event("message.delta", 3, { delta: "pending" }));
+      if (scenario === "recovered" || scenario === "different reply") {
+        const [question, answer] = persistedAnswer().items;
+        const other = { ...message("other", "无关回答"), run_id: "other-run", reply_to_id: "other-user" };
+        transport.historyPages.push(page(scenario === "recovered" ? [question, other, answer] : [question, other]));
+      }
+      if (scenario === "missing answer") {
+        transport.historyPages.push(page([message("old", "无关回答"), persistedAnswer().items[0]]));
+      }
+      const history = vi.spyOn(transport, "listMessages");
+      if (scenario === "stream error") {
+        history.mockRejectedValueOnce(new Error("offline"));
+        transport.streamResult.reject(new Error("socket failed"));
+        await expect(running).resolves.toMatchObject({ outcome: { status: "failed" } });
+      } else {
+        if (scenario === "stopped") {
+          await conversations.stop(sessionId);
+          await vi.advanceTimersByTimeAsync(110);
+          transport.streamResult.reject(new DOMException("Aborted", "AbortError"));
+        } else {
+          transport.emit(event("run.failed", 4, { output_unconfirmed: true }));
+          expect(state().run?.steps).toEqual([]);
+          expect(state().messages.at(-1)).toMatchObject({ content: "", citations: [] });
+          transport.streamResult.resolve({ status: "failed", runId: "run-1" });
+        }
+        await running;
+      }
+      await vi.advanceTimersByTimeAsync(100);
+      expect(history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cursor: null }));
+      expect(state().messages.at(-1)).toMatchObject(scenario === "recovered"
+        ? { id: "server-assistant", runId: "run-1", delivery: "persisted", content: "现在是八点", citations: [] }
+        : {
+            content: "", citations: [], steps: [], promptPreview: undefined,
+            errorMessage: expect.stringMatching(/尚未定稿|could not be confirmed/),
+          });
+    },
+  );
+
+  it("distinguishes an empty image event stream from a rejected request before streaming", async () => {
+    const transport = new SequentialTransport();
+    const conversations = runtime(transport);
+    const sessionId = conversations.forThread("thread-1");
+    const ask = () => conversations.send(sessionId, { query: "", attachmentIds: ["image"] });
+    const rejected = transport.enqueueStream();
+    const initial = ask();
+    rejected.reject(new Error("attachment expired"));
+    await expect(initial).rejects.toThrow("attachment expired");
+    expect(transport.historyCursors).toEqual([]);
+    const empty = transport.enqueueStream();
+    const retry = ask();
+    empty.reject(new AgentStreamProtocolError("no terminal frame"));
+    await expect(retry).resolves.toMatchObject({ outcome: { status: "failed" } });
+    expect(transport.historyCursors).toEqual([null]);
+    expect(conversations.getSessionSnapshot(sessionId).messages.at(-1)?.errorMessage)
+      .toMatch(/尚未定稿|could not be confirmed/);
+  });
+
+  it("sends selected history images in order and retries a saved image-only turn with its scope", async () => {
+    const transport = new SequentialTransport();
+    const stream = vi.spyOn(transport, "stream");
+    const conversations = runtime(transport);
+    const sessionId = conversations.forThread("thread-1");
+    const first = transport.enqueueStream();
+    const running = conversations.send(sessionId, {
+      query: "", historyMessageId: "earlier", attachmentIds: ["second", "first"], sourceIds: ["current"],
+    });
+    expect(stream.mock.calls[0][0]).toMatchObject({
+      historyMessageId: "earlier", attachmentIds: ["second", "first"], sourceIds: ["current"],
+    });
+    transport.emit(event("run.started", 0, { user_message_id: "new-user" }));
+    transport.emit(event("run.completed", 1, { output: "ok", citations: [] }));
+    first.resolve({ status: "completed", runId: "run-1" });
+    await running;
+    const second = transport.enqueueStream();
+    const retry = conversations.retry(sessionId, conversations.getSessionSnapshot(sessionId).messages[1].id);
+    expect(stream.mock.calls[1][0]).toMatchObject({
+      historyMessageId: "new-user", attachmentIds: ["second", "first"], sourceIds: ["current"],
+    });
+    transport.emit(event("run.completed", 1, { output: "ok", citations: [] }, 1, "run-2"));
+    second.resolve({ status: "completed", runId: "run-2" });
+    await retry;
   });
 
   it("unifies approval and stop while rejecting stale or duplicate events", async () => {

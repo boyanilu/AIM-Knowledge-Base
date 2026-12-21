@@ -9,8 +9,9 @@ import remarkMath from "remark-math";
 
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
-import { API_BASE } from "@/lib/api";
-import { getToken } from "@/lib/auth";
+import {
+  AUTH_ASSET_IMAGE_RE, indexImageSources, resolveAssetImage, retainAssetImage, type ImageSource,
+} from "@/lib/image-source";
 import { splitMarkdownBlocks } from "@/lib/markdown-blocks";
 import type { Citation } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -31,8 +32,9 @@ type MdNode = {
 
 type HastNode = {
   type?: string;
+  tagName?: string;
   value?: string;
-  properties?: { className?: unknown };
+  properties?: { className?: unknown; src?: string; href?: string };
   children?: HastNode[];
 };
 
@@ -463,84 +465,62 @@ function rehypeMathLiteralPercent() {
   };
 }
 
-const AUTH_ASSET_IMAGE_RE = /^\/api\/v1\/sources\/[^/]+\/assets\/[^/]+\/images\/.+/;
-const RELATIVE_ASSET_IMAGE_RE = /^(?:\.\/)?([^/\\]+\.assets)\/images\/(.+)$/;
-const authAssetBlobCache = new Map<string, {
-  readers: number;
-  controller: AbortController;
-  url: Promise<string | null>;
-}>();
+
+/** Prefer an explicit #source link, otherwise place one action after the first embed. */
+function rehypeImageSources(sources: ReadonlyMap<string, ImageSource | null>) {
+  return () => {
+    const linked = new Set<string>();
+    function collectLinks(node: HastNode) {
+      const href = node.properties?.href;
+      if (node.tagName === "a" && href?.endsWith("#source")) {
+        const url = href.slice(0, -"#source".length);
+        if (sources.get(url)) {
+          if (node.children?.some((child) => child.tagName === "img" && child.properties?.src === url)) {
+            // Preserve the nested picture and its preview, then add the action outside.
+            node.properties = { ...node.properties, href: url };
+          } else if (linked.has(url)) {
+            node.tagName = "span";
+            node.properties = {};
+          } else {
+            linked.add(url);
+          }
+        }
+      }
+      node.children?.forEach(collectLinks);
+    }
+    function visit(node: HastNode, enclosingLink?: Set<string>) {
+      if (!node.children?.length) return;
+      node.children = node.children.flatMap((child) => {
+        const urls = enclosingLink ?? new Set<string>();
+        const src = child.tagName === "img" && child.properties?.src;
+        if (src && sources.get(src) && !linked.has(src)) {
+          urls.add(src);
+          linked.add(src);
+        }
+        visit(child, child.tagName === "a" ? urls : enclosingLink);
+        if (enclosingLink || !urls.size) return [child];
+        const links = Array.from(urls, (url) => ({
+          type: "element", tagName: "a", properties: { href: url + "#source" }, children: [],
+        }));
+        return [child, ...links];
+      });
+    }
+    return (tree: HastNode) => {
+      collectLinks(tree);
+      visit(tree);
+    };
+  };
+}
+
 const MarkdownLinkContext = React.createContext<{
   sourceIds: readonly string[];
   citationByNumber: ReadonlyMap<string, Citation>;
-  onCitationClick?: (citation: Citation) => void;
-}>({ sourceIds: [], citationByNumber: new Map() });
+  imageSources: ReadonlyMap<string, ImageSource | null>;
+  highlightImageUrl?: string;
+  streaming?: boolean;
+  onCitationClick?: (citation: Citation, imageUrl?: string) => void;
+}>({ sourceIds: [], citationByNumber: new Map(), imageSources: new Map() });
 
-function safeDecode(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
-function buildAuthAssetCandidates(src: string, sourceIds: readonly string[]): string[] {
-  if (AUTH_ASSET_IMAGE_RE.test(src)) {
-    return [src];
-  }
-  const match = RELATIVE_ASSET_IMAGE_RE.exec(src);
-  if (!match || sourceIds.length === 0) {
-    return [];
-  }
-  const assetsDir = encodeURIComponent(safeDecode(match[1]));
-  const imagePath = safeDecode(match[2])
-    .split("/")
-    .map((segment) => encodeURIComponent(segment))
-    .join("/");
-  return sourceIds.map(
-    (sourceId) => `/api/v1/sources/${encodeURIComponent(sourceId)}/assets/${assetsDir}/images/${imagePath}`,
-  );
-}
-
-function resolveAuthAssetUrl(src: string): string {
-  const apiRoot = API_BASE.replace(/\/api\/v1\/?$/, "");
-  return `${apiRoot}${src}`;
-}
-
-async function downloadAssetImage(candidate: string, signal: AbortSignal): Promise<string | null> {
-  try {
-    const token = getToken();
-    const response = await fetch(resolveAuthAssetUrl(candidate), {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      signal,
-    });
-    if (!response.ok) return null;
-    const blob = await response.blob();
-    return signal.aborted ? null : URL.createObjectURL(blob);
-  } catch {
-    return null;
-  }
-}
-
-function retainAssetImage(candidate: string) {
-  let entry = authAssetBlobCache.get(candidate);
-  if (!entry) {
-    const controller = new AbortController();
-    entry = { readers: 0, controller, url: downloadAssetImage(candidate, controller.signal) };
-    authAssetBlobCache.set(candidate, entry);
-  }
-  const shared = entry;
-  shared.readers++;
-  return {
-    url: shared.url,
-    release() {
-      if (--shared.readers > 0) return;
-      authAssetBlobCache.delete(candidate);
-      shared.controller.abort();
-      void shared.url.then((url) => { if (url) URL.revokeObjectURL(url); });
-    },
-  };
-}
 
 function ImageLoadingPlaceholder({ authCandidate }: { authCandidate?: string }) {
   const t = useTranslations("Markdown");
@@ -562,72 +542,87 @@ function MdImage(props: React.ImgHTMLAttributes<HTMLImageElement> & {
   "data-streaming-image"?: string | boolean;
 }) {
   const t = useTranslations("Markdown");
-  const { sourceIds } = React.useContext(MarkdownLinkContext);
+  const { sourceIds, highlightImageUrl, streaming } = React.useContext(MarkdownLinkContext);
   const [broken, setBroken] = React.useState(false);
   const src = typeof props.src === "string" ? props.src : "";
-  const authCandidates = React.useMemo(
-    () => buildAuthAssetCandidates(src, sourceIds),
-    [src, sourceIds],
-  );
-  const isAuthAsset = authCandidates.length > 0;
+  const highlighted = src === highlightImageUrl;
+  const candidate = resolveAssetImage(src, sourceIds);
   const external = /^(https?:|data:|blob:)/.test(src);
   const [loaded, setLoaded] = React.useState<{ candidate: string; url: string } | null>(null);
-  const blobSrc = loaded && authCandidates.includes(loaded.candidate) ? loaded.url : null;
+  const blobSrc = loaded && loaded.candidate === candidate ? loaded.url : null;
 
   React.useEffect(() => {
     setBroken(false);
     setLoaded(null);
-    if (!isAuthAsset) return;
+    if (!candidate) return;
     let alive = true;
-    let current: ReturnType<typeof retainAssetImage> | undefined;
-    void (async () => {
-      for (const candidate of authCandidates) {
-        current = retainAssetImage(candidate);
-        const url = await current.url;
-        if (!alive) return;
-        if (url) {
-          setLoaded({ candidate, url });
-          return;
-        }
-        current.release();
-        current = undefined;
-      }
-      setBroken(true);
-    })();
+    const current = retainAssetImage(candidate);
+    void current.url.then((url) => {
+      if (!alive) return;
+      if (url) setLoaded({ candidate, url });
+      else setBroken(true);
+    });
     return () => {
       alive = false;
-      current?.release();
+      current.release();
     };
-  }, [authCandidates, isAuthAsset]);
+  }, [candidate, src]);
 
-  if (props["data-streaming-image"] === "true" || props["data-streaming-image"] === true) {
+  if (props["data-streaming-image"] === "true" || props["data-streaming-image"] === true
+      || (streaming && src.startsWith("#fig-"))) {
     return <ImageLoadingPlaceholder />;
   }
-  if (broken || (!external && !isAuthAsset)) {
+  if (broken || (!external && !candidate)) {
     return (
       <span className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-md border border-dashed bg-muted/40 px-2 py-1 text-xs text-muted-foreground">
         {t("imageUnavailable", { alt: props.alt ?? "" })}
       </span>
     );
   }
-  if (isAuthAsset && !blobSrc) {
-    return <ImageLoadingPlaceholder authCandidate={authCandidates[0]} />;
+  if (candidate && !blobSrc) {
+    return <ImageLoadingPlaceholder authCandidate={candidate} />;
   }
-  // eslint-disable-next-line @next/next/no-img-element
   return (
+    // eslint-disable-next-line @next/next/no-img-element
     <img
       {...props}
-      src={isAuthAsset ? (blobSrc ?? undefined) : src}
+      src={blobSrc ?? src}
       alt={props.alt ?? t("image")}
+      data-image-target={highlighted || undefined}
+      onLoad={highlighted ? (event) => event.currentTarget.scrollIntoView({ block: "center" }) : undefined}
       onError={() => setBroken(true)}
-      className={cn("my-2 max-h-80 max-w-full rounded-md border", props.className)}
+      className={cn("my-2 max-h-80 max-w-full rounded-md border", highlighted && "ring-2 ring-primary ring-offset-2", props.className)}
     />
   );
 }
 
 function MdLink({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) {
   const t = useTranslations("Markdown");
-  const { sourceIds, citationByNumber, onCitationClick } = React.useContext(MarkdownLinkContext);
+  const { sourceIds, citationByNumber, imageSources, onCitationClick, streaming } = React.useContext(MarkdownLinkContext);
+  if (streaming && href?.startsWith("#fig-")) return <span>{children}</span>;
+  if (href?.endsWith("#source") && AUTH_ASSET_IMAGE_RE.test(href)) {
+    const url = href.slice(0, -"#source".length);
+    const source = imageSources.get(url);
+    if (!source) return <span className="text-xs text-muted-foreground">{t("imageSourceUnavailable")}</span>;
+    const { citation, refs } = source;
+    return (
+      <span className={cn("flex-wrap gap-1", children ? "inline-flex" : "mb-2 flex")}>
+        {refs.map((ref) => (
+          <button
+            key={ref.input_index ?? 0}
+            type="button"
+            disabled={!onCitationClick}
+            onClick={() => onCitationClick?.(citation, url)}
+            className="inline-flex items-center gap-1 rounded-md bg-primary/5 px-2 py-1 text-xs text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {ref.input_index && <span>{t("inputNumber", { index: ref.input_index })}</span>}
+            {t(ref.match_kind === "exact" || ref.match_kind === "near_duplicate" ? "imageSource"
+              : ref.match_kind === "partial_match" ? "partialSource" : "candidateSource", { number: citation.n })}
+          </button>
+        ))}
+      </span>
+    );
+  }
   const citationMatch = href?.match(/^#citation-(\d+)$/);
   if (citationMatch) {
     const n = citationMatch[1];
@@ -652,7 +647,7 @@ function MdLink({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnc
       </button>
     );
   }
-  if (href && buildAuthAssetCandidates(href, sourceIds).length > 0) {
+  if (href && resolveAssetImage(href, sourceIds)) {
     return (
       <Dialog>
         <DialogTrigger asChild>
@@ -674,11 +669,13 @@ export const MarkdownContent = React.memo(function MarkdownContent({
   content,
   citations,
   onCitationClick,
+  highlightImageUrl,
   streaming = false,
 }: {
   content: string;
   citations?: Citation[];
-  onCitationClick?: (citation: Citation) => void;
+  onCitationClick?: (citation: Citation, imageUrl?: string) => void;
+  highlightImageUrl?: string;
   streaming?: boolean;
 }) {
   const citationByNumber = React.useMemo(() => {
@@ -697,6 +694,7 @@ export const MarkdownContent = React.memo(function MarkdownContent({
     () => remarkCitationLinks(new Set(citationByNumber.keys())),
     [citationByNumber],
   );
+  const imageSources = React.useMemo(() => indexImageSources(citationByNumber.values()), [citationByNumber]);
 
   const citationSourceIds = React.useMemo(() => {
     const ids: string[] = [];
@@ -712,8 +710,8 @@ export const MarkdownContent = React.memo(function MarkdownContent({
   }, [citations]);
 
   const linkContext = React.useMemo(
-    () => ({ sourceIds: citationSourceIds, citationByNumber, onCitationClick }),
-    [citationSourceIds, citationByNumber, onCitationClick],
+    () => ({ sourceIds: imageSources.size ? [] : citationSourceIds, citationByNumber, imageSources, highlightImageUrl, onCitationClick, streaming }),
+    [citationSourceIds, citationByNumber, imageSources, highlightImageUrl, onCitationClick, streaming],
   );
   const normalizedContent = normalizeExplicitMathDelimiters(content);
   return (
@@ -730,6 +728,7 @@ export const MarkdownContent = React.memo(function MarkdownContent({
           citationPlugin,
         ]}
         rehypePlugins={[
+          ...(imageSources.size ? [rehypeImageSources(imageSources)] : []),
           rehypeMathLiteralPercent,
           [
             rehypeKatex,
@@ -761,19 +760,21 @@ export const MarkdownContent = React.memo(function MarkdownContent({
  */
 export const ChunkedMarkdown = React.memo(function ChunkedMarkdown({
   content,
+  highlightImageUrl,
 }: {
   content: string;
+  highlightImageUrl?: string;
 }) {
   const blocks = React.useMemo(() => splitMarkdownBlocks(content), [content]);
   if (blocks.length <= 1) {
-    return <MarkdownContent content={content} />;
+    return <MarkdownContent content={content} highlightImageUrl={highlightImageUrl} />;
   }
   return (
     <>
       {blocks.map((block, index) => (
         // 索引作 key 安全：blocks 由 content 纯函数派生，同一 content 顺序稳定。
         <div key={index} className="md-block">
-          <MarkdownContent content={block} />
+          <MarkdownContent content={block} highlightImageUrl={highlightImageUrl} />
         </div>
       ))}
     </>

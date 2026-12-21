@@ -66,6 +66,17 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 
 所有步骤使用同一 profile 和相同的 `DSH_HOME`。自定义 profile 请一致替换所有命令中的 `web`。
 
+### Headless 的限制
+
+DSH `0.3.0-rc.3` 的默认 Headless 配置禁用了本地模式所需的 `credentials` 服务。此时即使 `doctor` 能连接 KG，会话也不会注册 KG 工具。若允许该配置使用 DSH 凭据服务，可在 `$DSH_HOME/profiles/headless/cordis.patch.yml` 中启用已有条目。插件不会自行更改此设置。
+
+```yaml
+- id: credentials
+  disabled: false
+```
+
+Headless 命令行只接收文本任务，也没有图形预览。以图检索需要宿主把图片作为本条用户消息的附件提交。可在桌面版或 Web 中直接上传。
+
 ## local 模式工具
 
 插件注册以下 12 个工具。知识库与文档操作调用接口前，都会检查当前 KG 声明的对应能力。
@@ -91,6 +102,10 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 
 内容问答可以直接引用 `kg_search` 返回的文字。本地词法命中可能只显示摘录，`kg_read` 可读取同一分块中省略的文字或链接。用户要求回读、工具明确截断输出或摘录缺少作答所需的具体内容时，传入该命中的完整 `evidence_ref`，需要下一页才使用返回的偏移量。缺少其他分块的依据时，定向检索缺项。`hasMore` 表示还有匹配项，已有证据足够时可以直接回答。启用图片向量的部署还会返回图片命中，包含说明、所在标题、来源名称和原图地址。
 
+用户要求以图查出处时，本地模式会在 KG 声明 `knowledge.search.image` 后，将本条用户消息中选中的一张图片和原文一起发送到当前 KG。纯图也能检索。支持 PNG、JPEG、WebP 和 GIF 静态图，大小不超过 10 MiB，像素数不超过 8,388,608，同时遵守 DSH 附件限制。多张图逐张检索。不能传路径、URL、历史附件或工具结果作为输入。
+
+图片命中可以单独引用。DSH 可能缩放或转码图片，匹配基于它保存的附件。`matchKind` 中的 `exact` 表示像素一致，`near_duplicate` 表示高度匹配，`partial_match` 只对应局部，`similar` 表示相似候选，`unverified` 表示尚未核实。唯一定位到分块时，图片和同一分块的文字共用引用。否则引用可用的文档级出处。出现 `imageError` 时说明检索不完整，不能断言库中没有此图。
+
 需要显示图片时，将图片命中的原始 `imageUrl` 原样传给 `kg_read_image`；如果正文中有图注明确的 KG 资产图片链接，也可以使用该完整链接。插件只接受当前 KG 源下的图片资产地址，按 DSH 附件大小限制下载，并通过附件服务保存图片。浏览器视图使用会话级授权加载附件，不会暴露 Connector Token，也不要求公开图片 URL。
 
 ## 问答 skill
@@ -111,7 +126,8 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 
 | `kg_search` 参数 | 选择依据 |
 | --- | --- |
-| `query` | 必填，不能全为空白。本地接口最多 4,000 字符。保留对象、适用条件、专有名词和编号。可用原文中的特有措辞改写查询。 |
+| `query` | 文字检索必填，不能全为空白。本地接口最多 4,000 字符。保留对象、适用条件、专有名词和编号。可用原文中的特有措辞改写查询。 |
+| `image_index`（本地） | 当前用户消息中的图片序号，从 1 开始。传入后自动使用用户原文，忽略 `query`。改写的检索词可单独做文字检索。 |
 | `source_ids`（本地） | 把已选知识库 ID 放进同一非空数组，最多 256 个。仅知道库名时先用 `kg_list_sources` 解析 ID。书名放进 `query`。未限定知识库范围才省略。 |
 | `strategy`（本地） | 日常语义检索优先 `vector`。需要词法实体匹配和多跳事项时可选 `multi_es_fast`，它跳过 LLM 精排。需要关系扩展和 LLM 精排时可选 `multi`。已配置 JEV 评分服务时可选 `multi_jev`。后端须支持词法检索才能用 `multi_es_fast` 或 `multi_jev`。 |
 | `namespaces`（嵌入） | 只传已配置的命名空间 ID 数组。省略时检索全部已配置空间。 |
@@ -153,6 +169,7 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 | 需求 | 工具 | JSON 参数 |
 | --- | --- | --- |
 | 按书名和主题查原文 | `kg_search` | `{"query":"《工程制图》剖面线方向","strategy":"vector"}` |
+| 在指定库查本条消息第 2 张图的出处 | `kg_search` | `{"image_index":2,"source_ids":["src-demo"]}` |
 | 已选库内并行查拉杆伸长 | `kg_search` | `{"query":"等截面直杆 轴向伸长","source_ids":["src-demo"],"strategy":"vector","limit":8}` |
 | 同轮查另一项独立依据 | `kg_search` | `{"query":"圆轴 扭转角","source_ids":["src-demo"],"strategy":"vector","limit":8}` |
 | 读取指定命中的前 500 个字符 | `kg_read` | `{"evidence_ref":"<evidence_ref>","offset":0,"max_chars":500}` |

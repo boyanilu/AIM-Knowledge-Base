@@ -15,6 +15,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import math
 import mimetypes
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -22,15 +23,17 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import quote
 
 from sag_api.core.config import Settings
 from sag_api.core.embedding_policy import is_qwen_vl_embedding
 from sag_api.core.logging import get_logger
+from sag_api.parsing.mineru_artifacts import parse_source_asset_url, source_asset_url
 from sag_api.sag import image_index_store as store
 from sag_api.sag.image_candidates import (
     DocumentImageCandidate,
     ImageScan,
+    read_image_bytes,
     scan_document_images,
 )
 from sag_api.sag.image_candidates import (
@@ -47,6 +50,8 @@ log = get_logger("sag.image_vectors")
 DEFAULT_IMAGE_TOP_K = 3
 _EMBED_BATCH_SIZE = 4
 _DELETE_BATCH_SIZE = 256
+_MAX_FINGERPRINT_ROWS = 4096
+_MAX_FINGERPRINT_HITS = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +64,15 @@ class ImageSearchHit:
     heading: str
     score: float
     publication_id: str | None = None
+    # Publication-relative identity for locating the original Markdown reference.
+    assets_dir: str = ""
+    image_path: str = ""
+    recall_origin: str = "vector"
+
+    @property
+    def asset_key(self) -> tuple[str, str, str | None, str, str]:
+        """A published asset is independent of row IDs and route-specific scores."""
+        return self.source_id, self.document_id, self.publication_id, self.assets_dir, self.image_path
 
 
 def is_image_embedding_enabled(settings: Settings) -> bool:
@@ -182,6 +196,8 @@ def _search_rows_sync(
     publications_by_source: dict[str, tuple[str, ...]] | None = None,
     top_k: int = DEFAULT_IMAGE_TOP_K,
     generation: str | None = None,
+    settings: Settings | None = None,
+    image_path: str | None = None,
 ) -> list[ImageSearchHit]:
     if top_k < 1:
         return []
@@ -211,31 +227,95 @@ def _search_rows_sync(
         if not scopes:
             return []
         filters.append("(" + " OR ".join(scopes) + ")")
-    if filters:
-        query = query.where(" AND ".join(filters), prefilter=True)
+    scope = " AND ".join(filters)
+    if scope:
+        query = query.where(scope, prefilter=True)
     raw_rows = query.limit(top_k).to_list()
+    hits = _image_hits(raw_rows)
+    if settings is not None and image_path and publications_by_source and len(hits) == top_k:
+        try:
+            extra = _fingerprint_hits(table, scope, query_vector, raw_rows, settings, image_path)
+        except Exception as exc:  # A missing attachment or a stale index must not discard vector hits.
+            log.debug("跳过图片指纹补召，类型 %s", type(exc).__name__)
+        else:
+            if extra:
+                # Only reserve tail slots. The caller still checks the published pixels before reranking.
+                return hits[:-len(extra)] + extra
+    return hits
+
+
+def _fingerprint_hits(
+    table: Any, scope: str, query_vector: list[float], rows: list[dict], settings: Settings, image_path: str,
+) -> list[ImageSearchHit]:
+    """Recover exact upload bytes missed by the mixed image + heading embedding."""
+    if "input_fingerprint" not in table.schema.names:
+        return []
+    adapter = build_multimodal_embedding_adapter(settings, prepare_only=True)
+    if adapter is None:
+        return []
+    digest = hashlib.sha256(read_image_bytes(os.path.abspath(image_path))).hexdigest()
+    cache: dict[str, str] = {}
+
+    def matches(row: dict) -> bool:
+        if not row.get("input_fingerprint"):
+            return False
+        hint = _hint(row.get("heading"), row.get("caption"))
+        if hint not in cache:
+            cache[hint] = _input_fingerprint(hint, digest, adapter)
+        return cache[hint] == row["input_fingerprint"]
+
+    if any(matches(row) for row in rows):
+        return []
+    # Never decode the corpus or fetch vectors to scan it. Skip oversized scopes entirely.
+    columns = ["id", "heading", "caption", "input_fingerprint"]
+    candidates = table.search().where(scope).select(columns).limit(_MAX_FINGERPRINT_ROWS + 1).to_list()
+    if len(candidates) > _MAX_FINGERPRINT_ROWS:
+        return []
+    ids = {_sql_literal(r["id"]) for r in candidates if r.get("id") and matches(r)}
+    if not ids:
+        return []
+    # Rescore within exactly the same generation and visibility filter. Recheck any changed rows.
+    query = table.search(query_vector, vector_column_name="vector").metric("cosine")
+    query = query.where(f"{scope} AND id IN ({', '.join(sorted(ids))})", prefilter=True)
+    ranked = query.limit(min(len(rows), _MAX_FINGERPRINT_HITS)).to_list()
+    return _image_hits([r for r in ranked if matches(r)], origin="fingerprint")
+
+
+def _image_hits(raw_rows: list[dict], *, origin: str = "vector") -> list[ImageSearchHit]:
     hits: list[ImageSearchHit] = []
     for row in raw_rows:
-        distance = float(row.get("_distance", 1.0))
+        try:
+            distance = float(row["_distance"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(distance):
+            continue
         score = max(0.0, min(1.0, 1.0 - distance))
-        image_url = str(row.get("image_url") or "")
-        publication_id = parse_qs(urlsplit(image_url).query).get("publication", [None])[0]
+        parts = parse_source_asset_url(str(row.get("image_url") or ""))
+        if not parts:
+            continue
+        source, publication_id, directory, path = parts
+        if (source, directory, path) != (row.get("source_id"), row.get("assets_dir"), row.get("image_path")):
+            continue
         hits.append(
             ImageSearchHit(
                 id=str(row.get("id") or ""),
-                source_id=str(row.get("source_id") or ""),
+                source_id=source,
                 document_id=str(row.get("document_id") or ""),
-                image_url=image_url,
+                image_url=source_asset_url(*parts),
                 caption=str(row.get("caption") or ""),
                 heading=str(row.get("heading") or ""),
                 score=round(score, 4),
                 publication_id=publication_id,
+                assets_dir=directory,
+                image_path=path,
+                recall_origin=origin,
             )
         )
     return hits
 
 
-def build_multimodal_embedding_adapter(settings: Settings):
+def build_multimodal_embedding_adapter(settings: Settings, *, prepare_only: bool = False):
     """按当前配置构造 DashScope 多模态 Embedding 适配器；非 qwen3-vl-embedding 返回 None。"""
     if not is_image_embedding_enabled(settings):
         return None
@@ -243,16 +323,17 @@ def build_multimodal_embedding_adapter(settings: Settings):
 
     from sag_api.sag.embedding_adapters import DashScopeEmbeddingAdapter
 
+    api_key = "" if prepare_only else settings.effective_embedding_api_key or ""
     config = EmbeddingConfig(
         model=settings.embedding_model,
-        api_key=settings.effective_embedding_api_key or "",
+        api_key=api_key,
         base_url=settings.effective_embedding_base_url or "",
         schema_dimensions=settings.effective_embedding_schema_dimensions,
         request_dimensions=settings.effective_embedding_request_dimensions,
         max_tokens=settings.embedding_max_tokens,
         timeout=settings.embedding_timeout,
     )
-    return DashScopeEmbeddingAdapter(config, keyless=not bool(settings.effective_embedding_api_key))
+    return DashScopeEmbeddingAdapter(config, keyless=not api_key)
 
 
 AssetKey = tuple[str, str]
@@ -287,16 +368,19 @@ def _key(item: DocumentImageCandidate) -> AssetKey:
     return item.assets_dir, item.image_path
 
 
-def _hint(item: DocumentImageCandidate) -> str:
-    return " ".join(part for part in (item.heading, item.caption) if part).strip()
+def _hint(heading: str | None, caption: str | None) -> str:
+    return " ".join(part for part in (heading, caption) if part).strip()
+
+
+def _input_fingerprint(text: str, digest: str, adapter: Any) -> str:
+    # Use the provider's own truncation and credential-free model identity.
+    prepared = asdict(adapter.prepare_input(text)) if hasattr(adapter, "prepare_input") else text
+    recipe = json.dumps(["image.v1", prepared, digest], sort_keys=True)
+    return hashlib.sha256(recipe.encode()).hexdigest()
 
 
 def _fingerprint(item: DocumentImageCandidate, data: bytes, adapter: Any) -> str:
-    # Use the provider's own truncation and credential-free model identity.
-    text = _hint(item)
-    prepared = asdict(adapter.prepare_input(text)) if hasattr(adapter, "prepare_input") else text
-    recipe = json.dumps(["image.v1", prepared, hashlib.sha256(data).hexdigest()], sort_keys=True)
-    return hashlib.sha256(recipe.encode()).hexdigest()
+    return _input_fingerprint(_hint(item.heading, item.caption), hashlib.sha256(data).hexdigest(), adapter)
 
 
 def prepare_image_index(
@@ -353,7 +437,7 @@ def _verified_bytes(item: DocumentImageCandidate, fingerprint: str, adapter: Any
 def _payload(item: DocumentImageCandidate, fingerprint: str, adapter: Any) -> dict[str, str]:
     data = _verified_bytes(item, fingerprint, adapter)
     entry = {"image": _image_uri(item.file_path, data)}
-    if hint := _hint(item):
+    if hint := _hint(item.heading, item.caption):
         entry["text"] = hint
     return entry
 
@@ -643,17 +727,22 @@ async def embed_query_vector(
     adapter = build_multimodal_embedding_adapter(settings)
     if adapter is None:
         return None
-    item: dict[str, str] = {}
-    if image_path:
-        item["image"] = await asyncio.to_thread(image_file_to_data_uri, image_path)
-    if text.strip():
-        item["text"] = text.strip()
-    if not item:
-        return None
     try:
+        item: dict[str, str] = {}
+        if image_path:
+            item["image"] = await asyncio.to_thread(image_file_to_data_uri, image_path)
+        if text.strip():
+            item["text"] = text.strip()
+        if not item:
+            return None
         return await adapter.generate_multimodal(item)
     finally:
         await adapter.close()
+
+
+def image_index_available(data_dir: str, generation: str | None) -> bool:
+    """A missing table is different from a completed search with no matches."""
+    return _open_image_table(data_dir, generation) is not None
 
 
 async def search_images(
@@ -664,6 +753,8 @@ async def search_images(
     publications_by_source: dict[str, tuple[str, ...]] | None = None,
     top_k: int = DEFAULT_IMAGE_TOP_K,
     generation: str | None = None,
+    settings: Settings | None = None,
+    image_path: str | None = None,
 ) -> list[ImageSearchHit]:
     """独立图片召回通道（不与文本分块混排），默认返回 Top 3 最相关图片。"""
     return await asyncio.to_thread(
@@ -674,4 +765,6 @@ async def search_images(
         publications_by_source=publications_by_source,
         top_k=top_k,
         generation=generation,
+        settings=settings,
+        image_path=image_path,
     )

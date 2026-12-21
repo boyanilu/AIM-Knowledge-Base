@@ -16,8 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 
-import { API_BASE } from "@/lib/api";
-import { getToken } from "@/lib/auth";
+import { isPublishedAssetUrl, retainAssetImage } from "@/lib/image-source";
 import { sortSearchEvents, type SearchResultSort } from "@/lib/search-result-sort";
 import type {
   ActivityItem,
@@ -32,10 +31,11 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/features/empty-state";
 import { MarkdownContent } from "@/components/features/markdown-content";
-import { useDetailPanel } from "@/components/features/detail-panel";
+import { useDetailPanel, type DetailTarget } from "@/components/features/detail-panel";
 import { DocStatusBadge } from "@/components/features/status-badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { imageSearchErrorKey } from "./search-state";
 
 /** 检索扫描动画：骨架行 1→N 铺开、随机高亮、清空、再来——「翻找数据」的具象化。 */
 export function SearchScanning() {
@@ -381,6 +381,17 @@ export function sectionCitation(section: Section, index: number): Citation {
   };
 }
 
+export function SearchImageStatus({ error }: { error: unknown }) {
+  const t = useTranslations("Search");
+  const message = imageSearchErrorKey(error);
+  if (!message) return null;
+  return (
+    <p role="status" className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+      {t(message)}
+    </p>
+  );
+}
+
 export function ResultList({
   result,
   onEventClick,
@@ -401,7 +412,7 @@ export function ResultList({
     [result.events, sort],
   );
   if (result.events.length === 0 && result.sections.length === 0) {
-    if (result.images && result.images.length > 0) {
+    if (result.images?.length || result.stats.image_error) {
       return null;
     }
     return (
@@ -767,47 +778,41 @@ export function SearchSummaryCard({
   );
 }
 
-function resolveAssetImageUrl(imageUrl: string): string {
-  if (/^(https?:|data:|blob:)/.test(imageUrl)) return imageUrl;
-  const apiRoot = API_BASE.replace(/\/api\/v1\/?$/, "");
-  return `${apiRoot}${imageUrl}`;
-}
-
-function SearchImageCard({ hit }: { hit: ImageHit }) {
+function SearchImageCard({ hit, onImageClick }: {
+  hit: ImageHit;
+  onImageClick?: (target: DetailTarget) => void;
+}) {
   const t = useTranslations("Search");
+  const match = useTranslations("ImageMatch");
   const { open } = useDetailPanel();
-  const [blobUrl, setBlobUrl] = React.useState<string | null>(null);
-  const [failed, setFailed] = React.useState(false);
+  const validAsset = isPublishedAssetUrl(hit.image_url, hit.source_id);
+  const [blobUrl, setBlobUrl] = React.useState<string | null>();
   const label = hit.caption || hit.heading || t("relatedImageFallback");
+  const kind = hit.match_kind;
+  const target: DetailTarget | null =
+    validAsset && hit.context_status === "chunk" && hit.chunk_id
+      ? {
+          kind: "chunk",
+          sourceId: hit.source_id,
+          chunkId: hit.chunk_id,
+          sourceName: hit.source_name ?? undefined,
+          heading: hit.heading || label,
+          imageUrl: hit.image_url,
+        }
+      : hit.source_id && hit.document_id
+        ? { kind: "document", sourceId: hit.source_id, documentId: hit.document_id, title: label }
+        : null;
 
   React.useEffect(() => {
+    if (!validAsset) return;
     let alive = true;
-    let objectUrl: string | null = null;
-    const controller = new AbortController();
-    setBlobUrl(null);
-    setFailed(false);
-
-    const token = getToken();
-    fetch(resolveAssetImageUrl(hit.image_url), {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.blob() : Promise.reject(new Error(String(res.status)))))
-      .then((blob) => {
-        if (!alive) return;
-        objectUrl = URL.createObjectURL(blob);
-        setBlobUrl(objectUrl);
-      })
-      .catch(() => {
-        if (alive && !controller.signal.aborted) setFailed(true);
-      });
-
+    const asset = retainAssetImage(hit.image_url);
+    void asset.url.then((url) => { if (alive) setBlobUrl(url); });
     return () => {
       alive = false;
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      asset.release();
     };
-  }, [hit.image_url]);
+  }, [hit.image_url, validAsset]);
 
   return (
     <div className="group flex flex-col overflow-hidden rounded-lg border bg-card shadow-soft transition-shadow hover:shadow-lift">
@@ -824,6 +829,7 @@ function SearchImageCard({ hit }: { hit: ImageHit }) {
                 <img
                   src={blobUrl}
                   alt={label}
+                  onError={() => setBlobUrl(null)}
                   className="size-full object-contain p-1.5 transition-transform duration-200 group-hover:scale-[1.02]"
                 />
               </button>
@@ -835,19 +841,25 @@ function SearchImageCard({ hit }: { hit: ImageHit }) {
                 <img
                   src={blobUrl}
                   alt={label}
+                  onError={() => setBlobUrl(null)}
                   className="max-h-[70vh] max-w-full object-contain"
                 />
               </div>
             </DialogContent>
           </Dialog>
-        ) : failed ? (
-          <div className="grid size-full place-items-center text-muted-foreground/60">
+        ) : !validAsset || blobUrl === null ? (
+          <div className="flex size-full flex-col items-center justify-center gap-1 text-xs text-muted-foreground">
             <ImageIcon className="size-6" />
+            {t("imageUnavailable")}
           </div>
         ) : (
           <Skeleton className="size-full rounded-none" />
         )}
         <span className="pointer-events-none absolute right-1.5 top-1.5 rounded bg-background/85 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground shadow-sm backdrop-blur-xs">
+          {kind && <span className="mr-1.5 font-sans">
+            {match(kind === "exact" || kind === "near_duplicate" || kind === "partial_match" || kind === "similar"
+              ? kind : "unverified")}
+          </span>}
           {hit.score.toFixed(3)}
         </span>
       </div>
@@ -857,20 +869,13 @@ function SearchImageCard({ hit }: { hit: ImageHit }) {
         </p>
         <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
           <span className="min-w-0 truncate">{hit.source_name || hit.heading || ""}</span>
-          {hit.source_id && hit.document_id && (
+          {target && (
             <button
               type="button"
-              onClick={() =>
-                open({
-                  kind: "document",
-                  sourceId: hit.source_id,
-                  documentId: hit.document_id,
-                  title: label,
-                })
-              }
+              onClick={() => (onImageClick ?? open)(target)}
               className="inline-flex shrink-0 items-center gap-0.5 text-primary/85 outline-none transition-colors hover:text-primary focus-visible:underline"
             >
-              {t("openDocument")}
+              {target.kind === "chunk" ? t("viewOriginal") : t("openDocument")}
               <ArrowUpRight className="size-3" />
             </button>
           )}
@@ -883,9 +888,11 @@ function SearchImageCard({ hit }: { hit: ImageHit }) {
 export function SearchImageStrip({
   images,
   compact,
+  onImageClick,
 }: {
   images: ImageHit[];
   compact: boolean;
+  onImageClick?: (target: DetailTarget) => void;
 }) {
   const t = useTranslations("Search");
   if (!images.length) return null;
@@ -898,7 +905,11 @@ export function SearchImageStrip({
       </div>
       <div className={cn("grid gap-2.5", compact ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-3")}>
         {images.map((hit) => (
-          <SearchImageCard key={`${hit.id}:${hit.image_url}`} hit={hit} />
+          <SearchImageCard
+            key={`${hit.source_id}:${hit.id}:${hit.image_url}`}
+            hit={hit}
+            onImageClick={onImageClick}
+          />
         ))}
       </div>
     </section>

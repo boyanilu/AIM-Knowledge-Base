@@ -8,9 +8,11 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
+from anyio import CancelScope
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sag_agent import (
@@ -19,9 +21,13 @@ from sag_agent import (
 from sag_agent import (
     AgentRuntime,
     EventType,
+    RunStatus,
 )
+from sag_api.core.config import settings
+from sag_api.core.logging import get_logger
 from sag_api.enums import MessageStatus
 from sag_api.generation import LLMClient, build_prompt_preview
+from sag_api.generation.llm import image_input_error
 from sag_api.sag import EngineManager
 from sag_api.services.agent_domain import (
     AskPlan,
@@ -29,12 +35,93 @@ from sag_api.services.agent_domain import (
     resolve_mcp_specs,
     resolve_sources,
 )
+from sag_api.services.image_evidence import image_matches_current
+from sag_api.services.image_retrieval import VISUAL_MATCHES
+from sag_api.services.retrieval_service import publication_snapshot
 from sag_api.tools import ToolContext as HostToolContext
 from sag_api.tools import ToolRegistry
 from sag_api.tools.builtin import WebSearchTool
 from sag_api.tools.mcp import open_agent_mcp_tools
 
 AGENT_MAX_STEPS = 4
+log = get_logger("agent_service")
+_TERMINALS = {
+    EventType.RUN_COMPLETED: MessageStatus.OK,
+    EventType.RUN_FAILED: MessageStatus.FAILED,
+    EventType.RUN_CANCELLED: MessageStatus.CANCELLED,
+}
+
+
+def _image_guidance(context: HostToolContext, *, image_search: bool) -> list[str]:
+    notes = []
+    missing = [str(i) for i, path in context.image_inputs.items() if not path]
+    if any(item.get("decoder_unavailable") for item in context.attachments):
+        notes.append("缺少图片解码组件，附件未送入模型。说明限制并提示检查服务配置，勿推测图片内容。")
+    elif missing:
+        notes.append(f"第 {'、'.join(missing)} 张附件无法读取，未送入模型。说明限制并请用户重新上传，勿推测内容。")
+    if len(context.attachments) > 1 and context.image_path:
+        usable = "、".join(str(i) for i, path in context.image_inputs.items() if path)
+        notes.append(f"本轮共 {len(context.attachments)} 张，实际可读图片按上传顺序对应第 {usable} 张。")
+    if context.image_path and not context.original_query:
+        notes.append("请简要解读图片，结合关键细节说明图中主体及其关系。")
+    if not image_search:
+        reason = (
+            "没有可用的图片附件" if not context.image_path else
+            "当前范围没有可检索的知识库" if not context.sources else "未开启图片检索"
+        )
+        notes.append(f"{reason}，本次无法按图核验出处。勿用猜测的图名检索。")
+        return notes
+    if context.original_query:
+        notes.append("按用户所问作答。只问出处时，简短说明定位结果即可。")
+    else:
+        notes.append("首次按图检索时 query 留空。")
+    notes.append(
+        "search_context 自动带图，缺少具体依据时再补查。用相关正文 [n] 解释画面，区分图中所见和推断。"
+        "说明出处时沿用工具的 Markdown 图源链接，系统会将 #fig- 短链接还原为可点击的地址。"
+        "只有像素一致才能确认原图，其他匹配注明是候选。"
+    )
+    return notes
+
+
+async def _image_evidence_current(context: HostToolContext, trace: list[dict]) -> bool:
+    """Recheck the full run scope, including unnumbered figures and passages beyond tool previews."""
+    if not context.resolve_visible_sources:
+        return True
+
+    def same_generation() -> bool:
+        runtime_settings = getattr(context.engine_manager, "_settings", settings)
+        return context.image_generation == getattr(runtime_settings, "active_vector_generation", None)
+
+    if not same_generation():
+        return False
+    visible = await context.resolve_visible_sources()
+    configs = {s.id: s.sag_source_config_id for s in visible}
+    if any(configs.get(s.id) != s.sag_source_config_id for s in context.sources):
+        return False
+    if context.image_publications:
+        latest = await publication_snapshot(visible)
+        if not context.image_publications.issubset(latest.revisions):
+            return False
+    matches = [match for step in trace for match in step.get("details", {}).get("image_matches", ())]
+    matches.extend(context.image_sources)
+    if matches and not await image_matches_current(visible, matches):
+        return False
+    return same_generation()
+
+
+def _expects_image_source(context: HostToolContext) -> bool:
+    """Flag missed attributions for evaluation only. Never infer a link on the model's behalf."""
+    query = context.original_query or ""
+    if query and (
+        not re.search(r"出处|来源|图源|出自|原图|原书|图号|查一下|\b(?:source|origin|original)\b", query, re.I)
+        or re.search(r"(?:不[需要用必]|无需|别).{0,6}(?:出处|来源|图源)|\b(?:no|without) sources?\b", query, re.I)
+    ):
+        return False
+    return any(
+        item.get("context_status") == "chunk" and item.get("chunk_id")
+        and item.get("match_kind") in VISUAL_MATCHES
+        for item in context.image_sources
+    )
 
 
 async def generate_stream(
@@ -50,8 +137,6 @@ async def generate_stream(
     knowledge_only: bool = False,
 ) -> AsyncIterator[AgentStreamEvent]:
     """Run one request and expose the SDK event contract to the host transport."""
-
-    from sag_api.core.config import settings
 
     owns_runtime = runtime is None
     active_runtime = runtime or AgentRuntime()
@@ -72,13 +157,103 @@ async def generate_stream(
     async with session_factory() as session:
         sources = await resolve_sources(session, agent, plan.source_ids)
         mcp_specs = [] if knowledge_only else await resolve_mcp_specs(session, agent)
+
+    async def current_sources():
+        async with session_factory() as current:
+            return await resolve_sources(current, agent, plan.source_ids)
+
+    runtime_settings = getattr(engine_manager, "_settings", settings)
+    image_turn = None
+    if plan.attachments:
+        from sag_api.services.chat_image_retrieval import ImageTurn
+
+        image_turn = ImageTurn()
     host_context = HostToolContext(
         engine_manager=engine_manager,
         sources=sources,
         persona=agent.persona or {},
         agent=agent,
         attachments=list(plan.attachments),
+        original_query=plan.query.strip(),
+        image_turn=image_turn,
+        image_generation=getattr(runtime_settings, "active_vector_generation", None) if plan.attachments else None,
+        resolve_visible_sources=current_sources if plan.attachments else None,
     )
+    sources_changed = False
+
+    async def finalize(kind: EventType, payload: Mapping[str, Any]) -> dict:
+        """Use the same answer and attribution snapshot for history and the terminal SSE event."""
+        completed = kind == EventType.RUN_COMPLETED
+        answer = str(payload.get("output") or "") if completed else "".join(partial_answer)
+        preview = frozen_prompt_preview
+        raw_error = payload.get("error")
+        error = dict(raw_error) if isinstance(raw_error, Mapping) else None
+        invalid = False
+        if plan.attachments:
+            try:
+                if not sources_changed and host_context.image_links:
+                    answer = await resolve_answer_images(answer, host_context)
+                invalid = sources_changed or not await _image_evidence_current(host_context, trace)
+            except Exception:  # A failed scope check cannot authorize saving a stale answer.
+                log.warning("无法复核图片问答范围", exc_info=True)
+                invalid = True
+        if invalid:
+            answer = "图片来源已变更或无法复核，本次结果已失效，请重新检索。"
+            preview = ""
+            partial_answer.clear()
+            trace.clear()
+            citations.clear()
+            external_references.clear()
+            image_references.clear()
+            host_context.image_sources.clear()
+            host_context.image_section_numbers.clear()
+            host_context.image_publications.clear()
+            host_context.image_links.clear()
+            final_citations = []
+            if error:
+                error = {"code": _TERMINALS[kind].value, "message": answer, "retryable": True, "details": {}}
+        elif plan.attachments:
+            answer, final_citations = _finalize_answer_citations(
+                answer, citations,
+                image_sources=host_context.image_sources,
+                image_section_numbers=host_context.image_section_numbers,
+            )
+            if error:
+                # Provider errors may echo request content, including the user image.
+                message = str(error.get("message", ""))
+                if host_context.image_path and (refusal := image_input_error(message)):
+                    error = {
+                        "code": refusal.code, "message": refusal.message,
+                        "retryable": False, "details": {},
+                    }
+                elif "data:image/" in message:
+                    error = {"code": "run_failed", "message": "模型处理图片失败。", "retryable": True, "details": {}}
+        else:
+            answer, final_citations = _finalize_answer_citations(
+                _repair_answer_image_urls(answer, image_references), citations,
+            )
+        if completed and external_references:
+            start_n = max((item["n"] for item in final_citations), default=0) + 1
+            final_citations.extend(_build_external_citations(answer, external_references, start_n=start_n))
+        message_id = None
+        if thread_id is not None:
+            message_id = await persist_answer(
+                session_factory, thread_id, answer, final_citations, steps=trace, prompt_preview=preview,
+                plan=plan, status=_TERMINALS[kind], error=error,
+            )
+        result = {**payload, "message_id": message_id, "citations": final_citations, "prompt_preview": preview}
+        if invalid:
+            result["image_sources_invalidated"] = True
+        elif plan.attachments:
+            result["image_source_count"] = len({
+                ref["image_url"] for item in final_citations for ref in item.get("image_refs", ())
+            })
+            if completed and not result["image_source_count"] and _expects_image_source(host_context):
+                result["image_source_missing"] = True
+        if error is not None:
+            result["error"] = error
+        result["output" if completed else "partial_output"] = answer
+        return result
 
     try:
         async with open_agent_mcp_tools(mcp_specs) as mcp_bundle:
@@ -128,20 +303,20 @@ async def generate_stream(
                     + "、".join(source.name for source in sources)
                     + "。问题涉及资料时必须先调用 search_context，并只依据返回证据作答。"
                 )
-            has_image_attachment = any(
-                str(item.get("media_type") or "").startswith("image/")
-                for item in (plan.attachments or [])
-            )
-            if has_image_attachment and "search_context" in names:
+            image_search = False
+            if plan.attachments:
                 from sag_api.sag.image_vectors import is_image_embedding_enabled
 
-                runtime_settings = getattr(engine_manager, "_settings", settings)
-                if is_image_embedding_enabled(runtime_settings):
-                    scene_notes.append(
-                        "用户本轮上传了图片附件，且知识库已开启多模态图片检索。"
-                        "若用户想在知识库中查找相似图片或与该图片相关的资料，请调用 search_context；"
-                        "工具会自动结合用户图片进行以图搜图与图文检索，并在结果中附上可展示的 Markdown 图片链接。"
-                    )
+                image_search = bool(
+                    host_context.image_path and sources
+                    and any(tool.spec.name == "search_context" for tool in tools)
+                    and is_image_embedding_enabled(runtime_settings)
+                )
+                scene_notes.extend(_image_guidance(host_context, image_search=image_search))
+                if not image_search and not host_context.original_query:
+                    # There is no independent text request. A model-generated
+                    # name must never turn an unavailable lookup into a text search.
+                    tools = ()
             run_messages = _append_current_scene(list(plan.messages), scene_notes)
             # Freeze the actual initial input before the runtime appends model
             # output and tool-result messages. This is the only content the UI
@@ -152,6 +327,7 @@ async def generate_stream(
                 tools,
                 knowledge_only=knowledge_only,
                 scoped=bool(plan.source_ids),
+                image_search=image_search,
             )
             max_turns = max(1, int(getattr(settings, "agent_max_steps", AGENT_MAX_STEPS)))
             definition = RuntimeAgent(
@@ -184,16 +360,18 @@ async def generate_stream(
                 },
             )
 
-            async for event in handle:
+            def observe_event(event, *, streamed: bool):
+                nonlocal sources_changed
                 payload = event.payload
                 output_payload: Mapping[str, Any] = payload
+                activation_event = None
 
                 if event.type == EventType.RUN_STARTED:
                     output_payload = {
                         **payload,
                         "user_message_id": plan.user_message_id,
                         "source_scope": plan.source_scope,
-                        "citations": citations,
+                        "citations": list(plan.citations),
                         "sources": [{"id": source.id, "name": source.name} for source in sources],
                         "tools": [tool.spec.name for tool in tools],
                         "tool_warnings": mcp_bundle.warnings,
@@ -211,6 +389,10 @@ async def generate_stream(
                 elif event.type == EventType.TOOL_COMPLETED:
                     details = payload.get("details") or {}
                     artifacts = payload.get("artifacts") or {}
+                    if payload.get("name") == "search_context" and details.get("image_error") in {
+                        "generation_changed", "publication_changed",
+                    }:
+                        sources_changed = True
                     observed_references = artifacts.get("external_references")
                     if isinstance(observed_references, list):
                         for reference in observed_references:
@@ -237,12 +419,9 @@ async def generate_stream(
                             image_references.append({"alt": alt, "url": url})
                     activation = artifacts.get("universe_activation")
                     if isinstance(activation, Mapping):
-                        activation_event = event.to_dict()
-                        activation_event["type"] = "universe.activation"
-                        activation_event["payload"] = dict(activation)
-                        yield AgentStreamEvent(
+                        activation_event = AgentStreamEvent(
                             type="universe.activation",
-                            data=activation_event,
+                            data={**event.to_dict(), "type": "universe.activation", "payload": dict(activation)},
                         )
                     tool_call_id = str(payload.get("tool_call_id") or "")
                     started = tool_inputs.pop(tool_call_id, {})
@@ -274,7 +453,9 @@ async def generate_stream(
                             "error": error.get("message", "工具执行失败"),
                         }
                     )
-                elif event.type == EventType.MESSAGE_DELTA and payload.get("role") == "assistant":
+                elif event.type == EventType.MESSAGE_STARTED and payload.get("role") == "assistant":
+                    partial_answer.clear()
+                elif streamed and event.type == EventType.MESSAGE_DELTA and payload.get("role") == "assistant":
                     delta = payload.get("delta")
                     if isinstance(delta, str):
                         partial_answer.append(delta)
@@ -283,92 +464,49 @@ async def generate_stream(
                 ):
                     duration = int(payload.get("duration_ms") or 0)
                     if payload.get("has_tool_calls"):
+                        partial_answer.clear()
                         trace.append({"kind": "thinking", "step": event.turn, "ms": duration})
                     else:
                         trace.append({"kind": "answer", "step": event.turn, "ms": duration})
-                elif event.type == EventType.RUN_COMPLETED:
-                    repaired_answer = _repair_answer_image_urls(
-                        str(payload.get("output") or ""),
-                        image_references,
-                    )
-                    canonical_answer, internal_citations = _finalize_answer_citations(
-                        repaired_answer,
-                        citations,
-                    )
-                    external_start = (
-                        max(
-                            (
-                                citation["n"]
-                                for citation in internal_citations
-                                if isinstance(citation.get("n"), int) and not isinstance(citation.get("n"), bool)
-                            ),
-                            default=0,
-                        )
-                        + 1
-                    )
-                    external_citations = _build_external_citations(
-                        canonical_answer,
-                        external_references,
-                        start_n=external_start,
-                    )
-                    canonical_citations = [*internal_citations, *external_citations]
-                    message_id = None
-                    if thread_id is not None:
-                        message_id = await persist_answer(
-                            session_factory,
-                            thread_id,
-                            canonical_answer,
-                            canonical_citations,
-                            plan=plan,
-                            steps=trace,
-                            prompt_preview=frozen_prompt_preview,
-                        )
-                    output_payload = {
-                        **payload,
-                        "output": canonical_answer,
-                        "message_id": message_id,
-                        "citations": canonical_citations,
-                        "prompt_preview": frozen_prompt_preview,
-                    }
-                    terminal = True
-                elif event.type in (EventType.RUN_FAILED, EventType.RUN_CANCELLED):
-                    # 失败/取消也写入 assistant 消息，保留会话错误历史（含已流出的 partial answer）。
-                    partial_text = "".join(partial_answer)
-                    repaired_partial = _repair_answer_image_urls(partial_text, image_references)
-                    canonical_answer, internal_citations = _finalize_answer_citations(
-                        repaired_partial,
-                        citations,
-                    )
-                    error_payload = payload.get("error") if isinstance(payload, Mapping) else None
-                    status = MessageStatus.CANCELLED if event.type == EventType.RUN_CANCELLED else MessageStatus.FAILED
-                    message_id = None
-                    if thread_id is not None:
-                        message_id = await persist_answer(
-                            session_factory,
-                            thread_id,
-                            canonical_answer,
-                            internal_citations,
-                            plan=plan,
-                            steps=trace,
-                            prompt_preview=frozen_prompt_preview,
-                            status=status,
-                            error=dict(error_payload) if isinstance(error_payload, Mapping) else None,
-                        )
-                    output_payload = {
-                        **payload,
-                        "message_id": message_id,
-                        "partial_output": canonical_answer,
-                        "prompt_preview": frozen_prompt_preview,
-                    }
-                    terminal = True
+                return output_payload, activation_event
 
+            events = aiter(handle)
+            async for event in events:
+                output_payload, activation_event = observe_event(event, streamed=True)
+                if activation_event:
+                    yield activation_event
+                if event.type in _TERMINALS:
+                    terminal = True
+                    if image_turn is not None:
+                        image_turn.clear()
+                    with CancelScope(shield=True):
+                        output_payload = await finalize(event.type, event.payload)
                 yield _stream_event(event, payload=output_payload)
     finally:
-        if handle is not None and not terminal and not handle.done:
-            handle.cancel()
-            await handle.result()
-        if owns_runtime:
-            await active_runtime.stop()
+        with CancelScope(shield=True):
+            try:
+                if handle is not None and not terminal:
+                    # A disconnected SSE consumer may leave the runtime's last
+                    # event unread. Finish once so history can recover the turn.
+                    if not handle.done:
+                        handle.cancel()
+                    result = await handle.result()
+                    if thread_id is not None:
+                        # A tool-call marker may still be queued behind a streamed
+                        # preamble. Consume metadata without adding unread tokens.
+                        async for event in events:
+                            observe_event(event, streamed=False)
+                        if result.status == RunStatus.COMPLETED:
+                            await finalize(EventType.RUN_COMPLETED, {"output": result.output})
+                        else:
+                            cancelled = result.status == RunStatus.CANCELLED
+                            kind = EventType.RUN_CANCELLED if cancelled else EventType.RUN_FAILED
+                            await finalize(kind, {"error": result.error.to_dict() if result.error else None})
+            finally:
+                if image_turn is not None and not terminal:
+                    image_turn.clear()
+                if owns_runtime:
+                    await active_runtime.stop()
 
 
 # --- 已外迁至 agent_tooling，在此重新导出，对外接口不变 ---
@@ -382,6 +520,7 @@ from sag_api.services.agent_tooling import (  # noqa: E402
     _initial_tool_choice,
     _repair_answer_image_urls,
     _stream_event,
+    resolve_answer_images,
 )
 
 __all__ = [

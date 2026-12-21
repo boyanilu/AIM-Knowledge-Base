@@ -1,5 +1,6 @@
 import type { AgentEvent } from "./sse";
-import type { Citation, CitationEventRef, MessageStep } from "./types";
+import type { Citation, CitationEventRef, ImageCitationRef, MessageStep } from "./types";
+import { isPublishedAssetUrl } from "./image-source";
 import { clientErrorMessage, serverErrorMessage } from "../i18n/client-errors";
 
 export interface LiveStep extends MessageStep {
@@ -96,6 +97,25 @@ function normalizeEventRefs(value: unknown): CitationEventRef[] {
   return refs;
 }
 
+function normalizeImageRefs(value: unknown, sourceId: string): ImageCitationRef[] {
+  if (!Array.isArray(value)) return [];
+  const refs: ImageCitationRef[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    const { image_url, match_kind, input_index } = objectValue(item);
+    if (typeof image_url !== "string" || !isPublishedAssetUrl(image_url, sourceId)) continue;
+    if (typeof match_kind !== "string" || !match_kind.trim()) continue;
+    if (input_index !== undefined && (
+      typeof input_index !== "number" || !Number.isSafeInteger(input_index) || input_index < 1
+    )) continue;
+    const key = `${input_index ?? ""}:${image_url}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    refs.push({ image_url, match_kind, ...(input_index !== undefined ? { input_index } : {}) });
+  }
+  return refs;
+}
+
 function normalizeCitation(value: unknown): Citation | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const citation = value as Record<string, unknown>;
@@ -162,8 +182,13 @@ function normalizeCitation(value: unknown): Citation | null {
   };
   const sourceName = optionalText(citation.source_name);
   if (sourceName !== null) normalized.source_name = sourceName;
+  if (typeof citation.score_source === "string") normalized.score_source = citation.score_source;
   const eventRefs = normalizeEventRefs(citation.event_refs);
   if (eventRefs.length) normalized.event_refs = eventRefs;
+  if (chunkId?.trim() && sourceId?.trim()) {
+    const imageRefs = normalizeImageRefs(citation.image_refs, sourceId);
+    if (imageRefs.length) normalized.image_refs = imageRefs;
+  }
   return normalized;
 }
 
@@ -353,17 +378,17 @@ function finishModelStep(steps: LiveStep[], event: AgentEvent, now: number): Liv
   const id = `${kind}-${event.turn}`;
   const duration = numericDuration(payload.duration_ms);
   const existingIndex = steps.findIndex(
-    (step) => step.kind === kind && step.step === event.turn,
+    (step) => step.kind !== "tool" && step.step === event.turn,
   );
   const replacement: LiveStep = {
     ...(existingIndex >= 0
       ? steps[existingIndex]
       : {
-          id,
-          kind,
           step: event.turn,
           startedAt: Math.max(0, now - duration),
         }),
+    id,
+    kind,
     status: "done",
     ms: duration,
   };
@@ -421,7 +446,8 @@ export function reduceAgentRunSteps(
     case "tool.failed":
       return finishToolStep(steps, event, now, "error");
     case "message.delta":
-      return event.payload.role === "tool" ? steps : startAnswerStep(steps, event, now);
+      return event.payload.role === undefined || event.payload.role === "assistant"
+        ? startAnswerStep(steps, event, now) : steps;
     case "message.completed":
       return finishModelStep(steps, event, now);
     case "run.completed":

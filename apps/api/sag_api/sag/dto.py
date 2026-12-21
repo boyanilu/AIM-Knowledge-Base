@@ -83,6 +83,8 @@ class ChunkInfo(BaseModel):
     chunk_id: str
     publication_id: str | None = Field(default=None, exclude=True)
     raw_content: str = Field(default="", exclude=True)
+    # Split-table line lookup may replace raw_content with just the contiguous rows.
+    original_raw_content: str | None = Field(default=None, exclude=True)
     # Optional offsets are hints into the published body, verified before navigation.
     source_span: tuple[int, int] | None = Field(default=None, exclude=True)
     heading: str = ""

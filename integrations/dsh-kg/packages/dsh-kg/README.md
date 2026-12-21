@@ -54,10 +54,11 @@ For the exported-file option, run the command in that file's directory or replac
 
 - “Search KG for the upload limit and cite the original text.”
 - “Find Figure 1-3 in the missile design guide and display the image.”
+- “Look up the second image attached to this message in KG, cite its source and explain how closely it matches.”
 - “Upload `/Users/me/Documents/product-manual.pdf` to KG, then summarize it after processing finishes.”
 - “Save the following meeting decisions as a note in KG: …”
 
-KG advertises its available operations; missing capabilities are not called. Document deletion requires user approval.
+In local mode, image searches send the selected image and the current user's message text to the connected KG when it advertises `knowledge.search.image`. Document deletion requires user approval.
 
 ## Source installation for development
 
