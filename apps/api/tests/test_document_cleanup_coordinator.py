@@ -797,6 +797,53 @@ async def test_dispatch_restores_missing_running_maintenance_registration():
 
 
 @pytest.mark.asyncio
+async def test_maintenance_dispatch_reserves_one_slot_and_releases_it_on_commit_failure():
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from sag_api.core.db import SessionLocal, engine, init_db
+    from sag_api.db.models import Job, Source
+    from sag_api.enums import JobType
+    from sag_api.jobs.inproc import InProcessAsyncQueue
+    from sag_api.jobs.scheduling import get_blocked_reason
+
+    await init_db()
+    async with SessionLocal() as session:
+        source = Source(name="dispatch-reservation", sag_source_config_id=uuid4().hex)
+        session.add(source)
+        await session.flush()
+        job = Job(type=JobType.DELETE_DOCUMENT, source_id=source.id)
+        session.add(job)
+        await session.commit()
+        source_id, job_id = source.id, job.id
+
+    class InterruptedCommit(AsyncSession):
+        async def commit(self):
+            queue._session_factory = SessionLocal
+            await queue._dispatch_next_maintenance(source_id)
+            raise RuntimeError("commit failed")
+
+    sessions = async_sessionmaker(engine, class_=InterruptedCommit, expire_on_commit=False)
+    queue = InProcessAsyncQueue(sessions, engine_manager=None, concurrency=0)
+    queue.begin_source_maintenance(source_id, job_id)
+    queue._source_maintenance_ready.add(source_id)
+    try:
+        with pytest.raises(RuntimeError, match="commit failed"):
+            await queue._dispatch_next_maintenance(source_id)
+        assert queue._queue.empty()
+        assert source_id not in queue._source_maintenance_dispatched
+        await queue._dispatch_next_maintenance(source_id)
+        await queue.enqueue(job_id)  # duplicate delivery must not park the dispatched job again
+        async with SessionLocal() as session:
+            assert get_blocked_reason((await session.get(Job, job_id)).payload) is None
+        assert queue._queue.get_nowait()[2] == job_id
+        assert queue._queue.empty()
+    finally:
+        async with SessionLocal() as session:
+            await session.delete(source)
+            await session.commit()
+
+
+@pytest.mark.asyncio
 async def test_same_source_deletes_share_one_maintenance_window_and_run_serially(
     monkeypatch,
 ):

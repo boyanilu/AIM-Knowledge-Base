@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from contextvars import Context
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -166,7 +167,8 @@ class StorageBootstrapCoordinator:
     def _schedule(self, state: BootstrapState) -> None:
         if self._task is None or self._task.done():
             self.started_tasks += 1
-            self._task = asyncio.create_task(self._run(state))
+            # The shared runtime and its workers can start from a user's bootstrap request.
+            self._task = asyncio.create_task(self._run(state), context=Context())
         self._status = self._status_from_state(state)
 
     async def _run(self, state: BootstrapState) -> None:

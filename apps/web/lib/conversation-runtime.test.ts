@@ -72,6 +72,7 @@ function persistedAnswer(): MessagePage {
     {
       id: "server-user",
       thread_id: "thread-1",
+      run_id: "run-1",
       role: "user",
       content: "现在几点",
       citations: [],
@@ -81,6 +82,8 @@ function persistedAnswer(): MessagePage {
     },
     {
       id: "server-assistant",
+      run_id: "run-1",
+      reply_to_id: "server-user",
       thread_id: "thread-1",
       role: "assistant",
       content: "现在是八点",
@@ -572,6 +575,7 @@ describe("conversation runtime", () => {
 
     expect(conversations.getSessionSnapshot(first).run).toBeNull();
     expect(conversations.getSessionSnapshot(first).messages.at(-1)).toMatchObject({
+      runId: "run-1",
       content: "现在是八点",
       delivery: "persisted",
       steps: [{ kind: "answer", ms: 200 }],
@@ -785,7 +789,7 @@ describe("conversation runtime", () => {
     await running;
   });
 
-  it.each(["stream error", "missing answer", "stopped", "recovered"])(
+  it.each(["stream error", "missing answer", "different reply", "stopped", "recovered"])(
     "discards unconfirmed image evidence and only restores a saved reply for the same question (%s)",
     async (scenario) => {
       vi.useFakeTimers();
@@ -804,7 +808,11 @@ describe("conversation runtime", () => {
       transport.emit(event("message.delta", 2, { delta: "临时图源 [1]" }));
       await vi.advanceTimersByTimeAsync(50);
       transport.emit(event("message.delta", 3, { delta: "pending" }));
-      if (scenario === "recovered") transport.historyPages.push(persistedAnswer());
+      if (scenario === "recovered" || scenario === "different reply") {
+        const [question, answer] = persistedAnswer().items;
+        const other = { ...message("other", "无关回答"), run_id: "other-run", reply_to_id: "other-user" };
+        transport.historyPages.push(page(scenario === "recovered" ? [question, other, answer] : [question, other]));
+      }
       if (scenario === "missing answer") {
         transport.historyPages.push(page([message("old", "无关回答"), persistedAnswer().items[0]]));
       }
@@ -829,7 +837,7 @@ describe("conversation runtime", () => {
       await vi.advanceTimersByTimeAsync(100);
       expect(history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cursor: null }));
       expect(state().messages.at(-1)).toMatchObject(scenario === "recovered"
-        ? { id: "server-assistant", delivery: "persisted", content: "现在是八点", citations: [] }
+        ? { id: "server-assistant", runId: "run-1", delivery: "persisted", content: "现在是八点", citations: [] }
         : {
             content: "", citations: [], steps: [], promptPreview: undefined,
             errorMessage: expect.stringMatching(/尚未定稿|could not be confirmed/),

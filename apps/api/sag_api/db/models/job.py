@@ -28,6 +28,10 @@ class Job(IDMixin, TimestampMixin, Base):
     )
     progress: Mapped[float] = mapped_column(Float, default=0.0)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
+    # A resume can reuse both attempts and started_at. Only a new worker claim advances this value.
+    claim_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Also guard handlers that flush ORM attributes directly instead of issuing a conditional UPDATE.
+    __mapper_args__ = {"version_id_col": claim_revision, "version_id_generator": False}
     payload: Mapped[dict] = mapped_column("payload_json", JSON, default=dict)
     # Image batches advance independently of the persisted Markdown request.
     image_checkpoint: Mapped[dict | None] = mapped_column(

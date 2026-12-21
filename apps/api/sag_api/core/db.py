@@ -94,9 +94,14 @@ _COLUMN_UPGRADES: dict[str, dict[str, str]] = {
         "extraction_model_json": "JSON",
         "vector_identity_json": "JSON",
     },
-    "jobs": {"image_checkpoint_json": "JSON"},
+    "jobs": {"image_checkpoint_json": "JSON", "claim_revision": "INTEGER NOT NULL DEFAULT 0"},
     "threads": {"archived": "BOOLEAN NOT NULL DEFAULT FALSE"},
     "messages": {
+        "asked_by_id": "VARCHAR(32)",
+        "run_id": "VARCHAR(32)",
+        "request_id": "VARCHAR(64)",
+        "reply_to_id": "VARCHAR(32)",
+        "run_config_json": "JSON",
         "attachments_json": "JSON",
         "source_scope_json": "JSON",
         "steps_json": "JSON",
@@ -111,7 +116,7 @@ _COLUMN_UPGRADES: dict[str, dict[str, str]] = {
 # idempotent for local/embedded upgrades; production deployments can express
 # the same DDL in their migration runner.
 _INDEX_UPGRADES = {
-    "messages": ("ix_messages_thread_created_id",),
+    "messages": ("ix_messages_thread_created_id", "ix_messages_run_id"),
     "documents": ("ix_documents_source_sag_source", "ix_documents_source_active_created"),
     "source_snapshots": ("ix_source_snapshots_source_created",),
 }

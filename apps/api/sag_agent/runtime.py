@@ -421,6 +421,11 @@ class AgentRuntime:
                 message=str(exc) or exc.__class__.__name__,
                 retryable=not isinstance(exc, (ValueError, TypeError, MaxTurnsExceeded)),
             )
+            # A failed run is a terminal event, even on an already successful HTTP stream.
+            log.error(
+                "Agent run failed (%s)", error.code,
+                extra={"error_code": error.code, "run_id": ctx.run_id, "failure": exc},
+            )
             result = RunResult(
                 run_id=ctx.run_id,
                 status=RunStatus.FAILED,
@@ -826,6 +831,11 @@ class AgentRuntime:
         started: float | None = None,
     ) -> _ToolOutcome:
         duration_ms = int((time.perf_counter() - started) * 1000) if started is not None else 0
+        if error.code != "tool_rejected":
+            log.error(
+                "Agent tool failed (%s)", error.code,
+                extra={"error_code": error.code, "run_id": handle.run_id},
+            )
         await self._emit(
             handle,
             EventType.TOOL_FAILED,

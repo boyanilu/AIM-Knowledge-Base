@@ -27,6 +27,7 @@ import {
 import { DEFAULT_AGENT_AVATAR, DEFAULT_AGENT_NAME } from "@/lib/branding";
 import type { ConversationTransport } from "@/lib/conversation-runtime";
 import {
+  downloadDiagnostics,
   getDiagnosticsStore,
   type DiagEntry,
   type DiagExport,
@@ -122,6 +123,12 @@ function currentViewportSize(): WindowSize {
   return { width: window.innerWidth, height: window.innerHeight };
 }
 
+// 只记录关键事件，跳过高频 message.delta。
+const DIAGNOSTIC_EVENTS = new Set([
+  "run.started", "run.completed", "run.failed", "run.cancelled",
+  "tool.started", "tool.completed", "tool.failed", "tool.approval_required",
+]);
+
 const CONVERSATION_TRANSPORT: ConversationTransport = {
   createThread: ({ agentId, title, signal }) => api.createThread(agentId, title, signal),
   listMessages: ({ agentId, threadId, cursor, signal }) =>
@@ -140,10 +147,11 @@ const CONVERSATION_TRANSPORT: ConversationTransport = {
   }) => {
     const store = getDiagnosticsStore();
     const startedAt = Date.now();
+    let runId: string | undefined;
     store.record("qa.ask", {
       agent_id: agentId,
       thread_id: threadId,
-      query: query.length > 500 ? query.slice(0, 500) + "..." : query,
+      query_length: query.length,
       attachment_count: attachmentIds?.length ?? 0,
       source_ids: sourceIds,
       web_enabled: webEnabled,
@@ -160,18 +168,8 @@ const CONVERSATION_TRANSPORT: ConversationTransport = {
         web_enabled: webEnabled,
       },
       (event) => {
-        // 只记录关键事件，跳过高频 message.delta
-        const keyEvents = new Set([
-          "run.started",
-          "run.completed",
-          "run.failed",
-          "run.cancelled",
-          "tool.started",
-          "tool.completed",
-          "tool.failed",
-          "tool.approval_required",
-        ]);
-        if (keyEvents.has(event.type)) {
+        runId ??= event.run_id;
+        if (DIAGNOSTIC_EVENTS.has(event.type)) {
           store.record("qa.event", {
             event_type: event.type,
             run_id: event.run_id,
@@ -187,6 +185,7 @@ const CONVERSATION_TRANSPORT: ConversationTransport = {
     void promise.then((outcome) => {
       store.record(outcome.status === "completed" ? "qa.complete" : "qa.error", {
         run_id: outcome.runId,
+        request_id: outcome.requestId,
         status: outcome.status,
         message_id: outcome.messageId,
         duration_ms: Date.now() - startedAt,
@@ -197,7 +196,7 @@ const CONVERSATION_TRANSPORT: ConversationTransport = {
       });
     }).catch((reason) => {
       store.record("qa.error", {
-        run_id: "unknown",
+        run_id: runId ?? "unknown",
         status: "failed",
         duration_ms: Date.now() - startedAt,
         error_message: reason instanceof Error
@@ -249,7 +248,7 @@ interface AppCtx {
     record: (type: DiagEntry["type"], data?: Record<string, unknown>) => void;
     clear: () => void;
     exportLogs: () => DiagExport;
-    downloadLogs: () => Promise<void>;
+    downloadLogs: (errors?: DiagExport["error_history"]) => Promise<void>;
   };
 }
 
@@ -738,7 +737,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }, [diag, capabilities, timezone]);
 
-  const diagnosticsDownloadLogs = React.useCallback(async () => {
+  const diagnosticsDownloadLogs = React.useCallback(async (errors?: DiagExport["error_history"]) => {
     // On desktop, pull the real runtime log files (frontend + backend Python
     // logs are both piped into electron-log's main.log) so the exported file
     // carries what R&D actually needs to diagnose a locally-deployed instance.
@@ -757,38 +756,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         // best-effort: fall back to an export without the on-disk logs
       }
     }
-    diag.downloadLogs(
-      {
-        app: typeof window !== "undefined" && window.sagDesktop?.isDesktop ? "desktop" : "web",
-        user_agent: typeof navigator !== "undefined" ? navigator.userAgent : "",
-        language: capabilities?.language ?? "zh",
-        timezone: timezone,
-      },
-      capabilities
-        ? {
-            llm_provider: capabilities.llm_provider,
-            llm_model: capabilities.llm_model,
-            embedding_model: capabilities.embedding_model,
-            document_parser: capabilities.document_parser,
-            effective_document_parser: capabilities.effective_document_parser,
-            search_strategy: capabilities.search_strategy,
-            max_upload_mb: capabilities.max_upload_mb,
-            language: capabilities.language,
-            timezone: capabilities.timezone,
-          }
-        : null,
-      {
-        llm_configured: capabilities?.llm_configured,
-        llm_provider: capabilities?.llm_provider,
-        llm_model: capabilities?.llm_model,
-        embedding_model: capabilities?.embedding_model,
-        document_parser: capabilities?.document_parser,
-        search_strategy: capabilities?.search_strategy,
-        max_upload_mb: capabilities?.max_upload_mb,
-      },
-      desktopLogFiles,
-    );
-  }, [diag, capabilities, timezone]);
+    downloadDiagnostics({
+      ...diagnosticsExportLogs(),
+      error_history: errors,
+      desktop_log_files: desktopLogFiles?.length ? desktopLogFiles : undefined,
+    });
+  }, [diagnosticsExportLogs]);
 
   if (loading) return <FullLoader />;
   if (!user || !agent) return null;

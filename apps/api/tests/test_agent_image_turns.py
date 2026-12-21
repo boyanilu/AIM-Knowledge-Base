@@ -81,7 +81,7 @@ async def test_history_attachment_requires_a_matching_user_message_and_current_s
         assert error.value.code == "history_image_forbidden"
     with pytest.raises(ValidationError):
         await _ask(chat, **{**selected, "history_message_id": text.user_message_id})
-    assistant = await agent_domain.persist_answer(SessionLocal, chat.thread.id, "库图", [])
+    assistant = await agent_domain.persist_answer(SessionLocal, chat.thread.id, "库图", [], plan=original)
     with pytest.raises(ValidationError):
         await _ask(chat, **{**selected, "history_message_id": assistant})
     chat.image.write_bytes(b"invalid")
@@ -109,21 +109,26 @@ async def test_decoder_unavailable_preserves_the_text_and_distinguishes_history_
 
 
 async def test_http_stream_error_marks_the_answer_unconfirmed_without_echoing_the_request(chat, monkeypatch, caplog):
+    from fastapi import Request
+
     from sag_api.api.v1 import agents
 
-    async def broken_stream(*args, **kwargs):
-        yield agent_service.AgentStreamEvent(type="run.started", data={"run_id": "test", "sequence": 1})
+    async def broken_stream(*args, plan, **kwargs):
+        yield agent_service.AgentStreamEvent(type="run.started", data={"run_id": plan.run_id, "sequence": 1})
         raise ValueError("data:image/png;base64,hidden")
 
     monkeypatch.setattr(agent_service, "generate_stream", broken_stream)
+    request = Request({"type": "http", "state": {"request_id": "image-request"}})
     response = await agents.ask(
         chat.agent.id, chat.thread.id, AskRequest(attachments=[chat.image.name]),
+        request=request,
         _user=SimpleNamespace(id="owner"), session=chat.session, engine_manager=chat.manager,
         llm=SimpleNamespace(configured=True), tool_registry=registry, agent_runtime=None,
     )
     events = [json.loads(frame["data"]) async for frame in response.body_iterator]
     assert len(events) == 2 and events[-1]["type"] == "run.failed"
-    assert events[-1]["run_id"] == "test" and events[-1]["sequence"] == 2
+    assert events[0]["run_id"] == events[-1]["run_id"] == request.state.run_id
+    assert events[-1]["sequence"] == 2
     assert events[-1]["payload"]["output_unconfirmed"] is True
     assert "data:image" not in str(events) + caplog.text
 
@@ -275,6 +280,8 @@ async def test_tool_turns_do_not_leak_into_final_image_answer(chat, publication_
     saved = (await chat.session.scalars(select(Message).where(
         Message.thread_id == chat.thread.id, Message.role == MessageRole.ASSISTANT,
     ))).one()
+    assert saved.run_id == plan.run_id and saved.reply_to_id == plan.user_message_id
+    assert saved.asked_by_id == "owner"
     if not disconnected:
         assert payload.get("partial_output", payload.get("output")) == saved.content
         assert payload["citations"] == saved.citations and payload["message_id"] == saved.id

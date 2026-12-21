@@ -74,7 +74,7 @@ async def _jobs(session, documents):
 
 async def _progress(session, job, value):
     result = await session.execute(
-        update(Job).where(Job.id == job.id, Job.status == JobStatus.RUNNING, Job.started_at == job.started_at)
+        update(Job).where(Job.id == job.id, Job.status == JobStatus.RUNNING, Job.claim_revision == job.claim_revision)
         .values(progress=value)
     )
     if result.rowcount != 1:
@@ -363,7 +363,7 @@ async def _publish(session, source, job, current, snapshot, owner, lost, *, capt
         source.active_snapshot_id = snapshot.id
 
     finished = await session.execute(
-        update(Job).where(Job.id == job.id, Job.status == JobStatus.RUNNING, Job.started_at == job.started_at)
+        update(Job).where(Job.id == job.id, Job.status == JobStatus.RUNNING, Job.claim_revision == job.claim_revision)
         .values(status=JobStatus.SUCCEEDED, progress=1.0, finished_at=datetime.now(UTC), error=None)
     )
     if finished.rowcount != 1 or lost.is_set():
@@ -427,7 +427,7 @@ async def _after_commit(session, source_id, queue, refresh_jobs):
 
 
 async def run_snapshot(session: AsyncSession, job: Job, *, engine_manager, job_queue) -> None:
-    source_id, job_id, started = job.source_id, job.id, job.started_at
+    source_id, job_id, claim_revision = job.source_id, job.id, job.claim_revision
     restore = job.payload["kind"] == "restore"
     owner = f"snapshot:{new_id()}"
     entered = False
@@ -463,7 +463,7 @@ async def run_snapshot(session: AsyncSession, job: Job, *, engine_manager, job_q
             message = error.message
         # A late exception after a successful commit cannot change the receipt.
         await session.execute(
-            update(Job).where(Job.id == job_id, Job.status == JobStatus.RUNNING, Job.started_at == started)
+            update(Job).where(Job.id == job_id, Job.status == JobStatus.RUNNING, Job.claim_revision == claim_revision)
             .values(status=JobStatus.FAILED, error=message, finished_at=datetime.now(UTC))
         )
         await session.commit()

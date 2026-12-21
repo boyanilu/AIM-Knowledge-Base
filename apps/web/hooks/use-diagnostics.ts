@@ -4,7 +4,6 @@ import * as React from "react";
 
 import {
   getDiagnosticsStore,
-  downloadDiagnostics,
   type DiagEntry,
   type DiagEnvironment,
   type DiagEventType,
@@ -57,19 +56,6 @@ export function useDiagnostics() {
     [store],
   );
 
-  const downloadLogs = React.useCallback(
-    (
-      environment: DiagEnvironment,
-      modelConfig?: Record<string, unknown> | null,
-      capabilities?: Record<string, unknown> | null,
-      desktopLogFiles?: DiagLogFile[],
-    ) => {
-      const export_ = store.export(environment, modelConfig, capabilities, desktopLogFiles);
-      downloadDiagnostics(export_);
-    },
-    [store],
-  );
-
   return React.useMemo(
     () => ({
       entries,
@@ -77,8 +63,7 @@ export function useDiagnostics() {
       record,
       clear,
       exportLogs,
-      downloadLogs,
     }),
-    [entries, record, clear, exportLogs, downloadLogs],
+    [entries, record, clear, exportLogs],
   );
 }

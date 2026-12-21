@@ -15,12 +15,15 @@ from typing import Any
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased, undefer
 
+from sag_api import __version__
 from sag_api.branding import DEFAULT_AGENT_AVATAR, DEFAULT_AGENT_NAME
 from sag_api.core.attachments import ATTACHMENT_ID_RE, attachment_path, media_type_for_attachment
 from sag_api.core.config import settings
 from sag_api.core.error_taxonomy import ErrorCode
 from sag_api.core.errors import ConfigurationError, ConflictError, NotFoundError, ValidationError
+from sag_api.db.base import new_id
 from sag_api.db.models import Agent, AgentBinding, Message, Source, Thread, User
 from sag_api.enums import BindingTargetType, MessageRole, MessageStatus
 from sag_api.generation import build_agent_messages, build_prompt_preview
@@ -480,6 +483,10 @@ class AskPlan:
     source_ids: list[str] | None = None  # @范围：限定循环内检索工具可见的信源
     source_scope: list[dict[str, str]] | None = None
     user_message_id: str | None = None
+    run_id: str | None = None
+    request_id: str | None = None
+    asked_by_id: str | None = None
+    run_config: dict = field(default_factory=dict)
     attachments: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -519,6 +526,7 @@ async def prepare_ask(
     agent: Agent,
     thread: Thread,
     query: str,
+    request_id: str | None = None,
     attachments: list[str] | None = None,
     user_id: str | None = None,
     history_message_id: str | None = None,
@@ -573,6 +581,9 @@ async def prepare_ask(
     source_scope = [{"id": source_id, "name": names_by_id.get(source_id) or source_id} for source_id in selected_ids]
     user_msg = Message(
         thread_id=thread.id,
+        run_id=new_id(),
+        request_id=request_id,
+        asked_by_id=user_id,
         role=MessageRole.USER,
         content=query,
         citations=[],
@@ -600,8 +611,43 @@ async def prepare_ask(
         source_ids=source_ids,
     )
     plan.user_message_id = user_msg.id
+    plan.run_id = user_msg.run_id
+    plan.request_id = request_id
+    plan.asked_by_id = user_id
+    # Snapshot only the settings needed for diagnosis, never connection credentials.
+    plan.run_config = {
+        "version": __version__,
+        "llm_provider": active.settings.llm_provider,
+        "llm_model": active.settings.llm_model,
+        "context_window": active.settings.llm_context_window,
+        "embedding_model": active.settings.embedding_model,
+    }
     plan.source_scope = source_scope
     return plan
+
+
+async def get_run_messages(session: AsyncSession, run_id: str, user_id: str) -> tuple[str, Message, Message]:
+    """Resolve one owned pair. Request IDs are client supplied and may be reused."""
+    question = aliased(Message)
+    result = await session.execute(
+        select(Thread.agent_id, question, Message)
+        .options(undefer(Message.run_config))
+        .join_from(Message, Thread, Thread.id == Message.thread_id)
+        .join_from(Message, question, question.id == Message.reply_to_id)
+        .where(
+            Message.run_id == run_id,
+            Message.role == MessageRole.ASSISTANT,
+            Message.asked_by_id == user_id,
+            question.run_id == run_id,
+            question.role == MessageRole.USER,
+            question.asked_by_id == user_id,
+            question.thread_id == Message.thread_id,
+        )
+    )
+    pair = result.tuples().one_or_none()
+    if pair is None:
+        raise NotFoundError("问答记录不存在")
+    return pair
 
 
 async def delete_message(session: AsyncSession, agent_id: str, thread_id: str, message_id: str) -> None:
@@ -621,6 +667,7 @@ async def persist_answer(
     steps: list[dict] | None = None,
     prompt_preview: str = "",
     *,
+    plan: AskPlan,
     status: MessageStatus = MessageStatus.OK,
     error: dict | None = None,
 ) -> str:
@@ -629,6 +676,11 @@ async def persist_answer(
     async with session_factory() as session:
         message = Message(
             thread_id=thread_id,
+            run_id=plan.run_id,
+            request_id=plan.request_id,
+            asked_by_id=plan.asked_by_id,
+            reply_to_id=plan.user_message_id,
+            run_config=plan.run_config,
             role=MessageRole.ASSISTANT,
             content=answer,
             citations=citations,

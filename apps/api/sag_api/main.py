@@ -117,11 +117,12 @@ def create_app() -> FastAPI:
     # [storage-bootstrap] 存储重建期间拦截未就绪请求
     install_storage_bootstrap_middleware(app)
     app.add_middleware(CaptureMiddleware)
-    # 请求追踪（放在 CORS 之后添加 → 更外层执行，最先分配 request_id）
-    app.add_middleware(RequestContextMiddleware)
 
     @app.exception_handler(ApiError)
     async def _handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
+        request.state.error_code = exc.code
+        request.state.error_layer = exc.layer
+        request.state.error_stage = exc.stage
         request_id = getattr(request.state, "request_id", None)
         return JSONResponse(
             status_code=exc.status_code,
@@ -130,7 +131,7 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(Exception)
     async def _handle_unexpected(request: Request, exc: Exception) -> JSONResponse:
-        log.exception("未处理异常：%s", exc)
+        log.exception("未处理异常：%s", exc, extra={"http_request": request, "http_status": 500})
         request_id = getattr(request.state, "request_id", None)
         error: dict[str, object] = {
             "code": ErrorCode.INTERNAL_ERROR,
@@ -141,12 +142,18 @@ def create_app() -> FastAPI:
         }
         if request_id:
             error["request_id"] = request_id
-        return JSONResponse(status_code=500, content={"error": error})
+        return JSONResponse(
+            status_code=500,
+            content={"error": error},
+            headers={"X-Request-Id": request_id} if request_id else None,
+        )
 
     app.include_router(api_router)
     from sag_api.client_access.standard import install as install_client_access
 
     install_client_access(app)
+    # Add last so early responses from client access and storage checks are tracked too.
+    app.add_middleware(RequestContextMiddleware)
 
     # 信源即 MCP：挂载 Streamable-HTTP 端点（失败不阻断应用启动）
     try:

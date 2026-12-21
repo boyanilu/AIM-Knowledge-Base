@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from functools import lru_cache
 from ipaddress import ip_address
 from pathlib import Path
@@ -8,11 +9,13 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
-from sag_api.api.v1.chatbot import SecretSafeRoute
+from sag_api.api.v1.chatbot import SecretSafeRoute, probe_result
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal, get_session
 from sag_api.core.deps import get_current_user, get_current_user_or_connector
+from sag_api.core.error_log import recent_errors
 from sag_api.core.errors import ApiError, ConflictError, ForbiddenError
 from sag_api.core.logging import get_logger
 from sag_api.core.model_providers import model_provider_catalog
@@ -22,6 +25,7 @@ from sag_api.mcp.server import MCP_TOOL_DETAILS, MCP_TOOL_NAMES
 from sag_api.sag.engine_manager import EngineManager
 from sag_api.sag.image_vectors import is_image_embedding_enabled
 from sag_api.sag.jev_probe import probe_jev_connection
+from sag_api.schemas.agent import MessageOut
 from sag_api.schemas.dsh_integration import (
     DshCapabilityDescriptor,
     DshConnectionDescriptor,
@@ -29,12 +33,14 @@ from sag_api.schemas.dsh_integration import (
     DshUploadCapability,
 )
 from sag_api.schemas.system import (
+    BrowserError,
     DeepSeekQuickModelSetupRequest,
     ModelConfigUpdate,
     QuickModelSetupRequest,
     SystemPreferencesUpdate,
 )
-from sag_api.services import dsh_integration_service, settings_service
+from sag_api.services import agent_domain, dsh_integration_service, settings_service
+from sag_api.services.knowledge_bundle_export import sanitize_config
 
 router = APIRouter(prefix="/system", tags=["system"])
 _model_config_router = APIRouter(route_class=SecretSafeRoute)
@@ -187,6 +193,66 @@ def _capabilities(*, current: bool = False) -> dict:
 async def health() -> dict:
     """存活探针：进程在跑即 200（不触碰依赖）。"""
     return {"status": "ok"}
+
+
+def _diagnostics_user(request: Request, user: User = Depends(get_current_user)) -> User:
+    if request.state.auth_kind != "jwt":
+        raise ForbiddenError()
+    return user
+
+
+@router.get("/errors")
+def error_history(response: Response, user: User = Depends(_diagnostics_user)) -> list[dict]:
+    response.headers["Cache-Control"] = "no-store"
+    return recent_errors(user.id)
+
+
+@router.get("/diagnostics/runs/{run_id}")
+async def run_diagnostics(
+    run_id: str,
+    response: Response,
+    user: User = Depends(_diagnostics_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    agent_id, question, answer = await agent_domain.get_run_messages(session, run_id, user.id)
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "version": 1,
+        "exported_at": datetime.now(UTC),
+        "agent_id": agent_id,
+        "thread_id": question.thread_id,
+        "run_id": run_id,
+        "request_id": question.request_id,
+        "run_config": answer.run_config,
+        "question": {
+            "id": question.id,
+            "created_at": question.created_at,
+            "content": question.content,
+            "source_scope": question.source_scope,
+            "attachments": MessageOut.public_attachments(question.attachments),
+        },
+        "answer": {
+            "id": answer.id,
+            "reply_to_id": answer.reply_to_id,
+            "created_at": answer.created_at,
+            "content": answer.content,
+            "status": answer.status,
+            "error": sanitize_config(answer.error),
+            "prompt_preview": answer.prompt_preview,
+            "steps": sanitize_config(answer.steps),
+            "citations": sanitize_config(answer.citations),
+        },
+        "error_history": await run_in_threadpool(recent_errors, user.id, run_id=run_id),
+    }
+
+
+@router.post("/errors", status_code=204)
+def report_browser_error(request: Request, body: BrowserError, _user: User = Depends(_diagnostics_user)) -> Response:
+    log.error(
+        "Browser %s %s", body.operation, body.code,
+        extra={"browser_error": body, "http_request": request, "run_id": body.run_id},
+    )
+    return Response(status_code=204 if getattr(request.state, "error_saved", False) else 503)
 
 
 @router.get("/ready")
@@ -491,13 +557,13 @@ async def test_model_config(
             try:
                 active = type(settings).model_validate(active.model_dump())
             except ValueError:
-                return {
+                return probe_result("llm", {
                     "ok": False,
                     "message": "Invalid Responses configuration; check endpoint, API version and reasoning options",
-                }
+                })
         llm = LLMClient(active)
     if not llm.configured:
-        return {"ok": False, "message": "尚未配置 API Key"}
+        return probe_result("llm", {"ok": False, "message": "尚未配置 API Key"})
     completion = {"ok": False}
     structured = {"ok": False, "mode": active.llm_structured_output_mode}
     try:
@@ -519,11 +585,11 @@ async def test_model_config(
         "llm_bad_request": "Generation request rejected; check provider, endpoint, model and structured output mode",
         "llm_unavailable": "Generation service unavailable; check endpoint, rate limits and server availability",
     }
-    return {
+    return probe_result("llm", {
         "ok": False, "problem_code": code,
         "message": messages.get(code, "Generation response failed local validation or connection testing"),
         "completion": completion, "structured": structured,
-    }
+    })
 
 
 @_model_config_router.post("/model-config/jev/test")
@@ -539,7 +605,7 @@ async def test_jev_model_config(
         if updates.get("jev_endpoint", settings.jev_endpoint) != settings.jev_endpoint:
             updates["jev_api_key"] = None
     active = type(settings).model_validate({**settings.model_dump(), **updates})
-    return (await probe_jev_connection(active)).model_dump()
+    return probe_result("jev", (await probe_jev_connection(active)).model_dump())
 
 
 router.include_router(_model_config_router)

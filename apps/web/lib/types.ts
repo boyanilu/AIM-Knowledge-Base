@@ -599,6 +599,9 @@ export interface MessageSourceScope {
 export interface Message {
   id: string;
   thread_id: string;
+  run_id?: string | null;
+  request_id?: string | null;
+  reply_to_id?: string | null;
   role: "user" | "assistant" | "system";
   content: string;
   citations: Citation[];

@@ -14,11 +14,21 @@ from sag_api.core.db import get_session
 from sag_api.core.deps import get_current_user
 from sag_api.core.embedding_policy import same_embedding_origin
 from sag_api.core.errors import ConfigurationError
+from sag_api.core.logging import get_logger
 from sag_api.core.model_providers import get_model_provider
 from sag_api.generation.chatbot import QueryLLM
 from sag_api.sag.embedding_probe import probe_embedding_connection
 from sag_api.schemas.system import ModelConfigUpdate
 from sag_api.services import chatbot_service as rt
+
+
+def probe_result(target: str, result: dict) -> dict:
+    """Connection tests use a successful HTTP response even when the probe failed."""
+    if not result["ok"]:
+        code = result.get("problem_code") or result.get("code") or "model_test_failed"
+        get_logger(f"probe.{target}").error("Connection test failed", extra={"error_code": code})
+    return result
+
 
 _SAFE_DRAFT_PATHS = {
     **{
@@ -103,7 +113,7 @@ async def test_original_embedding(
             and not same_embedding_origin(active.llm_base_url, stock.llm_base_url)
         ):
             active.llm_api_key = None
-    return await probe_embedding_connection(active)
+    return probe_result("embedding", await probe_embedding_connection(active))
 
 
 @router.get("/chatbot-config")
@@ -143,10 +153,10 @@ async def test_config(body: TestDraft, _user: Annotated[object, Depends(get_curr
                 message = f"Embedding connection successful · {len(vector)} dimensions"
         except Exception:  # noqa: BLE001 -- this boundary must hide every provider's error bodies.
             # Provider errors, including headers/bodies/URLs, never reach the administrative UI.
-            return {
+            return probe_result("chatbot." + body.target, {
                 "ok": False,
                 "message": (
                     "Connection test failed; check endpoint, provider, model, credentials and server availability"
                 ),
-            }
+            })
     return {"ok": True, "message": message}

@@ -372,16 +372,23 @@ async def test_job_yielded_signal_cannot_undo_a_concurrent_pause(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stale_pause_signal_cannot_pause_a_new_worker_claim(monkeypatch):
+@pytest.mark.parametrize("outcome", ["pause", "yield", "retry", "failure", "success", "progress"])
+async def test_stale_worker_cannot_change_a_new_claim_at_the_same_time(monkeypatch, outcome):
     from sqlalchemy import update
 
     from sag_api.core.db import SessionLocal, init_db
+    from sag_api.core.errors import ServiceUnavailableError
     from sag_api.db.models import Job
     from sag_api.enums import JobStatus
-    from sag_api.jobs.control import JobPaused
+    from sag_api.jobs import inproc
+    from sag_api.jobs.control import JobPaused, JobYielded
     from sag_api.jobs.inproc import InProcessAsyncQueue
+    from sag_api.jobs.scheduling import SOURCE_BUSY
     from sag_api.jobs.tasks import TASK_HANDLERS
 
+    # Resuming can reuse both the start time and the attempt count.
+    now = inproc._now()
+    monkeypatch.setattr(inproc, "_now", lambda: now)
     await init_db()
     async with SessionLocal() as session:
         job = Job(type=JobType.PROCESS_DOCUMENT, status=JobStatus.QUEUED)
@@ -390,18 +397,27 @@ async def test_stale_pause_signal_cannot_pause_a_new_worker_claim(monkeypatch):
         job_id = job.id
 
     old_entered = asyncio.Event()
-    pause_old = asyncio.Event()
+    finish_old = asyncio.Event()
     new_entered = asyncio.Event()
     finish_new = asyncio.Event()
     handler_calls = 0
 
-    async def handler(*_args, **_kwargs):
+    async def handler(session, job, **_kwargs):
         nonlocal handler_calls
         handler_calls += 1
         if handler_calls == 1:
             old_entered.set()
-            await pause_old.wait()
-            raise JobPaused
+            await finish_old.wait()
+            if outcome == "progress":
+                job.progress = 0.99
+                await session.commit()
+                return
+            if outcome == "success":
+                return
+            raise {
+                "pause": JobPaused(), "yield": JobYielded(SOURCE_BUSY),
+                "retry": ServiceUnavailableError(), "failure": ValueError(),
+            }[outcome]
         new_entered.set()
         await finish_new.wait()
 
@@ -426,19 +442,22 @@ async def test_stale_pause_signal_cannot_pause_a_new_worker_claim(monkeypatch):
     await asyncio.wait_for(new_entered.wait(), timeout=1)
     async with SessionLocal() as session:
         newly_claimed = await session.get(Job, job_id)
-        new_claim_started_at = newly_claimed.started_at
         assert newly_claimed.status == JobStatus.RUNNING
-        assert new_claim_started_at is not None
+        assert newly_claimed.started_at == now and newly_claimed.attempts == 1
+        assert newly_claimed.claim_revision == 2
 
-    pause_old.set()
-    await asyncio.wait_for(old_worker, timeout=1)
-    async with SessionLocal() as session:
-        still_claimed = await session.get(Job, job_id)
-        assert still_claimed.status == JobStatus.RUNNING
-        assert still_claimed.started_at == new_claim_started_at
+    finish_old.set()
+    try:
+        await asyncio.wait_for(old_worker, timeout=1)
+        async with SessionLocal() as session:
+            still_claimed = await session.get(Job, job_id)
+            assert still_claimed.status == JobStatus.RUNNING
+            assert still_claimed.progress == newly_claimed.progress
+            assert still_claimed.claim_revision == newly_claimed.claim_revision
+    finally:
+        finish_new.set()
+        await asyncio.wait_for(new_worker, timeout=1)
 
-    finish_new.set()
-    await asyncio.wait_for(new_worker, timeout=1)
     async with SessionLocal() as session:
         completed = await session.get(Job, job_id)
         assert completed.status == JobStatus.SUCCEEDED

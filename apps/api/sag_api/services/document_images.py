@@ -115,7 +115,7 @@ def _job_conditions(job: Job):
     target = job.image_checkpoint["target"]
     return (
         Job.id == job.id, Job.document_id == job.document_id, Job.source_id == job.source_id,
-        Job.status == job.status, Job.started_at == job.started_at,
+        Job.status == job.status, Job.claim_revision == job.claim_revision,
         Job.image_checkpoint["phase"].as_string() == "image_indexing",
         Job.image_checkpoint["operation_id"].as_string() == job.image_checkpoint["operation_id"],
         Job.image_checkpoint["target", "config_digest"].as_string() == target["config_digest"],

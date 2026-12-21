@@ -76,6 +76,7 @@ export type ConversationDelivery =
 
 export interface ConversationMessage {
   id: string;
+  runId?: string;
   threadId: string | null;
   role: "user" | "assistant" | "system";
   content: string;
@@ -236,6 +237,7 @@ function normalizeMessage(message: Message): ConversationMessage {
   return {
     id: message.id,
     threadId: message.thread_id,
+    runId: message.run_id ?? undefined,
     role: message.role,
     content: message.content,
     citations: citationsFromArtifacts({ citations: message.citations }),
@@ -525,13 +527,19 @@ export class ConversationRuntime {
       if (!this.isCurrentHistory(sessionId, requestId)) return;
       const persisted = page.items.map(normalizeMessage);
       this.updateSession(sessionId, (snapshot) => {
-        // A disconnect can precede persistence. Do not replace the notice with an
-        // earlier conversation or a user message that still has no saved answer.
+        // A disconnect can precede persistence. Concurrent turns may finish out of order.
         if (recoverAfterUserId) {
-          const index = persisted.findIndex(
+          const index = page.items.findIndex(
             (message) => message.role === "user" && message.id === recoverAfterUserId,
           );
-          if (index < 0 || persisted[index + 1]?.role !== "assistant") {
+          const question = page.items[index];
+          const next = page.items[index + 1];
+          const answered = question?.run_id
+            ? page.items.some((m) =>
+                m.role === "assistant" && m.reply_to_id === question.id && m.run_id === question.run_id,
+              )
+            : question && next?.role === "assistant" && !next.reply_to_id; // Older servers lack turn IDs.
+          if (!answered) {
             return { ...snapshot, history: { ...snapshot.history, status: "ready" } };
           }
         }
@@ -1128,6 +1136,7 @@ export class ConversationRuntime {
           updateMessage(current.messages, operation.assistantMessageId, (message) => ({
             ...(unconfirmed ? discardPreview(message) : message),
             id: assistantMessageId,
+            runId: outcome.messageId ? outcome.runId : undefined,
             delivery,
             errorMessage: errorText,
             steps: persistentSteps(steps),
