@@ -194,57 +194,13 @@ Agent 会在本轮知识范围内检索、流式生成回答，并附上可点�
 
 在信源中从列表切换到图谱，可以查看 SAG 索引生成的事件、实体和关联关系。
 
+### 用 Codex 或 Claude Code 查询个人知识库
+
+按[个人版 CLI 指南](docs/aimkb-cli.md)构建并授权，随后让 Agent 读取 [aimkb-cli Skill](skills/aimkb-cli/SKILL.md)。它会直接运行本地命令，检索指定的库并核对原文。
+
 ### MCP 指南
 
-推荐路径分两步：**CLI** 挂载 MCP，**Skill** 教会 Agent 怎么高效探索。二者组合即可开箱即用，不需要手改任何配置文件。
-
-#### 第一步：用 CLI 挂载 MCP
-
-[`@zleap-ai/sag-cli`](docs/sag-cli.md) 是 SAG 的官方命令行客户端。它会自动发现本机 Docker SAG 容器，验证 MCP 可用，并把它接入 Codex 或 Claude Code —— 本机 Docker 路径全程不需要 JWT。
-
-安装（Node.js ≥ 20.19）：
-
-```bash
-npm install --global @zleap-ai/sag-cli
-```
-
-一条命令接入 MCP：
-
-```bash
-sag mcp test                     # 验证 SAG MCP 可用
-sag agent connect codex          # 挂载进 Codex
-sag agent connect claude-code    # 或挂载进 Claude Code
-sag agent status                 # 查看当前接入状态
-```
-
-接入远程 SAG 实例（本机没有 Docker）时，先在终端登录：
-
-```bash
-sag profile add prod https://sag.example.com
-sag profile use prod
-sag auth login --name "你的名字" # 直接登录 SAG
-sag agent connect claude-code
-```
-
-CLI **不会**把 JWT 写入 Agent 配置文件，可用时优先保存到操作系统凭据存储，且只会删除自己创建的 MCP 条目。任何写入操作都可以用 `--dry-run` 预览。完整使用指南见 [SAG CLI 使用指南](docs/sag-cli.md)。
-
-#### 第二步：安装 Skill
-
-Skill 随 [`@zleap-ai/sag-cli`](docs/sag-cli.md) 发布，复制到 Agent 的 skills 目录即可：
-
-```bash
-# Claude Code
-SKILL_SRC="$(npm root -g)/@zleap-ai/sag-cli"
-cp -r "$SKILL_SRC/skill" ~/.claude/skills/sag-knowledge
-
-# Codex
-SKILL_SRC="$(npm root -g)/@zleap-ai/sag-cli"
-cp -r "$SKILL_SRC/skill" ~/.codex/skills/sag-knowledge
-```
-
-#### 手动挂载（备选）
-
-不方便安装 CLI 时，可以在 SAG 中打开 **设置 → 集成 → 知识库 MCP**，选择 HTTP 或本地命令，把完整配置复制粘贴到 Agent 的 MCP 配置文件里。HTTP 配置已自动带入当前 JWT，默认开放全部信源，也可以通过 `source_id` 限定范围。
+如需直接连接后端的知识库 MCP，在 SAG 的 **设置 → 集成 → 知识库 MCP** 中选择 HTTP 或本地命令，按页面说明配置宿主。HTTP 配置含当前 JWT，请妥善保管。使用 `source_id` 可限定单个信源。
 
 ### 在 DeepSeek Harness 中使用 KG
 
@@ -318,7 +274,7 @@ docker compose up -d --build
 
 `password` 模式首次打开 Web 页面时会引导创建邮箱和密码；此后登录必须同时提供正确邮箱和密码，不再按名字或首个用户兜底。`SAG_ALLOW_REGISTRATION=false` 仍允许建立首个正式凭据，建立后会关闭后续注册。
 
-`NEXT_PUBLIC_API_BASE` 会在构建时写入 Web 镜像，因此修改后必须带 `--build`。服务器部署还应配置强 `SAG_SECRET_KEY`、HTTPS，以及 VPN、IP 白名单或反向代理限流等防护。当前 `sag auth login --name` 只适用于 `local` 模式；`password` 模式下可先通过 Web 登录，并通过 `SAG_TOKEN` 向 CLI 提供已签发的令牌。
+`NEXT_PUBLIC_API_BASE` 会在构建时写入 Web 镜像，因此修改后必须带 `--build`。服务器部署还应配置强 `SAG_SECRET_KEY`、HTTPS，以及 VPN、IP 白名单或反向代理限流等防护。个人版 CLI 在 `local` 模式下使用已有名称登录，在 `password` 模式下通过浏览器批准设备。
 
 ---
 
@@ -349,7 +305,7 @@ apps/
     │   └── tools/          内置工具与远端 MCP Agent 工具
     └── sag_agent/          与框架无关的 Agent Runtime Core
 deploy/                     部署初始化资源
-integrations/               DeepSeek Harness 知识库插件、嵌入式运行时、品牌插件和预设
+integrations/               个人版 AIM-KB CLI、DeepSeek Harness 知识库插件、嵌入式运行时、品牌插件和预设
 docs/assets/readme/         README 配图与示意图
 ```
 

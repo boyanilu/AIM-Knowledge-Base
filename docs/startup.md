@@ -76,7 +76,8 @@ mineru-kit api-server --host 127.0.0.1 --port 8001 --tier standard
 <details>
 <summary>使用 DSH 或其他客户端时，还要检查 apps/api/.env</summary>
 
-- 若 API 改用 `18000` 且 DSH 读取本地连接文件，设置 `SAG_DSH_PUBLIC_URL=http://127.0.0.1:18000`，重启 API 后连接文件会自动刷新。
+- 在 Windows 上，API 启动时会为个人版 CLI 和 DSH 插件生成同一份 `%APPDATA%\AIM-KB\connection.json`。文件含插件访问令牌，请勿分享。若自定义路径，请为三个进程设置相同的 `SAG_DSH_CONNECTION_FILE` 绝对路径，插件专用的 `KG_DSH_CONNECTION_FILE` 会优先于它。
+- 若 API 改用 `18000`，设置 `SAG_DSH_PUBLIC_URL=http://127.0.0.1:18000`，重启 API 后连接文件会自动刷新。
 - 若 `SAG_CLIENT_PUBLIC_URL` 或 `SAG_CLIENT_WEB_URL` 指向旧端口，分别更新为新的 API 或 Web 地址，再重启 API。
 
 </details>

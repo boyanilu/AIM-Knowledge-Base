@@ -1,0 +1,63 @@
+name: Personal AIM-KB CLI
+
+on:
+  pull_request:
+    paths:
+      - integrations/aimkb-cli/**
+      - skills/aimkb-cli/**
+      - integrations/dsh-kg/packages/dsh-kg/src/local/api-client.ts
+      - .github/workflows/aimkb-cli-ci.yml
+  push:
+    branches: [dev, main]
+    paths:
+      - integrations/aimkb-cli/**
+      - skills/aimkb-cli/**
+      - integrations/dsh-kg/packages/dsh-kg/src/local/api-client.ts
+      - .github/workflows/aimkb-cli-ci.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aimkb-cli-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Personal CLI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        working-directory: integrations/aimkb-cli
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: integrations/aimkb-cli/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - name: Build and verify the CLI and bundled skill
+        run: npm run pack
+      - name: Test personal CLI commands
+        if: runner.os == 'Linux'
+        run: npm test
+      - name: Check Windows discovery, credentials, concurrent writes and file handling
+        if: runner.os == 'Windows'
+        run: >-
+          node --test --test-concurrency=1 tests/discovery.test.mjs tests/auto-connect.test.mjs
+          tests/auth-credentials.test.mjs tests/profile-isolation.test.mjs
+          tests/local-operation-process.test.mjs tests/local-operations.test.mjs
+          tests/device-operation-regression.test.mjs
+          tests/device-write-regression.test.mjs tests/read-image.test.mjs tests/cli.test.mjs
+      - name: Install the archive and exercise the personal workflow
+        run: npm run test:pack

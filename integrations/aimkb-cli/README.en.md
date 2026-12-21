@@ -1,0 +1,53 @@
+# Personal AIM-KB CLI
+
+[简体中文](README.md) · [Personal queries and document operations in Chinese](docs/aimkb-personal-agent.zh-CN.md)
+
+Codex and Claude Code can run `aimkb` in a terminal and read its JSON output. Build `@aim-lab/aimkb-cli` from this repository and check that `aimkb --json version` returns `aimkb` in `data.name`.
+
+When upgrading, replace `sag` with `aimkb` in scripts. Subcommands and arguments stay the same. The CLI keeps the existing config directory, `SAG_CLI_CONFIG`, profiles and operation journals.
+
+The system keychain service is now `@aim-lab/aimkb-cli`. On first use of a connection or profile, the CLI prefers an existing entry there. If it is missing, the CLI migrates the matching login from `@zleap-ai/sag-cli` and verifies the new entry before removing the old one. Running `auth logout` clears the selected login under both service names and leaves other profiles alone. Explicit session files and `SAG_TOKEN` bypass migration.
+
+Update the skill and any scripts that check `schema`. The value is now `aimkb.cli.v1` for `--json` and `aimkb.skill.ndjson.v1` for each `--output ndjson` record.
+
+## Run from source
+
+Use Node.js 24 and npm in `integrations/aimkb-cli`. Use `npm.cmd` if PowerShell blocks `npm.ps1`.
+
+```sh
+npm ci --ignore-scripts
+npm run build
+node ./dist/cli.js --json version
+node ./dist/cli.js --json auth status
+```
+
+On Windows, the backend writes `%APPDATA%\AIM-KB\connection.json` at startup. The CLI and DSH plugin share this file for local discovery. The CLI uses only `apiUrl` and signs in separately. Keep the file private because it contains the plugin's access token.
+
+Start AIM Knowledge Base and check your identity. If needed, run `node ./dist/cli.js auth login` as the OS user who runs the agent. Enter your existing user name in local mode or approve the device in your browser in password mode. Use `--no-browser` for manual approval. Check `auth status` again. Desktop account changes do not change CLI sessions.
+
+```sh
+node ./dist/cli.js --json source list
+node ./dist/cli.js --json search "label specifications" --source A
+node ./dist/cli.js --json read-chunk --evidence-ref REF
+```
+
+Use the verified source ID for `A` and the returned `evidence_ref` for `REF`. Read `data` only when the exit code is zero, `schema` is `aimkb.cli.v1` and `ok` is true.
+
+Use `aimkb --json document status D1 --source A` to check one document. Published text can remain `searchable` when image indexing fails. A source is marked searchable when it has at least one document and all its documents are searchable. For a failed document, an authorized local `document reprocess` retries only the images if indexing failed or resumes other work from its checkpoint. Confirm a fresh parse of a failed document in the AIM-KB UI.
+
+## Use with an agent
+
+Ask the agent to read `skills/aimkb-cli/SKILL.md` from the repository root. The build copies these instructions into `dist/skills/aimkb-cli/SKILL.md`. For automatic discovery, copy that skill directory to `.agents/skills/aimkb-cli` for Codex or `.claude/skills/aimkb-cli` for Claude Code in your project. The agent needs permission to run Node.js and reach the service.
+
+## Verify and package
+
+| Command | Purpose |
+| --- | --- |
+| `npm run typecheck` | Check TypeScript in strict mode |
+| `npm run pack` | Build and verify archive contents in `artifacts/` |
+| `npm test` | Run the personal CLI suite, including evidence compatibility with the sibling `dsh-kg` source |
+| `npm run test:pack` | Install the archive in a temporary project and verify the executable, skill and mock knowledge workflow |
+
+In another project, run `npm install --no-save --ignore-scripts <local-archive-path>` and use `node ./node_modules/@aim-lab/aimkb-cli/dist/cli.js`. Building and testing leave global commands untouched.
+
+This component derives from the source map shipped in `@zleap-ai/sag-cli@0.11.0` and retains the [upstream MIT license](LICENSE). The lockfile pins the SDK.
