@@ -195,7 +195,9 @@ describe("self-hosted MinerU", () => {
     expect(container.querySelector("#mineru-model")).toBeNull();
     expect(container.querySelector<HTMLInputElement>("#mineru-url")!.value).toBe("");
     expect(container.querySelector<HTMLInputElement>("#mineru-key")!.value).toBe("");
-    expect(fieldDescription("#mineru-url")).toBe("mineruSelfHostedHint");
+    expect(fieldDescription("#mineru-url")).toBe(
+      process.env.NEXT_PUBLIC_AIM_DESKTOP === "1" ? "mineruDesktopHint" : "mineruSelfHostedHint",
+    );
     expect(fieldDescription("#mineru-key")).toBe("mineruKeyReset");
     await save("parserTitle");
     expect(mocks.saveModelConfig).not.toHaveBeenCalled();

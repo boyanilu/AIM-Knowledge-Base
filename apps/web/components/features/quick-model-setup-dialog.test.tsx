@@ -58,6 +58,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -141,10 +142,11 @@ describe("first-run quick model setup", () => {
   });
 
   it("focuses the API key without scrolling the title and close button out of view", async () => {
+    vi.useFakeTimers();
     await mount();
     const keyInput = input();
     const focus = vi.spyOn(keyInput, "focus");
-    await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 120)); });
+    await act(async () => vi.runOnlyPendingTimersAsync());
     expect(document.activeElement).toBe(keyInput);
     expect(focus).toHaveBeenCalledWith({ preventScroll: true });
   });
@@ -172,8 +174,10 @@ describe("first-run quick model setup", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  it("preserves the existing 302 single-key request", async () => {
+  it("defaults to a single 302 key on the Web", async () => {
+    vi.stubEnv("NEXT_PUBLIC_AIM_DESKTOP", "0");
     await mount();
+    expect(embeddingProvider().value).toBe("302");
     await edit("  sk-302  ");
     await submit();
     expect(postedRequest()).toEqual({
@@ -187,6 +191,7 @@ describe("first-run quick model setup", () => {
   it("posts official generation and 302 embedding keys as separate credentials", async () => {
     await mount();
     await choose("deepseek");
+    await chooseEmbedding("302");
     await edit("  sk-deepseek  ");
     await edit("  sk-embedding-302  ", "quick-setup-embedding-api-key");
     await submit();
@@ -259,6 +264,7 @@ describe("first-run quick model setup", () => {
   it.each(["zh-CN", "en-US"] as const)("identifies each key provider and non-thinking mode in %s", async (locale) => {
     await mount(locale);
     await choose("deepseek");
+    await chooseEmbedding("302");
     expect(document.querySelector('label[for="quick-setup-provider"]')?.textContent)
       .toBe(locale === "zh-CN" ? "对话模型" : "Chat model");
     expect(document.querySelector('label[for="quick-setup-embedding-provider"]')?.textContent)
@@ -296,6 +302,7 @@ describe("first-run quick model setup", () => {
 
   it("keeps credentials isolated when switching providers", async () => {
     await mount();
+    await chooseEmbedding("302");
     await edit("sk-original-302");
     await choose("deepseek");
     expect(input().value).toBe("");
@@ -315,6 +322,7 @@ describe("first-run quick model setup", () => {
     fetcher.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
     await mount();
     await choose("deepseek");
+    await chooseEmbedding("302");
     await edit("sk-deepseek");
     await edit("sk-302", "quick-setup-embedding-api-key");
     await act(async () => {

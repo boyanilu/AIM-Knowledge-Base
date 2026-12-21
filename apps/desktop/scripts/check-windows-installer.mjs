@@ -106,7 +106,8 @@ try {
 
   const retained = [
     "data/sag.db", "data/engine/向量.arrow", "data/uploads/文 档.md",
-    "data/.storage-upgrades/backups/old.db", "config/.env", "logs/main.log", "unrelated.txt",
+    "data/.storage-upgrades/backups/old.db", "data/logs/errors.jsonl",
+    "config/.env", "logs/main.log", "unrelated.txt",
   ];
   for (const file of retained) {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
