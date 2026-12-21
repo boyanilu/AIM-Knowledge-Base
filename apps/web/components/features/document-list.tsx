@@ -1,17 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { Download, FileText, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronDown, Download, FileText, ListRestart, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import { ApiError } from "@/lib/api";
 import { getDiagnosticsStore } from "@/lib/diagnostics";
-import {
-  deriveDocumentActivity,
-  type DocumentAction,
-  type DocumentActivity,
-} from "@/lib/document-activity";
+import { deriveDocumentActivity, type DocumentActivity } from "@/lib/document-activity";
 import type { Doc } from "@/lib/types";
 import { formatBytes, formatTokenCount, relativeTime } from "@/lib/format";
 import { hasRecordedTokenUsage } from "@/lib/document-metadata";
@@ -22,7 +18,14 @@ import { useApp } from "@/components/features/app-shell";
 import { DocumentProcessingBadge, DocumentProcessingProgress } from "@/components/features/document-processing-progress";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useOctxExports } from "@/components/features/octx-export-provider";
+import type { DocumentControlAction } from "@/components/features/use-source-content";
+
+function canReparse(document: Doc) {
+  return document.status === "failed" && document.original_file_available !== false
+    && (document.processing_stage !== "image_indexing" || document.has_publication);
+}
 
 export function DocumentList({
   sourceId,
@@ -37,7 +40,7 @@ export function DocumentList({
   sourceName: string;
   documents: Doc[];
   activities: Record<string, DocumentActivity>;
-  onAction: (document: Doc, action: DocumentAction, confirmationToken?: string) => Promise<boolean>;
+  onAction: (document: Doc, action: DocumentControlAction, confirmationToken?: string) => Promise<boolean>;
   variant?: "normal" | "compact";
   onOpenDocument?: (document: Doc) => void;
 }) {
@@ -47,17 +50,29 @@ export function DocumentList({
   const { timezone } = useApp();
   const { startDocumentExport, isSourceExporting } = useOctxExports();
   const exportRunning = isSourceExporting(sourceId);
-  const [restart, setRestart] = React.useState<{ document: Doc; token: string; reason?: string } | null>(null);
+  const [restart, setRestart] = React.useState<{
+    document: Doc; token: string; action: "reprocess" | "reparse"; changed: boolean;
+  } | null>(null);
 
-  React.useEffect(() => setRestart(null), [sourceId]);
+  React.useEffect(() => {
+    if (!restart) return;
+    const current = documents.find((doc) => doc.id === restart.document.id);
+    if (restart.document.source_id !== sourceId || !current || (
+      restart.action === "reparse" && (!canReparse(current) || current.processing_stage !== restart.document.processing_stage)
+    )) {
+      setRestart(null);
+    }
+  }, [documents, restart, sourceId]);
 
-  async function perform(document: Doc, action: DocumentAction, confirmationToken?: string): Promise<boolean> {
+  async function perform(document: Doc, action: DocumentControlAction, confirmationToken?: string): Promise<boolean> {
+    const images = document.processing_stage === "image_indexing";
     try {
       const applied = await onAction(document, action, confirmationToken);
       if (!applied) return false;
-      if (action === "reprocess") toast.success(t("requeued"));
-      else if (action === "pause") toast.success(t("pausing"));
-      else if (action === "resume") toast.success(t("resumed"));
+      const retrying = action === "reprocess" && document.status === "failed" && !confirmationToken;
+      if (action === "resume" || retrying) toast.success(t("resumed"));
+      else if (action === "reprocess" || action === "reparse") toast.success(t("requeued"));
+      else if (action === "pause") toast.success(t(images ? "pausingImages" : "pausing"));
       else toast.success(t("deleting"));
       getDiagnosticsStore().record("knowledge.upload", {
         action: `document.${action}`,
@@ -70,16 +85,31 @@ export function DocumentList({
       });
       return true;
     } catch (error) {
-      if (error instanceof ApiError && error.code === "document_restart_required" && error.confirmationToken) {
-        setRestart({ document, token: error.confirmationToken, reason: error.restartReason });
-        return false;
+      if (error instanceof ApiError && error.code === "document_restart_required") {
+        const changed = error.restartReason === "confirmation_target_changed" || error.restartReason === "confirmation_expired";
+        const original = error.restartReason === "document_reprocessing_requested"
+          || error.restartReason === "image_reprocessing_requested";
+        const canConfirm = action === "reparse" ? original || changed : !images && !original;
+        if (error.confirmationToken && canConfirm) {
+          setRestart({
+            document, token: error.confirmationToken, changed,
+            action: action === "reparse" ? "reparse" : "reprocess",
+          });
+          return false;
+        }
+        if (error.restartReason === "resume_input_unavailable") {
+          setRestart(null);
+          toast.error(t("originalUnavailable"));
+          return false;
+        }
       }
+      if (action === "reparse") setRestart(null);
       const fallback =
         action === "delete"
           ? t("deleteFailed")
-          : action === "pause"
+          : !images && action === "pause"
             ? t("pauseFailed")
-            : action === "resume"
+            : !images && action === "resume"
               ? t("resumeFailed")
               : t("operationFailed");
       toast.error(error instanceof ApiError ? error.message : fallback);
@@ -100,10 +130,61 @@ export function DocumentList({
     else open({ kind: "document", sourceId, documentId: document.id });
   }
 
-  function actions(document: Doc, activity: DocumentActivity, compact = false) {
-    const buttonClass = compact ? "size-7" : undefined;
+  function retryActions(document: Doc, activity: DocumentActivity, compact: boolean) {
     return (
-      <div className="flex shrink-0 items-center gap-0.5">
+      <div role="group" aria-label={t("reprocess")} className="inline-flex rounded-md border bg-background">
+        <Button
+          variant="ghost"
+          size="sm"
+          className={`gap-1.5 rounded-r-none px-2 text-xs only:rounded-r-md ${compact ? "h-7" : "h-8"}`}
+          title={t("retryCheckpoint")}
+          aria-label={t("reprocess")}
+          disabled={activity.busy}
+          onClick={() => void perform(document, "reprocess")}
+        >
+          <RefreshCw className={activity.busy ? "size-4 animate-spin" : "size-4"} />
+          {t("reprocess")}
+        </Button>
+        {canReparse(document) && (
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className={`rounded-l-none border-l data-[state=open]:bg-muted ${compact ? "size-7" : "size-8"}`}
+                aria-label={t("moreProcessingOptions")}
+                title={t("moreProcessingOptions")}
+                disabled={activity.busy}
+              >
+                <ChevronDown />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" collisionPadding={8} className="max-w-[calc(100vw-1rem)]">
+              <DropdownMenuItem
+                aria-label={t("reparseOriginal")}
+                disabled={activity.busy}
+                onSelect={() => void perform(document, "reparse")}
+                className="gap-2.5 px-3 py-2"
+              >
+                <ListRestart className="shrink-0" />
+                <span>
+                  <span className="block font-medium">{t("reparseOriginal")}</span>
+                  <span className="block text-xs text-muted-foreground">{t("reparseHint")}</span>
+                </span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+    );
+  }
+
+  function actions(document: Doc, activity: DocumentActivity, compact = false) {
+    const failed = document.status === "failed";
+    const buttonClass = compact ? "size-7" : failed ? "max-sm:size-8" : undefined;
+    const images = document.processing_stage === "image_indexing";
+    return (
+      <div className={`flex shrink-0 items-center gap-0.5 ${compact && failed ? "ml-auto" : ""}`}>
         {document.has_publication && (
           <Button
             variant="ghost"
@@ -123,12 +204,12 @@ export function DocumentList({
             <Download className="size-4" />
           </Button>
         )}
-        {document.status === "extracting" && (
+        {(document.status === "extracting" || (images && document.status === "pending")) && (
           <Button
             variant="ghost"
             size="icon"
             className={buttonClass}
-            title={t("pause")}
+            title={t(images ? "pauseImages" : "pause")}
             disabled={!activity.canPause}
             onClick={() => void perform(document, "pause")}
           >
@@ -140,19 +221,21 @@ export function DocumentList({
             variant="ghost"
             size="icon"
             className={buttonClass}
-            title={t("resume")}
+            title={t(images ? "resumeImages" : "resume")}
             disabled={activity.busy}
             onClick={() => void perform(document, "resume")}
           >
             <Play className="size-4" />
           </Button>
         )}
-        {(document.status === "failed" || document.status === "ready") && (
+        {failed && retryActions(document, activity, compact)}
+        {document.status === "ready" && (
           <Button
             variant="ghost"
             size="icon"
             className={buttonClass}
             title={t("reprocess")}
+            aria-label={t("reprocess")}
             disabled={activity.busy}
             onClick={() => void perform(document, "reprocess")}
           >
@@ -173,17 +256,22 @@ export function DocumentList({
     );
   }
 
+  const reparse = restart?.action === "reparse";
   const restartDialog = <ConfirmDialog
     open={restart !== null}
     onOpenChange={(opened) => { if (!opened) setRestart(null); }}
-    title={t("restartTitle")}
-    description={t(
-      restart?.reason === "confirmation_target_changed" || restart?.reason === "confirmation_expired"
-        ? "restartChangedDescription" : "restartDescription",
+    title={t(reparse ? "reparseTitle" : "restartTitle")}
+    description={restart && (
+      <span className="[overflow-wrap:anywhere]">
+        {restart.changed && <span className="mb-2 block font-medium">{t("reparseChanged")}</span>}
+        {!reparse && <span className="mb-2 block">{t("restartDescription")}</span>}
+        {t("reparseDescription", { filename: restart.document.filename })}
+        {restart.document.has_publication && <span className="mt-2 block">{t("publicationRetained")}</span>}
+        {reparse && <span className="mt-2 block">{t("retryInstead", { reprocess: t("reprocess") })}</span>}
+      </span>
     )}
     confirmLabel={t("restartConfirm")}
-    onConfirm={() => restart ? perform(restart.document, "reprocess", restart.token) : false}
-    destructive={false}
+    onConfirm={() => restart ? perform(restart.document, restart.action, restart.token) : false}
   />;
 
   if (variant === "compact") {
@@ -197,13 +285,13 @@ export function DocumentList({
           return (
             <div
               key={document.id}
-              className="group/document flex items-center gap-1 rounded-lg px-1 transition-colors hover:bg-muted"
+              className="group/document flex flex-wrap items-center gap-1 rounded-lg px-1 transition-colors hover:bg-muted"
             >
               <button
                 type="button"
                 onClick={() => openDocument(document)}
                 disabled={document.status === "deleting" || document.status === "delete_failed"}
-                className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1.5 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={`flex min-w-0 items-center gap-3 rounded-lg px-1.5 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring ${document.status === "failed" ? "flex-[1_1_15rem]" : "flex-1"}`}
                 title={t("viewDocument")}
               >
                 <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground transition-colors group-hover/document:text-foreground">
@@ -263,18 +351,18 @@ export function DocumentList({
           <div
             key={document.id}
             className={
-              "flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/60 "
+              "flex flex-wrap items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/60 max-sm:justify-end max-sm:gap-y-2 "
               + (index > 0 ? "border-t" : "")
             }
           >
-            <div className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
+            <div className="hidden size-9 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground sm:grid">
               <FileText className="size-4" />
             </div>
             <button
               type="button"
               onClick={() => openDocument(document)}
               disabled={document.status === "deleting" || document.status === "delete_failed"}
-              className="min-w-0 flex-1 rounded-md text-left outline-none focus-visible:bg-muted/60"
+              className="min-w-0 rounded-md text-left outline-none focus-visible:bg-muted/60 max-sm:w-full sm:grow sm:basis-[min(18rem,calc(100%-3rem))]"
               title={t("viewDetails")}
             >
               <div className="truncate text-sm font-medium text-foreground">
@@ -301,7 +389,7 @@ export function DocumentList({
                 {activity.error && (
                   <>
                     <span>·</span>
-                    <span className="truncate text-destructive" title={activity.error}>
+                    <span className="text-destructive max-sm:line-clamp-2 max-sm:[overflow-wrap:anywhere] sm:truncate" title={activity.error}>
                       {activity.error}
                     </span>
                   </>
@@ -319,8 +407,10 @@ export function DocumentList({
               )}
               <DocumentProcessingProgress document={document} activity={activity} />
             </button>
-            <DocumentProcessingBadge document={document} activity={activity} />
-            {actions(document, activity)}
+            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-x-3 gap-y-2">
+              <DocumentProcessingBadge document={document} activity={activity} />
+              {actions(document, activity)}
+            </div>
           </div>
         );
       })}

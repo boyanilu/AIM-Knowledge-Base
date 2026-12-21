@@ -91,6 +91,8 @@ async def test_upgrade_preserves_unknown_counts_and_is_repeatable(tmp_path, monk
         async with legacy.begin() as connection:
             await connection.execute(text("CREATE TABLE documents (id TEXT PRIMARY KEY, progress INTEGER)"))
             await connection.execute(text("INSERT INTO documents VALUES ('old', 52)"))
+            await connection.execute(text("CREATE TABLE jobs (id TEXT PRIMARY KEY, payload_json JSON)"))
+            await connection.execute(text("INSERT INTO jobs VALUES ('old', '{}')"))
         monkeypatch.setattr(db, "engine", legacy)
         await db._ensure_columns()
         await db._ensure_columns()
@@ -102,12 +104,17 @@ async def test_upgrade_preserves_unknown_counts_and_is_repeatable(tmp_path, monk
             row = (
                 await connection.execute(
                     text(
-                        "SELECT progress, processing_stage, processed_chunks, total_chunks, processing_run_id "
+                        "SELECT progress, processing_stage, processed_chunks, total_chunks, processing_run_id, "
+                        "processed_images, total_images, reused_images, failed_images "
                         "FROM documents"
                     )
                 )
             ).one()
-            assert tuple(row) == (52, None, None, None, None)
+            assert row.progress == 52 and all(value is None for value in row[1:])
+            job = (await connection.execute(
+                text("SELECT payload_json, image_checkpoint_json, claim_revision FROM jobs")
+            )).one()
+            assert tuple(job) == ("{}", None, 0)
     finally:
         await legacy.dispose()
 
@@ -132,6 +139,8 @@ async def test_upload_public_contract_starts_queued_without_inventing_counts(tmp
         assert public.get("processing_stage") == "queued"
         assert "processed_chunks" in public and public["processed_chunks"] is None
         assert "total_chunks" in public and public["total_chunks"] is None
+        for field in ("processed_images", "total_images", "reused_images", "failed_images"):
+            assert public[field] is None
         assert "processing_run_id" not in public
         await session.execute(delete(Job).where(Job.id == job.id))
         await session.execute(delete(Document).where(Document.id == document.id))
@@ -223,6 +232,66 @@ async def test_stage_and_count_callbacks_preserve_control_snapshot(control, proc
                 session, await session.get(Job, job_id), engine_manager=Manager(), lease_lost=asyncio.Event()
             )
     assert observed == [(control, "extracting", 811)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry", [False, True])
+async def test_late_worker_cannot_clear_parser_state_before_starting(processing_document, retry):
+    _, document_id, job_id, _ = processing_document
+
+    class Manager(UncommittedDocumentManager):
+        async def process_document(self, *_args, **_kwargs):
+            pytest.fail("a superseded worker must stop before parsing")
+
+    async with SessionLocal() as session:
+        job = await session.get(Job, job_id)
+        document = await session.get(Document, document_id)
+        job.payload = {"control_revision": document.control_revision}
+        if retry:
+            document.parser_provider, document.error = "mineru", "previous error"
+        await session.commit()
+        async with SessionLocal() as control:
+            await control.execute(update(Job).where(Job.id == job_id).values(claim_revision=Job.claim_revision + 1))
+            await control.execute(
+                update(Document).where(Document.id == document_id).values(parser_provider="anydoc", error="current")
+            )
+            await control.commit()
+        with pytest.raises(JobPaused):
+            await tasks._process_document_unlocked(
+                session, job, engine_manager=Manager(), lease_lost=asyncio.Event(),
+            )
+        await session.refresh(document)
+        assert (document.parser_provider, document.error) == ("anydoc", "current")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["pause", "failure"])
+async def test_old_processing_cannot_overwrite_reclaimed_document(processing_document, outcome):
+    _, document_id, job_id, _ = processing_document
+
+    class Manager(UncommittedDocumentManager):
+        async def process_document(self, *_args, on_stage, on_progress, **_kwargs):
+            await on_stage("extracting")
+            # The next claim has committed, but its display callbacks have not started yet.
+            async with SessionLocal() as control:
+                await control.execute(
+                    update(Job).where(Job.id == job_id).values(claim_revision=Job.claim_revision + 1, progress=0.25)
+                )
+                await control.commit()
+            await on_progress(2033, 2033)
+            if outcome == "failure":
+                raise ValueError("late failure")
+            return None
+
+    async with SessionLocal() as session:
+        with pytest.raises(JobPaused):
+            await tasks._process_document_unlocked(
+                session, await session.get(Job, job_id), engine_manager=Manager(), lease_lost=asyncio.Event(),
+            )
+    state = await snapshot(document_id)
+    assert (state.status, state.stage, state.completed) == (DocumentStatus.EXTRACTING, "extracting", 0)
+    async with SessionLocal() as session:
+        assert (await session.get(Job, job_id)).progress == 0.25
 
 
 @pytest.mark.asyncio

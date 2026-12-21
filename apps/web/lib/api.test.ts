@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError } from "./api";
 import { clearToken, setToken } from "./auth";
+import { captureException } from "./error-log";
 
 class FakeXMLHttpRequest {
   static instances: FakeXMLHttpRequest[] = [];
@@ -142,7 +143,59 @@ describe("document restart confirmation", () => {
   });
 });
 
+it("keeps the embedding rebuild scope and token together and omits drafts for image backfills", async () => {
+  const bodies: unknown[] = [];
+  vi.stubGlobal("fetch", async (_url: string, options: RequestInit) => {
+    bodies.push(JSON.parse(String(options.body)));
+    return new Response("{}", { headers: { "Content-Type": "application/json" } });
+  });
+  const draft = { embedding_api_key: "draft-key", embedding_model: "draft-model" };
+  await api.previewEmbeddingReset(draft);
+  await api.startEmbeddingReset(draft, "all-token");
+  await api.previewEmbeddingReset(draft, "images_only");
+  await api.startEmbeddingReset(draft, "images-token", "images_only");
+  expect(bodies).toEqual([
+    { scope: "all", target: draft },
+    { scope: "all", target: draft, confirmation_token: "all-token" },
+    { scope: "images_only", target: {} },
+    { scope: "images_only", target: {}, confirmation_token: "images-token" },
+  ]);
+});
+
+it("reports an unreadable success once and preserves the request ID on ApiError", async () => {
+  setToken("test-token");
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(new Response("private-payload", {
+      headers: { "Content-Type": "application/json", "X-Request-Id": "bad-json" },
+    }))
+    .mockResolvedValue({ ok: true });
+  vi.stubGlobal("fetch", fetch);
+  const error = await api.capabilities().catch((reason) => reason);
+  expect(error).toBeInstanceOf(ApiError);
+  expect(error).toMatchObject({ code: "invalid_response", status: 200, requestId: "bad-json" });
+  captureException("promise", error);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const [, report] = fetch.mock.calls[1];
+  expect(report.headers["X-Request-Id"]).toBe("bad-json");
+  expect(JSON.parse(report.body)).toEqual({ operation: "api", code: "invalid_response" });
+});
+
 describe("uploadDocumentWithProgress", () => {
+  it("rejects malformed success responses and reports the request ID without the upload contents", async () => {
+    setToken("test-token");
+    setResponse({ status: 201, body: "private-payload", headers: { "X-Request-Id": "upload-1" } });
+    vi.stubGlobal("XMLHttpRequest", FakeXMLHttpRequest);
+    const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(
+      api.uploadDocumentWithProgress("source-1", new File(["private"], "private.txt"), () => {}),
+    ).rejects.toMatchObject({ code: "invalid_response", requestId: "upload-1" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [, request] = fetch.mock.calls[0];
+    expect(request.headers["X-Request-Id"]).toBe("upload-1");
+    expect(JSON.parse(request.body)).toEqual({ operation: "upload", code: "invalid_response" });
+  });
+
   it("returns the document and request ID while sending the supplied folder import batch ID", async () => {
     vi.stubGlobal("XMLHttpRequest", FakeXMLHttpRequest);
 

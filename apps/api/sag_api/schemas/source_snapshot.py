@@ -74,6 +74,7 @@ class SnapshotList(BaseModel):
     ready_count: int
     excluded_count: int
     busy_count: int
+    incomplete_image_documents: str | None = None
     total_bytes: int
     snapshots: list[SnapshotOut]
     operation: SnapshotOperation | None

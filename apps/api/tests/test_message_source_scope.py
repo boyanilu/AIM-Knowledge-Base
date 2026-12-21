@@ -85,6 +85,7 @@ async def test_selected_scope_is_saved_and_survives_source_rename_and_deletion()
             assert messages["Scoped question"]["source_scope"] == expected
             assert messages["Default question"]["source_scope"] == []
             assert messages["Legacy question"]["source_scope"] is None
+            assert messages["Legacy question"]["run_id"] is None
             assert (await client.get(f"{base}/messages")).status_code == 401
 
             # Retrying deleted IDs retains explicit selection instead of widening to defaults.
@@ -98,21 +99,27 @@ async def test_selected_scope_is_saved_and_survives_source_rename_and_deletion()
 
 
 @pytest.mark.asyncio
-async def test_source_scope_column_upgrade_is_idempotent_and_preserves_legacy_rows(tmp_path, monkeypatch):
+async def test_message_upgrade_is_idempotent_and_preserves_legacy_rows(tmp_path, monkeypatch):
     from sag_api.core import db
 
     isolated = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/legacy.db")
     monkeypatch.setattr(db, "engine", isolated)
     try:
         async with isolated.begin() as connection:
-            await connection.execute(text("CREATE TABLE messages (id TEXT PRIMARY KEY, content TEXT)"))
+            await connection.execute(text(
+                "CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT, created_at DATETIME, content TEXT)"
+            ))
             await connection.execute(text("INSERT INTO messages (id, content) VALUES ('legacy', 'Question')"))
-        await db._ensure_columns()
-        await db._ensure_columns()
+        for _ in range(2):
+            await db._ensure_columns()
+            await db._ensure_indexes()
         async with isolated.connect() as connection:
-            columns = await connection.run_sync(lambda sync: inspect(sync).get_columns("messages"))
-            assert [column["name"] for column in columns].count("source_scope_json") == 1
-            legacy = (await connection.execute(text("SELECT content, source_scope_json FROM messages"))).one()
-            assert legacy == ("Question", None)
+            indexes = await connection.run_sync(lambda sync: inspect(sync).get_indexes("messages"))
+            assert "ix_messages_run_id" in {index["name"] for index in indexes}
+            legacy = (await connection.execute(text(
+                "SELECT content, source_scope_json, run_id, request_id, reply_to_id, asked_by_id, run_config_json "
+                "FROM messages"
+            ))).one()
+            assert legacy == ("Question", None, None, None, None, None, None)
     finally:
         await isolated.dispose()

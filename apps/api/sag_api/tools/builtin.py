@@ -10,6 +10,7 @@ import asyncio
 import socket
 from datetime import UTC, datetime
 from ipaddress import ip_address
+from itertools import zip_longest
 from typing import Any
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -21,10 +22,15 @@ from sag_api.core.config import settings
 from sag_api.core.logging import get_logger
 from sag_api.enums import SEARCH_STRATEGIES, normalize_search_strategy
 from sag_api.generation import build_citations
-from sag_api.sag import RetrievedSection
+from sag_api.sag import RetrievedSection, SearchOutcome
+from sag_api.sag.image_vectors import is_image_embedding_enabled
+from sag_api.services.chat_image_retrieval import ChatImages, ImageTurn
+from sag_api.services.image_evidence import include_image_sections
+from sag_api.services.image_retrieval import ImageQuery, recall_images
 from sag_api.services.retrieval_service import (
     event_scores_from_evidence,
     filter_images_by_publication,
+    publication_snapshot,
     published_document_inputs,
     recall_event_scores,
     retrieve_relevant_sections,
@@ -234,6 +240,68 @@ async def _prioritize_event_evidence(
     return selected
 
 
+async def _text_search(
+    ctx: ToolContext, query: str, strategy: str, limit: int, sources_by_config: dict[str, Any],
+) -> tuple[SearchOutcome, dict]:
+    if not query:
+        return SearchOutcome(query="", sections=[]), {}
+    retrieval = retrieve_relevant_sections(ctx.engine_manager, ctx.sources, query, strategy=strategy, top_k=limit)
+    if strategy == "multi_jev":
+        return await retrieval, {}
+    outcome, scores = await asyncio.gather(
+        retrieval, recall_event_scores(ctx.engine_manager, query, sources_by_config, limit=limit),
+    )
+    return outcome, scores
+
+
+async def _image_to_text(
+    ctx: ToolContext, vectors: list[list[float]], published: dict[str, tuple[str, ...]], query: str, limit: int,
+) -> SearchOutcome:
+    """Interleave per-image passages without comparing scores between inputs."""
+    workers = asyncio.Semaphore(2)
+    size = (limit + len(vectors) - 1) // len(vectors)
+
+    async def search(vector: list[float]) -> SearchOutcome | None:
+        try:
+            async with workers:
+                return await ctx.engine_manager.search_chunk_vectors_by_vector(
+                    [(s.sag_source_config_id, s) for s in ctx.sources], vector,
+                    query_label=query, top_k=size, requested_sources=len(ctx.sources), source_ids_by_config=published,
+                )
+        except Exception as exc:
+            # The engine enforces its own per-query timeout. An independent image can still succeed.
+            log.warning("以图搜文失败，类型 %s", type(exc).__name__)
+            return None
+
+    batch = await asyncio.gather(*(search(vector) for vector in vectors))
+    results = [r for r in batch if r is not None]
+    if len(results) == len(vectors) == 1:
+        return results[0]
+    passages = {}
+    for row in zip_longest(*(r.sections for r in results)):
+        for section in row:
+            if section and section.source_id in published.get(section.source_config_id, ()):
+                passages.setdefault((section.source_config_id, section.source_id, section.chunk_id), section)
+    stats = {"candidates": len(passages)}
+    if len(results) < len(vectors):
+        stats["image_to_text_failures"] = len(vectors) - len(results)
+    return SearchOutcome(query=query, sections=list(passages.values())[:limit], stats=stats)
+
+
+def _image_notice(images: ChatImages, *, error: str | None = None) -> ToolResult:
+    if error:
+        images.turn.clear()
+        images.error = error
+        images.groups = [
+            {"input_index": i, "count": 0, "error": error, "routes": {}} for i in images.inputs
+        ]
+        content, details = images.format([], [], [], 0)
+    else:
+        content = "本轮已检索过相同内容，请沿用此前的有效证据和编号，不要重复查图。"
+        details = {"retrieval_stats": {"image_cache_hit": True, "image_route_calls": 0, "repeated_query": True}}
+    return ToolResult(content=content, data={**details, "section_count": 0})
+
+
 class SearchContextTool(Tool):
     meta = ToolMeta(
         name="search_context",
@@ -256,13 +324,11 @@ class SearchContextTool(Tool):
 
     async def invoke(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         query = (args.get("query") or "").strip()
-        image_paths = [
-            str(item["path"])
-            for item in (ctx.attachments or [])
-            if item.get("path") and str(item.get("media_type") or "").startswith("image/")
-        ]
-        if (not query and not image_paths) or not ctx.sources:
-            return ToolResult(content="（无相关资料）", citations=[], data={"section_count": 0})
+        inputs = ctx.image_inputs
+        if not inputs and ctx.image_turn:
+            ctx.image_turn.clear()
+        if not inputs and (not query or not ctx.sources):
+            return ToolResult(content="（无相关资料）", data={"section_count": 0})
         persona = ctx.persona or {}
         runtime_settings = getattr(ctx.engine_manager, "_settings", settings)
         strategy = knowledge_search_strategy(persona, runtime_settings)
@@ -270,109 +336,77 @@ class SearchContextTool(Tool):
         limit = max(1, min(int(top_k or 8), 50))
         source_refs = {s.sag_source_config_id: {"id": s.id, "name": s.name} for s in ctx.sources}
         sources_by_config = {source.sag_source_config_id: source for source in ctx.sources}
-        published = await published_document_inputs(ctx.sources)
+        scope = await publication_snapshot(ctx.sources) if inputs and ctx.original_query is not None else None
+        published = scope.inputs if scope else await published_document_inputs(ctx.sources)
         image_publications = {s.id: published.get(s.sag_source_config_id, ()) for s in ctx.sources}
-
+        generation = getattr(runtime_settings, "active_vector_generation", None)
+        images = None
         image_hits = []
-        mm_vector: list[float] | None = None
-        if image_paths:
-            try:
-                from sag_api.sag.image_vectors import (
-                    DEFAULT_IMAGE_TOP_K,
-                    embed_query_vector,
-                    is_image_embedding_enabled,
-                    search_images,
-                )
-
-                if is_image_embedding_enabled(runtime_settings):
-                    mm_vector = await embed_query_vector(
-                        runtime_settings,
-                        text=query,
-                        image_path=image_paths[0],
-                    )
-                    if mm_vector is not None:
-                        image_hits = await search_images(
-                            runtime_settings.effective_data_dir,
-                            mm_vector,
-                            publications_by_source=image_publications,
-                            top_k=DEFAULT_IMAGE_TOP_K,
-                            generation=getattr(runtime_settings, "active_vector_generation", None),
-                        )
-            except Exception:  # noqa: BLE001 - 多模态图片检索失败不阻断文本检索
-                log.warning("Agent 图片附件多模态检索失败，已忽略", exc_info=True)
-
-        is_jev = strategy == "multi_jev"
-        if query:
-            retrieval = retrieve_relevant_sections(
-                ctx.engine_manager,
-                ctx.sources,
-                query,
-                strategy=strategy,
-                top_k=limit,
+        vectors = []
+        if scope:
+            if ctx.image_turn is None:
+                ctx.image_turn = ImageTurn()
+            images = ChatImages.prepare(
+                ctx.image_turn, runtime_settings, inputs, ctx.original_query, ctx.sources, image_publications, scope,
             )
-            if is_jev:
-                outcome = await retrieval
-                event_scores: dict[tuple[str, str], float] = {}
-            else:
-                outcome, event_scores = await asyncio.gather(
-                    retrieval,
-                    recall_event_scores(
-                        ctx.engine_manager,
-                        query,
-                        sources_by_config,
-                        limit=limit,
-                    ),
-                )
-        elif mm_vector is not None:
-            search_reader = getattr(ctx.engine_manager, "_search", None)
-            if search_reader is not None and callable(
-                getattr(search_reader, "search_chunk_vectors_by_vector", None)
-            ):
-                outcome = await search_reader.search_chunk_vectors_by_vector(
-                    [(source.sag_source_config_id, source) for source in ctx.sources],
-                    mm_vector,
-                    query_label="",
-                    top_k=limit,
-                    requested_sources=len(ctx.sources),
-                    source_ids_by_config=published,
-                )
-            else:
-                from sag_api.sag import SearchOutcome
-
-                outcome = SearchOutcome(query="", sections=[], stats={"candidates": 0})
-            event_scores = {}
-            is_jev = False
+            if ctx.resolve_visible_sources:
+                allowed = {(s.id, s.sag_source_config_id) for s in await ctx.resolve_visible_sources()}
+                if not all((s.id, s.sag_source_config_id) in allowed for s in ctx.sources):
+                    return _image_notice(images, error="publication_changed")
+            if not ctx.sources:
+                return _image_notice(images, error="no_publications")
+            # Never seed an image-only first lookup (including a failed one) with the model's guess.
+            if images.error or (not images.request.text and (images.first or not images.vectors)):
+                query = images.request.text
+            query = query or images.request.text
+            query_key = (" ".join(query.split()).casefold(), strategy, limit)
+            if query_key in images.turn.queries and not images.needs_evidence():
+                return _image_notice(images)
+            (outcome, event_scores), _ = await asyncio.gather(
+                _text_search(ctx, query, strategy, limit, sources_by_config), images.recall(runtime_settings),
+            )
+            # Keep independent text follow-ups available after picture evidence stops changing.
+            if images.turn.unchanged < 2:
+                vectors = images.vectors
         else:
-            from sag_api.sag import SearchOutcome
-
-            outcome = SearchOutcome(query="", sections=[], stats={"candidates": 0})
-            event_scores = {}
-            is_jev = False
-
-        sections = [
-            section
-            for section in outcome.sections
-            if section.source_id in published.get(section.source_config_id or "", ())
-        ]
-        # 图文混合提问时，若文本关键词未命中任何正文块，回退用多模态向量补召回相关正文块
-        if not sections and mm_vector is not None and query:
-            search_reader = getattr(ctx.engine_manager, "_search", None)
-            if search_reader is not None and callable(
-                getattr(search_reader, "search_chunk_vectors_by_vector", None)
-            ):
-                fallback_outcome = await search_reader.search_chunk_vectors_by_vector(
-                    [(source.sag_source_config_id, source) for source in ctx.sources],
-                    mm_vector,
-                    query_label=query,
-                    top_k=limit,
-                    requested_sources=len(ctx.sources),
-                    source_ids_by_config=published,
+            # Direct tool callers do not carry a chat turn. Keep their original request semantics.
+            if ctx.image_path and is_image_embedding_enabled(runtime_settings):
+                direct = await recall_images(
+                    runtime_settings, ImageQuery(query, ctx.image_path, image_publications, generation),
                 )
-                sections = [
-                    section
-                    for section in fallback_outcome.sections
-                    if section.source_id in published.get(section.source_config_id or "", ())
-                ]
+                image_hits = direct.hits
+                if direct.vector is not None:
+                    vectors = [direct.vector]
+            outcome, event_scores = await _text_search(ctx, query, strategy, limit, sources_by_config)
+
+        def visible_sections(result: SearchOutcome) -> list[RetrievedSection]:
+            return [s for s in result.sections if s.source_id in published.get(s.source_config_id or "", ())]
+
+        sections = visible_sections(outcome)
+        is_jev = bool(query and strategy == "multi_jev")
+        fallback_used = False
+        if not sections and vectors:
+            fallback = await _image_to_text(ctx, vectors, published, query, limit)
+            if images and (failures := fallback.stats.get("image_to_text_failures")):
+                images.stats["image_to_text_failures"] = failures
+            sections = visible_sections(fallback)
+            if query:
+                fallback_used = True
+            else:
+                outcome = fallback
+
+        evidence = []
+        focused = False
+        stopped = images is not None and images.turn.unchanged >= 2
+        if images and not stopped:
+            evidence = await images.resolve(ctx.engine_manager, ctx.sources, sections, published, runtime_settings)
+            # Keep independent neighbours unless we can identify the sole image and its title exactly.
+            focused = not images.multi and not query and any(
+                item.match_kind == "exact" and item.status == "chunk" and item.section and item.caption.title
+                for item in evidence
+            )
+            if focused:
+                sections = []
         if is_jev:
             event_scores = event_scores_from_evidence(sections)
         graph_for_sections = getattr(ctx.engine_manager, "graph_for_sections", None)
@@ -409,7 +443,18 @@ class SearchContextTool(Tool):
                 source_ids_by_config=published,
                 limit=limit,
             )
-        if published != await published_document_inputs(ctx.sources):
+        text_count = len(sections)
+        if evidence:
+            explanation = not images.request.text or any(
+                word in images.request.text.casefold()
+                for word in ("解释", "说明", "分析", "比较", "为什么", "explain", "compare")
+            )
+            sections = include_image_sections(sections, evidence, include_partial=explanation)
+        if images and generation != getattr(runtime_settings, "active_vector_generation", None):
+            return _image_notice(images, error="generation_changed")
+        if images and scope != await publication_snapshot(ctx.sources):
+            return _image_notice(images, error="publication_changed")
+        if not images and published != await published_document_inputs(ctx.sources):
             sections = []
             image_hits = []
             graph = None
@@ -423,25 +468,36 @@ class SearchContextTool(Tool):
             list(graph.events) if graph is not None else None,
             source_refs=source_refs,
         )
-        if not image_hits and not image_paths:
+        image_details = {}
+        stats = outcome.stats
+        if images:
+            if stopped:
+                content += "\n此前两次补查没有新增证据，请沿用已核实的图源，勿重复查图。"
+                images.stats["image_search_stopped"] = True
+                images.turn.queries.add(query_key)
+                image_details = {"image_mode": images.mode, "image_count": 0, "image_matches": [], "image_error": None}
+            else:
+                images.turn.record(query_key, sections, evidence)
+                image_content, image_details = images.format(evidence, sections, ctx.sources, offset)
+                content = f"{image_content}\n\n{content}" if sections else image_content
+            stats = {
+                **stats, **images.stats,
+                "multimodal_fallback_used": fallback_used,
+                "image_only_focused": focused,
+                "image_context_count": max(0, len(sections) - text_count),
+                "text_context_count": min(len(sections), text_count),
+            }
+        elif not inputs:
             try:
-                from sag_api.sag.image_vectors import (
-                    DEFAULT_IMAGE_TOP_K,
-                    embed_query_vector,
-                    is_image_embedding_enabled,
-                    search_images,
-                )
-
                 if query and is_image_embedding_enabled(runtime_settings):
-                    img_vector = await embed_query_vector(runtime_settings, text=query)
-                    if img_vector is not None:
-                        image_hits = await search_images(
-                            runtime_settings.effective_data_dir,
-                            img_vector,
-                            publications_by_source=image_publications,
-                            top_k=DEFAULT_IMAGE_TOP_K,
+                    sidecar = await recall_images(
+                        runtime_settings,
+                        ImageQuery(
+                            text=query, image_path=None, publications_by_source=image_publications,
                             generation=getattr(runtime_settings, "active_vector_generation", None),
-                        )
+                        ),
+                    )
+                    image_hits = sidecar.hits
             except Exception:  # noqa: BLE001 - 旁路图片召回失败不阻断文本检索
                 log.warning("Agent 旁路图片检索失败，已忽略", exc_info=True)
         if image_hits:
@@ -466,6 +522,7 @@ class SearchContextTool(Tool):
             content=content,
             citations=citations,
             data={
+                **image_details,
                 "sections": sections,
                 "section_count": len(sections),
                 "lexical_count": int(outcome.stats.get("lexical_candidates") or 0),
@@ -473,7 +530,7 @@ class SearchContextTool(Tool):
                 "candidate_count": int(outcome.stats.get("candidates") or len(sections)),
                 "event_count": len(graph.events) if graph is not None else 0,
                 "event_candidates": len(event_scores),
-                "retrieval_stats": outcome.stats,
+                "retrieval_stats": stats,
                 "_graph": graph,
             },
         )

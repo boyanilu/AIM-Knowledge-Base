@@ -84,13 +84,35 @@ class DocumentRestartRequiredError(ConflictError):
     ):
         self.reason = reason
         self.confirmation_token = confirmation_token
-        super().__init__("输入或处理配置已变化，或旧断点无法沿用，请确认重新处理文档", layer=layer, stage=stage)
+        message = {
+            "document_reprocessing_requested": "请确认从原文件重新解析文档，重新抽取事件与实体并生成向量",
+            "image_reprocessing_requested": "请确认从原文件重新解析文档，重新抽取事件与实体并生成向量",
+            "resume_input_unavailable": "无法读取原文件或其引用的资源，请恢复文件后再试",
+        }.get(reason, "输入或处理配置已变化，或旧断点无法沿用，请确认重新处理文档")
+        super().__init__(message, layer=layer, stage=stage)
 
     def to_envelope(self, *, request_id: str | None = None) -> dict:
         envelope = super().to_envelope(request_id=request_id)
         envelope["error"]["restart_reason"] = self.reason
         if self.confirmation_token is not None:
             envelope["error"]["confirmation_token"] = self.confirmation_token
+        return envelope
+
+
+class IncompleteImageIndexError(ConflictError):
+    """已发布文档的图片索引仍未完成。"""
+
+    code = ErrorCode.IMAGE_INDEX_INCOMPLETE
+
+    def __init__(self, filenames: str):
+        self.incomplete_image_documents = filenames
+        super().__init__(
+            f"以下文档的图片索引尚未完成（{filenames}）。请等待处理完成，或继续已暂停的任务、重试失败的任务。"
+        )
+
+    def to_envelope(self, *, request_id: str | None = None) -> dict:
+        envelope = super().to_envelope(request_id=request_id)
+        envelope["error"]["incomplete_image_documents"] = self.incomplete_image_documents
         return envelope
 
 

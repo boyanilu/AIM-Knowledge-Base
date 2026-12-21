@@ -15,6 +15,7 @@ from sag_api.sag import EngineManager
 from sag_api.sag.incremental_processor import IncrementalDocumentProcessor
 from sag_api.services.retrieval_service import retrieve_relevant_sections
 from tests.document_models import local_models
+from tests.document_requests import RecordingQueue, assert_publication_dispatch
 
 
 @pytest.mark.asyncio
@@ -203,19 +204,17 @@ async def test_lost_completion_response_publishes_real_receipt_without_input_or_
                 config.llm_model = "changed-after-commit"
                 calls_before = list(models.calls)
 
-                class Queue:
-                    async def enqueue(self, _job_id):
-                        pytest.fail("a real completed receipt was requeued")
-
+                queue = RecordingQueue()
                 async with SessionLocal() as session:
                     if recovery == "resume":
                         await resume_document(
                             session,
                             await session.get(Source, source_id),
                             document_id,
-                            job_queue=Queue(),
+                            job_queue=queue,
                             engine_manager=manager,
                         )
+                        await assert_publication_dispatch(session, queue.ids)
                     else:
                         await _process_document_unlocked(
                             session, await session.get(Job, job_id), engine_manager=manager, lease_lost=asyncio.Event()

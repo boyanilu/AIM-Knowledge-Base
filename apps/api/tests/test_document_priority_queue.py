@@ -1055,7 +1055,7 @@ async def test_delete_admission_contention_keeps_maintenance_and_attempt_budget(
             async def yielded():
                 async with SessionLocal() as session:
                     current = await session.get(Job, job_id)
-                    return current.started_at is not None and current.status == JobStatus.QUEUED
+                    return current.claim_revision > 0 and current.status == JobStatus.QUEUED
 
             await _wait_until(yielded)
             async with SessionLocal() as session:
@@ -1064,13 +1064,13 @@ async def test_delete_admission_contention_keeps_maintenance_and_attempt_budget(
                 assert current.attempts == 0
                 assert current.error is None
                 assert current_document.status == DocumentStatus.DELETING
-                first_admission = current.started_at
+                first_admission = current.claim_revision
             assert queue.source_maintenance_requested(source_id)
 
             async def admitted_again():
                 async with SessionLocal() as session:
                     current = await session.get(Job, job_id)
-                    return current.status == JobStatus.QUEUED and current.started_at != first_admission
+                    return current.status == JobStatus.QUEUED and current.claim_revision > first_admission
 
             await _wait_until(admitted_again)
             async with SessionLocal() as session:

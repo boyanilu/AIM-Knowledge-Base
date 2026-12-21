@@ -67,7 +67,9 @@ async def test_restored_publication_has_its_own_download_parser_and_image(root):
     assert new_raw.parent == new_parsed.parent and new_parsed.read_bytes() == parsed.read_bytes()
     assert (new_parsed.with_suffix(".assets") / "headings.json").read_text() == "[]"
     doc, job = _doc(new_raw, "restored"), _job(new_parsed, "restored")
-    versions.verify_cached_files("source", files, mapping, [doc], [job])
+    assert versions.verify_cached_files("source", files, mapping, [doc], [job]) == {"restored": str(new_parsed)}
+    with pytest.raises(ValidationError, match="唯一"):
+        versions.verify_cached_files("source", files, mapping, [doc], [job, _job(new_parsed, "restored")])
     versions.remove_snapshot("source", "version-a")
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")

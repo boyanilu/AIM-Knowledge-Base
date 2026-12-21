@@ -47,6 +47,13 @@ class Message(IDMixin, TimestampMixin, Base):
     __table_args__ = (Index("ix_messages_thread_created_id", "thread_id", "created_at", "id"),)
 
     thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"))
+    # Threads can be shared. Only the asker may export a linked pair, never infer legacy pairs.
+    asked_by_id: Mapped[str | None] = mapped_column(String(32))
+    run_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    reply_to_id: Mapped[str | None] = mapped_column(String(32))
+    # Read the configuration snapshot only for an explicit diagnostic export.
+    run_config: Mapped[dict | None] = mapped_column("run_config_json", JSON(none_as_null=True), deferred=True)
     # 图片附件 meta：[{id, name, media_type}]（文件在 upload_dir/attachments/）
     attachments: Mapped[list] = mapped_column("attachments_json", JSON, default=list)
     # User-selected scope: [{id, name}] snapshots, [] = default, NULL = unknown legacy scope.

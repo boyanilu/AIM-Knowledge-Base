@@ -215,6 +215,19 @@ describe("source snapshot history", () => {
     expect(restore).not.toHaveBeenCalled();
   });
 
+  it("explains an incomplete image index and blocks only creation, including an open form", async () => {
+    vi.spyOn(api, "listSourceSnapshots").mockResolvedValueOnce(history)
+      .mockResolvedValue({ ...history, revision: 8, ready_count: 1, excluded_count: 1, incomplete_image_documents: "two.pdf" });
+    await render();
+    await click("管理快照");
+    await click("创建快照");
+    await render({ ...source, snapshot_revision: 8 });
+    expect(document.body.textContent).toContain("two.pdf 的图片索引尚未完成");
+    expect(button("创建快照").disabled).toBe(true);
+    expect(button("保存快照").disabled).toBe(true);
+    expect(button("切换到此快照", 1).disabled).toBe(false);
+  });
+
   it("creates from an empty history using the reviewed revision and vector setting", async () => {
     vi.spyOn(api, "listSourceSnapshots").mockResolvedValueOnce({
       ...history, snapshots: [], active_snapshot_id: null, total_bytes: 0,

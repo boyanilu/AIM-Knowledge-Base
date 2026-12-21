@@ -18,7 +18,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import case, or_, select, update
+from sqlalchemy import ColumnElement, case, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from zleap.sag.operations import (
     DeleteDataSourceRequest,
@@ -64,6 +64,7 @@ from sag_api.sag.document_identity import (
 from sag_api.sag.document_vector_identity import refresh_source_vector_identity
 from sag_api.sag.dto import extraction_display_percent
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
+from sag_api.services.document_images import advance_document_images, vector_target
 from sag_api.services.embedding_reset import run_reset
 from sag_api.services.source_operation_service import (
     acquire_operation_lease,
@@ -234,29 +235,25 @@ async def _yield_after_document_transition_lost(
     session: AsyncSession,
     document_id: str,
     control_revision: int,
+    owns_claim: ColumnElement[bool],
 ) -> None:
     """Converge a winning pause/delete intent without overwriting it."""
     await session.rollback()
-    current = await session.get(Document, document_id, populate_existing=True)
-    if (
-        current is not None
-        and current.control_revision == control_revision
-        and current.status == DocumentStatus.PAUSING
-    ):
-        paused = await session.execute(
-            update(Document)
-            .where(
-                Document.id == document_id,
-                Document.control_revision == control_revision,
-                Document.status == DocumentStatus.PAUSING,
-            )
-            .values(status=DocumentStatus.PAUSED, error=None)
-            .execution_options(synchronize_session=False)
+    paused = await session.execute(
+        update(Document)
+        .where(
+            Document.id == document_id,
+            Document.control_revision == control_revision,
+            Document.status == DocumentStatus.PAUSING,
+            owns_claim,
         )
-        if paused.rowcount == 1:
-            await session.commit()
-        else:
-            await session.rollback()
+        .values(status=DocumentStatus.PAUSED, error=None)
+        .execution_options(synchronize_session=False)
+    )
+    if paused.rowcount == 1:
+        await session.commit()
+    else:
+        await session.rollback()
     raise JobPaused()
 
 
@@ -314,12 +311,32 @@ async def _process_document_unlocked(
     saved_request = (job.payload or {}).get("process_request")
     if saved_request is None and (job.payload or {}).get("process_checkpoint"):
         raise ValidationError("旧任务断点不能直接恢复，请确认重新处理文档")
-    request = ProcessSourceRequest.model_validate(saved_request) if saved_request is not None else None
-    from sag_api.services.document_service import reconcile_document_receipt
+    from sag_api.services.document_service import DocumentReceipt, reconcile_document_receipt
 
-    if await reconcile_document_receipt(session, source, document, job, engine_manager):
-        await session.commit()
+    # A replacement worker owns the job even before it has initialized a new display run.
+    document_id, job_id, claim_revision = document.id, job.id, job.claim_revision
+    claimed_job = (Job.id == job_id, Job.claim_revision == claim_revision, Job.status == job.status)
+    owns_claim = select(Job.id).where(*claimed_job).exists()
+
+    async def accept_receipt(result: OperationResult | None = None, run: str | None = None) -> DocumentReceipt:
+        if lease_lost.is_set():
+            raise JobPaused()
+        receipt = await reconcile_document_receipt(
+            session, source, document, job, engine_manager, result=result, expected_run_id=run,
+            job_queue=job_queue, lease_lost=lease_lost,
+        )
+        if receipt == DocumentReceipt.STALE:
+            await _yield_after_document_transition_lost(session, document_id, control_revision, owns_claim)
+        if receipt == DocumentReceipt.IMAGES:
+            await advance_document_images(
+                session, source, document, job, engine_manager, lease_lost=lease_lost, job_queue=job_queue,
+            )
+        return receipt
+
+    receipt = await accept_receipt()
+    if receipt in (DocumentReceipt.COMPLETE, DocumentReceipt.IMAGES):
         return
+    request = ProcessSourceRequest.model_validate(saved_request) if saved_request is not None else None
     input_artifact = (job.payload or {}).get("input_artifact")
     input_path = input_artifact["path"] if input_artifact else document.storage_path
     preserve_publication = document.has_publication
@@ -329,7 +346,6 @@ async def _process_document_unlocked(
         await session.refresh(job, attribute_names=["payload"])
         return dict(job.payload or {})
 
-    document_id, job_id = document.id, job.id
     run_id = new_id()
     previous_run_id = document.processing_run_id
     active_states = [DocumentStatus.PENDING, DocumentStatus.LOADING, DocumentStatus.EXTRACTING]
@@ -342,6 +358,7 @@ async def _process_document_unlocked(
                 statement = update(Document).where(
                     Document.id == document_id,
                     Document.control_revision == control_revision,
+                    owns_claim,
                     Document.processing_run_id == (previous_run_id if initialize else run_id),
                     Document.status.in_(active_states + ([DocumentStatus.FAILED] if initialize else [])),
                 )
@@ -352,23 +369,30 @@ async def _process_document_unlocked(
                 if percent is None:
                     return False
                 if "progress" in values:
-                    await progress_session.execute(update(Job).where(Job.id == job_id).values(progress=percent / 100))
+                    saved = await progress_session.execute(
+                        update(Job).where(*claimed_job).values(progress=percent / 100)
+                    )
+                    if saved.rowcount != 1:
+                        return False
                 await progress_session.commit()
                 return True
         except Exception as exc:  # noqa: BLE001 - display state is best effort
             log.warning("文档处理状态更新失败 doc=%s error_type=%s", document_id, type(exc).__name__)
             return False
 
-    display_initialized = await update_display(
-        {
-            "processing_run_id": run_id,
-            "processing_stage": "queued",
-            "processed_chunks": 0 if request is not None else None,
-            "total_chunks": document.total_chunks if request is not None else None,
-            "status": DocumentStatus.PENDING if document.status == DocumentStatus.FAILED else document.status,
-        },
-        initialize=True,
-    )
+    display = {
+        "processing_run_id": run_id,
+        "processing_stage": "queued",
+        "processed_chunks": 0 if request is not None else None,
+        "total_chunks": document.total_chunks if request is not None else None,
+        "status": DocumentStatus.PENDING if document.status == DocumentStatus.FAILED else document.status,
+    }
+    if receipt == DocumentReceipt.EXTRACT_PREPARED:
+        display.update(
+            status=DocumentStatus.EXTRACTING, processing_stage="finalizing",
+            processed_chunks=document.total_chunks, progress=90,
+        )
+    display_initialized = await update_display(display, initialize=True)
 
     async def on_stage(stage: str) -> None:
         stage = "parsing" if stage == "loading" else stage
@@ -395,7 +419,7 @@ async def _process_document_unlocked(
                     else_=Document.progress,
                 )
             elif stage == "finalizing":
-                values["progress"] = case((Document.progress < 95, 95), else_=Document.progress)
+                values["progress"] = case((Document.progress < 90, 90), else_=Document.progress)
         await update_display(values)
 
     async def on_progress(completed: int, total: int) -> None:
@@ -406,7 +430,7 @@ async def _process_document_unlocked(
                 "processing_stage": "finalizing" if completed >= total else "extracting",
                 "processed_chunks": completed,
                 "total_chunks": total,
-                "progress": extraction_display_percent(completed, total, committed=False),
+                "progress": extraction_display_percent(completed, total),
             },
             condition=(
                 (Document.status == DocumentStatus.EXTRACTING)
@@ -432,7 +456,7 @@ async def _process_document_unlocked(
             saved = await session.execute(
                 update(Job)
                 .where(
-                    Job.id == job_id,
+                    *claimed_job,
                     job_payload_matches(session, payload),
                     Job.document_id.in_(
                         select(Document.id).where(
@@ -463,7 +487,7 @@ async def _process_document_unlocked(
             await session.refresh(document)
             await session.refresh(source)
             await session.refresh(job)
-            if document.control_revision != control_revision:
+            if document.control_revision != control_revision or job.claim_revision != claim_revision:
                 raise JobPaused()
         raise ValidationError("任务控制状态已变化，请重新执行恢复操作")
 
@@ -488,8 +512,8 @@ async def _process_document_unlocked(
             scheduler_yield_reason = None
             return True
         async with SessionLocal() as control_session:
-            current_job = await control_session.get(Job, job.id)
-            if current_job is None:
+            current_job = await control_session.get(Job, job_id)
+            if current_job is None or current_job.claim_revision != claim_revision:
                 return True
             current_document = await control_session.get(Document, document_id)
             if (
@@ -528,12 +552,13 @@ async def _process_document_unlocked(
                 Document.id == document.id,
                 Document.control_revision == control_revision,
                 Document.status == expected_status,
+                owns_claim,
             )
             .values(status=DocumentStatus.PAUSED, error=None)
             .execution_options(synchronize_session=False)
         )
         if paused.rowcount != 1:
-            await _yield_after_document_transition_lost(session, document_id, control_revision)
+            await _yield_after_document_transition_lost(session, document_id, control_revision, owns_claim)
         await session.commit()
         raise JobPaused()
 
@@ -547,11 +572,22 @@ async def _process_document_unlocked(
     if document.status not in _CONTROL_TRANSITION_STATES:
         saved_parser = (job.payload or {}).get("document_parser")
         resuming_parse = isinstance(saved_parser, dict) and bool(saved_parser)
+        reset = {"error": None}
         if request is None and not resuming_parse and not preserve_publication:
-            for field, value in _cleared_parser_values().items():
-                setattr(document, field, value)
-        if document.error is not None:
-            document.error = None
+            reset.update(_cleared_parser_values())
+        # A missed display update can also mean the worker was replaced before parsing.
+        if not display_initialized or any(getattr(document, field) is not None for field in reset):
+            cleared = await session.execute(
+                update(Document).where(
+                    Document.id == document_id,
+                    Document.control_revision == control_revision,
+                    Document.status.in_(active_states + [DocumentStatus.FAILED]),
+                    Document.processing_run_id == (run_id if display_initialized else previous_run_id),
+                    owns_claim,
+                ).values(**reset)
+            )
+            if cleared.rowcount != 1:
+                await _yield_after_document_transition_lost(session, document_id, control_revision, owns_claim)
         await session.commit()
 
     try:
@@ -588,7 +624,7 @@ async def _process_document_unlocked(
                 stored = await session.execute(
                     update(Job)
                     .where(
-                        Job.id == job.id,
+                        *claimed_job,
                         job_payload_matches(session, payload),
                         Job.document_id.in_(
                             select(Document.id).where(
@@ -671,7 +707,7 @@ async def _process_document_unlocked(
                 bound = await session.execute(
                     update(Job)
                     .where(
-                        Job.id == job.id,
+                        *claimed_job,
                         job_payload_matches(session, payload),
                         Job.document_id.in_(
                             select(Document.id).where(
@@ -688,6 +724,7 @@ async def _process_document_unlocked(
                             "control_revision": control_revision,
                             "extraction_model": configured_extraction_model(runtime_settings),
                             "vector_identity": configured_embedding_identity(runtime_settings),
+                            "vector_target": vector_target(runtime_settings),
                         }
                     )
                     .execution_options(synchronize_session=False)
@@ -729,7 +766,7 @@ async def _process_document_unlocked(
         if document.control_revision != control_revision:
             raise JobPaused() from e
         if document.status in _CONTROL_TRANSITION_STATES or document.status == DocumentStatus.PAUSED:
-            await _yield_after_document_transition_lost(session, document_id, control_revision)
+            await _yield_after_document_transition_lost(session, document_id, control_revision, owns_claim)
         layer, stage = _classify_document_failure(e, document.status)
         expected_status = document.status
         message = getattr(e, "message", None) or str(e)
@@ -752,6 +789,7 @@ async def _process_document_unlocked(
                 Document.id == document.id,
                 Document.control_revision == control_revision,
                 Document.status == expected_status,
+                owns_claim,
             )
             .values(
                 status=DocumentStatus.FAILED,
@@ -763,7 +801,7 @@ async def _process_document_unlocked(
             .execution_options(synchronize_session=False)
         )
         if failed.rowcount != 1:
-            await _yield_after_document_transition_lost(session, document_id, control_revision)
+            await _yield_after_document_transition_lost(session, document_id, control_revision, owns_claim)
         log.warning(
             "文档处理失败 doc=%s layer=%s stage=%s error=%s",
             document.id,
@@ -777,53 +815,8 @@ async def _process_document_unlocked(
     await session.refresh(document)
     if document.status in _DELETE_CONTROL_STATES:
         raise JobPaused()
-    from sag_api.services.document_service import publish_document_result
-
     await refresh_payload()
-    if not await publish_document_result(
-        session,
-        source,
-        document,
-        job,
-        result,
-        expected_run_id=run_id if display_initialized else previous_run_id,
-    ):
-        await _yield_after_document_transition_lost(session, document_id, control_revision)
-    await session.commit()
-    try:
-        from sag_api.sag.image_vectors import (
-            delete_by_document,
-            index_document_images_if_enabled,
-            is_image_embedding_enabled,
-            published_parent_for,
-        )
-
-        runtime_settings = getattr(engine_manager, "_settings", None)
-        if runtime_settings is not None:
-            if is_image_embedding_enabled(runtime_settings) and document.sag_source_id:
-                published_md = await engine_manager.get_document_markdown(
-                    source.sag_source_config_id,
-                    document.sag_source_id,
-                    source=source,
-                )
-                if published_md:
-                    await index_document_images_if_enabled(
-                        settings=runtime_settings,
-                        source_id=source.id,
-                        document_id=document.id,
-                        markdown=published_md,
-                        publication_id=document.sag_source_id,
-                        published_parent=published_parent_for(document.storage_path),
-                    )
-            else:
-                await asyncio.to_thread(
-                    delete_by_document,
-                    runtime_settings.effective_data_dir,
-                    document.id,
-                    generation=getattr(runtime_settings, "active_vector_generation", None),
-                )
-    except Exception:  # noqa: BLE001 - 图片旁路向量化失败不阻断文档发布
-        log.warning("文档图片向量同步失败 doc=%s", document.id, exc_info=True)
+    await accept_receipt(result, run_id if display_initialized else previous_run_id)
     log.info(
         "文档处理完成 doc=%s parser=%s cached=%s chunks=%d events=%d tokens=%d",
         document.id,
@@ -833,15 +826,6 @@ async def _process_document_unlocked(
         events.event_count,
         token_usage,
     )
-    if job_queue is not None:
-        from sag_api.services.universe_service import schedule_universe_refresh
-
-        await schedule_universe_refresh(
-            session,
-            job_queue,
-            source_id=source.id,
-            reason="document_processed",
-        )
 
 
 async def delete_document_task(

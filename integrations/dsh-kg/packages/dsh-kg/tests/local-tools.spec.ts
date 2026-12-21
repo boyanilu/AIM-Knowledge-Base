@@ -99,12 +99,142 @@ function fakeFs(bytes = new TextEncoder().encode('# note')) {
 
 function fakeAttachments() {
   return {
-    imageLimits: { maxImageBytes: 1024, maxMessageImageBytes: 2048 },
+    imageLimits: { maxImageBytes: 1024, maxMessageImageBytes: 2048, maxImagePixels: 8192, mediaTypes: ['image/png'] },
     saveImage: vi.fn().mockResolvedValue({
       attachmentId: 'attachment-1', mediaType: 'image/png', bytes: 4, width: 1, height: 1, name: 'p1.png',
     }),
   }
 }
+
+function imageSearchFixture(text = '', api = gateway() as KgGateway) {
+  const data = new Uint8Array([137, 80, 78, 71])
+  const image = (id: string) => ({ type: 'image', attachment: {
+    attachmentId: id, mediaType: 'image/png', name: 'private-name.png', width: 1, height: 1, bytes: data.length,
+  } })
+  const first = image('first')
+  const second = image('second')
+  const message = (kind: string, content: unknown[]) => ({
+    type: 'user/message', surfaceOp: 'append', data: { source: { kind }, content },
+  })
+  const history = [
+    message('user', [image('previous-turn')]),
+    { type: 'turn/end' },
+    { type: 'turn/start' },
+    { type: 'step/start' },
+    message('user', [first, { type: 'text', text }, second]),
+    { type: 'step/end' },
+    { type: 'step/start' },
+    message('runtime-context', [image('injected')]),
+    { type: 'agent/inbox/spliced', data: { inserted: [message('user', [image('pending')]).data] } },
+    { type: 'tool/result', data: { content: [image('tool')] } },
+    { type: 'tool/call', data: { callId: 'search' } },
+  ]
+  const session = {
+    id: 'session', isOwnSeq: () => true,
+    readEvents: vi.fn(async (from: number) => history.map((item, seq) => ({ ...item, seq })).slice(from)),
+  }
+  const boundary = { openTurnStartSeq: 2 as number | null, lastStepBoundary: { kind: 'start', seq: 6 } }
+  const context = {
+    ...exec, callId: 'search', agent: { id: session.id, session, ctx: { get: () => ({ turnBoundaryOf: () => boundary }) } },
+  } as unknown as ToolRunContext
+  const store = {
+    ...fakeAttachments(),
+    readImage: vi.fn(async ref => ({ ref, data })),
+  }
+  const manager = managerWith(api, {
+    capabilities: { schemaVersion: 1, capabilities: ['knowledge.search', 'knowledge.search.image'] },
+  })
+  const search = createSearchTool(manager, config, undefined, store as never)
+  return { search, context, store, data, first, second, history, session, boundary, api }
+}
+
+describe('current user image search', () => {
+  it.each(['', '这张图出自哪篇文献？'])('sends one selected image with the user text "%s" and carries image-only hits', async text => {
+    const http = vi.fn<typeof fetch>(async () => Response.json({
+      query: text, sections: [], stats: {}, images: [{
+        id: 'i', document_id: 'doc', source_id: 'kb', image_url: '/api/v1/sources/kb/assets/a.assets/images/p.png?publication=p',
+        chunk_id: 'target', match_kind: 'similar', context_status: 'chunk', reason: 'low_overlap',
+      }],
+    }))
+    const { search, context, store, second, data, session } = imageSearchFixture(text, createKgGateway(new KgApiClient(descriptor, http)))
+    const args = { image_index: 2, source_ids: ['kb'], strategy: 'vector', limit: 5, ...(text && { query: 'model rewrite' }) }
+    expect(validateJsonSchemaValue(search.parameters, args)).toEqual([])
+    const result = await search.execute(args, context)
+    expect(session.readEvents).toHaveBeenCalledWith(3)
+    expect(store.readImage).toHaveBeenCalledExactlyOnceWith(second.attachment, context.signal)
+    expect(http).toHaveBeenCalledExactlyOnceWith(`${descriptor.apiUrl}/search/image`, expect.objectContaining({
+      method: 'POST', redirect: 'error', signal: context.signal, headers: { Authorization: 'Bearer secret-token' },
+    }))
+    const form = http.mock.calls[0]![1]!.body as FormData
+    expect(Object.fromEntries(form)).toEqual({ query: text, source_ids: '["kb"]', top_k: '5', strategy: 'vector', file: expect.any(File) })
+    const file = form.get('file') as File
+    expect(file).toMatchObject({ name: 'query.png', type: 'image/png' })
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(data)
+    expect(validateJsonSchemaValue(search.output.schema, result)).toEqual([])
+    expect(result).toMatchObject({ query: text, imageIndex: 2, images: [{
+      chunkId: 'target', matchKind: 'similar', contextStatus: 'chunk', reason: 'low_overlap',
+    }] })
+    const [rendered] = search.output.render(args, result as JsonValue)
+    assert(rendered?.type === 'text')
+    expect(rendered.text).toContain('No text passages matched. Image results follow.')
+    expect(rendered.text).toContain('chunk target, match: similar, location: chunk, low_overlap')
+    expect(rendered.text).not.toContain('No KG evidence')
+  })
+
+  it('rejects unsupported, absent or out-of-scope image inputs without reading media or searching', async () => {
+    const { search, context, store, api, boundary, history, session } = imageSearchFixture()
+    const legacy = createSearchTool(managerWith(api), config, undefined, store as never)
+    await expect(legacy.execute({ image_index: 1 }, context)).rejects.toThrow('knowledge.search.image')
+    await expect(search.execute({}, context)).rejects.toThrow('query or image_index')
+    for (const index of [0, 3]) await expect(search.execute({ image_index: index }, context)).rejects.toThrow('image_index')
+    await expect(search.execute({ image_index: 1 }, { ...context, callId: 'different' as never })).rejects.toThrow('current user')
+    history.splice(4, 1)
+    await expect(search.execute({ image_index: 1 }, context)).rejects.toThrow('current user')
+    session.id = 'different-session'
+    await expect(search.execute({ image_index: 1 }, context)).rejects.toThrow('active DSH turn')
+    session.id = 'session'
+    boundary.openTurnStartSeq = null
+    await expect(search.execute({ image_index: 1 }, context)).rejects.toThrow('active DSH turn')
+    expect(store.readImage).not.toHaveBeenCalled()
+    expect(api.search).not.toHaveBeenCalled()
+  })
+
+  it('reports incomplete retrieval without treating it as an empty library', async () => {
+    const api = gateway()
+    api.search.mockResolvedValue({ query: '', summary: '', evidences: [], images: [], stats: { image_error: 'index_incomplete' } })
+    const { search, context } = imageSearchFixture('', api)
+    const args = { image_index: 1 }
+    const result = await search.execute(args, context)
+    expect(result).toMatchObject({ imageIndex: 1, imageError: 'index_incomplete' })
+    const [rendered] = search.output.render(args, result as JsonValue)
+    assert(rendered?.type === 'text')
+    expect(rendered.text).toContain('Image search incomplete (index_incomplete)')
+    expect(rendered.text).not.toContain('No KG evidence')
+  })
+
+  it('respects byte limits and aborts before sending an image if the host cancels its read', async () => {
+    const { search, first, store, context, api, data, boundary } = imageSearchFixture()
+    first.attachment.width = 9000
+    await expect(search.execute({ image_index: 1 }, context)).rejects.toThrow('pixel limit')
+    first.attachment.width = 1
+    first.attachment.bytes = store.imageLimits.maxImageBytes + 1
+    await expect(search.execute({ image_index: 1 }, context)).rejects.toThrow('size limit')
+    expect(store.readImage).not.toHaveBeenCalled()
+    const controller = new AbortController()
+    const reason = new Error('cancelled by host')
+    store.readImage.mockImplementationOnce(async ref => {
+      controller.abort(reason)
+      return { ref, data }
+    })
+    await expect(search.execute({ image_index: 2 }, { ...context, signal: controller.signal })).rejects.toBe(reason)
+    store.readImage.mockImplementationOnce(async ref => {
+      boundary.openTurnStartSeq = null
+      return { ref, data }
+    })
+    await expect(search.execute({ image_index: 2 }, context)).rejects.toThrow('could not verify')
+    expect(api.search).not.toHaveBeenCalled()
+  })
+})
 
 describe('local KG tools', () => {
   it('lets KG bound a long JEV search while forwarding host cancellation', async () => {
@@ -167,14 +297,15 @@ describe('local KG tools', () => {
       'kg_upload_file', 'kg_ingest_text',
     ])
     const localSearch = tools.find(tool => tool.name === 'kg_search')!
-    expect(Object.keys(localSearch.parameters.properties ?? {})).toEqual(['query', 'source_ids', 'strategy', 'limit'])
+    expect(Object.keys(localSearch.parameters.properties ?? {})).toEqual(['query', 'image_index', 'source_ids', 'strategy', 'limit'])
     expect(localSearch.parameters.properties).toMatchObject({
       query: { description: expect.stringContaining('titles') },
+      image_index: { type: 'integer' },
       source_ids: { type: 'array', items: { type: 'string' }, description: expect.stringContaining('sources[].id') },
       strategy: { enum: ['vector', 'multi', 'multi_es_fast', 'multi_jev'] },
       limit: { type: 'integer', description: expect.stringContaining('top_k') },
     })
-    expect(Object.keys((localSearch.output.schema as { properties: Record<string, unknown> }).properties)).toEqual(['query', 'retrieval', 'hasMore', 'evidences', 'images'])
+    expect(Object.keys((localSearch.output.schema as { properties: Record<string, unknown> }).properties)).toEqual(['query', 'imageIndex', 'imageError', 'retrieval', 'hasMore', 'evidences', 'images'])
     expect(JSON.stringify(localSearch.output.schema)).not.toContain('namespaceId')
     const localRead = tools.find(tool => tool.name === 'kg_read')!
     expect(Object.keys(localRead.parameters.properties ?? {})).toEqual(['evidence_ref', 'offset', 'max_chars'])

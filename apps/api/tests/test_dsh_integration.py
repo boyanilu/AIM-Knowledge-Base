@@ -196,7 +196,11 @@ def test_connection_file_path_uses_override_and_platform_config_directories(
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     assert connection_file_path(SimpleNamespace(dsh_connection_file=None)) == (
-        tmp_path / "appdata" / "SAG" / "dsh-connection.json"
+        tmp_path / "appdata" / "AIM-KB" / "connection.json"
+    )
+    monkeypatch.setenv("APPDATA", "")
+    assert connection_file_path(SimpleNamespace(dsh_connection_file=None)) == (
+        tmp_path / "home" / "AppData" / "Roaming" / "AIM-KB" / "connection.json"
     )
 
 

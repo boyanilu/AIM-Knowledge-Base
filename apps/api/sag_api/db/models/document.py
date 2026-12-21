@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Index, Integer, String, Text, and_
+from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Index, Integer, String, Text, and_, case, select
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, column_property, declared_attr, mapped_column
 
 from sag_api.db.base import Base, IDMixin, TimestampMixin
-from sag_api.enums import DocumentStatus
+from sag_api.db.models.job import Job
+from sag_api.enums import DocumentStatus, JobType
 
 
 class Document(IDMixin, TimestampMixin, Base):
@@ -33,6 +34,10 @@ class Document(IDMixin, TimestampMixin, Base):
     processing_stage: Mapped[str | None] = mapped_column(String(32), nullable=True)
     processed_chunks: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_chunks: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    processed_images: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_images: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reused_images: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    failed_images: Mapped[int | None] = mapped_column(Integer, nullable=True)
     processing_run_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     token_usage: Mapped[int] = mapped_column(BigInteger, default=0)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -85,4 +90,25 @@ class Document(IDMixin, TimestampMixin, Base):
             cls.is_active.is_(True), cls.control_revision > 0,
             cls.sag_source_id.is_not(None), cls.sag_source_id != "",
             cls.status.not_in([DocumentStatus.DELETING, DocumentStatus.DELETE_FAILED]),
+        )
+
+    @declared_attr
+    def has_incomplete_image_index(cls) -> Mapped[bool]:
+        """Archive inventory only. A reparse changes stage and revision before replacing the publication."""
+        unfinished = select(Job.id).where(
+            Job.document_id == cls.id, Job.source_id == cls.source_id,
+            Job.type == JobType.PROCESS_DOCUMENT,
+            Job.image_checkpoint["phase"].as_string() == "image_indexing",
+            Job.image_checkpoint["operation_id"].as_string() == cls.published_operation_id,
+            Job.image_checkpoint["publication_id"].as_string() == cls.sag_source_id,
+        ).correlate_except(Job).exists()
+        # CASE short-circuits the correlated lookup even in SQLite's SELECT list.
+        return column_property(
+            case(
+                (cls.status == DocumentStatus.READY, False),
+                (~cls.has_publication, False),
+                (cls.processing_stage == "image_indexing", True),
+                else_=unfinished,
+            ),
+            deferred=True, raiseload=True,
         )

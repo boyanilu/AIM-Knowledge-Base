@@ -86,7 +86,7 @@ class ExternalEvidenceTool(Tool):
 registry.register(ExternalEvidenceTool())
 
 
-def test_repair_answer_image_urls_restores_mutated_version_and_preserves_external_images():
+def test_repair_answer_image_urls_only_normalizes_the_same_resource():
     good = (
         "/api/v1/sources/src/assets/book.parsed.mineru-v1-standard-auto.assets/"
         "images/page_3_image_5.jpg?publication=pub-1"
@@ -94,12 +94,13 @@ def test_repair_answer_image_urls_restores_mutated_version_and_preserves_externa
     bad = good.replace("mineru-v1", "mineru-v2")
     references = [{"alt": "图1-3 弹体坐标系", "url": good}]
 
-    assert _repair_answer_image_urls(f"![图1-3 弹体坐标系]({bad})", references) == (
-        f"![图1-3 弹体坐标系]({good})"
-    )
-    assert _repair_answer_image_urls(f"![图1-3 弹体坐标系]({good})", references) == (
-        f"![图1-3 弹体坐标系]({good})"
-    )
+    for url in (good, good.replace("page_", "%70age_"), good.split("?")[0]):
+        assert _repair_answer_image_urls(f"![图1-3 弹体坐标系]({url})", references) == f"![图1-3 弹体坐标系]({good})"
+    for url in (
+        bad, good.replace("pub-1", "pub-2"), good.replace("/src/", "/other/"),
+        good.replace("/images/", "/images/other/"), good + "&publication=pub-2",
+    ):
+        assert _repair_answer_image_urls(f"![图1-3 弹体坐标系]({url})", references) == "图1-3 弹体坐标系"
     external = "![external](https://example.com/image.png)"
     assert _repair_answer_image_urls(external, references) == external
     assert _repair_answer_image_urls(f"![图1-3 弹体坐标系]({bad})", []) == (
@@ -107,21 +108,20 @@ def test_repair_answer_image_urls_restores_mutated_version_and_preserves_externa
     )
 
 
-def test_repair_answer_image_urls_uses_unique_file_identity_and_drops_ambiguous_markup():
+def test_repair_answer_image_urls_requires_a_unique_full_relative_path():
     first = "/api/v1/sources/src/assets/first.assets/images/page_3_image_5.jpg?publication=pub-1"
-    second = "/api/v1/sources/src/assets/second.assets/images/page_3_image_5.jpg?publication=pub-2"
-    bad = first.replace("first.assets", "missing.assets")
+    second = first.replace("pub-1", "pub-2")
+    partial = "first.assets/images/page_3_image_5.jpg"
 
-    assert _repair_answer_image_urls("![changed caption](" + bad + ")", [{"alt": "Figure", "url": first}]) == (
+    assert _repair_answer_image_urls("![changed caption](" + partial + ")", [{"alt": "Figure", "url": first}]) == (
         f"![changed caption]({first})"
     )
 
     ambiguous = _repair_answer_image_urls(
-        f"![same]({bad})",
+        f"![same]({partial})",
         [{"alt": "same", "url": first}, {"alt": "same", "url": second}],
     )
     assert ambiguous == "same"
-    assert "missing.assets" not in ambiguous
 
 
 @pytest.mark.parametrize("strategy", ["vector", "multi", "multi_es_fast"])

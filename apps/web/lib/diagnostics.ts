@@ -1,10 +1,12 @@
+import { reportError, type ErrorEntry } from "./error-log";
+
 /**
  * 客户端诊断日志系统。
  *
  * 环形缓冲区自动记录模型配置、知识库操作和问答交互的关键事件，
  * 支持一键导出为 JSON 文件，方便研发同学排查问题。
  *
- * 日志绝不包含 API Key 等敏感信息。
+ * 会话事件对密钥字段脱敏。持久错误历史单独收集受限的诊断字段。
  */
 
 export type DiagEventType =
@@ -47,6 +49,7 @@ export interface DiagExport {
   model_config: Record<string, unknown> | null;
   capabilities: Record<string, unknown> | null;
   entries: DiagEntry[];
+  error_history?: ErrorEntry[];
   /** Real runtime log files captured from disk (desktop only). */
   desktop_log_files?: DiagLogFile[];
 }
@@ -177,6 +180,15 @@ export class DiagnosticsStore {
   }
 
   record(type: DiagEventType, data: Record<string, unknown> = {}): void {
+    // HTTP errors with a request ID and failed runs are already captured by the API.
+    if (type === "error" && !data.request_id && data.source && data.error_code !== "aborted") {
+      const operation = data.source === "sse" ? "sse" : data.source === "search-stream" ? "search" : "api";
+      if (data.error_code === "network" || data.error_code === "timeout") {
+        void reportError({ operation, code: data.error_code });
+      } else if (typeof data.status === "number" && data.status >= 400) {
+        void reportError({ operation, code: "http_error", status: data.status });
+      }
+    }
     const sanitized = sanitize(data) as Record<string, unknown>;
     this.buffer.push({
       seq: ++this.seq,
@@ -249,14 +261,18 @@ export function getDiagnosticsStore(): DiagnosticsStore {
   return globalStore;
 }
 
-/** 下载 JSON 文件到本地。 */
 export function downloadDiagnostics(export_: DiagExport): void {
-  const json = JSON.stringify(export_, null, 2);
+  downloadJson(export_, `diagnostics-${export_.exported_at.replace(/[:.]/g, "-")}.json`);
+}
+
+/** 下载 JSON 文件到本地。 */
+export function downloadJson(data: unknown, filename: string): void {
+  const json = JSON.stringify(data, null, 2);
   const blob = new Blob([json], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `diagnostics-${export_.exported_at.replace(/[:.]/g, "-")}.json`;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

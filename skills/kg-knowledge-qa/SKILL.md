@@ -39,11 +39,12 @@ Local mode provides all tools. Embedded mode exposes only `kg_search` and `kg_re
 
 ## kg_search parameters
 
-Only `query` is required. Use the active mode's fields. Follow explicit user and workspace preferences first.
+Pass `query` for text search. Local mode also accepts `image_index` when the backend advertises `knowledge.search.image`. Follow explicit user and workspace preferences first.
 
 | Field | Type | Mode | How to choose |
 | --- | --- | --- | --- |
 | `query` | string | Both | Nonblank, locally up to 4,000 characters. Preserve titles, identifiers and useful wording from hits. Keep guesses separate from evidence. |
+| `image_index` | integer | Local | Select one image from the current user message, starting at 1. Image search uses the user's original text automatically. Use a separate text search for rewritten queries. |
 | `source_ids` | string[] | Local | 1–256 verified KB IDs. Resolve names with `kg_list_sources`. Book titles belong in `query`. |
 | `strategy` | string | Local | `vector` suits semantic Q&A. Omit for the configured server default. See alternatives below. |
 | `namespaces` | string[] | Embedded | Nonempty array of configured namespace IDs. Omit for all configured namespaces. |
@@ -63,6 +64,7 @@ Replace `<…>` with actual IDs or returned values. The example sizes are illust
 | Request | Tool | JSON arguments |
 | --- | --- | --- |
 | 只指定书名 | `kg_search` | `{"query":"《工程制图》剖面线方向","strategy":"vector"}` |
+| 用本轮第一张上传图查出处 | `kg_search` | `{"image_index":1}` |
 | 在已确认的库中追查分类续文 | `kg_search` | `{"query":"《工程制图》剖视图按剖切范围分为 全剖视图 半剖视图","source_ids":["<KB ID>"],"strategy":"vector","limit":20}` |
 | 嵌入模式查指定空间 | `kg_search` | `{"query":"图纸比例","namespaces":["<namespace ID>"],"mode":"fast"}` |
 | 按要求摘录命中开头 | `kg_read` | `{"evidence_ref":"<evidence_ref>","offset":0,"max_chars":500}` |
@@ -71,6 +73,10 @@ Replace `<…>` with actual IDs or returned values. The example sizes are illust
 | 查文档状态 | `kg_get_document` | `{"source_id":"<KB ID>","document_id":"<document ID>"}` |
 
 ## Figures
+
+用户要从库里找上传图时，按本轮图片顺序分别用 `image_index` 检索，保留指定范围。不能用路径、历史附件或工具返回的图片代替。当前模式或后端不支持、附件不可用、索引不完整时，说清实际查到的范围，不能据此断言库里没有。
+
+按每张图的 `matchKind` 说明证据强度。`exact` 表示像素一致，`near_duplicate` 表示高度匹配，`partial_match` 仅支持对应局部，`similar` 只是相似候选，`unverified` 表示未能核验。只问原图时不要用相似图冒充。库图自己的出处以该图返回的版本化链接为准，图号和子图须另有原文依据。只有图片命中时也可引用其出处。
 
 结合问题、图题和上下文判断插图能否帮助理解。合适时把本轮结果里的 `figure_markdown` 原样放在相应说明旁，DSH 会显示原图和可点击的图注。文字已经说清楚时可以不配图。不要为配图增加检索或工具调用。
 
