@@ -140,7 +140,7 @@ async def test_parked_image_does_not_consume_top_k(configured, monkeypatch):
     await _index(configured, _document("parked", "before"), _FIRST)
     await _index(configured, _document("active", "after"), _SECOND)
     monkeypatch.setattr(images, "embed_query_vector", AsyncMock(return_value=_FIRST))
-    hits, _ = await _recall_images(
+    result = await _recall_images(
         SimpleNamespace(_settings=configured),
         [
             SimpleNamespace(id="src", name="Manual", sag_source_config_id="cfg"),
@@ -149,7 +149,7 @@ async def test_parked_image_does_not_consume_top_k(configured, monkeypatch):
         query="diagram", image_attachment_id=None, top_k=1,
         publications={"cfg": ("after",), "other-cfg": ("before",)},
     )
-    assert [hit.document_id for hit in hits] == ["active"]
+    assert result and [hit.document_id for hit in result.hits] == ["active"]
 
 
 @pytest.mark.parametrize("vectors", [True, False])

@@ -49,6 +49,7 @@ export interface ConversationMessageItemProps {
   onCitationClick?: (
     citation: Citation,
     message: ConversationTranscriptMessage,
+    imageUrl?: string,
   ) => void;
   onToolMatchClick?: (
     match: AgentActivityMatch,
@@ -68,7 +69,7 @@ export interface ConversationTranscriptProps<
   live?: ConversationLiveActivity;
   assistantAvatar?: React.ReactNode;
   empty?: React.ReactNode;
-  onCitationClick?: (citation: Citation, message: Message) => void;
+  onCitationClick?: (citation: Citation, message: Message, imageUrl?: string) => void;
   onToolMatchClick?: (
     match: AgentActivityMatch,
     step: AgentActivityStep,
@@ -95,7 +96,7 @@ export const ConversationMessageItem = React.memo(function ConversationMessageIt
 }: ConversationMessageItemProps) {
   const t = useTranslations("Conversation");
   const handleCitationClick = React.useCallback(
-    (citation: Citation) => onCitationClick?.(citation, message),
+    (citation: Citation, imageUrl?: string) => onCitationClick?.(citation, message, imageUrl),
     [message, onCitationClick],
   );
   const handleToolMatchClick = React.useCallback(
@@ -155,6 +156,7 @@ export const ConversationMessageItem = React.memo(function ConversationMessageIt
         {steps.length > 0 && (
           <AgentActivityTimeline
             steps={steps}
+            citations={streaming ? undefined : message.citations}
             collapsed={activity?.collapsed}
             onToggle={activity?.onToggle}
             onMatchClick={handleToolMatchClick}

@@ -596,7 +596,7 @@ async def test_approve_endpoint_resumes_owned_tool_call():
 
 
 @pytest.mark.asyncio
-async def test_ask_stream_repairs_model_mutated_image_url_before_persistence(monkeypatch):
+async def test_ask_stream_normalizes_only_same_resource_before_persistence(monkeypatch):
     import json
 
     from sag_api.main import app
@@ -607,6 +607,8 @@ async def test_ask_stream_repairs_model_mutated_image_url_before_persistence(mon
         "images/page_3_image_5.jpg?publication=pub-1"
     )
     bad = good.replace("mineru-v1", "mineru-v2")
+    encoded = good.replace("page_", "%70age_")
+    expected = f"![图1-3]({good})\n另一个目录"
 
     class MutatingImageLLM(AgenticLLM):
         async def stream_turn(self, request, cancellation):
@@ -617,7 +619,7 @@ async def test_ask_stream_repairs_model_mutated_image_url_before_persistence(mon
                     finish_reason="tool_calls",
                 )
                 return
-            yield ModelChunk(text_delta=f"![图1-3]({bad})", finish_reason="stop")
+            yield ModelChunk(text_delta=f"![图1-3]({encoded})\n![另一个目录]({bad})", finish_reason="stop")
 
     async def fake_image_search(self, args, ctx):
         return HostToolResult(content=f"![图1-3]({good})", data={"section_count": 0})
@@ -642,7 +644,7 @@ async def test_ask_stream_repairs_model_mutated_image_url_before_persistence(mon
                 elif line.startswith("data:") and event_name == "run.completed":
                     completed = json.loads(line.split(":", 1)[1].strip())["payload"]
             assert completed is not None
-            assert completed["output"] == f"![图1-3]({good})"
+            assert completed["output"] == expected
             assert "mineru-v2" not in completed["output"]
             messages = (
                 await client.get(
@@ -651,5 +653,5 @@ async def test_ask_stream_repairs_model_mutated_image_url_before_persistence(mon
                 )
             ).json()["items"]
             assistant = [message for message in messages if message["role"] == "assistant"][-1]
-            assert assistant["content"] == f"![图1-3]({good})"
+            assert assistant["content"] == expected
             assert "mineru-v2" not in assistant["content"]

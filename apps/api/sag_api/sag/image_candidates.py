@@ -39,16 +39,23 @@ class DocumentImageCandidate:
 
     def read_bytes(self) -> bytes:
         """Verify a scan result again when preparing its embedding payload."""
-        path = Path(self.file_path)
-        original = checked_image_stat(path)
-        with path.open("rb") as fp:
-            current = os.fstat(fp.fileno())
-            if not os.path.samestat(original, current) or current.st_nlink != 1:
-                raise OSError("读取期间图片文件已被替换")
-            data = fp.read(_MAX_IMAGE_BYTES + 1)
-        if not data or len(data) > _MAX_IMAGE_BYTES:
-            raise OSError("图片文件大小异常")
-        return data
+        return read_image_bytes(self.file_path)
+
+
+def read_image_bytes(file_path: str) -> bytes:
+    """Recheck a confined image at open time and bound the bytes read."""
+    path = Path(file_path)
+    original = checked_image_stat(path)
+    if not 0 < original.st_size <= _MAX_IMAGE_BYTES:
+        raise OSError("图片文件大小异常")
+    with path.open("rb") as fp:
+        current = os.fstat(fp.fileno())
+        if not os.path.samestat(original, current) or current.st_nlink != 1:
+            raise OSError("读取期间图片文件已被替换")
+        data = fp.read(_MAX_IMAGE_BYTES + 1)
+    if not data or len(data) > _MAX_IMAGE_BYTES:
+        raise OSError("图片文件大小异常")
+    return data
 
 
 @dataclass(slots=True)

@@ -4,6 +4,14 @@ import type { SearchResponse } from "@/lib/types";
 export const DEFAULT_SEARCH_TOP_K = 12;
 export const MAX_SEARCH_TOP_K = 50;
 
+export function imageSearchErrorKey(error: unknown) {
+  if (!error) return null;
+  if (error === "index_incomplete") return "imageIndexIncomplete";
+  if (error === "no_publications") return "imageNoPublications";
+  return error === "generation_changed" || error === "publication_changed"
+    ? "imageSourceChanged" : "imageSearchUnavailable";
+}
+
 export type SearchRunIntent = "replace" | "load-more";
 export type SearchPhase = "idle" | "searching" | "streaming" | "loading-more";
 
@@ -147,7 +155,7 @@ export function receiveSearchResult(
     result,
     busy: true,
     phase: "streaming",
-    summaryStreaming: true,
+    summaryStreaming: result.sections.length > 0 && Boolean(result.query.trim()),
     error: "",
   };
 }
@@ -177,12 +185,10 @@ export function completeSearchLifecycle(
     hasMore: boolean;
   },
 ): SearchLifecycleState {
-  const accumulatedSummary = current.result?.summary ?? "";
   return {
     ...current,
-    result: result.summary || !accumulatedSummary
-      ? result
-      : { ...result, summary: accumulatedSummary },
+    // A completed response may intentionally revoke all streamed evidence and text.
+    result,
     busy: false,
     phase: "idle",
     summaryStreaming: false,

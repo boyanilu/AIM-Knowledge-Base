@@ -78,6 +78,18 @@ class ErrorCode(StrEnum):
     LLM_EMPTY_RESPONSE = "llm_empty_response"
     """LLM 未返回任何候选答案。"""
 
+    IMAGE_INPUT_UNSUPPORTED = "image_input_unsupported"
+    """当前问答模型不支持图片输入。"""
+
+    IMAGE_DECODER_UNAVAILABLE = "image_decoder_unavailable"
+    """缺少本地图片解码组件。"""
+
+    HISTORY_IMAGE_FORBIDDEN = "history_image_forbidden"
+    """所选图片不属于当前用户在本会话中的指定消息。"""
+
+    HISTORY_IMAGE_UNAVAILABLE = "history_image_unavailable"
+    """所选历史图片已过期或无法读取。"""
+
     SCHEMA_VALIDATION_ERROR = "schema_validation_error"
     """模型输出不符合结构化 schema（如 references 的 minItems）。"""
 

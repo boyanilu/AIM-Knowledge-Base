@@ -115,6 +115,40 @@ describe("agent run activity", () => {
     });
   });
 
+  it("folds a streamed tool preamble back into its model step", () => {
+    const steps = reduce([
+      event("turn.started"),
+      event("message.delta", { role: "assistant", delta: "I will search" }),
+      event("message.completed", {
+        message: { role: "assistant" }, duration_ms: 80, has_tool_calls: true,
+      }),
+      event("message.delta", { role: "tool", delta: "private tool result" }),
+    ]);
+    expect(steps).toMatchObject([{ id: "thinking-1", kind: "thinking", ms: 80, status: "done" }]);
+  });
+
+  it("retains only publication-bound image references for each input and internal passage", () => {
+    const image_url = "/api/v1/sources/kb/assets/doc.assets/images/image.png?publication=pub";
+    const first = { image_url, match_kind: "exact", input_index: 1 };
+    const second = { ...first, input_index: 2, match_kind: "partial_match" };
+    const citation = {
+      n: 1, source_id: "kb", chunk_id: "chunk", heading: "Title", score: 0, snippet: "",
+      image_refs: [
+        { ...first, private_data: "discard" }, first, second,
+        { ...first, input_index: 0 }, { ...first, input_index: 2.5 }, { ...first, input_index: true },
+        { image_url }, null,
+        ...["https://example.com/image.png", image_url.split("?")[0], `${image_url}#source`,
+          `${image_url}&publication=other`, image_url.replace("/kb/", "/other/"),
+        ].map((url) => ({ image_url: url, match_kind: "exact" })),
+      ],
+    };
+    const results = citationsFromArtifacts({ citations: [
+      citation, { ...citation, n: 2, chunk_id: null },
+      { ...citation, n: 3, kind: "external", url: "https://example.com" },
+    ] });
+    expect(results.map((entry) => entry.image_refs)).toEqual([[first, second], undefined, undefined]);
+  });
+
   it("records observable tool failures", () => {
     const steps = reduce([
       event("tool.started", {

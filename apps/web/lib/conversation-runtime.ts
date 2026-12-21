@@ -6,8 +6,8 @@ import {
   settleActiveSteps,
   type LiveStep,
 } from "./agent-run-activity";
-import type { AgentEvent, AgentRunOutcome } from "./sse";
-import { clientErrorMessage } from "../i18n/client-errors";
+import { AgentStreamProtocolError, type AgentEvent, type AgentRunOutcome } from "./sse";
+import { clientErrorMessage, serverErrorMessage } from "../i18n/client-errors";
 import type {
   Citation,
   Message,
@@ -38,6 +38,7 @@ export interface ConversationTransport {
     threadId: string;
     query: string;
     attachmentIds?: string[];
+    historyMessageId?: string;
     sourceIds?: string[];
     knowledgeOnly?: boolean;
     webEnabled: boolean;
@@ -144,6 +145,7 @@ export interface ConversationIndexSnapshot {
 export interface ConversationSendInput {
   query: string;
   attachmentIds?: string[];
+  historyMessageId?: string;
   sourceIds?: string[];
   sourceScope?: MessageSourceScope[];
   knowledgeOnly?: boolean;
@@ -196,6 +198,7 @@ interface ActiveOperation {
   flushTimer: ReturnType<typeof setTimeout> | null;
   stopTimer: ReturnType<typeof setTimeout> | null;
   stopRequested: boolean;
+  imageOutput: "pending" | "confirmed" | "unconfirmed" | null;
 }
 
 export class ConversationBusyError extends Error {
@@ -228,7 +231,7 @@ function normalizeMessage(message: Message): ConversationMessage {
     status === "failed" ? "failed" : status === "cancelled" ? "cancelled" : "persisted";
   const errorMessage =
     status !== "ok" && message.error && typeof message.error.message === "string"
-      ? message.error.message
+      ? serverErrorMessage(message.error.code, message.error.message)
       : undefined;
   return {
     id: message.id,
@@ -258,6 +261,17 @@ function persistentSteps(steps: LiveStep[]): MessageStep[] {
     delete persisted.progress;
     return persisted as MessageStep;
   });
+}
+
+function discardPreview(message: ConversationMessage, content = ""): ConversationMessage {
+  return {
+    ...message,
+    content,
+    citations: [],
+    steps: [],
+    promptPreview: undefined,
+    universeActivation: undefined,
+  };
 }
 
 function updateMessage(
@@ -482,6 +496,7 @@ export class ConversationRuntime {
     sessionId: string,
     cursor: string | null,
     mode: "replace" | "prepend",
+    recoverAfterUserId?: string,
   ): Promise<void> {
     const current = this.record(sessionId).snapshot;
     if (!current.threadId) return;
@@ -510,6 +525,16 @@ export class ConversationRuntime {
       if (!this.isCurrentHistory(sessionId, requestId)) return;
       const persisted = page.items.map(normalizeMessage);
       this.updateSession(sessionId, (snapshot) => {
+        // A disconnect can precede persistence. Do not replace the notice with an
+        // earlier conversation or a user message that still has no saved answer.
+        if (recoverAfterUserId) {
+          const index = persisted.findIndex(
+            (message) => message.role === "user" && message.id === recoverAfterUserId,
+          );
+          if (index < 0 || persisted[index + 1]?.role !== "assistant") {
+            return { ...snapshot, history: { ...snapshot.history, status: "ready" } };
+          }
+        }
         const currentIds = new Set(snapshot.messages.map((message) => message.id));
         const merged =
           mode === "prepend"
@@ -523,6 +548,7 @@ export class ConversationRuntime {
           !reachedWindow && addedMessage && page.has_more && Boolean(page.next_cursor);
         return {
           ...snapshot,
+          error: recoverAfterUserId && !snapshot.run ? null : snapshot.error,
           messages,
           history: {
             requestId,
@@ -580,6 +606,7 @@ export class ConversationRuntime {
       flushTimer: null,
       stopTimer: null,
       stopRequested: false,
+      imageOutput: attachmentIds.length ? "pending" : null,
     };
     this.activeOperation = operation;
     this.touch(sessionId);
@@ -654,6 +681,7 @@ export class ConversationRuntime {
         threadId,
         query,
         attachmentIds: attachmentIds.length ? attachmentIds : undefined,
+        historyMessageId: input.historyMessageId,
         sourceIds: sourceScope.length ? sourceScope.map((source) => source.id) : undefined,
         knowledgeOnly: input.knowledgeOnly,
         webEnabled: input.webEnabled === true,
@@ -664,6 +692,11 @@ export class ConversationRuntime {
       return { threadId, outcome };
     } catch (reason) {
       const cancelled = operation.stopRequested || isAbortError(reason);
+      if (operation.imageOutput === "pending"
+        && (operation.lastSequence >= 0 || reason instanceof AgentStreamProtocolError)) {
+        operation.imageOutput = "unconfirmed";
+      }
+      const unconfirmed = operation.imageOutput === "unconfirmed";
       const outcome: AgentRunOutcome = cancelled
         ? { status: "cancelled", runId: operation.runId ?? "" }
         : {
@@ -671,11 +704,14 @@ export class ConversationRuntime {
             runId: operation.runId ?? "",
             error: {
               code: "stream_error",
-              message: errorMessage(reason, clientErrorMessage("connectionInterrupted")),
+              message: unconfirmed ? clientErrorMessage("imageAnswerUnconfirmed")
+                : errorMessage(reason, clientErrorMessage("connectionInterrupted")),
             },
           };
       await this.finishOperation(operation, outcome);
-      if (cancelled) {
+      // A network failure mid-answer has its own recoverable bubble. Do not
+      // also show a raw transport error after a successful history refresh.
+      if (cancelled || unconfirmed) {
         const threadId = this.getSessionSnapshot(sessionId).threadId;
         if (!threadId) throw reason;
         return { threadId, outcome };
@@ -733,7 +769,12 @@ export class ConversationRuntime {
       .reverse()
       .find((message) => message.role === "user");
     if (!user) throw new Error(clientErrorMessage("originalQuestionMissing"));
-    return this.send(sessionId, { query: user.content });
+    return this.send(sessionId, {
+      query: user.content,
+      attachmentIds: user.attachments.map(({ id }) => id),
+      historyMessageId: user.attachments.length ? user.id : undefined,
+      sourceScope: user.sourceScope ?? undefined,
+    });
   }
 
   async deleteMessage(sessionId: string, messageId: string): Promise<void> {
@@ -830,12 +871,48 @@ export class ConversationRuntime {
 
     const snapshot = this.getSessionSnapshot(operation.sessionId);
     if (!snapshot.run || snapshot.run.requestId !== operation.requestId) return;
-    const nextSteps = reduceAgentRunSteps(snapshot.run.steps, event, this.now());
+    const interrupted = event.type === "run.failed" || event.type === "run.cancelled";
+    const terminal = event.type === "run.completed" || interrupted;
+    const invalidated = terminal && event.payload.image_sources_invalidated === true;
+    if (terminal && operation.imageOutput) {
+      operation.imageOutput = !invalidated && event.payload.output_unconfirmed === true
+        ? "unconfirmed"
+        : "confirmed";
+    }
+    const discard = invalidated || operation.imageOutput === "unconfirmed";
+    const hasCanonicalCitations = Array.isArray(event.payload.citations);
+    const output = interrupted ? event.payload.partial_output : event.payload.output;
+    // Older servers sent an empty partial_output even after streaming text.
+    const canonicalOutput = terminal && typeof output === "string"
+      && (!interrupted || output !== "" || hasCanonicalCitations)
+      ? output
+      : null;
+    const resetAssistant =
+      (event.type === "message.started" && event.payload.role === "assistant")
+      || (event.type === "message.completed" && event.payload.has_tool_calls === true
+        && objectValue(event.payload.message).role === "assistant");
+    const nextSteps = discard ? [] : reduceAgentRunSteps(snapshot.run.steps, event, this.now());
     let messages = snapshot.messages;
     let pendingApproval = snapshot.run.pendingApproval;
     let error = snapshot.error;
 
-    if (event.type === "run.started") {
+    if (discard || resetAssistant || canonicalOutput !== null) {
+      if (operation.flushTimer) clearTimeout(operation.flushTimer);
+      operation.flushTimer = null;
+      operation.pendingTokens = "";
+    }
+
+    if (discard) {
+      // Drop stale evidence immediately, even if history cannot be refreshed.
+      pendingApproval = null;
+      messages = updateMessage(messages, operation.assistantMessageId, (message) =>
+        discardPreview(message, invalidated && typeof output === "string" ? output : ""),
+      );
+    } else if (resetAssistant) {
+      messages = updateMessage(messages, operation.assistantMessageId, (message) => ({
+        ...message, content: "",
+      }));
+    } else if (event.type === "run.started") {
       if (Array.isArray(event.payload.source_scope)) {
         messages = updateMessage(messages, operation.userMessageId, (message) => ({
           ...message,
@@ -857,17 +934,8 @@ export class ConversationRuntime {
           citations: mergeCitations(message.citations, citations),
         }));
       }
-    } else if (event.type === "run.completed") {
-      const canonicalOutput = typeof event.payload.output === "string"
-        ? event.payload.output
-        : null;
-      if (canonicalOutput !== null) {
-        if (operation.flushTimer) clearTimeout(operation.flushTimer);
-        operation.flushTimer = null;
-        operation.pendingTokens = "";
-      }
+    } else if (terminal) {
       const citations = citationsFromArtifacts({ citations: event.payload.citations });
-      const hasCanonicalCitations = Array.isArray(event.payload.citations);
       if (
         canonicalOutput !== null
         || hasCanonicalCitations
@@ -907,7 +975,8 @@ export class ConversationRuntime {
     } else if (event.type === "tool.started") {
       const id = String(event.payload.tool_call_id ?? "");
       if (pendingApproval?.toolCallId === id) pendingApproval = null;
-    } else if (event.type === "message.delta") {
+    } else if (event.type === "message.delta"
+      && (event.payload.role === undefined || event.payload.role === "assistant")) {
       operation.pendingTokens += String(event.payload.delta ?? "");
       this.scheduleTokenFlush(operation);
     } else if (event.type === "universe.activation") {
@@ -921,7 +990,10 @@ export class ConversationRuntime {
       } catch {
         // Universe projection is a secondary consumer of the conversation run.
       }
-    } else if (event.type === "run.failed" || event.type === "run.cancelled") {
+    }
+    if (operation.imageOutput === "unconfirmed") {
+      error = clientErrorMessage("imageAnswerUnconfirmed");
+    } else if (interrupted) {
       const failure = objectValue(event.payload.error);
       error =
         event.type === "run.cancelled"
@@ -1027,51 +1099,35 @@ export class ConversationRuntime {
       clearTimeout(operation.stopTimer);
       operation.stopTimer = null;
     }
-    this.flushTokens(operation);
+    const unconfirmed = operation.imageOutput === "unconfirmed"
+      || (operation.imageOutput === "pending" && operation.lastSequence >= 0);
+    if (unconfirmed) operation.pendingTokens = "";
+    else this.flushTokens(operation);
 
     const snapshot = this.getSessionSnapshot(operation.sessionId);
-    const failure = outcome.error?.message ?? (
-      outcome.status === "cancelled"
-        ? clientErrorMessage("stopped")
-        : clientErrorMessage("generationFailed")
-    );
+    const delivery: ConversationDelivery = outcome.status === "completed"
+      ? (unconfirmed ? "failed" : "complete")
+      : outcome.status;
+    let errorText: string | undefined;
+    if (unconfirmed) errorText = clientErrorMessage("imageAnswerUnconfirmed");
+    else if (delivery === "cancelled") errorText = clientErrorMessage("stopped");
+    else if (delivery === "failed") errorText = outcome.error?.message ?? clientErrorMessage("generationFailed");
     const liveSteps = snapshot.run?.requestId === operation.requestId ? snapshot.run.steps : [];
-    const steps =
-      outcome.status === "completed"
-        ? settleActiveSteps(liveSteps, this.now())
-        : settleActiveSteps(
-            liveSteps,
-            this.now(),
-            "error",
-            outcome.status === "cancelled" ? clientErrorMessage("stopped") : failure,
-          );
-    const delivery: ConversationDelivery =
-      outcome.status === "completed"
-        ? "complete"
-        : outcome.status === "cancelled"
-          ? "cancelled"
-          : "failed";
+    const steps = unconfirmed ? [] : settleActiveSteps(
+      liveSteps, this.now(), delivery === "complete" ? "done" : "error", errorText,
+    );
     const assistantMessageId = outcome.messageId || operation.assistantMessageId;
-    const errorText =
-      outcome.status === "cancelled"
-        ? clientErrorMessage("stopped")
-        : outcome.status === "failed"
-          ? failure
-          : undefined;
     this.activeOperation = null;
     this.updateSession(
       operation.sessionId,
       (current) => ({
         ...current,
-        error: outcome.status === "completed" ? null : failure,
+        error: errorText ?? null,
         messages: this.boundMessages(
           operation.sessionId,
           updateMessage(current.messages, operation.assistantMessageId, (message) => ({
-            ...message,
+            ...(unconfirmed ? discardPreview(message) : message),
             id: assistantMessageId,
-            // 失败/取消时保留已流出的 partial content;为空时也不再塞错误文本，
-            // 错误说明改由 errorMessage 承载,与后端持久化的 (content, error) 分离一致。
-            content: message.content,
             delivery,
             errorMessage: errorText,
             steps: persistentSteps(steps),
@@ -1088,11 +1144,9 @@ export class ConversationRuntime {
     this.notifyActivity();
 
     const threadId = this.getSessionSnapshot(operation.sessionId).threadId;
-    // 只有服务端确认落库（拿到 outcome.messageId）时才重拉历史，避免把仅存在于前端的
-    // 终态气泡（例如网络中断、老版本服务端）在 mergeHistory 中被过滤掉。
-    // 修复目标：失败气泡持久化后重跑 mergeHistory，把 (user, failed-assistant) 顺序稳住，
-    // 避免第二次成功回答落回底部时把失败气泡顶到最下。
-    if (threadId && outcome.messageId) {
+    if (threadId && unconfirmed) {
+      await this.loadHistoryPage(operation.sessionId, null, "replace", operation.userMessageId);
+    } else if (threadId && outcome.messageId) {
       await this.ensureHistory(operation.sessionId, { force: true });
     }
   }

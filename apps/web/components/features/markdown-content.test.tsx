@@ -263,6 +263,14 @@ $$`;
     expect(html).toContain("图片：图2");
   });
 
+  it("keeps streamed figure aliases inert until the server replaces them", () => {
+    const html = renderMarkdown("![图](#fig-1) [查看图源](#fig-1) [另一图](#fig-2#source)", true);
+    expect(html).toContain('data-image-loading="true"');
+    expect(html).toContain("查看图源");
+    expect(html).not.toMatch(/#fig-|<img|<a |<button|见原文件/);
+    expect(renderMarkdown("[文档锚点](#fig-1)")).toContain('href="#fig-1"');
+  });
+
   it("resolves bare relative asset image links when citation source_ids are provided", () => {
     const html = renderToStaticMarkup(
       <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>

@@ -51,6 +51,7 @@ export type DetailTarget =
       heading?: string;
       sourceName?: string;
       eventRefs?: CitationEventRef[];
+      imageUrl?: string;
     }
   | { kind: "document"; sourceId: string; documentId: string; title?: string };
 
@@ -81,7 +82,7 @@ function sameTarget(a: DetailTarget, b: DetailTarget): boolean {
     return a.sourceId === b.sourceId && a.documentId === b.documentId;
   }
   if (a.kind === "chunk" && b.kind === "chunk") {
-    return a.sourceId === b.sourceId && a.chunkId === b.chunkId;
+    return a.sourceId === b.sourceId && a.chunkId === b.chunkId && a.imageUrl === b.imageUrl;
   }
   return false;
 }
@@ -186,7 +187,7 @@ function RenderModeToggle({
   );
 }
 
-function TextBody({ text, mode }: { text: string; mode: "md" | "raw" }) {
+function TextBody({ text, mode, imageUrl }: { text: string; mode: "md" | "raw"; imageUrl?: string }) {
   // 纵向滚动由外层 DetailPanelOutlet/DetailPanelSheet 承担，避免"面板滚动条 + TextBody
   // 滚动条"双层套嵌导致的宽度抖动。但内部宽内容（大代码块/表格/长 URL）如果没有单独的
   // 横向出口，会顶穿容器；外层 overflow-x-hidden 会把它们裁掉表现为"右半边被截断"。
@@ -195,7 +196,7 @@ function TextBody({ text, mode }: { text: string; mode: "md" | "raw" }) {
   return (
     <div className="w-full min-w-0 max-w-full overflow-x-auto rounded-md border bg-muted/30 p-4">
       {mode === "md" ? (
-        <ChunkedMarkdown content={text} />
+        <ChunkedMarkdown content={text} highlightImageUrl={imageUrl} />
       ) : (
         <ChunkedRawText content={text} />
       )}
@@ -203,7 +204,7 @@ function TextBody({ text, mode }: { text: string; mode: "md" | "raw" }) {
   );
 }
 
-function ChunkView({
+export function ChunkView({
   target,
 }: {
   target: Extract<DetailTarget, { kind: "chunk" }>;
@@ -232,21 +233,30 @@ function ChunkView({
   React.useEffect(() => {
     let alive = true;
     setContent(null);
+    setMeta(null);
+    if (target.imageUrl) setMode("md");
     setError("");
     api
-      .getChunk(target.sourceId, target.chunkId)
+      .getChunk(target.sourceId, target.chunkId, target.imageUrl)
       .then((c) => {
         if (!alive) return;
         setContent(c.content);
         setMeta({ heading: c.heading || target.heading || tRef.current("chunk.fallbackHeading"), sourceName: c.source_name });
       })
-      .catch((e) => alive && setError(e instanceof ApiError ? e.message : tRef.current("chunk.loadFailed")));
+      .catch((e) => {
+        if (!alive) return;
+        if (target.imageUrl && e instanceof ApiError && e.status === 404) {
+          setError(tRef.current("chunk.imageExpired"));
+        } else {
+          setError(e instanceof ApiError ? e.message : tRef.current("chunk.loadFailed"));
+        }
+      });
     return () => {
       alive = false;
     };
     // 只依赖真正会变的字段，target 本身每次点击都是新对象引用；t 是每次渲染新引用（tRef 兜底）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target.sourceId, target.chunkId, target.heading]);
+  }, [target.sourceId, target.chunkId, target.heading, target.imageUrl]);
 
   if (error) {
     return <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>;
@@ -259,7 +269,7 @@ function ChunkView({
       </div>
     );
   }
-  if (citationEvent && eventTitle) {
+  if (!target.imageUrl && citationEvent && eventTitle) {
     const evidenceHeading = meta?.heading || target.heading || t("chunk.fallbackHeading");
     const evidenceSource = meta?.sourceName ?? target.sourceName ?? t("chunk.source");
     return (
@@ -330,7 +340,7 @@ function ChunkView({
         </div>
         <RenderModeToggle mode={mode} onChange={setMode} />
       </div>
-      <TextBody text={content} mode={mode} />
+      <TextBody text={content} mode={mode} imageUrl={target.imageUrl} />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import aclosing
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query
@@ -357,6 +358,8 @@ async def ask(
         thread=thread,
         query=body.query,
         attachments=body.attachments,
+        user_id=_user.id,
+        history_message_id=body.history_message_id,
         source_ids=body.source_ids,
         llm=llm,
     )
@@ -365,7 +368,7 @@ async def ask(
     async def event_gen():
         last = None
         try:
-            async for event in agent_service.generate_stream(
+            stream = agent_service.generate_stream(
                 SessionLocal,
                 plan=plan,
                 agent=agent,
@@ -375,11 +378,19 @@ async def ask(
                 tool_registry=tool_registry,
                 runtime=agent_runtime,
                 knowledge_only=not web_enabled,
-            ):
-                last = event
-                yield _sse(event.type, event.data)
-        except Exception as e:  # noqa: BLE001
-            log.exception("ask 流异常终止：%s", e)
+            )
+            async with aclosing(stream):
+                async for event in stream:
+                    encoded = _sse(event.type, event.data)
+                    last = event
+                    yield encoded
+        except Exception as error:  # noqa: BLE001
+            if plan.attachments:
+                log.warning("图片问答流异常终止 (%s)", type(error).__name__)
+            else:
+                log.exception("ask 流异常终止")
+            if last and last.type in (EventType.RUN_COMPLETED, EventType.RUN_FAILED, EventType.RUN_CANCELLED):
+                return
             run_id = last.data.get("run_id", "") if last is not None else ""
             sequence = int(last.data.get("sequence", 0)) + 1 if last is not None else 0
             data = {
@@ -390,9 +401,10 @@ async def ask(
                 "timestamp": datetime.now(UTC).isoformat(),
                 "turn": 0,
                 "payload": {
+                    "output_unconfirmed": True,
                     "error": {
                         "code": ErrorCode.STREAM_ERROR,
-                        "message": f"生成中断：{getattr(e, 'message', None) or e}",
+                        "message": "生成中断，回答尚未定稿，请刷新会话确认。",
                         "retryable": True,
                         "details": {},
                     }

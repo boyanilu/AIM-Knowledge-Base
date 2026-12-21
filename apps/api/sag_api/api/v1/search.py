@@ -2,16 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TypedDict
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
+from starlette.requests import ClientDisconnect
 
-from sag_api.core.config import settings
-from sag_api.core.db import get_session
+from sag_api.core.attachments import MAX_UPLOAD_MB, attachment_path, media_type_for_extension
+from sag_api.core.config import Settings, settings
+from sag_api.core.db import SessionLocal, get_session
 from sag_api.core.deps import (
     get_current_user,
     get_current_user_or_connector,
@@ -19,13 +26,15 @@ from sag_api.core.deps import (
     get_llm,
 )
 from sag_api.core.error_taxonomy import ErrorCode
-from sag_api.core.errors import ApiError, ValidationError
+from sag_api.core.errors import ApiError, ForbiddenError, PayloadTooLargeError, ValidationError
 from sag_api.core.logging import get_logger
 from sag_api.db.models import Source, User
 from sag_api.generation import LLMClient
 from sag_api.sag import EngineManager, RetrievedSection, SearchOutcome
+from sag_api.sag.image_vectors import is_image_embedding_enabled
 from sag_api.schemas.insight import EntityOut, GraphRelationOut
 from sag_api.schemas.search import (
+    ConnectorImageSearchRequest,
     EvalCompareRequest,
     EvalCompareResponse,
     EvalJudgeOut,
@@ -38,13 +47,17 @@ from sag_api.schemas.search import (
     SearchSourceHitOut,
     SectionOut,
 )
+from sag_api.services import chat_image_retrieval, image_retrieval
 from sag_api.services.citation_preview import attach_citations
 from sag_api.services.eval.llm_judge import judge_pairwise
+from sag_api.services.image_retrieval import ImageQuery, ImageRecall, recall_images
 from sag_api.services.retrieval_service import (
     DocumentSourceScope,
     EventScoreMap,
+    PublicationSnapshot,
     event_scores_from_evidence,
     filter_images_by_publication,
+    publication_snapshot,
     published_document_inputs,
     recall_event_scores,
     retrieve_relevant_sections,
@@ -175,94 +188,78 @@ async def _recall_images(
     image_attachment_id: str | None,
     top_k: int,
     publications: DocumentSourceScope,
-) -> tuple[list[ImageHitOut], list[float] | None]:
+    image_file: str | None = None,
+) -> ImageRecall | None:
     """独立图片召回通道（不与文本分数混排）；同时支持纯文搜图、图搜图与图文融合。"""
-    from sag_api.core.attachments import attachment_path
-    from sag_api.sag.image_vectors import (
-        embed_query_vector,
-        is_image_embedding_enabled,
-        search_images,
-    )
-
     configuration = getattr(engine_manager, "_settings", settings)
-    image_file: str | None = None
-    if image_attachment_id:
+    if image_attachment_id or image_file:
         if not is_image_embedding_enabled(configuration):
             raise ValidationError("当前 Embedding 模型不支持以图搜图/图搜文，请配置 qwen3-vl-embedding")
-        image_file = attachment_path(image_attachment_id.strip())
+        if image_attachment_id:
+            image_file = attachment_path(image_attachment_id.strip())
         if image_file is None:
             raise ValidationError("图片附件不存在或已失效")
     elif top_k <= 0 or not is_image_embedding_enabled(configuration):
-        return [], None
+        return None
 
-    try:
-        query_vector = await embed_query_vector(configuration, text=query, image_path=image_file)
-    except Exception:  # noqa: BLE001 - 文本搜索的旁路图片通道失败不阻断主检索
-        if image_file is not None:
-            raise
-        log.warning("旁路图片检索向量生成失败，已跳过图片通道", exc_info=True)
-        return [], None
-
-    if query_vector is None or top_k <= 0:
-        return [], query_vector
-
-    source_name_by_id = {source.id: source.name for source in sources}
-    try:
-        hits = await search_images(
-            configuration.effective_data_dir,
-            query_vector,
-            publications_by_source={s.id: publications.get(s.sag_source_config_id, ()) for s in sources},
-            top_k=top_k,
-            generation=getattr(configuration, "active_vector_generation", None),
-        )
-    except Exception:  # noqa: BLE001
-        if image_file is not None:
-            raise
-        log.warning("旁路图片检索查询失败，已跳过图片通道", exc_info=True)
-        return [], query_vector
-
-    hits = filter_images_by_publication(hits, sources, publications)
-    return (
-        [
-            ImageHitOut(
-                id=hit.id,
-                source_id=hit.source_id,
-                source_name=source_name_by_id.get(hit.source_id),
-                document_id=hit.document_id,
-                publication_id=hit.publication_id,
-                image_url=hit.image_url,
-                caption=hit.caption,
-                heading=hit.heading,
-                score=hit.score,
-            )
-            for hit in hits
-        ],
-        query_vector,
+    request = ImageQuery(
+        text=query,
+        image_path=image_file,
+        publications_by_source={s.id: publications.get(s.sag_source_config_id, ()) for s in sources},
+        top_k=max(6, top_k) if image_file and top_k else top_k,
+        generation=getattr(configuration, "active_vector_generation", None),
     )
+    if image_file and not any(request.publications_by_source.values()):
+        return ImageRecall(request, error="no_publications")
+    result = await recall_images(configuration, request, strict=image_file is not None)
+    result.hits = filter_images_by_publication(result.hits, sources, publications)
+    return result
+
+
+async def _search_images(
+    engine_manager: EngineManager, sources: list[Source], published: DocumentSourceScope,
+    sections: list[RetrievedSection], result: ImageRecall, limit: int,
+) -> list[ImageHitOut]:
+    """Keep the text-only side channel cheap. Verify uploaded images before truncating."""
+    hits = result.hits
+    evidence = {}
+    if result.query.image_path:
+        recall = chat_image_retrieval.combine_image_routes(
+            replace(result.query, top_k=limit), [(result, 0)], for_chat=False,
+        )
+        items = await chat_image_retrieval.resolve_image_candidates(
+            engine_manager, sources, recall, sections, published=published, limit=limit, for_chat=False,
+        )
+        evidence = {item.hit: item for item in items}
+        hits = list(evidence)
+    names = {source.id: source.name for source in sources}
+    images = []
+    for hit in hits[:limit]:
+        item = evidence.get(hit)
+        section = item.section if item and item.status == "chunk" else None
+        # Search cards also use the heading as a label when the caption is empty.
+        disputed = item and (item.caption.conflicts or item.status == "ambiguous")
+        images.append(ImageHitOut(
+            id=hit.id, source_id=hit.source_id, source_name=names.get(hit.source_id),
+            document_id=hit.document_id, publication_id=hit.publication_id, image_url=hit.image_url,
+            caption=f"{item.caption.title} {item.caption.panel}".strip() if item else hit.caption,
+            heading="" if disputed else hit.heading or (section.heading if section else ""), score=hit.score,
+            chunk_id=section.chunk_id if section else None, match_kind=item.match_kind if item else None,
+            context_status=item.status if item else None, reason=item.reason if item else None,
+        ))
+    return images
 
 
 async def _multimodal_search_outcome(
     engine_manager: EngineManager,
     sources: list[Source],
-    body: SearchRequest | GlobalSearchRequest,
+    body: SearchRequest | ConnectorImageSearchRequest,
     query_vector: list[float],
     published: dict[str, tuple[str, ...]],
     strategy: str,
 ) -> SearchOutcome:
     configuration = getattr(engine_manager, "_settings", settings)
-    search_reader = getattr(engine_manager, "_search", None)
-    if search_reader is None or not callable(getattr(search_reader, "search_chunk_vectors_by_vector", None)):
-        return SearchOutcome(
-            query=body.query,
-            sections=[],
-            stats={
-                "candidates": 0,
-                "requested_strategy": strategy,
-                "effective_strategy": "multimodal-vector",
-                "multimodal_fallback_used": False,
-            },
-        )
-    outcome = await search_reader.search_chunk_vectors_by_vector(
+    outcome = await engine_manager.search_chunk_vectors_by_vector(
         [(source.sag_source_config_id, source) for source in sources],
         query_vector,
         query_label=body.query,
@@ -281,14 +278,14 @@ async def _multimodal_search_outcome(
 async def _retrieve_search_evidence(
     engine_manager: EngineManager,
     sources: list[Source],
-    body: SearchRequest | GlobalSearchRequest,
+    body: SearchRequest | ConnectorImageSearchRequest,
     *,
     multimodal_vector: list[float] | None = None,
 ) -> tuple[SearchOutcome, EventScoreMap, bool]:
     configuration = getattr(engine_manager, "_settings", settings)
     strategy = body.strategy or configuration.search_strategy
 
-    if not body.query.strip() and body.image_attachment_id:
+    if not body.query.strip():
         if multimodal_vector is not None:
             published = await published_document_inputs(sources)
             outcome = await _multimodal_search_outcome(
@@ -309,7 +306,7 @@ async def _retrieve_search_evidence(
         body.query,
         strategy=strategy,
         top_k=body.top_k,
-        include_ranked_candidates=body.include_ranked_candidates,
+        include_ranked_candidates=isinstance(body, SearchRequest) and body.include_ranked_candidates,
     )
     if strategy == "multi_jev":
         outcome = await retrieval
@@ -327,7 +324,7 @@ async def _retrieve_search_evidence(
         )
         is_jev = False
 
-    if body.image_attachment_id and multimodal_vector is not None and not outcome.sections:
+    if multimodal_vector is not None and not outcome.sections:
         published = await published_document_inputs(sources)
         fallback = await _multimodal_search_outcome(
             engine_manager, sources, body, multimodal_vector, published, strategy,
@@ -341,26 +338,92 @@ async def _retrieve_search_evidence(
     return outcome, event_scores, is_jev
 
 
+@dataclass(frozen=True, slots=True)
+class _ImageScope:
+    configuration: Settings
+    generation: str | None
+    published: PublicationSnapshot
+    include_hidden: bool
+
+    async def problem(
+        self, sources: list[Source], sections: list[RetrievedSection], response: SearchResponse,
+    ) -> str | None:
+        if self.published != await publication_snapshot(sources):
+            return "publication_changed"
+        # A source may have switched partitions without changing a publication ID.
+        expected = {s.id: s.sag_source_config_id for s in sources}
+        async with SessionLocal() as session:
+            visible = await search_source_candidates(session, list(expected), include_hidden=self.include_hidden)
+            if {s.id: s.sag_source_config_id for s in visible} != expected:
+                return "publication_changed"
+            # Rebuild the descriptors in one batch. The same publication ID
+            # can now point at a new document or a different publish operation.
+            previous = [(hit, hit.citation) for hit in (*response.sections, *response.images)]
+            for hit, _ in previous:
+                hit.citation = None
+            await attach_citations(session, sections, response)
+            for hit, old in previous:
+                if not hit.citation or (old and hit.citation.revision != old.revision):
+                    return "publication_changed"
+        if self.generation != self.configuration.active_vector_generation:
+            return "generation_changed"
+        return None
+
+
 @dataclass(slots=True)
 class _PreparedGlobalSearch:
     sources: list[Source]
     outcome: SearchOutcome
     response: SearchResponse
+    scope: _ImageScope | None = None
+
+    @property
+    def summary_query(self) -> str:
+        image_result = self.response.stats.get("image_error") or (self.scope and self.response.images)
+        if not self.outcome.sections and image_result:
+            return ""
+        return self.outcome.query
+
+    async def recheck(self) -> bool:
+        if self.scope is None:
+            return True
+        if not self.sources:
+            return False
+        reason = await self.scope.problem(self.sources, self.outcome.sections, self.response)
+        if not reason:
+            return True
+        self.sources = []
+        self.outcome = SearchOutcome(query=self.response.query, sections=[])
+        self.response = SearchResponse(query=self.response.query, sections=[], stats={"image_error": reason})
+        return False
 
 
 async def _prepare_global_search(
     session: AsyncSession,
     engine_manager: EngineManager,
-    body: GlobalSearchRequest,
+    body: GlobalSearchRequest | ConnectorImageSearchRequest,
+    *,
+    image_file: str | None = None,
 ) -> _PreparedGlobalSearch:
     sources = await search_source_candidates(session, body.source_ids)
+    return await _prepare_search(session, engine_manager, body, sources, image_file=image_file)
+
+
+async def _prepare_search(
+    session: AsyncSession, engine_manager: EngineManager, body: SearchRequest | ConnectorImageSearchRequest,
+    sources: list[Source], *, image_file: str | None = None,
+) -> _PreparedGlobalSearch:
     # Retrieval and answer generation can be long-running. End the read-only
     # transaction as soon as source identity has been materialized so an SSE
     # request never occupies a pooled database connection while waiting on the
     # engine or model. SessionLocal uses expire_on_commit=False.
     await session.commit()
+    attachment_id = body.image_attachment_id if isinstance(body, SearchRequest) else None
+    has_image = bool(attachment_id or image_file)
     if not sources:
         outcome = SearchOutcome(query=body.query, sections=[], stats={"sources": 0})
+        if has_image:
+            outcome.stats["image_error"] = "no_publications"
         return _PreparedGlobalSearch(
             sources=[],
             outcome=outcome,
@@ -368,34 +431,32 @@ async def _prepare_global_search(
         )
 
     refs = {source.sag_source_config_id: source for source in sources}
-    published = await published_document_inputs(sources)
-    if body.image_attachment_id:
-        image_hits, mm_vector = await _recall_images(
-            engine_manager,
-            sources,
-            query=body.query,
-            image_attachment_id=body.image_attachment_id,
-            top_k=body.image_top_k,
-            publications=published,
+    snapshot = await publication_snapshot(sources) if has_image else None
+    published = snapshot.inputs if snapshot else await published_document_inputs(sources)
+    scope = None
+    configuration = getattr(engine_manager, "_settings", settings)
+    single_source = not isinstance(body, (GlobalSearchRequest, ConnectorImageSearchRequest))
+    if snapshot:
+        scope = _ImageScope(
+            configuration, configuration.active_vector_generation, snapshot,
+            include_hidden=single_source or bool(body.source_ids),
         )
+    images = _recall_images(
+        engine_manager, sources, query=body.query, image_attachment_id=attachment_id,
+        top_k=body.image_top_k, publications=published, image_file=image_file,
+    )
+    if has_image:
+        result = await images
         outcome, event_scores, is_jev = await _retrieve_search_evidence(
-            engine_manager,
-            sources,
-            body,
-            multimodal_vector=mm_vector,
+            engine_manager, sources, body, multimodal_vector=result.vector if result else None,
         )
     else:
-        (outcome, event_scores, is_jev), (image_hits, _) = await asyncio.gather(
-            _retrieve_search_evidence(engine_manager, sources, body),
-            _recall_images(
-                engine_manager,
-                sources,
-                query=body.query,
-                image_attachment_id=None,
-                top_k=body.image_top_k,
-                publications=published,
-            ),
+        (outcome, event_scores, is_jev), result = await asyncio.gather(
+            _retrieve_search_evidence(engine_manager, sources, body), images,
         )
+    if single_source:
+        for section in outcome.sections:
+            section.source_config_id = section.source_config_id or sources[0].sag_source_config_id
     graph_fields = await _event_graph_fields(
         engine_manager,
         outcome.sections,
@@ -403,16 +464,30 @@ async def _prepare_global_search(
         event_scores=event_scores,
         evidence_events_only=is_jev,
     )
-    if published != await published_document_inputs(sources):
+    image_hits = []
+    if not has_image and published != await published_document_inputs(sources):
         outcome = outcome.model_copy(update={"sections": []})
-        image_hits = []
         graph_fields = {"events": [], "entities": [], "relations": []}
+    elif result and result.hits and body.image_top_k:
+        image_hits = await _search_images(
+            engine_manager, sources, published, outcome.sections, result, body.image_top_k,
+        )
     stats = {
         **outcome.stats,
         "event_candidates": len(event_scores),
         "event_hits": len(graph_fields["events"]),
         "event_recall": "ranked_evidence" if is_jev else "vector+chunk" if event_scores else "chunk",
     }
+    if has_image and result:
+        error = result.error
+        if not error and body.image_top_k and not any(
+            hit.match_kind in image_retrieval.VISUAL_MATCHES for hit in image_hits
+        ):
+            error = await image_retrieval.image_index_problem(
+                configuration, result.query.publications_by_source, has_hits=bool(result.hits),
+            )
+        if error:
+            stats["image_error"] = error
 
     from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
 
@@ -439,9 +514,10 @@ async def _prepare_global_search(
         )
     outcome = outcome.model_copy(update={"sections": rewritten_sections})
 
-    return _PreparedGlobalSearch(
+    prepared = _PreparedGlobalSearch(
         sources=sources,
         outcome=outcome,
+        scope=scope,
         response=SearchResponse(
             query=outcome.query,
             sections=section_outputs,
@@ -451,6 +527,8 @@ async def _prepare_global_search(
             stats=stats,
         ),
     )
+    await prepared.recheck()
+    return prepared
 
 
 async def _complete_global_search(
@@ -460,6 +538,8 @@ async def _complete_global_search(
     prepared: _PreparedGlobalSearch,
     summary: str,
 ) -> SearchResponse:
+    if not await prepared.recheck():
+        return prepared.response
     exploration_id = None
     if body.save_exploration and prepared.sources:
         from sag_api.services.universe_service import save_exploration
@@ -488,6 +568,8 @@ async def _complete_global_search(
             evidence=section_refs,
         )
         exploration_id = exploration.id
+        if not await prepared.recheck():
+            return prepared.response
 
     return prepared.response.model_copy(update={"summary": summary, "exploration_id": exploration_id})
 
@@ -506,78 +588,11 @@ async def search(
     llm: LLMClient = Depends(get_llm),
 ) -> SearchResponse:
     source = await get_source(session, source_id)
-    refs = {source.sag_source_config_id: source}
-    published = await published_document_inputs([source])
-    if body.image_attachment_id:
-        image_hits, mm_vector = await _recall_images(
-            engine_manager,
-            [source],
-            query=body.query,
-            image_attachment_id=body.image_attachment_id,
-            top_k=body.image_top_k,
-            publications=published,
-        )
-        outcome, event_scores, is_jev = await _retrieve_search_evidence(
-            engine_manager,
-            [source],
-            body,
-            multimodal_vector=mm_vector,
-        )
-    else:
-        (outcome, event_scores, is_jev), (image_hits, _) = await asyncio.gather(
-            _retrieve_search_evidence(engine_manager, [source], body),
-            _recall_images(
-                engine_manager,
-                [source],
-                query=body.query,
-                image_attachment_id=None,
-                top_k=body.image_top_k,
-                publications=published,
-            ),
-        )
-    for section in outcome.sections:
-        section.source_config_id = section.source_config_id or source.sag_source_config_id
-    graph_fields = await _event_graph_fields(
-        engine_manager,
-        outcome.sections,
-        refs,
-        event_scores=event_scores,
-        evidence_events_only=is_jev,
-    )
-    if published != await published_document_inputs([source]):
-        outcome = outcome.model_copy(update={"sections": []})
-        image_hits = []
-        graph_fields = {"events": [], "entities": [], "relations": []}
-    from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
-
-    rewritten_sections = [
-        s.model_copy(update={"content": rewrite_api_image_links(s.content, source.id, s.source_id)})
-        if s.content
-        else s
-        for s in outcome.sections
-    ]
-    # 对外 source_id = sag 信源 id（可路由 / 取原文），不泄漏引擎内部 id
-    return SearchResponse(
-        query=outcome.query,
-        sections=[
-            SectionOut(**{**s.model_dump(), "source_id": source.id}, source_name=source.name)
-            for s in rewritten_sections
-        ],
-        images=image_hits,
-        **graph_fields,
-        source_hits=_source_hits(graph_fields["events"]),
-        summary=await synthesize_search_answer(
-            outcome.query,
-            rewritten_sections,
-            llm=llm,
-        ),
-        stats={
-            **outcome.stats,
-            "event_candidates": len(event_scores),
-            "event_hits": len(graph_fields["events"]),
-            "event_recall": "ranked_evidence" if is_jev else "vector+chunk" if event_scores else "chunk",
-        },
-    )
+    prepared = await _prepare_search(session, engine_manager, body, [source])
+    summary = await synthesize_search_answer(prepared.summary_query, prepared.outcome.sections, llm=llm)
+    if not await prepared.recheck():
+        return prepared.response
+    return prepared.response.model_copy(update={"summary": summary})
 
 
 @global_router.post("", response_model=SearchResponse)
@@ -590,6 +605,8 @@ async def global_search(
     llm: LLMClient = Depends(get_llm),
 ) -> SearchResponse:
     """全局搜索；connector 只返回结构化证据，JWT 可生成摘要并保存探索。"""
+    if request.state.auth_kind == "connector" and body.image_attachment_id:
+        raise ForbiddenError("连接器图片搜索只允许本次请求上传的图片")
     prepared = await _prepare_global_search(session, engine_manager, body)
     if request.state.auth_kind == "connector":
         await attach_citations(session, prepared.outcome.sections, prepared.response)
@@ -597,7 +614,7 @@ async def global_search(
             update={"summary": "", "exploration_id": None},
         )
     summary = await synthesize_search_answer(
-        prepared.outcome.query,
+        prepared.summary_query,
         prepared.outcome.sections,
         llm=llm,
     )
@@ -608,6 +625,101 @@ async def global_search(
         prepared,
         summary,
     )
+
+
+_IMAGE_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+_FORM_BYTES = _IMAGE_BYTES + 128 * 1024
+
+
+def _validate_connector_image(data: bytes, media_type: str) -> None:
+    from PIL import Image
+
+    try:
+        with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP", "GIF")) as image:
+            if Image.MIME.get(image.format) != media_type:
+                raise ValidationError("图片格式与声明不一致")
+            if image.width * image.height > 8 * 1024 * 1024 or getattr(image, "is_animated", False):
+                raise ValidationError("仅支持不超过 8 百万像素的静态图片")
+            image.load()
+    except (OSError, Image.DecompressionBombError, ValueError, SyntaxError) as error:
+        raise ValidationError("无法解码上传的图片") from error
+
+
+async def _connector_image_form(request: Request) -> tuple[ConnectorImageSearchRequest, str, bytes]:
+    # Parse only after authenticating the connector. Bound the stream itself,
+    # including chunked uploads, before the multipart parser can spool files.
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "multipart/form-data":
+        raise ValidationError("请使用 multipart/form-data 上传一张图片")
+
+    async def bounded_body():
+        received = 0
+        async for chunk in request.stream():
+            received += len(chunk)
+            if received > _FORM_BYTES:
+                raise PayloadTooLargeError("图片搜索请求过大")
+            yield chunk
+
+    parser = MultiPartParser(request.headers, bounded_body(), max_files=1, max_fields=5, max_part_size=64 * 1024)
+    parser.spool_max_size = _FORM_BYTES
+    try:
+        form = await parser.parse()
+    except (MultiPartException, ValueError) as error:
+        raise ValidationError("图片搜索表单无效") from error
+    try:
+        file = form.get("file")
+        if not isinstance(file, UploadFile) or len(form) != len(form.multi_items()):
+            raise ValidationError("请仅上传一张图片，且不要重复传参")
+        suffix = Path(file.filename or "").suffix.lower()
+        media_type = media_type_for_extension(suffix)
+        if not media_type or file.content_type != media_type:
+            raise ValidationError("请上传 PNG、JPEG、WebP 或 GIF 图片")
+        try:
+            body = ConnectorImageSearchRequest.model_validate({k: v for k, v in form.items() if k != "file"})
+        except ValueError as error:
+            raise ValidationError("图片检索参数无效") from error
+        data = await file.read(_IMAGE_BYTES + 1)
+        if len(data) > _IMAGE_BYTES:
+            raise PayloadTooLargeError(f"图片过大（上限 {MAX_UPLOAD_MB}MB）")
+    finally:
+        await form.close()
+    await asyncio.to_thread(_validate_connector_image, data, media_type)
+    return body, suffix, data
+
+
+@global_router.post("/image", response_model=SearchResponse)
+async def connector_image_search(
+    request: Request,
+    _user: User = Depends(get_current_user_or_connector),
+    session: AsyncSession = Depends(get_session),
+    engine_manager: EngineManager = Depends(get_engine_manager),
+) -> SearchResponse | Response:
+    """Search one connector upload without creating an attachment, summary or exploration."""
+    if request.state.auth_kind != "connector":
+        raise ForbiddenError("仅允许本地连接器使用一次性图片搜索")
+    if not is_image_embedding_enabled(getattr(engine_manager, "_settings", settings)):
+        raise ValidationError("当前模型未启用图片搜索")
+    await session.commit()
+    try:
+        body, suffix, data = await _connector_image_form(request)
+    except ClientDisconnect:
+        return Response(status_code=499)
+    with TemporaryDirectory(prefix="sag-dsh-search-") as folder:
+        path = Path(folder) / f"query{suffix}"
+        path.write_bytes(data)
+        # Plain HTTP handlers are not automatically cancelled on disconnect.
+        # Drain the search task before removing its input, also on caller cancellation.
+        search_task = asyncio.create_task(_prepare_global_search(session, engine_manager, body, image_file=str(path)))
+        disconnect = asyncio.create_task(request.receive())
+        try:
+            done, _ = await asyncio.wait((search_task, disconnect), return_when=asyncio.FIRST_COMPLETED)
+            if disconnect in done and disconnect.result()["type"] == "http.disconnect":
+                return Response(status_code=499)
+            prepared = await search_task
+        finally:
+            disconnect.cancel()
+            search_task.cancel()
+            await asyncio.gather(search_task, disconnect, return_exceptions=True)
+    return prepared.response
 
 
 @global_router.post("/stream")
@@ -629,7 +741,7 @@ async def global_search_stream(
             yield _sse("result", prepared.response.model_dump(mode="json"))
             summary = ""
             async for update in stream_synthesize_search_answer(
-                prepared.outcome.query,
+                prepared.summary_query,
                 prepared.outcome.sections,
                 llm=llm,
             ):

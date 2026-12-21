@@ -1220,14 +1220,14 @@ export const api = {
     request<ExplorationDetail>(`/api/v1/universe/explorations/${id}`),
 
   // 引用溯源：分块原文
-  getChunk: (sourceId: string, chunkId: string) =>
+  getChunk: (sourceId: string, chunkId: string, imageUrl?: string) =>
     request<{
       chunk_id: string;
       heading: string;
       content: string;
       source_id: string;
       source_name: string;
-    }>(`/api/v1/sources/${sourceId}/chunks/${chunkId}`),
+    }>(`/api/v1/sources/${sourceId}/chunks/${chunkId}${imageUrl ? `?${new URLSearchParams({ image_url: imageUrl })}` : ""}`),
 
   // 检索结果关联实体
   listEntities: (sid: string) =>
