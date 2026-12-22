@@ -1,6 +1,6 @@
 {
   "name": "@aim-lab/aimkb-cli",
-  "version": "0.11.0-local.2",
+  "version": "0.11.0",
   "description": "Personal AIM-KB CLI for knowledge search, evidence and document management",
   "type": "module",
   "bin": {

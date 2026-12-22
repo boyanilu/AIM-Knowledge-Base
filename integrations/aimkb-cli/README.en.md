@@ -2,7 +2,15 @@
 
 [简体中文](README.md) · [Personal queries and document operations in Chinese](docs/aimkb-personal-agent.zh-CN.md)
 
-Codex and Claude Code can run `aimkb` in a terminal and read its JSON output. Build `@aim-lab/aimkb-cli` from this repository and check that `aimkb --json version` returns `aimkb` in `data.name`.
+Codex and Claude Code can run `aimkb` in a terminal and read its JSON output. With Node.js 24 and npm, download `aim-lab-aimkb-cli-*.tgz` from a [GitHub Release](https://github.com/boyanilu/AIM-Knowledge-Base/releases) that includes it. Use the command in that release's notes from the download directory. For example, for CLI 0.11.0 run
+
+```sh
+npm install -g --ignore-scripts ./aim-lab-aimkb-cli-0.11.0.tgz
+aimkb --json version
+aimkb --json auth status
+```
+
+Check that `data.name` is `aimkb` and `data.version` matches the archive. The CLI has its own version and includes the skill. It requires a running AIM service for knowledge operations and works independently of DSH and the desktop client.
 
 When upgrading, replace `sag` with `aimkb` in scripts. Subcommands and arguments stay the same. The CLI keeps the existing config directory, `SAG_CLI_CONFIG`, profiles and operation journals.
 

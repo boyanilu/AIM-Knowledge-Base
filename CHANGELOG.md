@@ -8,6 +8,11 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+### Distribution
+
+- Stable AIM releases include an installable `@aim-lab/aimkb-cli` archive with its agent skill alongside the three DSH packages. The release notes include the CLI installation command.
+- Desktop builds and in-app updates now target Windows x64 only. Maintainers can publish the unsigned installer separately after the stable GitHub Release is available.
+
 ## [0.0.5] - 2026-12-18
 
 ### Upgrade notes

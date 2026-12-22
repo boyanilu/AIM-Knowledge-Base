@@ -196,7 +196,7 @@ Switch a source from list view to graph view to inspect the events, entities, an
 
 ### Query personal knowledge with Codex or Claude Code
 
-Follow the [personal CLI guide](docs/aimkb-cli.en.md) to build and sign in. Ask your agent to read the [aimkb-cli skill](skills/aimkb-cli/SKILL.md) and run the local CLI to search the selected source and check the original text.
+[Install the personal CLI](integrations/aimkb-cli/README.en.md) from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it from source and sign in](docs/aimkb-cli.en.md). Ask your agent to read the [aimkb-cli skill](skills/aimkb-cli/SKILL.md) and run the local CLI to search the selected source and check the original text.
 
 ### MCP guide
 
@@ -343,7 +343,7 @@ cd apps/web && npm run build
 
 ### Desktop client
 
-The Electron client packages the same Next.js application together with the local FastAPI backend. Desktop development, target-specific release builds, signing, update configuration, and data locations are documented in [`apps/desktop/README.md`](apps/desktop/README.md).
+Desktop releases support Windows x64 only. The installer bundles the Next.js workbench and local FastAPI backend. Choose a [GitHub Release](https://github.com/boyanilu/AIM-Knowledge-Base/releases) with an `AIM-Knowledge-Base-Setup-*-win-x64.exe` attachment. The [desktop guide](apps/desktop/README.md) covers installation, updates, data locations and manual publication.
 
 ### Use `zleap-sag` directly
 
