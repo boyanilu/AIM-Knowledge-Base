@@ -44,8 +44,8 @@ logger = logging.getLogger(__name__)
 _EXPORT_SNAPSHOT_RANGES = {
     "documents": (0.10, 0.15),
     "chunks": (0.15, 0.23),
-    "events": (0.23, 0.30),
-    "entities": (0.30, 0.38),
+    "entities": (0.23, 0.31),
+    "events": (0.31, 0.38),
     "event_entities": (0.38, 0.45),
 }
 _EXPORT_VECTOR_ROLES = (

@@ -428,6 +428,48 @@ async def test_export_freezes_ready_documents_and_writes_safe_portable_bundle(bu
 
 
 @pytest.mark.asyncio
+async def test_export_progress_tracks_each_source_through_vectors_and_originals(
+    bundle_sessions, export_worker, tmp_path, monkeypatch,
+):
+    from sag_api.sag.octx_snapshot import SnapshotStats
+    from sag_api.services import knowledge_bundle_export as service
+
+    async def snapshot(*_args, on_progress, **_kwargs):
+        await on_progress({"phase": "snapshot", "kind": "entities", "completed": 9240, "total": 9240})
+        await on_progress({"phase": "vectors", "kind": "entity.name", "completed": 9192, "total": 9240})
+        await on_progress({"phase": "snapshot_complete", "kind": "complete"})
+        return SnapshotStats(counts={"documents": 1}, vector_roles=frozenset({"entity.name"}))
+
+    monkeypatch.setattr(service, "export_snapshot", snapshot)
+    storage, runner = export_worker
+    async with bundle_sessions() as session:
+        first, *_ = await _source_with_documents(session, tmp_path)
+        second, *_ = await _source_with_documents(session, tmp_path)
+        transfer = await service.create_export_transfer(
+            session, source_ids=[first.id, second.id], all_sources=False,
+            include_originals=True, include_vectors=True, job_queue=Queue(),
+        )
+        updates = []
+
+        @event.listens_for(session.sync_session, "after_commit")
+        def record_progress(_session):
+            updates.append((transfer.progress, transfer.checkpoint.get("progress_detail", {})))
+
+        await service.execute_export(session, transfer, storage=storage, runner=runner, engine_manager=ExportEngine())
+
+    assert [value for value, _ in updates] == sorted(value for value, _ in updates)
+    for index, source in enumerate((first, second), 1):
+        steps = [detail for _, detail in updates if detail.get("source_id") == source.id]
+        assert [step["phase"] for step in steps] == [
+            "snapshot", "vectors", "snapshot_complete", "originals", "image_vectors", "originals_complete",
+        ]
+        assert steps[1] == {
+            "phase": "vectors", "kind": "entity.name", "completed": 9192, "total": 9240,
+            "source_id": source.id, "source_index": index, "total_sources": 2,
+        }
+
+
+@pytest.mark.asyncio
 async def test_export_lists_unfinished_images_and_rechecks_even_if_ready_ids_are_unchanged(
     bundle_sessions, export_worker, tmp_path, monkeypatch,
 ):

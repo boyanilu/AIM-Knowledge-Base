@@ -48,7 +48,7 @@ from sag_api.sag.octx_vector_protocol import configured_embedding_identity
 from sag_api.services.deletion_cleanup import remove_path_strict
 from sag_api.services.octx_checkpoint import merge_checkpoint
 from sag_api.services.octx_gc_service import remove_transfer_staging
-from sag_api.services.octx_transfer_common import _create_job, _ensure_transfer_active
+from sag_api.services.octx_transfer_common import _create_job, _ensure_transfer_active, _export_progress
 
 if TYPE_CHECKING:
     from sag_api.jobs import JobQueue
@@ -627,7 +627,7 @@ def _copy_originals(
     return originals, warnings
 
 
-def _snapshot_progress_callback(
+def _source_progress_callback(
     *,
     transfer: OctxTransfer,
     session: AsyncSession,
@@ -635,17 +635,19 @@ def _snapshot_progress_callback(
     index: int,
     source_count: int,
 ):
-    state = {"value": float(transfer.progress or 0)}
-
     async def save_progress(detail: dict[str, Any]) -> None:
-        await _ensure_transfer_active(session, transfer, stage="snapshot")
-        completed = int(detail.get("completed") or 0)
-        total = max(1, int(detail.get("total") or 0))
-        fraction = 1.0 if detail.get("phase") == "snapshot_complete" else min(1.0, completed / total)
-        value = max(state["value"], 0.02 + 0.23 * (index + fraction) / source_count)
-        state["value"] = value
-        transfer.progress = round(value, 3)
-        merge_checkpoint(transfer, progress_detail={**detail, "source_id": source_id})
+        phase = detail["phase"]
+        await _ensure_transfer_active(session, transfer, stage=phase)
+        # Divide 2–50% between sources. Within each source OCTX reports progress
+        # by record kind and vector role, followed by the outer ZIP's assets.
+        fraction = {"originals": 0.70, "image_vectors": 0.90, "originals_complete": 1.0}.get(phase)
+        if fraction is None:
+            fraction = _export_progress(detail)
+        value = 0.02 + 0.48 * (index + fraction) / source_count
+        transfer.progress = max(transfer.progress, round(value, 3))
+        merge_checkpoint(transfer, progress_detail={
+            **detail, "source_id": source_id, "source_index": index + 1, "total_sources": source_count,
+        })
         await session.commit()
 
     return save_progress
@@ -789,7 +791,7 @@ async def _build_export(
         session_factory = await engine_manager.get_sag_session_factory(source.sag_source_config_id, source)
         producer_state = snapshots / f"{source.id}.json"
         snapshot_workspace = snapshots / source.id
-        save_progress = _snapshot_progress_callback(
+        save_progress = _source_progress_callback(
             transfer=transfer,
             session=session,
             source_id=source.id,
@@ -838,6 +840,7 @@ async def _build_export(
             raise ValidationError("snapshot document identity mapping is incomplete")
         originals: dict[str, dict[str, Any]] = {}
         if include_originals:
+            await save_progress({"phase": "originals"})
             jobs = list((await session.scalars(select(Job).where(Job.document_id.in_(expected_ids)))).all())
             stop = threading.Event()
             copy = asyncio.to_thread(
@@ -857,6 +860,7 @@ async def _build_export(
                 item["original"] = original
         image_vectors = None
         if include_vectors and originals:
+            await save_progress({"phase": "image_vectors"})
             stop = threading.Event()
             image_vectors, missing = await run_bundle_step(
                 session, transfer, "image_vectors",
@@ -870,18 +874,7 @@ async def _build_export(
                 warnings.append({"source_id": source.id, "code": "image_vectors_missing", "count": missing})
         elif include_vectors and not include_originals:
             warnings.append({"source_id": source.id, "code": "images_excluded"})
-        source_finish_progress = 0.25 + 0.25 * (index + 1) / len(selections)
-        transfer.progress = round(source_finish_progress, 3)
-        merge_checkpoint(
-            transfer,
-            progress_detail={
-                "phase": "originals_complete",
-                "source_id": source.id,
-                "completed_sources": index + 1,
-                "total_sources": len(selections),
-            },
-        )
-        await session.commit()
+        await save_progress({"phase": "originals_complete", "completed_sources": index + 1})
         metadata_sources.append(
             {
                 "id": source.id,
