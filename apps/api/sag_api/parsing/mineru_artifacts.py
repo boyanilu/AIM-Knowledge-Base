@@ -54,6 +54,7 @@ _ANGLE_TARGET = re.compile(r"<([^>\n]+)>")
 _MARKDOWN_IMAGE_END = re.compile(r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^)\n]*\)))?[ \t]*\)""")
 # Older caches embedded the unescaped directory basename, including unmatched parentheses.
 _CACHED_IMAGES_PREFIX = re.compile(r"(?:\./)?(?:(?!\]\()[^/\r\n<>])+\.parsed\.[\w.-]+\.assets/images/")
+_SPLIT_IMAGE_MARKER = "!\n\n[]("
 # Bare destinations already handled by the original writer, including simple paired parentheses.
 _PLAIN_CACHE_PATH = re.compile(r"(?:[^()%]|\([^()%]*\))*")
 
@@ -280,10 +281,11 @@ class _ImageTarget:
     alt: str
     complete: bool
     delimiter: str
+    split_marker: bool = False
 
 
 def _image_targets(markdown: str) -> Iterator[_ImageTarget]:
-    """Track incomplete targets for diagnostics, but never rewrite them."""
+    """Keep incomplete references visible to index diagnostics."""
     position = 0
     while match := _IMAGE_START.search(markdown, position):
         position = match.end()
@@ -317,20 +319,31 @@ def _image_targets(markdown: str) -> Iterator[_ImageTarget]:
             suffix = _MARKDOWN_IMAGE_END.match(markdown, end) if not depth and end > start else None
         # Joining old SAG chunks can split the image marker or the destination.
         broken = match["gap"] or match["split"] or "\n" in match["leading"]
-        yield _ImageTarget(start, end, match["alt"], bool(suffix and not broken), markdown[start - 1])
+        split_marker = (
+            match[0] == _SPLIT_IMAGE_MARKER and suffix is not None
+            and (match.start() == 0 or markdown[match.start() - 1] == "\n")
+            and _CACHED_IMAGES_PREFIX.match(markdown, position) is not None
+        )
+        yield _ImageTarget(start, end, match["alt"], bool(suffix and not broken), markdown[start - 1], split_marker)
         if suffix:
             position = suffix.end()
 
 
-def _rewrite_images(markdown: str, resolve: Callable[[str, str], str | None]) -> str:
+def _rewrite_images(
+    markdown: str, resolve: Callable[[str, str], str | None], *, join_split_markers: bool = False,
+) -> str:
     parts = []
     previous = 0
     for token in _image_targets(markdown):
-        if not token.complete:
+        if not token.complete and not (join_split_markers and token.split_marker):
             continue
         start, end = token.start, token.end
         replacement = resolve(markdown[start:end], token.delimiter)
         if replacement is not None:
+            if token.split_marker:
+                # Keep citation line numbers stable and only repair a validated local image.
+                start -= len(_SPLIT_IMAGE_MARKER)
+                replacement = "\n\n![](" + replacement
             parts.extend((markdown[previous:start], replacement))
             previous = end
     parts.append(markdown[previous:])
@@ -554,7 +567,7 @@ def rewrite_api_image_links(
         directory = expected_assets_dir if expected_assets_dir and parts[0] == alias else parts[0]
         return source_asset_url(source_id, publication_id, directory, parts[1])
 
-    return _rewrite_images(markdown, resolve)
+    return _rewrite_images(markdown, resolve, join_split_markers=bool(publication_id))
 
 
 def _quarantine(path: str) -> str | None:

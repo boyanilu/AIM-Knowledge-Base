@@ -9,6 +9,7 @@ from urllib.parse import quote
 import pytest
 
 from sag_api.parsing.mineru_artifacts import (
+    iter_asset_image_references,
     references_asset_directory,
     resolve_source_asset_image,
     rewrite_api_image_links,
@@ -53,6 +54,25 @@ def test_rewrite_api_image_links_handles_chinese_parens_spaces_and_html(filename
     assert "![already](/api/v1/sources/s1/assets/a.assets/images/b.jpg)" in rewritten
     assert "![bad](../secret.assets/images/a.jpg)" in rewritten
     assert "![non_asset](plain_dir/images/a.jpg)" in rewritten
+
+
+def test_published_image_split_across_chunks_is_rejoined_only_for_display():
+    assets = "book(1).pdf.parsed.mineru-v1-standard-auto.assets"
+    path = f"{assets}/images/page_3_image_3.jpg"
+    split = f"!\n\n[]({path})"
+    untouched = (
+        f"Text{split}\n\n```md\n{split}\n```\n"
+        f"!\n\n[]({assets}/images/../private.jpg)\n"
+        "!\n\n[](https://example.org/image.jpg)\n"
+        f"!\n\n[]({path}"
+    )
+    markdown = f"Chapter\n\n{split}\n\n{untouched}"
+    url = f"/api/v1/sources/src/assets/{quote(assets, safe='')}/images/page_3_image_3.jpg?publication=pub"
+
+    rendered = rewrite_api_image_links(markdown, "src", "pub")
+    assert rendered == f"Chapter\n\n\n\n![]({url})\n\n{untouched}"
+    assert rewrite_api_image_links(markdown, "src") == markdown
+    assert next(iter_asset_image_references(split)).parts is None
 
 
 def test_resolve_source_asset_image_enforces_confinement_and_extensions(tmp_path):
