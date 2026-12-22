@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import Settings
-from sag_api.core.embedding_policy import dashscope_base_url
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
 from sag_api.core.errors import ApiError, ConflictError, ServiceUnavailableError, UpstreamError
 from sag_api.db.base import new_id
@@ -24,7 +20,7 @@ from sag_api.jobs.control import JobPaused, JobYielded
 from sag_api.jobs.scheduling import MANUAL_RECOVERY, SOURCE_MAINTENANCE, get_blocked_reason, set_scheduler
 from sag_api.sag import image_vectors
 from sag_api.sag.dto import image_display_percent
-from sag_api.sag.octx_vector_protocol import configured_embedding_identity
+from sag_api.sag.image_vectors import vector_target
 from sag_api.services.document_image_artifacts import image_checkpoint_matches, resolve_document_image_artifacts
 from sag_api.services.settings_service import document_vector_publication
 from sag_api.services.source_operation_service import invalidate_snapshot
@@ -32,23 +28,6 @@ from sag_api.services.source_operation_service import invalidate_snapshot
 if TYPE_CHECKING:
     from sag_api.jobs.queue import JobQueue
     from sag_api.sag import EngineManager
-
-
-def vector_target(settings: Settings) -> dict:
-    """Bind a durable request to its generation and credential-free embedding inputs."""
-    images = image_vectors.is_image_embedding_enabled(settings)
-    endpoint = settings.effective_embedding_base_url or ""
-    url = urlsplit(dashscope_base_url(endpoint) if images else endpoint)
-    identity = [
-        url.scheme, url.hostname, url.port, url.path.rstrip("/"),
-        configured_embedding_identity(settings), settings.effective_embedding_request_dimensions,
-        settings.embedding_max_tokens,
-    ]
-    return {
-        "generation": settings.active_vector_generation,
-        "config_digest": hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest(),
-        "images": images,
-    }
 
 
 def image_checkpoint(job: Job, operation_id: str, publication_id: str, target: dict) -> dict:
@@ -93,7 +72,7 @@ def _scan_progress(
     # Rows written earlier in this attempt are verified, but were not reused.
     reused = verified if initial is None else len(initial & _verified_inputs(plan))
     return {
-        "manifest": hashlib.sha256(json.dumps(sorted(plan.fingerprints.items())).encode()).hexdigest(),
+        "manifest": image_vectors.image_manifest_digest(plan.fingerprints),
         "references": scan.references_found, "filtered": scan.filtered,
         "missing_files": scan.missing_files, "invalid_paths": scan.invalid_paths,
         "total_images": len(plan.fingerprints) + failed, "processed_images": verified,

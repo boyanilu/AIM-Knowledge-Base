@@ -129,6 +129,24 @@ async def test_batch_resume_uses_durable_rows_even_when_progress_lags(tmp_path, 
     assert store._open_image_table(inputs["data_dir"]).count_rows() == 99
 
 
+async def test_cached_merges_are_independent_of_provider_batch_limit(tmp_path):
+    inputs = _batch_inputs(tmp_path, 15)
+    plan = prepare_image_index(**inputs)
+    cached = {key: [1.0, 0, 0, 0] for key in list(plan.fingerprints)[:10]}
+    checkpoints = []
+
+    async def verified(done, total, failed):
+        assert total == 15 and failed == 0
+        checkpoints.append(done)
+
+    await index_document_images(
+        **inputs, plan=plan, batch_size=store.IMAGE_BATCH_SIZE, on_progress=verified,
+        cached_vectors=cached, cached_fingerprints=plan.fingerprints,
+    )
+    assert checkpoints == [10, 14, 15]
+    assert [len(batch) for batch in inputs["adapter"].calls] == [4, 1]
+
+
 async def test_rejected_batch_checks_each_request_and_saves_each_good_half(tmp_path):
     from zleap.sag.exceptions import AIInvalidRequestError
 

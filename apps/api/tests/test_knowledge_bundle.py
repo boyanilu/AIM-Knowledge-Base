@@ -71,7 +71,7 @@ def _bundle_client(monkeypatch, session, storage, *, user_id="owner", engine=Non
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
-async def _source_with_documents(session, tmp_path: Path):
+async def _source_with_documents(session, tmp_path: Path, *, filename="manual.pdf"):
     from sag_api.db.base import new_id
     from sag_api.db.models import Document, Job, Source
     from sag_api.enums import DocumentStatus, JobStatus, JobType
@@ -102,7 +102,7 @@ async def _source_with_documents(session, tmp_path: Path):
     ready = Document(
         id=new_id(),
         source_id=source.id,
-        filename="manual.pdf",
+        filename=filename,
         content_type="application/pdf",
         size_bytes=4,
         storage_path=str(tmp_path / "uploads" / source.id / "placeholder"),
@@ -126,7 +126,7 @@ async def _source_with_documents(session, tmp_path: Path):
     )
     session.add_all([ready, pending])
     await session.flush()
-    original = tmp_path / "uploads" / source.id / f"{ready.id}_manual.pdf"
+    original = tmp_path / "uploads" / source.id / f"{ready.id}_{filename}"
     original.parent.mkdir(parents=True)
     original.write_bytes(b"PDF!")
     ready.storage_path = str(original)
@@ -711,7 +711,7 @@ async def test_cancel_during_large_file_io_stops_after_current_block(
         resume = threading.Event()
         reads = []
         open_path = Path.open
-        run_step = service._run_export_step
+        run_step = service.run_bundle_step
         stop = None
 
         async def observe_step(*args, **kwargs):
@@ -741,7 +741,7 @@ async def test_cancel_during_large_file_io_stops_after_current_block(
 
         with monkeypatch.context() as patch:
             patch.setattr(Path, "open", block_first_read)
-            patch.setattr(service, "_run_export_step", observe_step)
+            patch.setattr(service, "run_bundle_step", observe_step)
             task = asyncio.create_task(export_octx(session, job, engine_manager=ExportEngine()))
             try:
                 await asyncio.wait_for(started.wait(), timeout=5)

@@ -106,11 +106,13 @@ export function KnowledgeBundleExportDialog({
   const warningCounts = React.useMemo(() => {
     let missingOriginals = 0;
     let vectorsUnavailable = 0;
+    let missingImageVectors = 0;
     for (const warning of transfer?.warnings ?? []) {
       if (warning?.code === "original_missing") missingOriginals += 1;
       else if (warning?.code === "vectors_unavailable") vectorsUnavailable += 1;
+      else if (warning?.code === "image_vectors_missing") missingImageVectors += warning.count ?? 0;
     }
-    return { missingOriginals, vectorsUnavailable };
+    return { missingOriginals, vectorsUnavailable, missingImageVectors };
   }, [transfer?.warnings]);
 
   const tasks = React.useMemo<ExportTask[]>(() => {
@@ -355,7 +357,7 @@ export function KnowledgeBundleExportDialog({
               <label htmlFor="knowledge-bundle-include-vectors" className="cursor-pointer text-sm">
                 <span className="block font-medium">{t("includeVectors")}</span>
                 <span className="mt-1 block text-xs leading-5 text-muted-foreground">
-                  {t("includeVectorsHint")}
+                  {t(includeVectors && !includeOriginals ? "imagesExcluded" : "includeVectorsHint")}
                 </span>
               </label>
             </div>
@@ -416,7 +418,7 @@ export function KnowledgeBundleExportDialog({
             </section>
           )}
 
-          {transfer && (skippedSources.length > 0 || warningCounts.missingOriginals > 0 || warningCounts.vectorsUnavailable > 0) && (
+          {transfer && (skippedSources.length > 0 || Object.values(warningCounts).some((count) => count > 0)) && (
             <section
               className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-4 text-sm"
               aria-labelledby="knowledge-bundle-export-notes"
@@ -445,6 +447,11 @@ export function KnowledgeBundleExportDialog({
               {warningCounts.vectorsUnavailable > 0 && (
                 <p className="text-muted-foreground">
                   {t("vectorsUnavailableHint", { count: warningCounts.vectorsUnavailable })}
+                </p>
+              )}
+              {warningCounts.missingImageVectors > 0 && (
+                <p className="text-muted-foreground">
+                  {t("missingImageVectors", { count: warningCounts.missingImageVectors })}
                 </p>
               )}
             </section>

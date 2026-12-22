@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import quote
 
 IMAGE_TABLE_NAME = "document_images"
+IMAGE_BATCH_SIZE = 128
 _FINGERPRINT = "input_fingerprint"
 _MERGE_KEYS = ["source_id", "document_id", "assets_dir", "image_path", "image_url"]
 
@@ -107,6 +108,7 @@ def valid_image_vector(vector: object, dimensions: int | None) -> bool:
 
 def _reusable_rows(
     table: Any, scope: str, dimensions: int,
+    *, vectors: dict[tuple[str, str], list[float]] | None = None,
 ) -> tuple[dict[tuple[str, str], tuple[str, str]], int]:
     """Return the fingerprint and URL of each unambiguous key, plus the total scoped row count."""
     if table is None:
@@ -121,13 +123,15 @@ def _reusable_rows(
     result = {}
     total = 0
     seen = set()
-    for batch in query.to_batches(batch_size=128):
+    for batch in query.to_batches(batch_size=IMAGE_BATCH_SIZE):
         total += batch.num_rows
         for row in batch.to_pylist():
             key = row["assets_dir"], row["image_path"]
             if key in seen:
                 # Never choose between conflicting or duplicated rows, even if only one is valid.
                 result.pop(key, None)
+                if vectors is not None:
+                    vectors.pop(key, None)
                 continue
             seen.add(key)
             fingerprint = row[_FINGERPRINT]
@@ -136,7 +140,24 @@ def _reusable_rows(
                 and valid_image_vector(row["vector"], dimensions)
             ):
                 result[key] = fingerprint, row["image_url"]
+                if vectors is not None:
+                    vectors[key] = row["vector"]
     return result, total
+
+
+def exportable_vectors(
+    table: Any, source_id: str, document_id: str, publication_id: str, dimensions: int,
+    fingerprints: dict[tuple[str, str], str], urls: dict[tuple[str, str], str],
+) -> dict[tuple[str, str], list[float]]:
+    """Return only unique rows for assets actually included in this publication's archive."""
+    vectors = {}
+    current, _ = _reusable_rows(
+        table, _publication_filter(source_id, document_id, publication_id), dimensions, vectors=vectors,
+    )
+    return {
+        key: vectors[key] for key, fingerprint in fingerprints.items()
+        if current.get(key) == (fingerprint, urls[key])
+    }
 
 
 def _existing_image_table(data_dir: str, generation: str | None):

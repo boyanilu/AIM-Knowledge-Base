@@ -14,7 +14,6 @@ from urllib.parse import parse_qs, urlsplit
 from sag_api.core.config import settings
 from sag_api.core.errors import ValidationError
 from sag_api.db.models import Document
-from sag_api.parsing.mineru_artifacts import assets_dir_for
 from sag_api.sag import image_vectors as images
 from sag_api.sag.image_index_store import valid_image_vector
 
@@ -106,14 +105,6 @@ def verify_cached_images(
         raise ValidationError("版本缓存中的图片向量不完整")
 
 
-def _read_markdown(parsed: Path, source_id: str) -> str:
-    # Only the restored parser sidecar may supply image paths or captions.
-    source_root = (Path(settings.upload_dir) / source_id).resolve()
-    if not parsed.resolve().is_relative_to(source_root):
-        raise ValidationError("快照解析文件超出当前信源范围")
-    return parsed.read_text(encoding="utf-8")
-
-
 def _load_images(cache: Path, old_id: str) -> tuple[dict[tuple[str, str], list[float]], dict[tuple[str, str], str]]:
     vectors, fingerprints = {}, {}
     dimensions = settings.effective_embedding_schema_dimensions
@@ -153,23 +144,13 @@ async def restore_images(
             if not parsed_paths.get(new_id):
                 continue
             parsed = Path(parsed_paths[new_id])
-            markdown = await asyncio.to_thread(_read_markdown, parsed, source_id)
-            if not markdown:
-                continue
             if adapter is None:
                 adapter = images.build_multimodal_embedding_adapter(settings)
-            inputs = dict(
-                data_dir=settings.effective_data_dir,
-                generation=settings.active_vector_generation,
-                upload_dir=settings.upload_dir,
-                source_id=source_id,
-                document_id=new_id,
-                publication_id=by_id[new_id].sag_source_id,
-                published_parent=parsed.parent,
-                expected_assets_dir=Path(assets_dir_for(str(parsed))).name,
-                markdown=markdown,
-                adapter=adapter,
+            inputs = await asyncio.to_thread(
+                images.restored_image_inputs, settings, source_id, new_id, by_id[new_id].sag_source_id, parsed, adapter,
             )
+            if not inputs["markdown"]:
+                continue
             # The verified parser output may contain images absent from an old manifest.
             plan = await asyncio.to_thread(images.prepare_image_index, **inputs)
             if not plan.pending and plan.scan.complete:

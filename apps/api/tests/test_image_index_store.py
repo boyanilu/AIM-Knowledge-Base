@@ -108,6 +108,11 @@ def test_reuse_excludes_duplicates_invalid_vectors_and_other_publications(tmp_pa
     ])
     expected = {("book.assets", f"{i}.png"): "abc" for i in range(130)}
     assert store.reusable_fingerprints(*scope) == expected
+    assets = {("book.assets", name): "abc" for name in ("duplicate.png", "zero.png", "1.png", "2.png", "3.png")}
+    urls = {key: _row(key[1])["image_url"] for key in assets}
+    urls["book.assets", "2.png"] = "wrong-url"
+    assets["book.assets", "3.png"] = "stale"
+    assert store.exportable_vectors(table, *_SCOPE[1:], assets, urls) == {("book.assets", "1.png"): [1, 0]}
     with pytest.raises(store.ImageIndexDimensionMismatch):
         store.reusable_fingerprints(*scope[:-1], 3)
     assert store.reusable_fingerprints(*scope[:-2], None, 2) == {("book.assets", "unpublished.png"): "abc"}
