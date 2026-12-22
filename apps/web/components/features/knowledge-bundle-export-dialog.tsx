@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { AlertCircle, CheckCircle2, Circle, Download, Package } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { type Messages, useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -48,6 +48,25 @@ interface ExportTask {
   state: TaskState;
   detail?: string;
 }
+
+type ProgressUnits = ReadonlyMap<string, `units.${keyof Messages["KnowledgeBundle"]["units"]}`>;
+
+const snapshotUnits: ProgressUnits = new Map([
+  ["documents", "units.documents"],
+  ["chunks", "units.chunks"],
+  ["entities", "units.entities"],
+  ["events", "units.events"],
+  ["event_entities", "units.eventEntities"],
+] as const);
+
+const vectorUnits: ProgressUnits = new Map([
+  ["chunk.heading", "units.chunkHeadingVector"],
+  ["chunk.content", "units.chunkContentVector"],
+  ["event.title", "units.eventTitleVector"],
+  ["event.content", "units.eventContentVector"],
+  ["entity.name", "units.entityNameVector"],
+  ["event_entity.relation", "units.relationVector"],
+] as const);
 
 export function KnowledgeBundleExportDialog({
   open,
@@ -115,112 +134,64 @@ export function KnowledgeBundleExportDialog({
     return { missingOriginals, vectorsUnavailable, missingImageVectors };
   }, [transfer?.warnings]);
 
+  const detail = status === "QUEUED" ? undefined : transfer?.progress_detail;
+  const buildingSource = status === "EXPORTING" && detail?.phase === "snapshot_complete";
   const tasks = React.useMemo<ExportTask[]>(() => {
-    if (!transfer) return [];
-    const normalizedStatus = normalizedKnowledgeBundleStatus(transfer.status);
-    const isFailed = normalizedStatus === "FAILED" || normalizedStatus === "CANCELLED" || normalizedStatus === "EXPIRED";
-    const isReady = normalizedStatus === "READY";
-    const detail = transfer.progress_detail ?? {};
-    const phase = String(detail.phase ?? "");
+    if (!transfer || !status) return [];
+    const { phase, kind, completed, total, completed_sources, total_sources } = detail ?? {};
+    const failed = status === "FAILED" || status === "CANCELLED" || status === "EXPIRED";
+    const scanning = phase === "snapshot" && !kind && typeof completed_sources === "number";
+    const prepared = transfer.sources.length || total_sources || sources.length;
+    const busy = t("taskInProgress");
 
-    let initTask: TaskState = "pending";
-    if (isReady || normalizedStatus === "EXPORTING" || normalizedStatus === "PACKAGING") {
-      initTask = "done";
-    } else if (normalizedStatus === "QUEUED") {
-      initTask = isFailed ? "failed" : "in_progress";
-    } else if (isFailed) {
-      initTask = "failed";
+    const progress = (units: ProgressUnits) => {
+      if (typeof completed !== "number" || typeof total !== "number" || total <= 0) return busy;
+      const unit = units.get(String(kind));
+      return unit ? t("taskProgress", { unit: t(unit), completed, total }) : busy;
+    };
+
+    const list: ExportTask[] = [];
+    function add(id: string, label: string, done: boolean, doneText: string, current?: string, waiting?: string) {
+      if (done) list.push({ id, label, state: "done", detail: doneText });
+      else if (!current) list.push({ id, label, state: "pending", detail: waiting });
+      else if (failed) list.push({ id, label, state: "failed", detail: t(`status.${status}`) });
+      else list.push({ id, label, state: "in_progress", detail: current });
     }
 
-    let snapshotTask: TaskState = "pending";
-    let snapshotDetail: string | undefined;
-    if (isReady || normalizedStatus === "PACKAGING" || phase === "originals_complete" || phase === "packaging" || phase === "hashing" || phase === "complete") {
-      snapshotTask = "done";
-      snapshotDetail = t("taskSnapshotDone");
-    } else if (phase === "snapshot" || (normalizedStatus === "EXPORTING" && initTask === "done")) {
-      snapshotTask = isFailed ? "failed" : "in_progress";
-      const completed = detail.completed_sources ?? detail.completed;
-      const total = detail.total_sources ?? detail.total ?? sources.length;
-      if (typeof completed === "number" && typeof total === "number" && total > 0) {
-        snapshotDetail = t("taskSnapshotProgress", { completed, total });
-      } else {
-        snapshotDetail = t("taskInProgress");
-      }
+    const hashing = phase === "hashing" || phase === "complete";
+    const preparingZip = phase === "originals_complete" && total_sources && completed_sources === total_sources;
+    const packaging = ready || hashing || status === "PACKAGING" || phase === "packaging" || Boolean(preparingZip);
+    const sourceDone = packaging || phase === "originals_complete";
+    const textVectorsDone = phase === "snapshot_complete" || phase === "originals";
+    const snapshotDone = sourceDone || textVectorsDone || phase === "image_vectors" || phase === "vectors";
+    const extracting = phase === "snapshot" || (!phase && status === "EXPORTING");
+    const initializing = scanning || status === "QUEUED" || (failed && !phase);
+    const scanProgress = scanning && total_sources
+      ? t("taskProgress", { unit: t("units.sources"), completed: completed_sources, total: total_sources })
+      : busy;
+
+    add("init", t("taskInitLabel"), !initializing, t("taskInitDone", { count: prepared }), scanProgress);
+    add("snapshot", t("taskSnapshotLabel"), snapshotDone, t("taskSnapshotDone"),
+      extracting && !initializing ? progress(snapshotUnits) : undefined);
+
+    if (transfer.include_vectors) {
+      // Image vectors are captured from the archived originals, after the OCTX vectors.
+      const vectorsDone = sourceDone || (textVectorsDone && !transfer.include_originals);
+      const current = phase === "vectors" ? progress(vectorUnits)
+        : phase === "image_vectors" ? t("taskImageVectors")
+          : undefined;
+      add("vectors", t("taskVectorsLabel"), vectorsDone, t("taskVectorsDone"), current,
+        textVectorsDone ? t("taskWaitingImages") : undefined);
     }
-
-    let originalsTask: TaskState = "pending";
-    let originalsDetail: string | undefined;
-    if (includeOriginals) {
-      if (isReady || normalizedStatus === "PACKAGING" || phase === "packaging" || phase === "hashing" || phase === "complete") {
-        originalsTask = "done";
-        originalsDetail = t("taskOriginalsDone");
-      } else if (phase === "originals_complete" || (snapshotTask === "done" && normalizedStatus === "EXPORTING")) {
-        originalsTask = isFailed ? "failed" : "in_progress";
-        originalsDetail = t("taskInProgress");
-      }
+    if (transfer.include_originals) {
+      add("originals", t("taskOriginalsLabel"), sourceDone || phase === "image_vectors", t("taskOriginalsDone"),
+        phase === "originals" ? busy : undefined);
     }
-
-    let packagingTask: TaskState = "pending";
-    let packagingDetail: string | undefined;
-    if (isReady || phase === "hashing" || phase === "complete") {
-      packagingTask = "done";
-      packagingDetail = t("taskPackagingDone");
-    } else if (normalizedStatus === "PACKAGING" || phase === "packaging") {
-      packagingTask = isFailed ? "failed" : "in_progress";
-      packagingDetail = t("taskInProgress");
-    }
-
-    let readyTask: TaskState = "pending";
-    let readyDetail: string | undefined;
-    if (isReady) {
-      readyTask = "done";
-      readyDetail = t("taskReadyDone");
-    } else if (phase === "hashing") {
-      readyTask = isFailed ? "failed" : "in_progress";
-      readyDetail = t("taskHashing");
-    }
-
-    const list: ExportTask[] = [
-      {
-        id: "init",
-        label: t("taskInitLabel"),
-        state: initTask,
-        detail: initTask === "done" ? t("taskInitDone", { count: sources.length }) : undefined,
-      },
-      {
-        id: "snapshot",
-        label: t("taskSnapshotLabel"),
-        state: snapshotTask,
-        detail: snapshotDetail,
-      },
-    ];
-
-    if (includeOriginals) {
-      list.push({
-        id: "originals",
-        label: t("taskOriginalsLabel"),
-        state: originalsTask,
-        detail: originalsDetail,
-      });
-    }
-
-    list.push(
-      {
-        id: "packaging",
-        label: t("taskPackagingLabel"),
-        state: packagingTask,
-        detail: packagingDetail,
-      },
-      {
-        id: "ready",
-        label: t("taskReadyLabel"),
-        state: readyTask,
-        detail: readyDetail,
-      },
-    );
-
+    add("packaging", t("taskPackagingLabel"), ready || hashing, t("taskPackagingDone"),
+      packaging ? busy : undefined);
+    add("ready", t("taskReadyLabel"), ready, t("taskReadyDone"), hashing ? t("taskHashing") : undefined);
     return list;
-  }, [includeOriginals, sources.length, t, transfer]);
+  }, [detail, ready, sources.length, status, t, transfer]);
 
   const startExport = async () => {
     if (submission.current || cancelling || pending || sources.length === 0) return;
@@ -372,13 +343,17 @@ export function KnowledgeBundleExportDialog({
                 <span id="knowledge-bundle-export-tasks" className="font-medium text-foreground">
                   {t("tasksTitle")}
                 </span>
-                <span className="text-xs text-muted-foreground">
-                  {ready ? t("taskReadyDone") : status ? t(`status.${status}`) : null}
+                <span className="flex items-center gap-1 text-right text-xs text-muted-foreground">
+                  {buildingSource && <Spinner className="size-3 shrink-0" />}
+                  {detail?.source_index && detail.total_sources && detail.total_sources > 1 &&
+                    t("sourcePosition", { current: detail.source_index, total: detail.total_sources })}
+                  {ready ? t("taskReadyDone") : buildingSource
+                    ? t("taskBuildingSource") : status ? t(`status.${status}`) : null}
                 </span>
               </div>
               <ul className="space-y-2">
                 {tasks.map((task) => (
-                  <li key={task.id} className="flex items-center justify-between gap-3 text-sm">
+                  <li key={task.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm">
                     <div className="flex min-w-0 items-center gap-2.5">
                       {task.state === "done" && (
                         <CheckCircle2 className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
@@ -404,7 +379,7 @@ export function KnowledgeBundleExportDialog({
                         {task.label}
                       </span>
                     </div>
-                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                    <span className="ml-auto text-right text-xs text-muted-foreground tabular-nums">
                       {task.detail ?? (task.state === "pending" ? t("taskWaiting") : null)}
                     </span>
                   </li>

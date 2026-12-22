@@ -50,6 +50,8 @@ def test_export_progress_uses_real_stage_counts_and_never_rewinds():
     updates = [
         {"phase": "snapshot", "kind": "documents", "completed": 1, "total": 9},
         {"phase": "snapshot", "kind": "chunks", "completed": 500, "total": 763},
+        {"phase": "snapshot", "kind": "entities", "completed": 9240, "total": 9240},
+        {"phase": "snapshot", "kind": "events", "completed": 100, "total": 2474},
         {"phase": "snapshot", "kind": "event_entities", "completed": 18000, "total": 18874},
         {"phase": "vectors", "kind": "entity.name", "completed": 8000, "total": 11985},
         {"phase": "snapshot_complete", "kind": "complete", "completed": 1, "total": 1},
