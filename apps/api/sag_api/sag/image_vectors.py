@@ -23,12 +23,13 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from sag_api.core.config import Settings
-from sag_api.core.embedding_policy import is_qwen_vl_embedding
+from sag_api.core.embedding_policy import dashscope_base_url, is_qwen_vl_embedding
+from sag_api.core.errors import ValidationError
 from sag_api.core.logging import get_logger
-from sag_api.parsing.mineru_artifacts import parse_source_asset_url, source_asset_url
+from sag_api.parsing.mineru_artifacts import assets_dir_for, parse_source_asset_url, source_asset_url
 from sag_api.sag import image_index_store as store
 from sag_api.sag.image_candidates import (
     DocumentImageCandidate,
@@ -44,6 +45,7 @@ from sag_api.sag.image_candidates import (
 )
 from sag_api.sag.image_index_store import IMAGE_TABLE_NAME as IMAGE_TABLE_NAME
 from sag_api.sag.image_index_store import _open_image_table, _sql_literal
+from sag_api.sag.octx_vector_protocol import configured_embedding_identity
 
 log = get_logger("sag.image_vectors")
 
@@ -80,6 +82,23 @@ def is_image_embedding_enabled(settings: Settings) -> bool:
     if not is_qwen_vl_embedding(settings.embedding_model or ""):
         return False
     return bool((settings.effective_embedding_base_url or "").strip())
+
+
+def vector_target(settings: Settings) -> dict:
+    """Bind a durable request to its generation and credential-free embedding inputs."""
+    images = is_image_embedding_enabled(settings)
+    endpoint = settings.effective_embedding_base_url or ""
+    url = urlsplit(dashscope_base_url(endpoint) if images else endpoint)
+    identity = [
+        url.scheme, url.hostname, url.port, url.path.rstrip("/"),
+        configured_embedding_identity(settings), settings.effective_embedding_request_dimensions,
+        settings.embedding_max_tokens,
+    ]
+    return {
+        "generation": settings.active_vector_generation,
+        "config_digest": hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest(),
+        "images": images,
+    }
 
 
 def _image_uri(file_path: str, data: bytes) -> str:
@@ -383,6 +402,41 @@ def _fingerprint(item: DocumentImageCandidate, data: bytes, adapter: Any) -> str
     return _input_fingerprint(_hint(item.heading, item.caption), hashlib.sha256(data).hexdigest(), adapter)
 
 
+def image_fingerprints(scan: ImageScan, adapter: Any) -> dict[AssetKey, str]:
+    """Bind image bytes and nearby text to the exact provider input, without embedding."""
+    fingerprints = {}
+    for item in scan.candidates:
+        try:
+            data = item.read_bytes()
+        except (TimeoutError, ConnectionError):
+            raise
+        except OSError:
+            scan.missing_files += 1
+            continue
+        fingerprints[_key(item)] = _fingerprint(item, data, adapter)
+    return fingerprints
+
+
+def image_manifest_digest(fingerprints: dict[AssetKey, str]) -> str:
+    return hashlib.sha256(json.dumps(sorted(fingerprints.items())).encode()).hexdigest()
+
+
+def restored_image_inputs(
+    settings: Settings, source_id: str, document_id: str, publication_id: str, parsed: Path, adapter: Any,
+) -> dict[str, Any]:
+    """Bind snapshot and ZIP restoration to the new publication and its own parser output."""
+    source_root = (Path(settings.upload_dir) / source_id).resolve()
+    if not parsed.resolve().is_relative_to(source_root):
+        raise ValidationError("解析文件超出当前信源范围")
+    return dict(
+        data_dir=settings.effective_data_dir, generation=settings.active_vector_generation,
+        upload_dir=settings.upload_dir, source_id=source_id, document_id=document_id,
+        publication_id=publication_id, published_parent=parsed.parent,
+        expected_assets_dir=Path(assets_dir_for(str(parsed))).name,
+        markdown=parsed.read_text(encoding="utf-8-sig"), adapter=adapter,
+    )
+
+
 def prepare_image_index(
     *,
     data_dir: str,
@@ -410,19 +464,11 @@ def prepare_image_index(
         existing = store.reusable_fingerprints(
             *target, dimensions, expected_urls=scan.referenced_urls,
         )
-    fingerprints, pending = {}, []
-    for item in scan.candidates:
-        try:
-            data = item.read_bytes()
-        except (TimeoutError, ConnectionError):
-            raise
-        except OSError:
-            scan.missing_files += 1
-            continue
-        fingerprint = _fingerprint(item, data, adapter)
-        fingerprints[_key(item)] = fingerprint
-        if existing.get(_key(item)) != fingerprint:
-            pending.append(item)
+    fingerprints = image_fingerprints(scan, adapter)
+    pending = [
+        item for item in scan.candidates
+        if _key(item) in fingerprints and existing.get(_key(item)) != fingerprints[_key(item)]
+    ]
     obsolete = {key: old for key, old in existing.items() if old != fingerprints.get(key)}
     return ImageIndexPlan(scan, fingerprints, pending, dimensions, target, obsolete)
 
@@ -565,7 +611,10 @@ async def write_image_plan(
     target = (data_dir, generation, source_id, document_id, publication_id)
     if plan.target is not None and plan.target != target:
         raise ValueError("图片预检的发布版本或目标向量代已变化")
-    batch_size = min(_EMBED_BATCH_SIZE, max(1, batch_size))
+    # Restoring local vectors needs no provider request. Keep its verified
+    # merges bounded independently of the much smaller multimodal API limit.
+    cache_batch_size = min(store.IMAGE_BATCH_SIZE, max(1, batch_size))
+    batch_size = min(_EMBED_BATCH_SIZE, cache_batch_size)
     dimensions = plan.dimensions
     total = len(plan.fingerprints)
     reused = total - len(plan.pending)
@@ -639,8 +688,8 @@ async def write_image_plan(
         else:
             pending.append(item)
 
-    for start in range(0, len(restored), batch_size):
-        await persist(restored[start:start + batch_size])
+    for start in range(0, len(restored), cache_batch_size):
+        await persist(restored[start:start + cache_batch_size])
     for start in range(0, len(pending), batch_size):
         entries = []
         group = pending[start:start + batch_size]

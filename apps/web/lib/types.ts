@@ -1057,6 +1057,13 @@ export interface KnowledgeBundleModelInfo {
 
 export type KnowledgeBundleModel = string | KnowledgeBundleModelInfo;
 
+export interface KnowledgeBundleImageIndex {
+  status: "enabled" | "disabled" | "empty" | "no_originals";
+  total: number;
+  reused: number;
+  rebuilt: number;
+}
+
 export interface KnowledgeBundleSource {
   id?: string;
   source_id?: string;
@@ -1074,6 +1081,7 @@ export interface KnowledgeBundleSource {
   vector_identity_status?: "compatible" | "partial" | "missing" | "incompatible";
   vector_reuse_roles?: string[];
   vector_rebuild_roles?: string[];
+  image_index?: KnowledgeBundleImageIndex;
 }
 
 export interface KnowledgeBundleConflict {
@@ -1093,6 +1101,7 @@ export interface KnowledgeBundleWarning {
   source_id?: string;
   document_id?: string;
   code?: string;
+  count?: number;
 }
 
 export interface KnowledgeBundleSegment {

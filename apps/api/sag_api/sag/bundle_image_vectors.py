@@ -1,0 +1,259 @@
+"""Portable image vectors for the outer knowledge ZIP, independent of SAG's OCTX roles."""
+
+from __future__ import annotations
+
+import re
+import threading
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from sag_api.core.config import Settings
+from sag_api.core.errors import ConflictError, ValidationError
+from sag_api.octx.storage import FileSignature
+from sag_api.parsing.mineru_artifacts import assets_dir_for
+from sag_api.sag import image_index_store as store
+from sag_api.sag import image_vectors as images
+from sag_api.sag.image_candidates import ImageScan, scan_document_images
+from sag_api.sag.image_vectors import AssetKey
+
+_FILENAME = "image-vectors.arrow"
+_VERSION = 1
+_BATCH = store.IMAGE_BATCH_SIZE
+
+
+def _invalid() -> ValidationError:
+    return ValidationError("知识包图片向量文件或解析图片无效", code="knowledge_bundle_invalid")
+
+
+def _schema(dimensions: int):
+    import pyarrow as pa
+
+    return pa.schema([
+        ("snapshot_document_id", pa.string()), ("assets_dir", pa.string()), ("image_path", pa.string()),
+        ("input_fingerprint", pa.string()), ("vector", pa.list_(pa.float32(), dimensions)),
+    ])
+
+
+def _parser(document: dict) -> dict:
+    return (document.get("original") or {}).get("parser_artifact") or {}
+
+
+def _scan(root: Path, source_id: str, document: dict, stop: threading.Event | None = None) -> ImageScan:
+    """Scan the bytes in the verified archive, never fall back to a live upload."""
+    parser = _parser(document)
+    if not parser:
+        return ImageScan()
+    parsed = root / parser["path"]
+    filename = parser.get("filename") or parsed.name
+    # A native Markdown upload may be recorded as its own parser result.
+    # Without a sidecar, its relative links do not name published image files.
+    if Path(filename).suffix.lower() not in {".md", ".markdown"} or (
+        document.get("parser_provider") == "original" and not parser.get("assets_path")
+    ):
+        return ImageScan()
+    directory = Path(assets_dir_for(filename)).name
+    assets = root / parser["assets_path"] if parser.get("assets_path") else None
+
+    def resolve(name: str, path: str) -> str | None:
+        if stop and stop.is_set():
+            raise ConflictError("export cancelled during image scan")
+        if assets is None or name != parser.get("assets_filename", assets.name):
+            return None
+        # The scanner already validated the relative image path and asset name.
+        return str(assets / "images" / path)
+
+    try:
+        markdown = parsed.read_text(encoding="utf-8-sig")
+    except UnicodeError as error:
+        raise _invalid() from error
+    return scan_document_images(
+        markdown, upload_dir=str(root), source_id=source_id,
+        publication_id=document.get("publication_id"), expected_assets_dir=directory, resolve_asset=resolve,
+    )
+
+
+def export_images(
+    root: Path, source_id: str, documents: list[dict], publications: dict[str, str],
+    settings: Settings, stop: threading.Event,
+) -> tuple[dict | None, int]:
+    """Stream bounded batches per document, omitting stale or ambiguous vectors."""
+    import pyarrow as pa
+
+    adapter = images.build_multimodal_embedding_adapter(settings, prepare_only=True)
+    dimensions = settings.effective_embedding_schema_dimensions
+    table = (
+        store._existing_image_table(settings.effective_data_dir, settings.active_vector_generation)
+        if adapter is not None else None
+    )
+    if table is not None and getattr(table.schema.field("vector").type, "list_size", None) != dimensions:
+        table = None
+    count = missing = 0
+    with ExitStack() as stack:
+        writer = None
+        for document in documents:
+            if stop.is_set():
+                raise ConflictError("export cancelled during image vector capture")
+            publication = publications[document["id"]]
+            scan = _scan(root, source_id, {**document, "publication_id": publication}, stop)
+            if adapter is None:
+                missing += len(scan.candidates)
+                continue
+            fingerprints = images.image_fingerprints(scan, adapter)
+            if not scan.complete:
+                raise _invalid()
+            if not fingerprints:
+                continue
+            vectors = store.exportable_vectors(
+                table, source_id, document["id"], publication, dimensions, fingerprints, scan.referenced_urls,
+            )
+            missing += len(fingerprints) - len(vectors)
+            if not vectors:
+                continue
+            if writer is None:
+                schema = _schema(dimensions)
+                stream = stack.enter_context((root / _FILENAME).open("xb"))
+                writer = stack.enter_context(pa.ipc.new_file(stream, schema))
+            keys = list(vectors)
+            for start in range(0, len(keys), _BATCH):
+                if stop.is_set():
+                    raise ConflictError("export cancelled during image vector capture")
+                rows = [
+                    {
+                        "snapshot_document_id": document["snapshot_document_id"],
+                        "assets_dir": key[0], "image_path": key[1],
+                        "input_fingerprint": fingerprints[key], "vector": vectors[key],
+                    }
+                    for key in keys[start:start + _BATCH]
+                ]
+                writer.write_batch(pa.RecordBatch.from_pylist(rows, schema=schema))
+                count += len(rows)
+    if not count:
+        return None, missing
+    return {
+        "version": _VERSION, "path": f"sources/{root.name}/{_FILENAME}", "count": count, "dimensions": dimensions,
+    }, missing
+
+
+@dataclass
+class ImageCache:
+    """The upload owns the data. Keep only validated row identities and batch locations in memory."""
+
+    path: Path
+    dimensions: int
+    signature: FileSignature
+    fingerprints: dict[str, dict[AssetKey, str]] = field(default_factory=dict)
+    batches: dict[str, list[int]] = field(default_factory=dict)
+
+    def load(self, snapshot_id: str) -> dict[AssetKey, list[float]]:
+        import pyarrow as pa
+
+        if snapshot_id not in self.batches:
+            return {}
+        if FileSignature.from_path(self.path) != self.signature:
+            raise _invalid()
+        with self.path.open("rb") as stream:
+            reader = pa.ipc.open_file(stream)
+            return {
+                (row["assets_dir"], row["image_path"]): row["vector"]
+                for index in self.batches[snapshot_id]
+                for row in reader.get_batch(index).to_pylist()
+            }
+
+
+def inspect_cache(
+    root: Path, source: dict, documents: list[dict], *, allowed: bool, max_rows: int,
+) -> ImageCache | None:
+    """Validate before decisions and again after extracting the confirmed upload."""
+    import pyarrow as pa
+
+    path = root / _FILENAME
+    if "image_vectors" not in source and not path.exists():
+        return None
+    info = source.get("image_vectors")
+    if (
+        not allowed or not isinstance(info, dict) or type(info.get("version")) is not int or info["version"] != _VERSION
+        or info.get("path") != f"sources/{root.name}/{_FILENAME}" or not path.is_file()
+        or type(info.get("dimensions")) is not int or not 0 < info["dimensions"] <= 65536
+        or type(info.get("count")) is not int or not 0 < info["count"] <= max_rows
+        or info["count"] > path.stat().st_size // (4 * info["dimensions"])
+    ):
+        raise _invalid()
+    cache = ImageCache(path, info["dimensions"], FileSignature.from_path(path))
+    by_id = {doc["snapshot_document_id"]: _parser(doc) for doc in documents}
+    count = 0
+    try:
+        with path.open("rb") as stream:
+            reader = pa.ipc.open_file(stream)
+            if reader.schema != _schema(cache.dimensions) or reader.num_record_batches > info["count"]:
+                raise _invalid()
+            for index in range(reader.num_record_batches):
+                batch = reader.get_batch(index)
+                batch.validate(full=True)
+                if not 0 < batch.num_rows <= _BATCH or count + batch.num_rows > info["count"]:
+                    raise _invalid()
+                snapshot_id = batch.column(0)[0].as_py()
+                parser = by_id.get(snapshot_id)
+                if not parser or not parser.get("assets_path"):
+                    raise _invalid()
+                cache.batches.setdefault(snapshot_id, []).append(index)
+                seen = cache.fingerprints.setdefault(snapshot_id, {})
+                for row in batch.to_pylist():
+                    key = row["assets_dir"], row["image_path"]
+                    fingerprint = row["input_fingerprint"]
+                    if (
+                        row["snapshot_document_id"] != snapshot_id or key in seen
+                        or key[0] != parser.get("assets_filename") or not key[1]
+                        or not re.fullmatch("[0-9a-f]{64}", fingerprint or "")
+                        or not store.valid_image_vector(row["vector"], cache.dimensions)
+                    ):
+                        raise _invalid()
+                    seen[key] = fingerprint
+                count += batch.num_rows
+    except (OSError, ValueError, TypeError, OverflowError, pa.ArrowException) as error:
+        raise _invalid() from error
+    if count != info["count"]:
+        raise _invalid()
+    return cache
+
+
+def preview_images(
+    root: Path, source_id: str, documents: list[dict], cache: ImageCache | None,
+    settings: Settings, *, originals: bool,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Compute expected reuse against local, credential-free inputs. Never call a model here."""
+    summary = {"status": "empty", "total": 0, "reused": 0, "rebuilt": 0}
+    digests = {}
+    if not originals or not any(document.get("original") for document in documents):
+        return {**summary, "status": "no_originals"}, digests
+    adapter = images.build_multimodal_embedding_adapter(settings, prepare_only=True)
+    can_reuse = (
+        settings.octx_arrow_vector_reuse_enabled and cache
+        and cache.dimensions == settings.effective_embedding_schema_dimensions
+    )
+    total = reused = 0
+    for document in documents:
+        snapshot_id = document["snapshot_document_id"]
+        cached = cache.fingerprints.get(snapshot_id, {}) if cache else {}
+        if adapter is None and not cached and not _parser(document).get("assets_path"):
+            continue
+        scan = _scan(root, source_id, document)
+        if cached.keys() - scan.referenced_urls.keys() or (cached and not scan.complete):
+            raise _invalid()
+        if adapter is None:
+            total += len(scan.candidates)
+            continue
+        fingerprints = images.image_fingerprints(scan, adapter)
+        if not scan.complete:
+            raise _invalid()
+        if fingerprints:
+            digests[snapshot_id] = images.image_manifest_digest(fingerprints)
+        total += len(fingerprints)
+        if can_reuse:
+            reused += sum(cached.get(key) == value for key, value in fingerprints.items())
+    if total and adapter is None:
+        return {**summary, "status": "disabled", "total": total}, digests
+    if total:
+        summary = {"status": "enabled", "total": total, "reused": reused, "rebuilt": total - reused}
+    return summary, digests

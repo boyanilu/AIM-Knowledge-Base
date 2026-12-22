@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,7 @@ from sqlalchemy import ColumnElement, and_, delete, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from sag_api.core.config import settings
+from sag_api.core.config import Settings, settings
 from sag_api.core.errors import ConflictError, NotFoundError
 from sag_api.db.models import Document, Job, OctxInstallation, OctxTransfer, Source
 from sag_api.db.models.octx import transition_installation
@@ -222,6 +223,72 @@ def _unpublished_bundle() -> ColumnElement[bool]:
     )
 
 
+def _discarded_bundle_documents() -> ColumnElement[bool]:
+    from sag_api.services.knowledge_bundle_export import TRANSFER_KIND
+
+    return and_(
+        OctxTransfer.direction == OctxTransferDirection.IMPORT,
+        OctxTransfer.checkpoint["transfer_kind"].as_string() == TRANSFER_KIND,
+        or_(
+            and_(
+                OctxTransfer.status == OctxTransferStatus.READY,
+                OctxTransfer.checkpoint["retired_image_documents"][0].as_string().is_not(None),
+            ),
+            and_(
+                or_(OctxTransfer.status == OctxTransferStatus.CANCELLED, OctxTransfer.cancellation_requested.is_(True)),
+                OctxTransfer.checkpoint["files_staged"].as_boolean().is_(True),
+                OctxTransfer.checkpoint["resumed_by"].as_string().is_(None),
+            ),
+        ),
+    )
+
+
+def _remove_bundle_documents(config: Settings, ids: list[str], targets: list[dict]) -> None:
+    from sag_api.sag.image_vectors import delete_by_documents
+    from sag_api.services.deletion_cleanup import remove_documents_upload_prefix_files
+    from sag_api.services.knowledge_bundle_export import long_path
+    from sag_api.services.source_version_files import source_upload_dir
+
+    delete_by_documents(config.effective_data_dir, ids, all_generations=True, strict=True)
+    for target in targets:
+        source_id = target["target_source_id"]
+        root = source_upload_dir(source_id, upload_dir=config.upload_dir)
+        staged = list(target["document_ids"].values())
+        for doc_id in staged:
+            # The importer generates these IDs locally. Never use an archive path for deletion.
+            if not re.fullmatch(r"[0-9a-f]{32}", doc_id):
+                raise ValueError("invalid staged document id")
+            remove_path_strict(long_path(root / doc_id))
+        remove_documents_upload_prefix_files(config.upload_dir, source_id, staged)
+
+
+async def collect_bundle_documents(session: AsyncSession, transfer: OctxTransfer, config: Settings) -> None:
+    """Retire only replaced or explicitly discarded documents. Keep the receipt for a failed sweep."""
+    saved = transfer.checkpoint
+    if transfer.status is OctxTransferStatus.READY:
+        targets = []
+        ids = saved.get("retired_image_documents") or []
+    elif (
+        saved.get("files_staged") and not saved.get("resumed_by")
+        and (transfer.status is OctxTransferStatus.CANCELLED or transfer.cancellation_requested)
+    ):
+        targets = saved["restore_targets"]
+        ids = [doc_id for target in targets for doc_id in target["document_ids"].values()]
+    else:
+        return
+    if not ids:
+        return
+    if await session.scalar(select(Document.id).where(Document.id.in_(ids)).limit(1)):
+        logger.warning("refusing to remove referenced bundle documents for transfer=%s", transfer.id)
+        return
+    try:
+        await asyncio.to_thread(_remove_bundle_documents, config, ids, targets)
+    except Exception:
+        logger.warning("failed to remove bundle documents for transfer=%s", transfer.id, exc_info=True)
+        return
+    transfer.checkpoint = {**saved, "retired_image_documents": None, "files_staged": False}
+
+
 async def schedule_transfer_gc(session: AsyncSession) -> Job | None:
     """Queue at most one sweep, without running startup recovery on live jobs."""
     from sag_api.services.knowledge_bundle_export import ARTIFACT_PREFIX
@@ -242,6 +309,7 @@ async def schedule_transfer_gc(session: AsyncSession) -> Job | None:
                 OctxTransfer.staging_key.is_not(None),
                 OctxTransfer.artifact_key.like(f"{ARTIFACT_PREFIX}%"),
                 _unpublished_bundle(),
+                _discarded_bundle_documents(),
             ),
         ).limit(1)
     )
@@ -281,7 +349,7 @@ async def gc_expired_transfers(
 
     now = datetime.now(UTC)
     transfers = await session.execute(
-        select(OctxTransfer, _unpublished_bundle())
+        select(OctxTransfer, _unpublished_bundle(), _discarded_bundle_documents())
         .options(
             load_only(
                 OctxTransfer.id, OctxTransfer.direction, OctxTransfer.staging_key,
@@ -292,7 +360,7 @@ async def gc_expired_transfers(
     )
     removed = 0
     artifacts = 0
-    for transfer, unpublished in transfers:
+    for transfer, unpublished, discarded in transfers:
         try:
             directory = storage.staging_dir(transfer.id)
         except ValueError:
@@ -307,6 +375,9 @@ async def gc_expired_transfers(
             removed += int(result)
             transfer.staging_key = None
             transfer.input_signature = None
+        if discarded:
+            await session.refresh(transfer, attribute_names=["checkpoint", "status", "cancellation_requested"])
+            await collect_bundle_documents(session, transfer, settings)
         if transfer.direction is not OctxTransferDirection.EXPORT:
             continue
         # A move can survive a rolled-back READY transaction. Only a bundle

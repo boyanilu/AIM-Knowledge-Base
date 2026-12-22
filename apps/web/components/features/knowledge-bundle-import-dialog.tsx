@@ -27,6 +27,7 @@ import {
 } from "@/lib/knowledge-bundle";
 import type {
   KnowledgeBundleImportDecision,
+  KnowledgeBundleImageIndex,
   KnowledgeBundleModel,
   KnowledgeBundleSegment,
   KnowledgeBundleSource,
@@ -52,7 +53,8 @@ function SavedSegments({ detail }: { detail: KnowledgeBundleSegment }) {
   const { phase, completed_records, total_records, completed_segments, total_segments } = detail;
   if (!total_segments || completed_segments == null || !total_records || completed_records == null) return null;
   const stage = phase === "building_plan" ? t("planStage")
-    : phase === "restoring_structure" ? t("graphStage") : t("vectorStage");
+    : phase === "restoring_structure" ? t("graphStage")
+      : phase === "restoring_images" ? t("imageStage") : t("vectorStage");
   return (
     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
       <span>
@@ -65,7 +67,34 @@ function SavedSegments({ detail }: { detail: KnowledgeBundleSegment }) {
   );
 }
 
-export function KnowledgeBundleImportSummary({ transfer }: { transfer: KnowledgeBundleTransfer }) {
+function ImageIndexSummary({ images, reset, status }: {
+  images: KnowledgeBundleImageIndex;
+  reset: boolean;
+  status: KnowledgeBundleTransfer["status"];
+}) {
+  const t = useTranslations("KnowledgeBundle");
+  if (images.status === "empty") return null;
+  if (images.status === "no_originals") return <p>{t("imagesUnavailable")}</p>;
+  if (images.status === "disabled") return <p>{t("imagesDisabled", { total: images.total })}</p>;
+  const complete = status === "READY";
+  const reused = reset && !complete ? 0 : images.reused;
+  const rebuilt = images.total - reused;
+  return (
+    <div className="space-y-1" aria-live="polite">
+      <p className="font-medium text-foreground">
+        {t(complete ? "imagesRestored" : "imagesPreview", { total: images.total, reused, rebuilt })}
+      </p>
+      {status === "DECISION_REQUIRED" && rebuilt > 0 && (
+        <p className="text-amber-800 dark:text-amber-300">{t("imageRebuildCost")}</p>
+      )}
+    </div>
+  );
+}
+
+export function KnowledgeBundleImportSummary({ transfer, resetVectors = transfer.reset_vectors }: {
+  transfer: KnowledgeBundleTransfer;
+  resetVectors?: boolean;
+}) {
   const t = useTranslations("KnowledgeBundle");
   const sources = transfer.sources;
   const includesVectors = transfer.include_vectors;
@@ -134,13 +163,20 @@ export function KnowledgeBundleImportSummary({ transfer }: { transfer: Knowledge
                 </span>
               </div>
               <div className="mt-3 space-y-1 border-t pt-2.5 text-xs text-muted-foreground">
-                {source.vector_status && (
+                {source.vector_status && !resetVectors && (
                   <p className="font-medium text-foreground">
                     {t(`vectorStatus.${vectorStatusKey}`, {
                       reuseCount: source.vector_reuse_roles?.length ?? 0,
                       totalCount: (source.vector_reuse_roles?.length ?? 0) + (source.vector_rebuild_roles?.length ?? 0),
                     })}
                   </p>
+                )}
+                {source.image_index && (
+                  <ImageIndexSummary
+                    images={source.image_index}
+                    reset={Boolean(resetVectors)}
+                    status={normalizedKnowledgeBundleStatus(transfer.status)}
+                  />
                 )}
                 <p className="break-words">
                   {t("extractionModel", { model: extraction || t("modelUnknown") })}
@@ -228,7 +264,8 @@ export function KnowledgeBundleImportDialog({
   const canResume = sameAction && resetVectors === offer?.reset_vectors;
   const continuing = canResume && resume;
   const vectorResetOffered = decisionRequired && (transfer?.sources ?? []).some(
-    (source) => ["missing", "incompatible", "partial"].includes(source.vector_status ?? ""),
+    (source) => ["missing", "incompatible", "partial"].includes(source.vector_status ?? "")
+      || (source.image_index?.status === "enabled" && source.vector_status !== "disabled"),
   );
 
   React.useEffect(() => {
@@ -448,7 +485,12 @@ export function KnowledgeBundleImportDialog({
             </section>
           )}
 
-          {transfer && <KnowledgeBundleImportSummary transfer={transfer} />}
+          {transfer && (
+            <KnowledgeBundleImportSummary
+              transfer={transfer}
+              resetVectors={decisionRequired ? resetVectors : transfer.reset_vectors}
+            />
+          )}
 
           {transfer && conflicts.length > 0 && (
             <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-4">

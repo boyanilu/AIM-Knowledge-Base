@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import struct
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
@@ -203,6 +204,7 @@ def scan_document_images(
     publication_id: str | None = None,
     published_parent: os.PathLike[str] | None = None,
     expected_assets_dir: str | None = None,
+    resolve_asset: Callable[[str, str], str | None] | None = None,
 ) -> ImageScan:
     """Scan a single publication. Only its committed sidecar can satisfy a legacy alias."""
     scan = ImageScan()
@@ -230,7 +232,9 @@ def scan_document_images(
             f"{quote(assets_dir, safe='')}/images/{quote(image_path, safe='/')}{pub_query}"
         )
         scan.referenced_urls[key] = image_url
-        path = source_asset_image_path(
+        # A verified ZIP stores the directory under the document ID, while its
+        # Markdown retains the original name. Apply the same selection rules to both.
+        path = resolve_asset(assets_dir, image_path) if resolve_asset else source_asset_image_path(
             upload_dir, source_id, assets_dir, image_path, published_parent=published_parent,
         )
         if path is None:

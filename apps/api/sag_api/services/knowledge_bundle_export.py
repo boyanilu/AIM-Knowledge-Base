@@ -41,6 +41,7 @@ from sag_api.enums import (
 from sag_api.octx.runner import BuildPackageRequest
 from sag_api.octx.storage import FileSignature, StoredUpload
 from sag_api.parsing.mineru_artifacts import assets_dir_for
+from sag_api.sag.bundle_image_vectors import export_images
 from sag_api.sag.octx_importer import extraction_model_metadata
 from sag_api.sag.octx_snapshot import export_snapshot
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
@@ -650,7 +651,7 @@ def _snapshot_progress_callback(
     return save_progress
 
 
-async def _run_export_step(
+async def run_bundle_step(
     session: AsyncSession,
     transfer: OctxTransfer,
     stage: str,
@@ -679,7 +680,7 @@ async def _run_export_step(
 
 async def _zip_digest(session: AsyncSession, transfer: OctxTransfer, path: Path) -> str:
     stop = threading.Event()
-    digest = await _run_export_step(
+    digest = await run_bundle_step(
         session, transfer, "hashing", asyncio.to_thread(file_sha256, path, stop=stop), stop=stop,
     )
     return "sha256:" + digest
@@ -821,7 +822,7 @@ async def _build_export(
                 **({"vectors": "0.1"} if stats.vector_roles else {}),
             },
         )
-        await _run_export_step(session, transfer, "building", runner.build_package(request))
+        await run_bundle_step(session, transfer, "building", runner.build_package(request))
         producer = (
             json.loads(producer_state.read_text(encoding="utf-8")) if producer_state.is_file() else {"mappings": {}}
         )
@@ -847,13 +848,28 @@ async def _build_export(
                 destination=bundle_root / "sources" / selection["slug"],
                 stop=stop,
             )
-            originals, original_warnings = await _run_export_step(
+            originals, original_warnings = await run_bundle_step(
                 session, transfer, "originals", copy, stop=stop,
             )
             warnings.extend(original_warnings)
         for item in document_models:
             if original := originals.get(item["id"]):
                 item["original"] = original
+        image_vectors = None
+        if include_vectors and originals:
+            stop = threading.Event()
+            image_vectors, missing = await run_bundle_step(
+                session, transfer, "image_vectors",
+                asyncio.to_thread(
+                    export_images, long_path(knowledge_path.parent), source.id, document_models,
+                    {doc.id: str(doc.sag_source_id) for doc in selected_documents}, settings, stop,
+                ),
+                stop=stop,
+            )
+            if missing:
+                warnings.append({"source_id": source.id, "code": "image_vectors_missing", "count": missing})
+        elif include_vectors and not include_originals:
+            warnings.append({"source_id": source.id, "code": "images_excluded"})
         source_finish_progress = 0.25 + 0.25 * (index + 1) / len(selections)
         transfer.progress = round(source_finish_progress, 3)
         merge_checkpoint(
@@ -905,6 +921,7 @@ async def _build_export(
                 "source_id": source.id,
                 "slug": selection["slug"],
                 "knowledge_path": f"sources/{selection['slug']}/knowledge.octx",
+                **({"image_vectors": image_vectors} if image_vectors else {}),
                 "counts": counts,
                 "originals_included": include_originals,
             }
@@ -913,7 +930,7 @@ async def _build_export(
     _write_json(bundle_root / "metadata.json", {"version": BUNDLE_VERSION, "sources": metadata_sources})
     _write_json(bundle_root / "model-profiles.json", {"version": BUNDLE_VERSION, "sources": profile_sources})
     stop = threading.Event()
-    all_files, files = await _run_export_step(
+    all_files, files = await run_bundle_step(
         session, transfer, "manifest", asyncio.to_thread(_manifest_files, bundle_root, stop), stop=stop,
     )
     checksums = {file["path"]: file["sha256"] for file in files}

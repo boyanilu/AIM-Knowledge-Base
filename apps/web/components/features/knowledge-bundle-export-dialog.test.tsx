@@ -38,6 +38,7 @@ function transferFixture(): KnowledgeBundleTransfer {
       { source_id: "src-a", code: "vectors_unavailable" },
       { document_id: "doc-1", code: "original_missing" },
       { document_id: "doc-2", code: "original_missing" },
+      { source_id: "src-a", code: "image_vectors_missing", count: 3 },
     ],
     error: null,
     created_at: "2026-12-08T00:00:00Z",
@@ -130,6 +131,7 @@ describe("KnowledgeBundleExportDialog", () => {
     expect(text).toContain("有 1 个信源因没有就绪文档而被跳过");
     expect(text).toContain("有 2 个原始文件缺失");
     expect(text).toContain("有 1 个信源没有可复用的向量");
+    expect(text).toContain("有 3 张图片缺少可复用的向量");
   });
 
   it("keeps the dialog available for retry if cancellation fails", async () => {
