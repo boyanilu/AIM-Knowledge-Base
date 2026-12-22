@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - integrations/aimkb-cli/**
+      - scripts/cli-release-asset.mjs
       - skills/aimkb-cli/**
       - integrations/dsh-kg/packages/dsh-kg/src/local/api-client.ts
       - .github/workflows/aimkb-cli-ci.yml
@@ -11,6 +12,7 @@ on:
     branches: [dev, main]
     paths:
       - integrations/aimkb-cli/**
+      - scripts/cli-release-asset.mjs
       - skills/aimkb-cli/**
       - integrations/dsh-kg/packages/dsh-kg/src/local/api-client.ts
       - .github/workflows/aimkb-cli-ci.yml
@@ -48,6 +50,8 @@ jobs:
       - run: npm run typecheck
       - name: Build and verify the CLI and bundled skill
         run: npm run pack
+      - name: Verify the archive used for GitHub Releases
+        run: node ../../scripts/cli-release-asset.mjs artifacts
       - name: Test personal CLI commands
         if: runner.os == 'Linux'
         run: npm test

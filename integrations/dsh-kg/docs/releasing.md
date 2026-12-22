@@ -1,6 +1,6 @@
 # DSH packages for AIM releases
 
-The [release workflow](../../../.github/workflows/release.yml) attaches three installable archives to each new stable AIM [GitHub Release](https://github.com/boyanilu/AIM-Knowledge-Base/releases). Each filename uses the version in its own package manifest. The workflow leaves existing releases unchanged and does not publish to npm.
+The [release workflow](../../../.github/workflows/release.yml) attaches three DSH archives and the [personal AIM-KB CLI](../../aimkb-cli/README.en.md) to each new stable AIM [GitHub Release](https://github.com/boyanilu/AIM-Knowledge-Base/releases). Each filename uses the version in its own package manifest. The workflow leaves existing releases unchanged and does not publish to npm.
 
 | Package | Release asset |
 | --- | --- |
@@ -47,7 +47,7 @@ npm --prefix ../dsh-brand run pack
 pnpm run check:pack --with-web-integrations
 ```
 
-The release workflow adds `--pack-destination "$RUNNER_TEMP/dsh-packages"` to keep the exact archives it tested. For a local run, supply a new directory path under an existing parent. A failed check stops publication. The publish job rechecks the tag, filenames and packed manifests before creating the release.
+The release workflow adds `--pack-destination "$RUNNER_TEMP/packages/dsh"` to keep the exact archives it tested. The CLI is verified separately in `$RUNNER_TEMP/packages/cli`. For a local run, supply a new directory path under an existing parent. A failed check stops publication. The publish job rechecks the tag, filenames and packed manifests before creating the release.
 
 The live acceptance script can exercise the real KG API and published engine with temporary storage, dynamic loopback ports and deterministic local model responses:
 

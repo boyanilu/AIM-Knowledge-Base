@@ -39,104 +39,48 @@ Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启�
 
 ## 用户下载与更新
 
-[AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 的每个版本都提供源码。需要桌面客户端时，请选择附件中包含对应平台安装包的版本。标记为 Latest 的源码版本可能尚未发布桌面版。Windows 使用独立的 AIM 名称和用户目录，macOS 沿用原有的签名身份和目录。
+桌面版仅发布 Windows x64。请在 [AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 选择包含 `AIM-Knowledge-Base-Setup-<版本>-win-x64.exe` 的正式版。标记为 Latest 的版本可能只发布了源码、CLI 和 DSH 包。
 
-- macOS Apple Silicon：DMG 用于安装，ZIP 与 `latest-mac.yml` 用于应用内更新；
-- Windows x64：暂不签名的 NSIS EXE 用于安装，`latest.yml` 与 blockmap 用于应用内更新；Windows 可能显示“未知发布者”提示；
-- `SHA256SUMS.txt` 用于校验下载完整性。
-
-客户端后台检查更新。用户选择“下载更新”后才下载，完成后再次选择“重启并安装”才安装。普通退出、稍后处理或重启应用都不会自动安装。
-
-## 发布耗时与缓存
-
-需要预热时，在 **Actions → Desktop Dependency Cache → Run workflow** 选择 `main`。[预热工作流](../../.github/workflows/desktop-dependency-cache.yml) 仅手动运行，与桌面构建共用[依赖安装步骤](../../.github/actions/setup-desktop-build/action.yml)，在 macOS 和 Windows 上分别缓存 npm 与 uv 下载内容。预热不使用签名凭据，也不发布版本。
-
-标签可以读取默认分支的缓存。桌面构建始终执行 `npm ci` 和 `uv sync --frozen --extra desktop`，缓存缺失时会重新下载依赖。发布源码和 DSH 包无需预热桌面缓存。
-
-Actions 将 Electron 编译、Next.js 构建、Python 冻结、资源组装分别列为步骤，便于比较耗时。macOS 的签名和公证仍由 electron-builder 管理，不跳过签名、公证、更新元数据或安装包校验。首轮优化的测量基线与验收方法见 [桌面发布性能记录](../../docs/desktop-release-performance.md)。
+- 安装器使用 NSIS，当前未签名，Windows 可能显示“未知发布者”。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 对照同一版本的 `SHA256SUMS.txt`。
+- 客户端后台检查更新。点击“下载更新”后才下载，完成后点击“重启并安装”才安装。普通退出或重启会保留原版本。
 
 ## GitHub 发布流程
 
-推送项目发布脚本创建的 `vX.Y.Z` 注解标签时，[Release](../../.github/workflows/release.yml) 校验版本、标签和 `main` 历史，在干净的 DSH 配置中安装并验证[知识库插件、品牌插件和无联网搜索预设](../../integrations/dsh-kg/docs/releasing.md)。三个 `.tgz` 包都通过验证后，流程提取 [CHANGELOG.md](../../CHANGELOG.md) 对应章节，附上三个包并创建标为 Latest 的 GitHub 正式版。GitHub 自动提供 ZIP 和 tar.gz 源码包。此流程不会发布到 npm、构建桌面安装包或修改应用内更新渠道。
+1. 通过发布 PR 将准备好的版本合入 `main`，使用发布脚本创建 `vX.Y.Z` 注解标签。[Release](../../.github/workflows/release.yml) 在隔离环境中安装验证[个人版 CLI](../../integrations/aimkb-cli/README.md) 和[三个 DSH 包](../../integrations/dsh-kg/docs/releasing.md)，校验四个包的独立版本，再创建带更新日志、下载链接和安装命令的 GitHub 正式版。GitHub 自动提供源码 ZIP 和 tar.gz。此步骤不会上传桌面安装包或发布到 npm。
+2. 如需预热缓存，在 **Actions → Desktop Dependency Cache → Run workflow** 选择 `main`。[预热工作流](../../.github/workflows/desktop-dependency-cache.yml) 与 Windows 构建共用[依赖安装步骤](../../.github/actions/setup-desktop-build/action.yml)。未命中缓存时会重新下载 npm 和 uv 依赖。
+3. 打开 **[Actions → Desktop Release](https://github.com/boyanilu/AIM-Knowledge-Base/actions/workflows/desktop-release.yml) → Run workflow**，按下表选择运行方式。Windows 发布无需 Apple 凭据或单独的签名环境。
 
-[Desktop Release](../../.github/workflows/desktop-release.yml) 仅手动触发。配置下方凭据后，在 **Actions → Desktop Release → Run workflow** 选择 `main`。
+| 运行来源 | `publish_tag` | 结果 |
+| --- | --- | --- |
+| `main` | 留空 | 完成质量检查、Windows 打包、安装和更新测试。构建产物保留 7 天，不对外发布。 |
+| 与目标标签同一提交的 `main` 或该标签 | 最新稳定标签 `vX.Y.Z` | 检查通过后向已有的稳定版追加 Windows 文件，再更新应用内渠道。 |
 
-| `publish_tag` | 操作 |
-| --- | --- |
-| 留空（默认） | 验收质量检查、macOS 签名与公证及 Windows 构建。构建产物保留 7 天，不对外发布。 |
-| 填写完整标签 `vX.Y.Z` | 当前提交必须与最新稳定标签一致，且已发布对应的 GitHub 正式版。所有检查通过后，上传桌面附件并更新应用内渠道。 |
+如果 `main` 已前进，在 PowerShell 使用最新稳定标签运行[桌面发布工作流](../../.github/workflows/desktop-release.yml)。确认正式版的四个包已齐全后再执行。旧标签保留当时的工作流，无法用新流程补发。
 
-如果 `main` 已前进，可使用 GitHub CLI 从包含此工作流的最新稳定标签运行。将 `TAG` 设置为实际标签后执行 `gh workflow run desktop-release.yml --repo boyanilu/AIM-Knowledge-Base --ref "$TAG" -f publish_tag="$TAG"`。仅在确定发布桌面版时执行此操作。
-
-## GitHub 发布环境
-
-打开 AIM 仓库的 [`Settings → Environments`](https://github.com/boyanilu/AIM-Knowledge-Base/settings/environments)，创建名为 `desktop-release` 的 Environment。若启用 Deployment branches and tags 限制，需要同时允许 `main`（手动验收）与 `v*.*.*`（正式发布标签）。可选配 Required reviewers 作为人工发布闸门。
-
-在该 Environment 的 **Environment secrets** 中配置：
-
-| Secret | 用途 |
-| --- | --- |
-| `APPLE_CERTIFICATE_BASE64` | 含私钥的 Developer ID Application `.p12` 证书单行 Base64；流水线映射为 `CSC_LINK` |
-| `APPLE_CERTIFICATE_PASSWORD` | `.p12` 导出密码；流水线映射为 `CSC_KEY_PASSWORD` |
-| `APPLE_ID` | Apple Developer 账号邮箱，用于公证 |
-| `APPLE_APP_SPECIFIC_PASSWORD` | Apple ID 的 App 专用密码，用于公证；不是账号普通密码 |
-| `APPLE_TEAM_ID` | Apple Developer Team ID |
-
-不需要配置普通 Environment variables，也不需要自行创建 GitHub PAT；发布任务使用 GitHub 自动提供的 `GITHUB_TOKEN`，并只在最终发布 job 中申请 `contents: write`。
-
-- 在 Apple Developer 的 Certificates, Identifiers & Profiles 中创建 **Developer ID Application** 证书，在本机钥匙串中连同私钥导出为有密码的 `.p12`；这是 `APPLE_CERTIFICATE_BASE64` 与 `APPLE_CERTIFICATE_PASSWORD` 的来源。
-- 在 Apple ID 账号页创建 App 专用密码，保存为 `APPLE_APP_SPECIFIC_PASSWORD`；不要把 Apple ID 普通密码放进 GitHub。
-- `APPLE_TEAM_ID` 可在 Apple Developer Membership details 中查看。
-
-在 macOS 本机把证书转为可粘贴到 GitHub Secret 的单行 Base64：
-
-```bash
-openssl base64 -A -in DeveloperIDApplication.p12 | pbcopy
+```powershell
+$tag = Read-Host "最新稳定版本标签 (vX.Y.Z)"
+gh workflow run desktop-release.yml --repo boyanilu/AIM-Knowledge-Base --ref "$tag" -f "publish_tag=$tag"
 ```
-
-结果保存为 `APPLE_CERTIFICATE_BASE64`；命令只写入剪贴板，不要把结果粘贴进终端、Issue、PR 或日志。
-
-你已有的 `APPLE_SIGNING_IDENTITY` 当前不需要接入：electron-builder 导入 `.p12` 后会自动寻找 Developer ID Application 证书。完整 identity 通常带有 `Developer ID Application:` 前缀，直接映射为 `CSC_NAME` 反而会被当前 builder 拒绝；仅当 `.p12` 含多个同类证书时，再确认无前缀的 qualifier 后显式配置。`APPLE_PASSWORD` 也不会被流水线引用，建议从 GitHub Secrets 删除；公证只使用 `APPLE_APP_SPECIFIC_PASSWORD`。
-
-如果这些 Secrets 已经配置在仓库级的 **Settings → Secrets and variables → Actions**，引用仍然有效，无需重复创建。需要更严格隔离时，再把上表 5 个复制到 `desktop-release` Environment secrets；该 Environment 只开放给 macOS 发布 job。
-
-Windows 暂不配置证书 Secret，流水线会关闭证书自动发现并校验安装器保持无签名。macOS 签名凭据不会传给普通 CI、PR、fork 或 Windows 构建任务。
 
 ## 本地构建与排查
 
-发布构建必须在目标操作系统上执行。PyInstaller sidecar 含操作系统和 CPU 架构相关的原生库，不能在 macOS 上生成可发布的 Windows sidecar。
-
-macOS Apple Silicon：
-
-```bash
-cd apps/desktop
-npm run dist:mac
-```
-
-Windows x64：
+在 Windows x64 主机上完成[开发环境准备](#本地开发)后，运行以下命令生成安装器。PyInstaller 打包的 API 含平台相关的原生库。
 
 ```powershell
 cd apps/desktop
 npm run dist:win
 ```
 
-构建顺序固定为：
+构建依次编译 Electron、构建 Next.js standalone、冻结 Python API、组装资源和生成安装器。产物位于 `apps/desktop/release/`。仅需应用目录时，运行 `npm run package:dir`。
 
-1. 编译 Electron main/preload；
-2. 用桌面 API 地址重新构建 Next.js standalone；
-3. 冻结 Python sidecar；
-4. 组装 Web、API 和运行清单；
-5. 生成安装产物；macOS 额外执行签名和公证，Windows 当前保持无签名。
+本地构建默认不连接更新渠道。要验证正式版所用的更新配置，可在 `apps/desktop` 目录运行以下命令，生成并检查安装器、blockmap 和 `latest.yml`。检查命令不会上传任何文件。
 
-产物位于 `apps/desktop/release/`：
-
-- macOS：DMG 用于安装，ZIP 用于应用内更新；
-- Windows：`AIM-Knowledge-Base-Setup-<版本>-win-x64.exe` 和对应的 blockmap。配置更新源的构建还会生成 `latest.yml`。
-
-只验证应用目录、不生成安装器时，可运行：
-
-```bash
-npm run package:dir
+```powershell
+$env:SAG_UPDATE_GITHUB_REPOSITORY = "boyanilu/AIM-Knowledge-Base"
+$env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+npm run dist:win
+$version = node -p "require('./package.json').version"
+node ../../scripts/desktop-update-feed.mjs --verify "v$version" release
 ```
 
 ## 构建与发布配置
@@ -148,11 +92,10 @@ npm run package:dir
 | `SAG_DESKTOP_WEB_PORT` | `32100` | 本地 Web 首选端口；被占用时向后寻找可用端口 |
 | `SAG_UPDATE_GITHUB_REPOSITORY` | 未设置 | GitHub 更新源，格式 `owner/repository`。正式流水线传入 `boyanilu/AIM-Knowledge-Base` |
 | `SAG_UPDATE_BASE_URL` | 未设置 | 备用通用更新源根地址；不能与 GitHub 更新源同时设置 |
-| `SAG_NOTARIZE` | `false` | 设为 `true` 时执行 macOS notarization |
 | `SAG_DESKTOP_PYTHON` | `apps/api/.venv` 中的 Python | 构建 sidecar 使用的解释器 |
 | `SAG_PYTHON_DIST_DIR` | API 默认冻结产物目录 | 复用 CI 中已构建的 sidecar |
 
-macOS 签名凭据只注入 electron-builder 的最终签名与公证步骤，不会传给 Next.js、PyInstaller 或它们的构建依赖，也不写入仓库。Windows 当前不注入签名凭据。Windows 桌面壳和安装器使用 `assets/aim.png`、`assets/aim.ico`，本地工作台使用同源的 `apps/web/public/aim-kb.png`。Windows 资源打包会排除普通 Web 的徽标。macOS 继续使用 `assets/icon-master.png` 和 `assets/icon.icns`。
+Windows 桌面壳和安装器使用 `assets/aim.png`、`assets/aim.ico`，本地工作台使用同源的 `apps/web/public/aim-kb.png`。Windows 资源打包会排除普通 Web 的徽标。
 
 本机窗口通过受限的 preload 获取实际 API 地址。已有服务占用首选 API 端口时，主进程将空闲端口同时传给窗口、API 和 DSH。远程工作区继续使用各自的服务器和独立会话。
 
@@ -198,23 +141,25 @@ macOS 继续使用 `~/Library/Application Support/SAG/`。直接运行 Windows �
 
 打包 API 在原监听端口额外挂载私有控制入口，仅接受 loopback 与每次启动随机令牌；普通 Web 部署不挂载该入口，令牌不发送给渲染页面或继承给 worker。退出先请求 Uvicorn 执行现有 lifespan 清理，最多等待 20 秒，再强制结束进程树；Web 最多等待 5 秒。macOS 使用独立 API 进程组清理残留 worker，Windows 使用不继承句柄的 Job Object 将 worker 绑定到 API 生命周期。清理失败时阻止启动替代服务；更新安装器仅在清理完成后启动，安装失败会恢复本地服务。
 
-完整安装包需在两平台验证启动中退出、带任务退出、崩溃重试、后台进程回收、手动安装更新和用户数据保留。
+完整安装包需在 Windows x64 验证启动中退出、带任务退出、崩溃重试、后台进程回收、手动安装更新和用户数据保留。
 
 ## 更新约束
 
 桌面版采用整包版本和整包更新：Electron、Next.js、Python API 及其原生依赖使用同一个 `apps/desktop/package.json` 版本发布。不要分别更新 Web 或 Python sidecar，否则无法保证接口和数据迁移兼容。
 
-正式构建将 `SAG_UPDATE_GITHUB_REPOSITORY` 转换为 generic provider，地址为 `https://github.com/<owner>/<repo>/releases/download/desktop-manual-updates`。electron-builder 将此配置写入安装包的 `app-update.yml`。独立通道的 `latest-mac.yml` 和 `latest.yml` 包含版本、安装包的绝对下载地址、大小和 SHA512。安装包、blockmap 和校验文件保存在不可覆盖的 `vX.Y.Z` Release 中。
+正式构建的 `app-update.yml` 将更新源指向 `https://github.com/boyanilu/AIM-Knowledge-Base/releases/download/desktop-manual-updates`。该预发布渠道中的 `latest.yml` 包含版本、EXE 绝对下载地址、大小和 SHA-512。安装器、配套的 `.exe.blockmap`、构建生成的 `latest.yml` 和 `SHA256SUMS.txt` 保存在 `vX.Y.Z` 正式版中。
 
 ### 发布更新通道
 
-手动发布桌面版时，[发布脚本](../../scripts/desktop-update-feed.mjs) 将桌面附件添加到已有的 GitHub 正式版，保留原有标题、更新日志和 DSH 包。附件上传完成后，首次发布会创建 `desktop-manual-updates` 预发布，后续仅替换其中的两份更新元数据。该通道始终保持预发布状态，客户端从这里检查更新。
+[发布脚本](../../scripts/desktop-update-feed.mjs) 会重新计算安装器的 SHA-512，和构建元数据中的版本、文件名及摘要一起核对。上传前会检查已有正式版的三个 DSH 包和一个 CLI 包，保留原有标题、更新日志和附件。
 
-当版本没有附件，或仅有与该标签下三个 DSH 清单匹配的完整包时，脚本先上传桌面文件的 `SHA256SUMS.txt`。上传中断时，用原构建产物重跑发布任务。校验清单一致时只补传缺失的文件，已有附件不会被覆盖。若还有其他附件却缺少清单，或清单与本次构建不符，发布会停止。更新渠道替换元数据前会备份旧文件，上传失败时重试并尝试恢复。请勿删除或重建版本标签。
+脚本先上传桌面文件的 `SHA256SUMS.txt`，再上传三个桌面文件。上传中断时，用原构建产物重跑失败的发布任务。只有清单相同时才补传缺失的文件。遇到未知附件、包不齐全、已有桌面文件缺少清单或清单冲突时，先查明原因，切勿重建标签或覆盖原文件。
+
+上传成功后，脚本创建或更新预发布渠道 `desktop-manual-updates`，仅替换 `latest.yml`。替换前备份旧文件，失败时重试并尝试恢复。渠道始终保持预发布状态，正式版仍为 Latest。
 
 ### 更新验收
 
-在两个平台确认客户端能从独立通道发现新版本。拒绝下载时不应下载文件，反复点击和定时检查不应覆盖当前下载。下载完成后退出和重新启动应保留原版本，只有点击“重启并安装”才升级。请用实际安装包验收。
+在 Windows x64 确认客户端能发现新版本。拒绝下载时不应下载文件，反复点击和定时检查不应覆盖当前下载。下载完成后退出和重新启动应保留原版本，只有点击“重启并安装”才升级。请用实际安装包验收。
 
 备用自托管场景可以设置 `SAG_UPDATE_BASE_URL` 使用 generic provider，但必须自行保证同一稳定 URL 始终提供最新元数据和对应载荷。未配置 provider 的开发/本地产物不会生成更新配置，也不会检查更新。
 
@@ -242,4 +187,4 @@ npm run test:packaged-web -- release/win-unpacked
 - 文档导入、搜索、对话、探索模式和 MCP；
 - 应用退出后两个本地服务均结束；
 - 覆盖升级保留用户数据；
-- macOS 签名与 notarization、Windows “未知发布者”安装流程，以及两个平台分别确认下载、安装的更新流程。
+- Windows “未知发布者”提示、下载更新和重启安装流程。

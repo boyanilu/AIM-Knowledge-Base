@@ -1,6 +1,6 @@
 # 桌面发布性能记录
 
-分析日期：2026-09-26。源码基线：`4542e07c66c279edd919f3df346c751259f8948c`。该基线早于 AIM Knowledge Base 的独立开发起点，本文保留 SAG 仓库链接作为历史记录与实测数据来源。本文记录发布编排和依赖缓存优化；安装格式和签名政策保持不变。同分支的桌面运行管理改动见桌面 README。
+当前 AIM 只发布 Windows x64 桌面版，操作步骤见[桌面发布流程](../apps/desktop/README.md#github-发布流程)。下方两平台数据来自 2026-09-26 的 SAG 历史基线 `4542e07c66c279edd919f3df346c751259f8948c`，仅供对照。
 
 ## 实测基线
 
@@ -21,7 +21,7 @@
 
 签名开始至 `notarization successful` 分别为约 8:52、10:33。现有日志没有签名结束时间，因此不能把整段都归因于 Apple 公证等待。v1.8.11 macOS 产物上传步骤只有 8 秒，上传并非主瓶颈。
 
-## 本轮调整
+## SAG 历史优化
 
 1. **并行编排。** macOS/Windows 构建仍依赖版本校验，但不再等待完整质量检查。发布 job 显式依赖质量检查、版本校验和两平台构建，默认成功条件保持有效。签名凭据仍只进入凭据检查与最终签名步骤。
 2. **在默认分支预热依赖。** 新增 main-only 原生平台预热，共用依赖安装 action，保存 npm/uv 下载缓存。根据 [GitHub 缓存作用域规则](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)，标签可以读取默认分支缓存，但不能读取另一个标签的缓存。冷缓存时继续完整安装，不缓存或复用签名后的应用。
@@ -38,11 +38,11 @@
 
 成本：依赖变化时新增两平台预热任务；质量检查失败时，已开始的原生构建可能继续运行。优化目标是缩短发布等待，不是承诺减少 Actions 总计算用量。
 
-## 验收
+## AIM Windows 发布验收
 
 - 本地运行 `node --test scripts/tests/*.test.mjs`，覆盖发布门禁、不可变标签、更新通道和发布重试；用 actionlint 检查工作流。
-- 按[桌面发布流程](../apps/desktop/README.md#github-发布流程)在 `main` 手动运行 Desktop Dependency Cache，检查两平台均成功。
-- 在 `main` 手动运行 Desktop Release 并留空 `publish_tag`，确认质量检查与原生构建重叠、依赖缓存恢复、两平台产物校验通过。
-- 下一次手动发布桌面版时记录相同 job/step 耗时，比较实际总耗时与缓存命中。runner 排队、环境审批和 Apple 公证波动应单独记录。
+- 在 `main` 手动运行 Desktop Dependency Cache，检查 Windows 的 npm 与 uv 缓存。
+- 在 `main` 手动运行 Desktop Release 并留空 `publish_tag`，确认质量检查与 Windows 构建重叠，安装器、blockmap 和更新元数据通过校验。
+- 正式发布时分别记录排队、依赖安装、四个构建步骤、Windows 安装测试和发布耗时，比较缓存命中前后的实际总耗时。
 
-本地脚本测试不能验证 GitHub 缓存实际命中、原生安装包、macOS 签名公证或优化后的真实耗时。这些需要合入后的受控流水线验收；本轮未触发生产发布。
+以 GitHub Actions 运行记录核实缓存命中和发布总耗时。

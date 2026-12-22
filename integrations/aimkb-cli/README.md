@@ -2,7 +2,15 @@
 
 [English](README.en.md) · [检索与文档操作](docs/aimkb-personal-agent.zh-CN.md)
 
-Codex 和 Claude Code 可在终端调用 `aimkb` 并读取 JSON 结果。使用本仓库构建的 `@aim-lab/aimkb-cli`，通过 `aimkb --json version` 核对 `data.name` 为 `aimkb`。
+Codex 和 Claude Code 可在终端调用 `aimkb` 并读取 JSON 结果。使用 Node.js 24 和 npm，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 选择包含 `aim-lab-aimkb-cli-*.tgz` 的版本。下载后在文件所在目录运行该版本说明中的安装命令。以 CLI 0.11.0 为例。
+
+```sh
+npm install -g --ignore-scripts ./aim-lab-aimkb-cli-0.11.0.tgz
+aimkb --json version
+aimkb --json auth status
+```
+
+核对 `data.name` 为 `aimkb`，`data.version` 与下载文件的版本一致。CLI 独立编号，随包提供 Skill，无需安装 DSH 或桌面端。使用知识库功能时需要连接运行中的 AIM 服务。
 
 从旧版升级时，把脚本里的命令名从 `sag` 换成 `aimkb`，子命令和参数不变。现有配置目录、`SAG_CLI_CONFIG`、命名配置（profile）和操作记录继续生效。
 

@@ -1,6 +1,6 @@
 name: Desktop Dependency Cache
 
-# Warm the default branch cache on demand for both native desktop runners.
+# Warm the default branch cache on demand for Windows releases.
 on:
   workflow_dispatch:
 
@@ -13,13 +13,9 @@ concurrency:
 
 jobs:
   warm:
-    name: Warm ${{ matrix.os }} dependencies
+    name: Warm Windows x64 dependencies
     if: github.repository == 'boyanilu/AIM-Knowledge-Base' && github.ref == 'refs/heads/main'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-2025
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

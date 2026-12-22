@@ -196,7 +196,7 @@ Agent 会在本轮知识范围内检索、流式生成回答，并附上可点�
 
 ### 用 Codex 或 Claude Code 查询个人知识库
 
-按[个人版 CLI 指南](docs/aimkb-cli.md)构建并授权，随后让 Agent 读取 [aimkb-cli Skill](skills/aimkb-cli/SKILL.md)。它会直接运行本地命令，检索指定的库并核对原文。
+从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载并[安装个人版 CLI](integrations/aimkb-cli/README.md)，或按[源码指南](docs/aimkb-cli.md)构建并授权。让 Agent 读取 [aimkb-cli Skill](skills/aimkb-cli/SKILL.md)，即可运行本地命令检索指定的库并核对原文。
 
 ### MCP 指南
 
@@ -345,7 +345,7 @@ cd apps/web && npm run build
 
 ### 桌面客户端
 
-Electron 客户端将同一套 Next.js 应用与本地 FastAPI 后端一起打包。桌面开发、分平台发布构建、签名、更新配置和数据目录见 [`apps/desktop/README.md`](apps/desktop/README.md)。
+桌面版仅发布 Windows x64 安装包，内含 Next.js 工作台和本地 FastAPI 后端。请在 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 选择带有 `AIM-Knowledge-Base-Setup-*-win-x64.exe` 的版本。[桌面版指南](apps/desktop/README.md)介绍安装、更新、数据目录和手动发布流程。
 
 ### 直接使用 `zleap-sag`
 
