@@ -965,6 +965,9 @@ async def test_deleting_active_document_keeps_its_queued_peer_outside_cleanup(tm
                     f"{resumed_document.status if resumed_document else None})"
                 )
 
+        # Publication can mark the peer READY before its worker finishes the
+        # final job update. Don't let stop() cancel that SQLite write.
+        await asyncio.wait_for(queue._queue.join(), timeout=10)
         async with SessionLocal() as session:
             source = await session.get(Source, source_id)
             resumed_job = await session.scalar(select(Job).where(Job.document_id == document_b_id))
