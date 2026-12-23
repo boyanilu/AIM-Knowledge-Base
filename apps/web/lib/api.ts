@@ -28,6 +28,7 @@ import type {
   MessagePage,
   ModelConfig,
   ModelConfigPatch,
+  VectorSchemaStatus,
   ModelProviderSpec,
   ModelSetupStatus,
   KnowledgeMcpDescriptor,
@@ -817,6 +818,10 @@ export const api = {
       body: JSON.stringify(b),
     }),
   getModelConfig: () => request<ModelConfig>("/api/v1/system/model-config"),
+  getVectorSchema: (signal?: AbortSignal) =>
+    request<VectorSchemaStatus>("/api/v1/system/model-config/vector-schema", { signal }),
+  reinitializeVectorSchema: () =>
+    request<VectorSchemaStatus>("/api/v1/system/model-config/vector-schema/reinitialize", { method: "POST" }),
   getModelProviders: () =>
     request<ModelProviderSpec[]>("/api/v1/system/model-providers"),
   modelSetupStatus: () =>

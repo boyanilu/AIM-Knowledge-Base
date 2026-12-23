@@ -269,7 +269,8 @@ def test_copy_originals_uses_bounded_paths_and_preserves_restore_names(tmp_path)
     from sag_api.parsing.mineru_artifacts import assets_dir_for
     from sag_api.services.knowledge_bundle_export import _copy_originals
 
-    source_root = tmp_path / "uploads"
+    source_id = uuid.uuid4().hex
+    source_root = tmp_path / source_id  # A library exported before the Base32 layout.
     source_root.mkdir()
     raw = source_root / ("n" * 80 + ".pdf")
     raw.write_bytes(b"PDF")
@@ -296,7 +297,8 @@ def test_copy_originals_uses_bounded_paths_and_preserves_restore_names(tmp_path)
     originals, warnings = _copy_originals(
         [document],
         [job],
-        source_root=source_root,
+        upload_root=tmp_path,
+        source_id=source_id,
         destination=tmp_path / "bundle",
     )
 
@@ -330,7 +332,9 @@ def test_copy_originals_rejects_sibling_document_directory(tmp_path):
         "parsed_artifact": {"path": str(sibling)},
     })
 
-    originals, _ = _copy_originals([doc], [job], source_root=root, destination=tmp_path / "bundle")
+    originals, _ = _copy_originals(
+        [doc], [job], upload_root=tmp_path, source_id="uploads", destination=tmp_path / "bundle",
+    )
     assert "parser_artifact" not in originals[doc.id]
 
 
@@ -348,7 +352,7 @@ def test_bundle_private_images_must_belong_to_the_original_even_without_a_parser
     doc.storage_path = str(raw)
     for name in ("cover%20A.png", "cover A.png", "other.png"):
         (raw.parent / name).write_bytes(name.encode())
-    originals, warnings = _copy_originals([doc], [], source_root=root, destination=bundle)
+    originals, warnings = _copy_originals([doc], [], upload_root=tmp_path, source_id=root.name, destination=bundle)
     assert not warnings
     document = {"id": doc.id, "filename": doc.filename, "original": originals[doc.id]}
     _validate_document_files(bundle, document)
@@ -2749,3 +2753,89 @@ def test_transfer_payload_hides_document_detail_until_decision():
 
     finished = KnowledgeBundleTransferOut.from_transfer(transfer_at(OctxTransferStatus.FAILED))
     assert "documents" not in finished.sources[0]
+
+
+async def test_import_preflight_retries_then_fails_without_persisting_private_errors(
+    bundle_sessions, monkeypatch, caplog,
+):
+    from sag_api.core.config import settings
+    from sag_api.core.errors import ServiceUnavailableError
+    from sag_api.db.models import Job, OctxTransfer
+    from sag_api.enums import JobStatus, JobType, OctxTransferDirection, OctxTransferStatus
+    from sag_api.jobs.inproc import InProcessAsyncQueue
+    from sag_api.schemas.knowledge_bundle import KnowledgeBundleTransferOut
+    from sag_api.services import knowledge_bundle_import
+
+    private = "SELECT private_key FROM local_secrets"
+
+    async def unavailable(*args, **kwargs):
+        wrapped = ServiceUnavailableError(private)
+        wrapped.details = {"sql": private, "path": "C:/private"}
+        raise wrapped
+
+    monkeypatch.setattr(knowledge_bundle_import, "preflight_import", unavailable)
+    monkeypatch.setattr(settings, "job_max_attempts", 2)
+    async with bundle_sessions.begin() as session:
+        transfer = OctxTransfer(
+            direction=OctxTransferDirection.IMPORT, status=OctxTransferStatus.VALIDATING,
+            progress=0.02, checkpoint={"transfer_kind": "knowledge_bundle"},
+        )
+        session.add(transfer)
+        await session.flush()
+        job = Job(type=JobType.OCTX_PREFLIGHT, status=JobStatus.QUEUED, payload={"transfer_id": transfer.id})
+        session.add(job)
+    scheduled = []
+    queue = InProcessAsyncQueue(bundle_sessions, engine_manager=None, concurrency=1)
+    monkeypatch.setattr(queue, "_schedule_retry", lambda job_id, delay: scheduled.append(job_id))
+    try:
+        for retrying in (True, False):
+            await queue._run_job(job.id)
+            async with bundle_sessions() as session:
+                current = await session.get(OctxTransfer, transfer.id)
+                worker = await session.get(Job, job.id)
+                assert worker.status == (JobStatus.QUEUED if retrying else JobStatus.FAILED)
+                assert current.status == (OctxTransferStatus.VALIDATING if retrying else OctxTransferStatus.FAILED)
+                assert current.error["retryable"] is retrying and current.progress == 0.02
+                assert current.error["code"] == "service_unavailable" and current.error["stage"] == "octx_validate"
+                assert "details" not in current.error and current.error["message"] in worker.error
+                assert private not in str((worker.error, current.error, current.checkpoint))
+                assert KnowledgeBundleTransferOut.from_transfer(current).error == current.error
+        assert scheduled == [job.id] and private not in caplog.text
+    finally:
+        await queue.stop()
+
+
+def test_public_import_error_filters_history_and_requires_system_evidence_for_path_length():
+    from datetime import UTC, datetime
+
+    from sag_api.core.errors import BundleImagesIncomplete
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.schemas.knowledge_bundle import KnowledgeBundleTransferOut
+    from sag_api.services.knowledge_bundle_errors import import_failure, public_import_error
+
+    private = "C:/private/secret-token"
+    raw = {
+        "code": "vector_schema_dimension_mismatch", "message": private, "stage": private, "layer": private,
+        "details": {"index_dimensions": "1024", "expected_dimensions": 2560, "path": private},
+    }
+    row = OctxTransfer(
+        id="legacy", direction=OctxTransferDirection.IMPORT, status=OctxTransferStatus.FAILED,
+        error=raw, progress=0.1, checkpoint={"progress_detail": {"can_resume": True}},
+    )
+    row.created_at = row.updated_at = datetime.now(UTC)
+    output = KnowledgeBundleTransferOut.from_transfer(row)
+    assert private not in output.model_dump_json() and "details" not in output.error
+    assert not output.progress_detail.get("can_resume")
+    row.direction = OctxTransferDirection.EXPORT
+    assert KnowledgeBundleTransferOut.from_transfer(row).error == raw
+    for value in ({"code": private, "message": private}, {"code": [private]}, private):
+        cleaned = public_import_error(value)
+        assert cleaned["code"] == "internal_error" and private not in str(cleaned)
+
+    def classify(exc):
+        return import_failure(exc, validating=False, retryable=False)["code"]
+
+    assert classify(BundleImagesIncomplete(2, 0)) == "knowledge_bundle_images_incomplete"
+    assert classify(OSError(errno.ENAMETOOLONG, private)) == "knowledge_bundle_path_too_long"
+    assert classify(ValueError("WinError 206 " + private)) == "internal_error"

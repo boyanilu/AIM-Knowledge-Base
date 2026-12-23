@@ -417,6 +417,7 @@ async def test_endpoint_change_is_allowed_between_machines_but_not_after_preview
         "action": "new", "decision_token": preview["decision_token"],
     })
     assert response.status_code == 409 and not calls
+    assert response.json()["error"]["code"] == "knowledge_bundle_restore_config_changed"
 
 
 async def test_confirmed_reuse_cannot_fall_back_to_provider_when_cache_load_is_incomplete(library, monkeypatch):
@@ -512,5 +513,57 @@ async def test_changed_parser_after_preview_cannot_trigger_unconfirmed_rebuild(l
     monkeypatch.setattr(importer, "_restore_document_files", change_caption)
     with pytest.raises(ValidationError, match="预检后发生变化"):
         await _run(library, transfer)
+    await session.refresh(original)
+    assert original.is_active and not calls and len(await _hits(engine, original)) == 2
+
+
+@pytest.mark.parametrize("mismatch", [False, True])
+async def test_failed_image_restore_diagnostics_preserve_live_publication(library, monkeypatch, mismatch):
+    from sag_api.core.errors import BundleImagesIncomplete, VectorSchemaConflict
+    from sag_api.sag import image_index_store
+
+    session, engine, _, client, original, calls = library
+    artifact = await _export(library, original.source_id)
+    transfer, _ = await _confirm(library, artifact, action="update")
+    copy_files = importer._restore_document_files
+
+    def missing_image(*args, **kwargs):
+        restored = copy_files(*args, **kwargs)
+        parsed = Path(next(iter(restored.values()))["parsed_path"])
+        parsed.write_text(parsed.read_text(encoding="utf-8").replace("page.png", "gone.png"), encoding="utf-8")
+        return restored
+
+    def wrong_width(*args, **kwargs):
+        raise image_index_store.ImageIndexDimensionMismatch("private storage path", 1024, 2560)
+
+    with monkeypatch.context() as patch:
+        if mismatch:
+            patch.setattr(image_index_store, "reusable_fingerprints", wrong_width)
+        else:
+            patch.setattr(importer, "_restore_document_files", missing_image)
+        with pytest.raises(VectorSchemaConflict if mismatch else BundleImagesIncomplete) as failure:
+            await _run(library, transfer)
+
+    await session.refresh(transfer)
+    assert transfer.status is OctxTransferStatus.FAILED
+    result = (await client.get(f"/api/v1/knowledge-bundle/transfers/{transfer.id}")).json()
+    assert result["progress_detail"]["phase"] == "restoring_images"
+    assert not result["progress_detail"].get("restore_config_changed")
+    assert result["error"] == transfer.error
+    assert "private storage path" not in str(transfer.error)
+    assert result["error"]["details"] == failure.value.to_envelope()["error"]["details"]
+    if mismatch:
+        assert result["error"]["code"] == "vector_schema_dimension_mismatch"
+        assert result["error"]["details"] == {"index_dimensions": 1024, "expected_dimensions": 2560}
+        assert not result["progress_detail"]["can_resume"]
+    else:
+        assert result["error"]["code"] == "knowledge_bundle_images_incomplete"
+        assert result["error"]["details"] == {"missing_files": 1, "invalid_paths": 0}
+        assert result["progress_detail"]["can_resume"]
+        with monkeypatch.context() as patch:
+            patch.setattr(importer.settings, "active_vector_generation", uuid4().hex)
+            current = (await client.get(f"/api/v1/knowledge-bundle/transfers/{transfer.id}")).json()
+            assert current["progress_detail"]["restore_config_changed"]
+            assert not current["progress_detail"]["can_resume"]
     await session.refresh(original)
     assert original.is_active and not calls and len(await _hits(engine, original)) == 2

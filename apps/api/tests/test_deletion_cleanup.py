@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 
+from sag_api.core.paths import storage_id
 from sag_api.enums import JobStatus, JobType
 from sag_api.sag.image_vectors import (
     delete_by_document,
@@ -117,6 +118,30 @@ def test_remove_document_upload_prefix_files_is_scoped_and_cleans_empty_candidat
     assert not assets.exists()
     assert not candidates.exists()
     assert neighbor.exists()
+
+
+def test_document_cleanup_covers_old_and_current_directories_without_touching_snapshots(tmp_path: Path):
+    source, doc, other = (uuid4().hex for _ in range(3))
+    legacy, current = tmp_path / source, tmp_path / storage_id(source)
+    owned = [
+        legacy / f"{doc}_original.pdf",
+        legacy / doc / "parsed.md",
+        legacy / ".document-candidates" / doc / "version" / "original.pdf",
+        current / storage_id(doc) / "original.pdf",
+    ]
+    kept = [
+        legacy / ".versions" / doc / "archive",
+        legacy / ".document-candidates" / other / "document.md",
+        legacy / other / "parsed.md",
+        current / storage_id(other) / "original.pdf",
+        tmp_path / other / f"{doc}_original.pdf",
+    ]
+    for path in owned + kept:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"data")
+    remove_document_upload_prefix_files(str(tmp_path), source, doc)
+    assert all(not path.exists() for path in owned)
+    assert all(path.read_bytes() == b"data" for path in kept)
 
 
 def test_remove_path_strict_handles_missing_and_raises_on_persistent_lock(tmp_path: Path, monkeypatch):

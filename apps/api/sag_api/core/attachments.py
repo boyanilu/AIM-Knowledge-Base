@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 
 from sag_api.core.config import settings
+from sag_api.core.paths import checked_image_stat, long_path, resolved_path
 
 # 扩展名 → media_type，upload / 取回 / 消息 meta 三处共用一份，避免各自推导漂移
 ALLOWED_MEDIA_TYPES = {
@@ -25,19 +27,21 @@ MAX_UPLOAD_MB = 10
 ATTACHMENT_ID_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpe?g|webp|gif)$")
 
 
-def attachments_dir() -> str:
-    """附件目录（不存在则创建）。"""
-    path = os.path.join(settings.upload_dir, "attachments")
-    os.makedirs(path, exist_ok=True)
-    return path
+def _attachment_directory() -> Path:
+    # Resolve only the configured root. Links below it must still fail validation.
+    return resolved_path(settings.upload_dir) / "attachments"
 
 
 def attachment_path(attachment_id: str) -> str | None:
     """id → 磁盘路径（校验失败/不存在返回 None）。供生成层复用。"""
-    if not ATTACHMENT_ID_RE.match(attachment_id or ""):
+    if not ATTACHMENT_ID_RE.fullmatch(attachment_id or ""):
         return None
-    path = os.path.join(attachments_dir(), attachment_id)
-    return path if os.path.isfile(path) else None
+    try:
+        path = _attachment_directory() / attachment_id
+        checked_image_stat(path)
+    except (OSError, RuntimeError):
+        return None
+    return str(path)
 
 
 def media_type_for_extension(extension: str) -> str | None:
@@ -51,5 +55,11 @@ def media_type_for_attachment(attachment_id: str) -> str:
 
 
 def attachment_file_path(attachment_id: str) -> str:
-    """写入前的目标路径，不校验存在性（供上传落盘使用）。"""
-    return os.path.join(attachments_dir(), attachment_id)
+    """为新的图片附件创建目录，拒绝写入重定向的子目录。"""
+    if not ATTACHMENT_ID_RE.fullmatch(attachment_id):
+        raise ValueError("附件标识无效")
+    directory = _attachment_directory()
+    long_path(directory).mkdir(parents=True, exist_ok=True)
+    if resolved_path(directory) != directory:
+        raise OSError("附件目录已重定向")
+    return str(directory / attachment_id)

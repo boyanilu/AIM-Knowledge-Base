@@ -13,7 +13,7 @@ from sqlalchemy import Row, and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.errors import ValidationError
-from sag_api.core.paths import long_path, resolved_path, storage_id
+from sag_api.core.paths import long_path, resolved_path
 from sag_api.db.models import Document, Job, Source
 from sag_api.enums import JobStatus, JobType
 from sag_api.parsing.mineru_artifacts import (
@@ -229,12 +229,9 @@ async def _resolve(
     ):
         return DocumentImageArtifacts()
 
-    root = files.source_upload_dir(source.id, upload_dir=upload_dir)
-    raw, parsed = files.publication_file_paths(
-        root, Path(os.path.abspath(upload_dir)) / storage_id(source.id), row.id, row.storage_path,
-        row.parsed, row.octx_installation_id,
+    root, raw, parsed = files.publication_file_paths(
+        upload_dir, source.id, row.id, row.storage_path, row.parsed, row.octx_installation_id,
     )
-    files._under(root, *raw.relative_to(root).parts)
     original = raw.parent == root and not row.octx_document_id
     if not publication and (not original or parsed and parsed.parent != root):
         return DocumentImageArtifacts()
@@ -252,7 +249,6 @@ async def _resolve(
     if parsed and not plain_text:
         if parsed.suffix.lower() not in {".md", ".markdown"}:
             return DocumentImageArtifacts()
-        files._under(root, *parsed.relative_to(root).parts)
         assets = Path(assets_dir_for(str(parsed))).name
         if document is None:
             return DocumentImageArtifacts("", parsed.parent, assets, True, "parsed")

@@ -384,6 +384,12 @@ export interface EmbeddingResetJob extends EmbeddingResetInventory {
   image_indexed: number;
 }
 
+export interface VectorSchemaStatus {
+  status: "unsupported" | "missing" | "compatible" | "repairable" | "rebuild_required" | "busy" | "protected" | "unknown";
+  expected_dimensions: number;
+  index_dimensions: number[];
+}
+
 export interface ModelConfig {
   llm_provider: ModelProviderId;
   llm_responses_provider?: ResponsesProviderId;
@@ -402,6 +408,7 @@ export interface ModelConfig {
   embedding_model: string;
   embedding_base_url: string | null;
   embedding_dimensions: number | null;
+  embedding_max_tokens?: number;
   embedding_api_key_set: boolean;
   document_parser: DocumentParser;
   mineru_provider: MinerUProvider;
@@ -1142,10 +1149,23 @@ export interface KnowledgeBundleTransfer {
     resume?: KnowledgeBundleResume;
     resumed?: boolean;
     can_resume?: boolean;
+    restore_config_changed?: boolean;
   };
   validation_report?: Record<string, unknown> | null;
   warnings?: KnowledgeBundleWarning[];
-  error?: { code?: string; message?: string } | null;
+  error?: {
+    code?: string;
+    message?: string;
+    stage?: string;
+    layer?: string;
+    retryable?: boolean;
+    details?: {
+      index_dimensions?: number;
+      expected_dimensions?: number;
+      missing_files?: number;
+      invalid_paths?: number;
+    };
+  } | null;
   created_at?: string;
   updated_at?: string;
 }

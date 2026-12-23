@@ -622,6 +622,7 @@ async def test_model_config_crud_masking_and_test(monkeypatch: pytest.MonkeyPatc
         monkeypatch.setattr(settings, field, getattr(defaults, field))
 
     seeded_source_id: str | None = None
+    monkeypatch.setattr(settings, "embedding_max_tokens", 4096)
     transport = httpx.ASGITransport(app=app)
     try:
         async with app.router.lifespan_context(app):
@@ -656,6 +657,7 @@ async def test_model_config_crud_masking_and_test(monkeypatch: pytest.MonkeyPatc
                 assert body["mineru_official_model"] == "vlm"
                 assert body["document_extract_concurrency"] == 30
                 assert body["document_chunk_max_tokens"] == 1_000
+                assert body["embedding_max_tokens"] == 4096
                 assert body["document_chunk_mode"] == "standard"
                 assert body["llm_timeout_ms"] == 60_000
                 assert body["llm_max_retries"] == 2

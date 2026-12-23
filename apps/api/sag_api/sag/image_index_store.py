@@ -14,8 +14,17 @@ _FINGERPRINT = "input_fingerprint"
 _MERGE_KEYS = ["source_id", "document_id", "assets_dir", "image_path", "image_url"]
 
 
-class ImageIndexDimensionMismatch(ValueError):
+class ImageIndexSchemaMismatch(ValueError):
+    """The image table cannot be interpreted using the current storage contract."""
+
+
+class ImageIndexDimensionMismatch(ImageIndexSchemaMismatch):
     """The active table cannot accept vectors from this embedding model."""
+
+    def __init__(self, message: str, actual: int | None = None, expected: int | None = None):
+        self.actual = actual
+        self.expected = expected
+        super().__init__(message)
 
 
 def _lancedb_dir(data_dir: str, generation: str | None = None) -> Path:
@@ -73,6 +82,26 @@ def image_table_schema(dimensions: int):
     )
 
 
+def image_table_dimensions(schema: Any) -> int:
+    """Only report a width for a recognized table, including legacy tables."""
+    vector = schema.field("vector").type if schema.get_field_index("vector") >= 0 else None
+    width = getattr(vector, "list_size", None)
+    if width is None or width <= 0:
+        raise ImageIndexSchemaMismatch("无法确认图片索引结构")
+    for field in image_table_schema(width):
+        if field.name == _FINGERPRINT and field.name not in schema.names:
+            continue  # Legacy tables gain a fingerprint column on their first merge.
+        if schema.get_field_index(field.name) < 0 or schema.field(field.name).type != field.type:
+            raise ImageIndexSchemaMismatch("图片索引结构不兼容")
+    return width
+
+
+def _check_dimensions(schema: Any, dimensions: int) -> None:
+    actual = image_table_dimensions(schema)
+    if actual != dimensions:
+        raise ImageIndexDimensionMismatch("图片索引维度不匹配，请使用全部向量重建", actual, dimensions)
+
+
 def _publication_query(publication_id: str | None) -> str:
     # Keep the same URL encoding as the pre-top-k publication filter in image_vectors.
     return f"publication={quote(publication_id, safe='')}" if publication_id else ""
@@ -113,9 +142,7 @@ def _reusable_rows(
     """Return the fingerprint and URL of each unambiguous key, plus the total scoped row count."""
     if table is None:
         return {}, 0
-    # Fixed-size list columns cannot accept even one vector of a different width.
-    if getattr(table.schema.field("vector").type, "list_size", None) != dimensions:
-        raise ImageIndexDimensionMismatch("图片索引维度不匹配，请使用全部向量重建")
+    _check_dimensions(table.schema, dimensions)
     if _FINGERPRINT not in table.schema.names:
         return {}, 0
     columns = ["assets_dir", "image_path", "image_url", "vector", _FINGERPRINT]
@@ -193,8 +220,7 @@ def _writable_table(data_dir: str, generation: str | None, schema: Any):
     if name not in _table_names(db):
         return db.create_table(name, schema=schema, exist_ok=True)
     table = db.open_table(name)
-    if table.schema.field("vector").type != schema.field("vector").type:
-        raise ImageIndexDimensionMismatch("图片索引维度不匹配，请使用全部向量重建")
+    _check_dimensions(table.schema, schema.field("vector").type.list_size)
     if _FINGERPRINT not in table.schema.names:
         try:
             table.add_columns(schema.field(_FINGERPRINT))
@@ -293,7 +319,7 @@ def verify_image_rows(
         if dimensions is None:
             raise ImageIndexDimensionMismatch("无法确认图片向量维度")
         current, total = _reusable_rows(table, scope, dimensions)
-    except (ImageIndexDimensionMismatch, TimeoutError, ConnectionError):
+    except (ImageIndexSchemaMismatch, TimeoutError, ConnectionError):
         raise
     except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
         if getattr(error, "retryable", False):

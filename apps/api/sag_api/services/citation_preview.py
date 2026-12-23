@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, NotFoundError, ValidationError
-from sag_api.core.paths import long_path, resolved_path, storage_id
+from sag_api.core.paths import long_path, resolved_path, source_location, storage_id
 from sag_api.db.models import Document, Job, OctxInstallation, Source
 from sag_api.enums import DocumentStatus, OctxInstallationStatus
 from sag_api.parsing.document_paths import is_publication_directory, original_name
@@ -269,21 +269,27 @@ def _original(doc: Document) -> Path | None:
     if doc.octx_installation_id or not doc.storage_path:
         return None
     try:
-        path = resolved_path(doc.storage_path)
-        root = resolved_path(settings.upload_dir) / storage_id(doc.source_id)
+        root, path = source_location(settings.upload_dir, doc.source_id, doc.storage_path)
+        if resolved_path(path) != path:
+            return None
         uploaded = path.parent == root and path.name == f"{doc.id}_{doc.filename}"
         managed = path == root / storage_id(doc.id) / original_name(doc.filename)
-        snapshot = (
-            is_publication_directory(path.parent, root, doc.id)
-            and path.name in {doc.filename, original_name(doc.filename)}
-        )
+        names = {doc.filename, original_name(doc.filename)}
+        markdown = path.suffix.lower() in {".md", ".markdown"}
+        if markdown:
+            # Reprocessing preserves a legacy Markdown basename for its relative image references.
+            names.add(f"{doc.id}_{doc.filename}")
+        if doc.snapshot_origin_id and (path.parent.name == "version" or markdown):
+            # A restored upload keeps the original document's UUID prefix.
+            names.add(f"{doc.snapshot_origin_id}_{doc.filename}")
+        snapshot = is_publication_directory(path.parent, root, doc.id) and path.name in names
         if not (uploaded or managed or snapshot) or not long_path(path).is_file():
             return None
         if path.suffix.lower() == ".pdf":
             with long_path(path).open("rb") as stream:
                 return path if b"%PDF-" in stream.read(1024) else None
         return path if path.suffix.lower() in {".md", ".markdown"} else None
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return None
 
 

@@ -5,6 +5,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from uuid import uuid4
 from sqlalchemy import text
 from zleap.sag import DataEngine
 
+from sag_api.core.paths import sqlite_file_uri
 from sag_api.sag.config_builder import build_engine_config
 from sag_api.upgrades.active_engine import ActiveEngineStore
 from sag_api.upgrades.backup import create_backup, create_sqlite_backup
@@ -52,7 +54,7 @@ def _metadata_snapshot_is_valid(path: Path) -> bool:
     if not path.is_file():
         return False
     try:
-        with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as database:
+        with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as database:
             return database.execute("PRAGMA quick_check").fetchone() == ("ok",)
     except sqlite3.Error:
         return False

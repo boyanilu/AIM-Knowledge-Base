@@ -9,8 +9,9 @@ from sag_api.core.db import SessionLocal
 from sag_api.core.errors import NotFoundError
 from sag_api.db.models import Job, OctxTransfer
 from sag_api.db.models.octx import transition_transfer
-from sag_api.enums import OctxTransferStatus
+from sag_api.enums import OctxTransferDirection, OctxTransferStatus
 from sag_api.octx.runner import OctxRunner
+from sag_api.services.knowledge_bundle_errors import import_failure
 from sag_api.services.knowledge_bundle_export import is_knowledge_bundle_transfer
 from sag_api.services.octx_diagnostics_service import append_octx_trace
 from sag_api.services.octx_gc_service import gc_expired_transfers, gc_installation
@@ -40,7 +41,13 @@ async def _record_transfer_error(
     if transfer is None:
         return
     cancelled = transfer.cancellation_requested or transfer.status is OctxTransferStatus.CANCELLED
-    retryable = not cancelled and not exhausted and bool(getattr(error, "retryable", False))
+    bundle_import = transfer.direction is OctxTransferDirection.IMPORT and is_knowledge_bundle_transfer(transfer)
+    if bundle_import:
+        from sag_api.jobs.inproc import _is_retryable
+
+        retryable = not cancelled and not exhausted and _is_retryable(error)
+    else:
+        retryable = not cancelled and not exhausted and bool(getattr(error, "retryable", False))
     if cancelled:
         transfer.status = OctxTransferStatus.CANCELLED
     elif retryable:
@@ -52,18 +59,24 @@ async def _record_transfer_error(
         OctxTransferStatus.EXPIRED,
     }:
         transition_transfer(transfer, OctxTransferStatus.FAILED)
-    error_payload = {
-        "code": str(getattr(error, "code", "internal_error")),
-        "message": str(getattr(error, "message", None) or error),
-        "retryable": retryable,
-    }
-    details = getattr(error, "details", None)
-    layer = getattr(error, "layer", None)
-    stage = getattr(error, "stage", None)
-    if isinstance(details, dict):
-        error_payload["layer"] = str(getattr(layer, "value", layer))
-        error_payload["stage"] = str(getattr(stage, "value", stage))
-        error_payload["details"] = details
+    if bundle_import:
+        error_payload = import_failure(
+            error, validating=retry_status == OctxTransferStatus.VALIDATING, retryable=retryable,
+        )
+        stage = error_payload.get("stage")
+    else:
+        error_payload = {
+            "code": str(getattr(error, "code", "internal_error")),
+            "message": str(getattr(error, "message", None) or error),
+            "retryable": retryable,
+        }
+        details = getattr(error, "details", None)
+        layer = getattr(error, "layer", None)
+        stage = getattr(error, "stage", None)
+        if isinstance(details, dict):
+            error_payload["layer"] = str(getattr(layer, "value", layer))
+            error_payload["stage"] = str(getattr(stage, "value", stage))
+            error_payload["details"] = details
     transfer.error = error_payload
     progress_detail = dict((transfer.checkpoint or {}).get("progress_detail") or {})
     trace_stage = str(
@@ -90,6 +103,7 @@ async def _preflight_knowledge_bundle(session: AsyncSession, job: Job, transfer:
     from sag_api.services.knowledge_bundle_export import default_knowledge_bundle_storage
     from sag_api.services.knowledge_bundle_import import preflight_import
 
+    transfer_id, job_id, attempt = transfer.id, job.id, max(1, job.attempts)
     try:
         await preflight_import(
             session,
@@ -100,12 +114,13 @@ async def _preflight_knowledge_bundle(session: AsyncSession, job: Job, transfer:
     except Exception as error:
         await _record_transfer_error(
             session,
-            transfer.id,
+            transfer_id,
             error,
             retry_status=OctxTransferStatus.VALIDATING,
-            job_id=job.id,
+            job_id=job_id,
+            exhausted=attempt >= settings.job_max_attempts,
         )
-        log.exception("knowledge bundle preflight failed transfer=%s job=%s", transfer.id, job.id)
+        log.error("knowledge bundle preflight failed transfer=%s job=%s", transfer_id, job_id)
         raise
     job.progress = 1.0
 
@@ -181,7 +196,7 @@ async def _import_knowledge_bundle(session: AsyncSession, job: Job, transfer: Oc
             job_id=job_id,
             exhausted=attempt >= settings.job_max_attempts,
         )
-        log.exception("knowledge bundle import failed transfer=%s job=%s", transfer_id, job_id)
+        log.error("knowledge bundle import failed transfer=%s job=%s", transfer_id, job_id)
         raise
     job.progress = 1.0
 

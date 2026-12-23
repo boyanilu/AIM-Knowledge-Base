@@ -31,7 +31,7 @@ from sag_api.core.errors import (
     ServiceUnavailableError,
     ValidationError,
 )
-from sag_api.core.paths import long_path, resolved_path, storage_id
+from sag_api.core.paths import long_path, resolved_path, source_location, storage_id
 from sag_api.db.models import Document, Job, OctxTransfer, Source
 from sag_api.enums import (
     DocumentStatus,
@@ -536,14 +536,13 @@ def _embedding_profile_from_document(document: Document) -> dict[str, Any] | Non
     } or None
 
 
-def _safe_source_file(path: Path, source_root: Path) -> Path | None:
+def _safe_source_file(path: str, upload_root: Path, source_id: str) -> tuple[Path, Path] | None:
     try:
-        resolved = resolved_path(path)
-        root = resolved_path(source_root)
-        if resolved == root or root not in resolved.parents or not long_path(resolved).is_file():
+        root, candidate = source_location(upload_root, source_id, path)
+        if resolved_path(candidate) != candidate or not long_path(candidate).is_file():
             return None
-        return resolved
-    except OSError:
+        return root, candidate
+    except (OSError, ValueError):
         return None
 
 
@@ -551,7 +550,8 @@ def _copy_originals(
     documents: list[Document],
     jobs: list[Job],
     *,
-    source_root: Path,
+    upload_root: Path,
+    source_id: str,
     destination: Path,
     stop: threading.Event | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
@@ -562,7 +562,6 @@ def _copy_originals(
 
     originals: dict[str, dict[str, Any]] = {}
     warnings: list[dict[str, Any]] = []
-    root = resolved_path(source_root)
     jobs_by_document: dict[str, list[Job]] = {}
     for job in jobs:
         if job.document_id:
@@ -570,10 +569,11 @@ def _copy_originals(
     for document in documents:
         if stop and stop.is_set():
             raise ConflictError("export cancelled during original copy")
-        raw = _safe_source_file(Path(document.storage_path), source_root)
-        if raw is None:
+        original = _safe_source_file(document.storage_path, upload_root, source_id)
+        if original is None:
             warnings.append({"document_id": document.id, "code": "original_missing"})
             continue
+        root, raw = original
         relative_original = PurePosixPath("raw") / f"{document.id}{raw.suffix[:10]}"
         target = long_path(destination / Path(*relative_original.parts))
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -599,9 +599,10 @@ def _copy_originals(
             parsed_value = (payload.get("parsed_artifact") or {}).get("path")
             if operation_id != document.published_operation_id or not isinstance(parsed_value, str):
                 continue
-            parsed = _safe_source_file(Path(parsed_value), source_root)
-            if parsed is None:
+            artifact = _safe_source_file(parsed_value, upload_root, source_id)
+            if artifact is None or artifact[0] != root:
                 continue
+            _, parsed = artifact
             # ZIP restores put parser files in <source>/<document_id>. Compare the
             # resolved parent with the literal child to reject links to siblings.
             if parsed.parent != raw.parent and not (
@@ -781,7 +782,6 @@ async def _build_export(
         ):
             raise ConflictError("READY document selection changed after export was queued")
         selected_documents = [by_id[item] for item in expected_ids]
-        source_root = upload_root / storage_id(source.id)
         vector_store = None
         if include_vectors:
             try:
@@ -848,7 +848,8 @@ async def _build_export(
                 _copy_originals,
                 selected_documents,
                 jobs,
-                source_root=source_root,
+                upload_root=upload_root,
+                source_id=source.id,
                 destination=bundle_root / "sources" / selection["slug"],
                 stop=stop,
             )

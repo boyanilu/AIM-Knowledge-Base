@@ -29,7 +29,7 @@ from sag_api.core.config import Settings
 from sag_api.core.embedding_policy import dashscope_base_url, is_qwen_vl_embedding
 from sag_api.core.errors import ValidationError
 from sag_api.core.logging import get_logger
-from sag_api.core.paths import long_path, resolved_path, storage_id
+from sag_api.core.paths import long_path, resolved_path, source_location
 from sag_api.parsing.mineru_artifacts import assets_dir_for, parse_source_asset_url, source_asset_url
 from sag_api.sag import image_index_store as store
 from sag_api.sag.image_candidates import (
@@ -450,18 +450,20 @@ def restored_image_inputs(
     *, original_path: str | None = None,
 ) -> dict[str, Any]:
     """Bind snapshot and ZIP restoration to the new publication and its own parser output."""
-    source_root = resolved_path(settings.upload_dir) / storage_id(source_id)
-    resolved = resolved_path(parsed)
-    if not resolved.is_relative_to(source_root):
+    try:
+        source_root, parsed = source_location(settings.upload_dir, source_id, parsed)
+    except ValueError as exc:
+        raise ValidationError("解析文件超出当前信源范围") from exc
+    if resolved_path(parsed) != parsed:
         raise ValidationError("解析文件超出当前信源范围")
     native = bool(
-        original_path and resolved.parent != source_root and resolved.suffix.lower() in {".md", ".markdown"}
-        and resolved == resolved_path(original_path)
+        original_path and parsed.parent != source_root and parsed.suffix.lower() in {".md", ".markdown"}
+        and parsed == resolved_path(original_path)
     )
     return dict(
         data_dir=settings.effective_data_dir, generation=settings.active_vector_generation,
         upload_dir=settings.upload_dir, source_id=source_id, document_id=document_id,
-        publication_id=publication_id, published_parent=resolved.parent if native else parsed.parent,
+        publication_id=publication_id, published_parent=parsed.parent,
         native_markdown=native,
         expected_assets_dir=Path(assets_dir_for(str(parsed))).name,
         markdown=long_path(parsed).read_text(encoding="utf-8-sig"), adapter=adapter,

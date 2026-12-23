@@ -18,7 +18,7 @@ from typing import TypeVar
 
 from sag_api.core.config import settings
 from sag_api.core.errors import ValidationError
-from sag_api.core.paths import long_path, resolved_path, storage_id
+from sag_api.core.paths import long_path, resolved_path, source_location, storage_id
 from sag_api.db.models import Document, Job
 from sag_api.parsing.document_paths import is_managed_original, is_publication_directory
 from sag_api.parsing.mineru_artifacts import (
@@ -87,7 +87,14 @@ def source_upload_dir(source_id: str, *, upload_dir: str | None = None) -> Path:
 
 
 def snapshot_dir(source_id: str, snapshot_id: str) -> Path:
-    return _under(source_upload_dir(source_id), ".versions", storage_id(_id(snapshot_id)))
+    source = source_upload_dir(source_id)
+    current = _under(source, ".versions", storage_id(_id(snapshot_id)))
+    # A sealed archive must keep both its directory names and its digest.
+    if not long_path(current).exists() and (source.name != source_id or current.name != snapshot_id):
+        legacy = _under(source.parent, source_id, ".versions", snapshot_id)
+        if long_path(legacy).exists():
+            return legacy
+    return current
 
 
 def _check_root(root: Path, source_id: str | None = None) -> None:
@@ -154,33 +161,31 @@ def verify(root: Path, digest: str) -> None:
 
 
 def publication_file_paths(
-    source: Path, configured: Path, document_id: str, storage_path: str,
+    upload_dir: str, source_id: str, document_id: str, storage_path: str,
     parsed_path: str | None, installation_id: str | None,
-) -> tuple[Path, Path | None]:
+) -> tuple[Path, Path, Path | None]:
     """Validate the document layout before snapshot or image readers open any files."""
-    doc_id = _id(document_id)
+    source_id, doc_id = _id(source_id), _id(document_id)
 
-    def owned(path: str) -> Path:
-        if not isinstance(path, str) or not path or ".." in Path(path).parts:
+    def owned(path: str) -> tuple[Path, Path]:
+        if not isinstance(path, str) or not path:
             raise ValidationError("文档文件路径无效")
-        absolute = Path(os.path.abspath(path))
-        # The configured upload root may itself point at a mounted volume. Only
-        # accept its literal and resolved spellings, never resolve below it.
-        base = configured if configured != source and absolute.is_relative_to(configured) else source
         try:
-            relative = absolute.relative_to(base)
+            root, file = source_location(upload_dir, source_id, path)
         except ValueError as exc:
             raise ValidationError("文档文件不在当前信源目录内") from exc
-        return source / relative.parent / _name(relative.name)
+        return root, _under(root.parent, root.name, *file.relative_to(root).parts)
 
-    raw = owned(storage_path)
+    source, raw = owned(storage_path)
     upload = raw.parent == source and raw.name.startswith(f"{doc_id}_")
     managed = raw.parent == source / storage_id(doc_id) and (is_managed_original(raw) or raw.name == "snapshot.md")
     candidate = is_publication_directory(raw.parent, source, doc_id)
-    installed = installation_id and raw.parent == source / f"octx-{storage_id(_id(installation_id))}"
+    installed = installation_id and raw.parent in (
+        source / f"octx-{storage_id(_id(installation_id))}", source / f"octx-{installation_id}",
+    )
     if not (upload or managed or candidate or installed):
         raise ValidationError("文档存储路径与文档不匹配")
-    parsed = owned(parsed_path) if parsed_path is not None else None
+    parsed = owned(parsed_path)[1] if parsed_path is not None else None
     if parsed is not None and parsed != raw:
         # New uploads and bundle restores have a private directory. Legacy
         # uploads share the source root and need a strictly bound parser name.
@@ -191,14 +196,12 @@ def publication_file_paths(
         )
         if not sibling and not (upload and parsed.parent == source / doc_id):
             raise ValidationError("解析产物与已发布文档不匹配")
-    return raw, parsed
+    return source, raw, parsed
 
 
 def _publication_paths(
     source_id: str, documents: list[Document], jobs: list[Job],
-) -> tuple[Path, dict[str, tuple[Path, Path | None]]]:
-    source = source_upload_dir(source_id)
-    configured = Path(os.path.abspath(settings.upload_dir)) / storage_id(source_id)
+) -> dict[str, tuple[Path, Path, Path | None]]:
     publications = {doc.id: doc.published_operation_id for doc in documents}
     parsed_by_document = {}
     for job in jobs:
@@ -211,28 +214,28 @@ def _publication_paths(
         parsed_by_document[job.document_id] = (payload.get("parsed_artifact") or {}).get("path")
 
     result = {}
-    legacy: dict[str, list[Path]] | None = None
+    legacy: dict[Path, dict[str, list[Path]]] = {}
     for doc in documents:
         if doc.source_id != source_id or not doc.storage_path:
             raise ValidationError("快照缺少当前信源的文档文件")
-        raw, parsed = publication_file_paths(
-            source, configured, doc.id, doc.storage_path,
+        source, raw, parsed = publication_file_paths(
+            settings.upload_dir, source_id, doc.id, doc.storage_path,
             parsed_by_document.get(doc.id), doc.octx_installation_id,
         )
         if parsed is None and raw.parent == source and not doc.octx_document_id:
             # Older uploads can have an operation ID but no parsed_artifact yet.
-            if legacy is None:
-                legacy = {}
+            if source not in legacy:
+                legacy[source] = {}
                 for entry in os.listdir(long_path(source)):
                     filename, marker, _ = entry.rpartition(".parsed.")
                     if marker and entry.endswith(".md"):
-                        legacy.setdefault(filename, []).append(source / _name(entry))
-            matches = legacy.get(raw.name, [])
+                        legacy[source].setdefault(filename, []).append(source / _name(entry))
+            matches = legacy[source].get(raw.name, [])
             if len(matches) > 1:
                 raise ValidationError("旧文档存在多个解析结果，请重新处理后再创建快照")
             parsed = matches[0] if matches else None
-        result[doc.id] = raw, parsed
-    return source, result
+        result[doc.id] = source, raw, parsed
+    return result
 
 
 def markdown_image_files(
@@ -310,12 +313,12 @@ def _check_images(parsed: Path) -> None:
 
 def capture_files(root: Path, source_id: str, documents: list[Document], jobs: list[Job]) -> dict[str, dict]:
     _check_root(root, source_id)
-    source, paths = _publication_paths(source_id, documents, jobs)
+    paths = _publication_paths(source_id, documents, jobs)
     folder = root / "documents"
     long_path(folder).mkdir(mode=0o700)
 
     def capture(doc_id: str) -> tuple[str, dict]:
-        raw, parsed = paths[doc_id]
+        source, raw, parsed = paths[doc_id]
         record = _artifacts(source, raw, parsed, folder / storage_id(doc_id))
         if parsed:
             _check_images(folder / storage_id(doc_id) / parsed.name)
@@ -383,19 +386,19 @@ def verify_cached_files(
     legacy: bool = False,
 ) -> dict[str, str]:
     _validate_mapping(files, document_ids)
-    source, paths = _publication_paths(source_id, documents, jobs)
+    paths = _publication_paths(source_id, documents, jobs)
     if set(paths) != set(document_ids.values()):
         raise ValidationError("缓存文档与快照不匹配")
 
     def check(old_id: str) -> None:
-        actual = _artifacts(source, *paths[document_ids[old_id]])
+        actual = _artifacts(*paths[document_ids[old_id]])
         if legacy and "markdown_images_sha256" not in files[old_id]:
             # A parked original may still own safe attachments that the old archive omitted.
             actual.pop("markdown_images_sha256", None)
         _check_files(files[old_id], actual)
 
     _map_io(check, files)
-    return {doc_id: str(parsed) for doc_id, (_, parsed) in paths.items() if parsed is not None}
+    return {doc_id: str(parsed) for doc_id, (_, _, parsed) in paths.items() if parsed is not None}
 
 
 def _restored_dir(source: Path, document_id: str) -> Path:
@@ -408,10 +411,12 @@ def restore_files(
     _check_root(root, source_id)
     _validate_mapping(files, document_ids)
     source = source_upload_dir(source_id)
+    # Original snapshot digests cover the UUID names in the documents tree.
+    legacy = root.parent.parent != source or root.name != storage_id(root.name)
 
     def restore(old_id: str) -> tuple[str, dict]:
         record = files[old_id]
-        directory = root / "documents" / storage_id(_id(old_id))
+        directory = root / "documents" / (_id(old_id) if legacy else storage_id(_id(old_id)))
         raw = directory / _name(record["name"])
         parsed = directory / _name(record["parsed"]) if record["parsed"] is not None else None
         destination = _restored_dir(source, document_ids[old_id])

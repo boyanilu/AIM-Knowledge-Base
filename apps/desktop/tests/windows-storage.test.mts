@@ -26,7 +26,7 @@ test("Windows install keeps the database, engine and documents outside app", t =
   const env = windowsProfileEnvironment(userData, storage, roaming);
   assert.equal(env.SAG_DATABASE_URL, "sqlite+aiosqlite:///../data/sag.db");
   assert.equal(path.resolve(storage.cwd, env.SAG_DATA_DIR), path.join(data, "engine"));
-  assert.equal(path.resolve(storage.cwd, env.SAG_UPLOAD_DIR), path.join(data, "uploads"));
+  assert.equal(env.SAG_UPLOAD_DIR, path.join(data, "uploads"));
   assert.equal(env.SAG_DSH_CONNECTION_FILE, path.join(roaming, "AIM-KB", "connection.json"));
 });
 
@@ -39,6 +39,7 @@ test("an empty new installation continues a legacy library, a retained local lib
   assert.equal(existing.cwd, userData);
   assert.equal(existing.data, legacy);
   assert.equal(windowsProfileEnvironment(userData, existing).SAG_DATA_DIR, "./.data/engine");
+  assert.equal(windowsProfileEnvironment(userData, existing).SAG_UPLOAD_DIR, path.join(legacy, "uploads"));
   mkdirSync(path.join(data, "uploads"));
   assert.equal(windowsStorage(userData, resources).data, data);
 });

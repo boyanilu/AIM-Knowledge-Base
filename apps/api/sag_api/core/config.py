@@ -24,6 +24,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from sag_api.core.embedding_policy import same_embedding_origin
 from sag_api.core.model_providers import ModelProviderId, get_model_provider
+from sag_api.core.paths import absolute_path
 from sag_api.core.responses import Config as ResponsesConfig
 from sag_api.core.responses import ResponsesProviderId
 from sag_api.enums import SearchStrategy, normalize_search_strategy
@@ -345,6 +346,12 @@ class Settings(BaseSettings):
     history_keep_recent: int = 8  # 历史压缩时原文保留的最近消息数
     # 只装载最近有界窗口；更旧对话应进入滚动摘要，不做全表回放。
     history_load_limit: int = Field(default=200, ge=1, le=1000)
+
+    @field_validator("upload_dir")
+    @classmethod
+    def _normalize_upload_dir(cls, value: str) -> str:
+        # Bind relative configuration once, before document or attachment paths are persisted.
+        return str(absolute_path(value))
 
     @field_validator("cors_origins", mode="before")
     @classmethod

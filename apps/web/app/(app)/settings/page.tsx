@@ -111,7 +111,7 @@ function SettingsPageContent() {
         </TabsContent>
 
         <TabsContent value="model" className="m-0 animate-fade-in">
-          <ModelConfigForm />
+          <ModelConfigForm focusEmbedding={section === "embedding"} />
         </TabsContent>
 
         <TabsContent value="knowledge" className="m-0 animate-fade-in">
