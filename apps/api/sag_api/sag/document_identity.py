@@ -7,7 +7,7 @@ import hashlib
 import json
 from dataclasses import asdict
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -17,12 +17,12 @@ from zleap.sag.core.prompt.manager import PromptManager
 from zleap.sag.db import EntityType
 from zleap.sag.modules.extract.prompts import ExtractionPromptRegistry, ExtractionPromptRole
 from zleap.sag.modules.extract.schema import extraction_response_schema
-from zleap.sag.modules.load.chunking import BlockType, MarkdownBlockParser, MarkdownInputNormalizer
 
 from sag_api.core.config import Settings
 from sag_api.core.errors import ServiceUnavailableError
 from sag_api.core.paths import long_path, resolved_path
 from sag_api.core.responses import Config as ResponsesConfig
+from sag_api.parsing.mineru_artifacts import checked_image_stat, markdown_image_paths
 from sag_api.parsing.service import document_parser_identity
 from sag_api.sag.incremental_processor import document_extraction_options
 
@@ -44,25 +44,19 @@ def _file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _input_identity(path: str) -> dict:
+def _input_identity(path: str, upload_dir: str) -> dict:
     original = Path(path)
     identity = {"format": original.suffix.lower(), "sha256": _file_digest(original)}
     if original.suffix.lower() not in {".md", ".markdown"}:
         return identity
     content = long_path(original).read_text(encoding="utf-8-sig")
     root = resolved_path(original).parent
-    images: dict[str, str | None] = {}
-    normalized = MarkdownInputNormalizer().normalize(content)
-    for block in MarkdownBlockParser(parse_images=True).parse_blocks(normalized):
-        if block.block_type != BlockType.IMAGE:
-            continue
-        reference = block.metadata["image_src"]
-        target = Path(reference)
-        if urlsplit(reference).scheme or target.is_absolute():
-            continue
-        resolved = resolved_path(root / target)
-        if resolved.is_relative_to(root):
-            images[reference] = _file_digest(resolved)
+    images = {}
+    paths = markdown_image_paths(content, original, shared=root.parent == resolved_path(upload_dir))
+    for reference, relative in paths.items():
+        image = root / relative
+        checked_image_stat(image)
+        images[reference] = _file_digest(image)
     identity["images"] = images
     return identity
 
@@ -127,7 +121,7 @@ def _responses_identity(settings: Settings) -> dict | None:
 async def document_processing_identity(
     config: EngineConfig, settings: Settings, source_config_id: str, path: str,
 ) -> dict[str, str]:
-    raw = await asyncio.to_thread(_input_identity, path)
+    raw = await asyncio.to_thread(_input_identity, path, settings.upload_dir)
     entity_contract = await _entity_contract(config, source_config_id)
     return {
         "configuration_digest": _digest({

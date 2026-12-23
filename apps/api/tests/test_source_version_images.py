@@ -136,6 +136,32 @@ async def test_restore_does_not_treat_missing_assets_as_an_empty_index(configure
     assert not adapter.calls
 
 
+async def test_restoring_native_markdown_distinguishes_local_files_from_parser_images(configured, monkeypatch):
+    doc = _document("restored", "after")
+    raw = Path(configured.upload_dir) / "src" / doc.id / "version" / "original.md"
+    monkeypatch.chdir(Path(configured.upload_dir).parent)
+    doc.storage_path = str(raw.relative_to(Path.cwd()))
+    for name in ("original.assets/images/diagram.png", "images/local.png"):
+        image = raw.parent / name
+        image.parent.mkdir(parents=True)
+        image.write_bytes(_make_png(180, 120))
+    raw.write_text(_MARKDOWN.replace(_ASSET, "original.assets") + "\n![](images/local.png)", encoding="utf-8")
+    adapter = _FakeMultimodalAdapter({"Section": _SECOND})
+    monkeypatch.setattr(images, "build_multimodal_embedding_adapter", lambda settings: adapter)
+    for parsed in (str(raw), doc.storage_path):
+        await snapshots.restore_images(
+            raw.parent, "src", {"saved": doc.id}, [doc], {doc.id: parsed}, reuse_vectors=False,
+        )
+    assert sum(map(len, adapter.calls)) == 1
+    row, = snapshots._source_images("src", {doc.id: doc.sag_source_id}, vectors=False)
+    assert row["assets_dir"] == "original.assets" and row["image_path"] == "diagram.png"
+    (raw.parent / "images/local.png").unlink()
+    with pytest.raises(images.ImageIndexError, match="IncompleteImageReferences"):
+        await snapshots.restore_images(
+            raw.parent, "src", {"saved": doc.id}, [doc], {doc.id: str(raw)}, reuse_vectors=False,
+        )
+
+
 async def test_parked_image_does_not_consume_top_k(configured, monkeypatch):
     await _index(configured, _document("parked", "before"), _FIRST)
     await _index(configured, _document("active", "after"), _SECOND)

@@ -149,6 +149,7 @@ async def restore_images(
                 adapter = images.build_multimodal_embedding_adapter(settings)
             inputs = await asyncio.to_thread(
                 images.restored_image_inputs, settings, source_id, new_id, by_id[new_id].sag_source_id, parsed, adapter,
+                original_path=by_id[new_id].storage_path,
             )
             if not inputs["markdown"]:
                 continue

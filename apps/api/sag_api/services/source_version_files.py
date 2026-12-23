@@ -21,7 +21,12 @@ from sag_api.core.errors import ValidationError
 from sag_api.core.paths import long_path, resolved_path, storage_id
 from sag_api.db.models import Document, Job
 from sag_api.parsing.document_paths import is_managed_original, is_publication_directory
-from sag_api.parsing.mineru_artifacts import assets_dir_for, iter_asset_image_references, legacy_asset_name
+from sag_api.parsing.mineru_artifacts import (
+    assets_dir_for,
+    iter_asset_image_references,
+    legacy_asset_name,
+    markdown_image_paths,
+)
 from sag_api.services.deletion_cleanup import remove_path_strict
 
 _Item = TypeVar("_Item")
@@ -230,6 +235,30 @@ def _publication_paths(
     return source, result
 
 
+def copy_markdown_images(
+    raw: Path, destination: Path | None, *, copied_assets: Path | None = None, shared: bool = False,
+) -> str | None:
+    """Copy only the staged Markdown's own images, or check them in place for a warm switch."""
+    markdown = long_path((destination or raw.parent) / raw.name).read_text(encoding="utf-8-sig")
+    digest = hashlib.sha256()
+    found = False
+    paths = markdown_image_paths(markdown, raw, shared=shared)
+    for relative in sorted(set(paths.values()), key=Path.as_posix):
+        if raw.parent / relative.parts[0] == copied_assets:
+            continue
+        image = _under(raw.parent, *relative.parts)
+        if not long_path(image).is_file():
+            # Uploading a Markdown file alone does not upload the user's local pictures.
+            continue
+        target = _under(destination, *relative.parts) if destination else None
+        if target:
+            long_path(target.parent).mkdir(mode=0o700, parents=True, exist_ok=True)
+        _, checksum = _file(image, target)
+        digest.update(relative.as_posix().encode() + b"\0" + bytes.fromhex(checksum))
+        found = True
+    return digest.hexdigest() if found else None
+
+
 def _artifacts(root: Path, raw: Path, parsed: Path | None, destination: Path | None = None) -> dict:
     # Validate each distinct parent just before reading it, on the I/O worker.
     _under(root, *raw.parent.relative_to(root).parts)
@@ -239,6 +268,7 @@ def _artifacts(root: Path, raw: Path, parsed: Path | None, destination: Path | N
         long_path(destination).mkdir(mode=0o700, parents=True)
     size, digest = _file(raw, destination / raw.name if destination else None)
     record = {"name": raw.name, "size_bytes": size, "sha256": digest, "parsed": None}
+    assets = None
     if parsed is not None:
         record["parsed"] = parsed.name
         if parsed != raw:
@@ -250,6 +280,10 @@ def _artifacts(root: Path, raw: Path, parsed: Path | None, destination: Path | N
             pass
         else:
             _, record["assets_sha256"] = _tree(assets, destination / assets.name if destination else None)
+    if raw.suffix.lower() in {".md", ".markdown"} and raw.parent != root and not raw.parent.name.startswith("octx-"):
+        images = copy_markdown_images(raw, destination, copied_assets=assets)
+        if images:
+            record["markdown_images_sha256"] = images
     return record
 
 

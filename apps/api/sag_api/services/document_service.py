@@ -11,7 +11,6 @@ from datetime import UTC, datetime
 from enum import Enum, auto
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +36,7 @@ from sag_api.services.document_image_artifacts import published_asset_image as p
 from sag_api.services.document_images import image_checkpoint, owns_image_phase, vector_target
 from sag_api.services.settings_service import document_vector_publication
 from sag_api.services.source_operation_service import touch_source_revision
+from sag_api.services.source_version_files import copy_markdown_images
 
 if TYPE_CHECKING:
     from sag_api.sag import EngineManager
@@ -230,24 +230,8 @@ def _snapshot_document_input(document: Document, job_id: str, *, input_path: str
             candidate.flush()
             os.fsync(candidate.fileno())
         if markdown_input:
-            from zleap.sag.modules.load.chunking import BlockType, MarkdownBlockParser, MarkdownInputNormalizer
-
-            raw_root = resolved_path(original).parent
-            candidate_root = resolved_path(directory)
-            markdown = MarkdownInputNormalizer().normalize(long_path(target).read_text(encoding="utf-8-sig"))
-            for block in MarkdownBlockParser(parse_images=True).parse_blocks(markdown):
-                if block.block_type != BlockType.IMAGE:
-                    continue
-                reference = Path(block.metadata["image_src"])
-                if reference.is_absolute() or urlsplit(str(reference)).scheme:
-                    continue
-                original_image = resolved_path(raw_root / reference)
-                candidate_image = resolved_path(candidate_root / reference)
-                if not original_image.is_relative_to(raw_root) or not candidate_image.is_relative_to(candidate_root):
-                    continue
-                if long_path(original_image).is_file() and candidate_image != resolved_path(target):
-                    long_path(candidate_image).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(long_path(original_image), long_path(candidate_image))
+            raw = resolved_path(original)
+            copy_markdown_images(raw, directory, shared=raw.parent == resolved_path(_document_upload_root(document)))
         return {"path": str(target), "directory": str(directory), "sha256": digest.hexdigest(), "size_bytes": size}
     except BaseException:
         shutil.rmtree(long_path(directory))

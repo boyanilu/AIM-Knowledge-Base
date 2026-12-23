@@ -25,12 +25,13 @@ import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from html import unescape
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import quote, unquote, unquote_plus
 
 from sag_api.core.errors import UpstreamError
 from sag_api.core.paths import long_path, resolved_path, storage_id
+from sag_api.parsing.document_paths import is_storage_id
 
 ASSETS_SUFFIX = ".assets"
 HEADINGS_FILE = "headings.json"
@@ -45,7 +46,7 @@ _TITLE_BLOCK_TYPES = {"title", "doc_title", "paragraph_title"}
 _IMAGE_START = re.compile(
     r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[ \t\r]*$|\Z)"
     r"|(?P<ticks>`+)[^`\n]*?(?P=ticks)|<!--.*?-->|<(?P<code>pre|code|script|style)\b[^>]*>.*?</(?P=code)>"
-    r"|(?<!\\)!(?P<gap>\s*)\[(?P<alt>[^\]\n]*)\](?P<split>\s*)\((?P<leading>\s*)"
+    r"|(?<!\\)!(?P<gap>\s*)\[(?P<alt>(?:[^\[\]\\\n]|\\[^\n]|\[[^\[\]\n]*\])*)\](?P<split>\s*)\((?P<leading>\s*)"
     r"""|(?P<html><img\b(?:[^'">]|"[^"]*"|'[^']*')*>)""",
     re.IGNORECASE | re.MULTILINE | re.DOTALL,
 )
@@ -310,6 +311,9 @@ def _image_targets(markdown: str) -> Iterator[_ImageTarget]:
             depth = 0
             while end < len(markdown):
                 char = markdown[end]
+                if char == "\\" and end + 1 < len(markdown) and markdown[end + 1] in "()":
+                    end += 2
+                    continue
                 if char.isspace() or (char == ")" and depth == 0):
                     break
                 if char == "(":
@@ -385,6 +389,51 @@ def _normalize_image_rel_path(image_path: str) -> str | None:
     if not image_path.lower().endswith(_IMAGE_EXTENSIONS):
         return None
     return image_path
+
+
+def _markdown_image_path(target: str, delimiter: str) -> Path | None:
+    """Resolve a local Markdown or HTML image target without touching the filesystem."""
+    if delimiter in {"'", '"', "="}:
+        target = unescape(target)
+    else:
+        target = re.sub(r"\\([()])", r"\1", target.replace(r"\%", "%25").replace(r"\#", "%23"))
+        # A local Markdown destination can be a literal filename such as "part#2.png".
+        if "?" not in target and target.lower().endswith(_IMAGE_EXTENSIONS):
+            target = target.replace("#", "%23")
+    if _EXTERNAL_IMAGE.match(target):
+        return None
+    try:
+        name = unquote(target.partition("#")[0].partition("?")[0], errors="strict").removeprefix("./")
+    except UnicodeDecodeError:
+        return None
+    if not _normalize_image_rel_path(name) or re.search(r'[\x00-\x1f<>"|?*]', name):
+        return None
+    parts = name.split("/")
+    if any(part.endswith((".", " ")) or PureWindowsPath(part).is_reserved() for part in parts):
+        return None
+    # An upload directory can contain other attempts, including the restored publication.
+    first = parts[0].lower()
+    if first in {"version", ".versions", ".document-candidates"} or is_storage_id(first):
+        return None
+    return Path(*parts)
+
+
+def markdown_image_paths(markdown: str, raw: Path, *, shared: bool = False) -> dict[str, Path]:
+    """Keep the original link for input identity and a confined path for the file copy."""
+    paths = {}
+    for token in _image_targets(markdown):
+        if not token.complete:
+            continue
+        target = markdown[token.start:token.end]
+        relative = _markdown_image_path(target, token.delimiter)
+        if relative is None:
+            continue
+        folder = raw.parent / relative.parts[0]
+        # Only this document's own sidecar is safe on the legacy shared source root.
+        if (shared or folder.suffix.lower() == ASSETS_SUFFIX) and folder != raw.with_suffix(ASSETS_SUFFIX):
+            continue
+        paths[target] = relative
+    return paths
 
 
 def source_asset_url(source_id: str, publication_id: str | None, assets_dir: str, image_path: str) -> str:
@@ -532,6 +581,7 @@ class AssetImageReference:
     parts: tuple[str, str] | None
     html: bool = False
     offset: int = field(default=0, compare=False)
+    local_path: Path | None = None
 
 
 def iter_asset_image_references(markdown: str, *, include_unrewritten: bool = False) -> Iterator[AssetImageReference]:
@@ -547,7 +597,10 @@ def iter_asset_image_references(markdown: str, *, include_unrewritten: bool = Fa
             continue
         line_index += markdown.count("\n", previous, token.start)
         previous = token.start
-        yield AssetImageReference(line_index, token.alt, parts, token.delimiter in {"'", '"', "="}, token.start)
+        local_path = _markdown_image_path(target, token.delimiter) if unrewritten and token.complete else None
+        yield AssetImageReference(
+            line_index, token.alt, parts, token.delimiter in {"'", '"', "="}, token.start, local_path,
+        )
 
 
 def references_asset_directory(markdown: str, assets_dir: str) -> bool:

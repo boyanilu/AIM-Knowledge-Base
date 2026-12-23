@@ -4,17 +4,20 @@ import hashlib
 import json
 from pathlib import Path
 from threading import Barrier, Event
+from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from sag_api.core.config import settings
 from sag_api.core.errors import ValidationError
+from sag_api.core.paths import storage_id
 from sag_api.db.base import Base
 from sag_api.db.models import Document, Job, Source
 from sag_api.enums import DocumentStatus, JobStatus, JobType
+from sag_api.sag.document_identity import _input_identity
 from sag_api.services import source_version_files as versions
-from sag_api.services.document_service import published_asset_image
+from sag_api.services.document_service import _snapshot_document_input, published_asset_image
 
 
 @pytest.fixture
@@ -88,6 +91,102 @@ async def test_restored_publication_has_its_own_download_parser_and_image(root):
             assert path and Path(path).read_bytes() == b"IMG"
     finally:
         await engine.dispose()
+
+
+def test_native_markdown_images_survive_reprocessing_and_snapshot_switches(root):
+    doc_id = uuid4().hex
+    raw = root.parent.parent / storage_id(doc_id) / "original.md"
+    raw.parent.mkdir()
+    body = (
+        "\ufeff# 配图\r\n![一](original.assets/images/one.png)\r\n"
+        "![二](images/two.png)\r\n![重复](./images/two.png)\r\n"
+        '![图 [三]](<图表/装配 (a).jpg> "标题")\r\n<img src="figures/panel%204.webp">\r\n'
+        "![五](images/part\\)#5.png)\r\n"
+    ).encode()
+    raw.write_bytes(body)
+    images = [
+        "original.assets/images/one.png", "images/two.png", "图表/装配 (a).jpg",
+        "images/part)#5.png", "figures/panel 4.webp",
+    ]
+    for name in images:
+        (raw.parent / name).parent.mkdir(parents=True, exist_ok=True)
+        (raw.parent / name).write_bytes(name.encode())
+    doc = _doc(raw, doc_id)
+    doc.filename = "配图.md"
+    identity = _input_identity(str(raw), settings.upload_dir)
+    assert identity["images"]["figures/panel%204.webp"] == hashlib.sha256(images[-1].encode()).hexdigest()
+    candidate = Path(_snapshot_document_input(doc, uuid4().hex)["path"])
+    doc.storage_path = str(candidate)
+    jobs = [_job(candidate, doc_id)]
+    (candidate.parent / "images/unrelated.png").write_bytes(b"not part of this document")
+    files = versions.capture_files(root, "source", [doc], jobs)
+    versions.verify_cached_files("source", files, {doc_id: doc_id}, [doc], jobs)
+    _, digest = versions.seal(root)
+    (candidate.parent / "images/two.png").write_bytes(b"edited")
+    versions.verify(root, digest)
+    restored_id = uuid4().hex
+    mapping = {doc_id: restored_id}
+    restored = versions.restore_files(root, "source", json.loads(json.dumps(files)), mapping)[doc_id]
+    copy = Path(restored["storage_path"])
+    assert copy == Path(restored["parsed_path"]) and copy.read_bytes() == body
+    assert _input_identity(str(copy), settings.upload_dir) == identity
+    for name in images:
+        assert (copy.parent / name).read_bytes() == name.encode()
+    assert not (copy.parent / "images/unrelated.png").exists()
+    with pytest.raises(ValidationError):
+        versions.verify_cached_files("source", files, {doc_id: doc_id}, [doc], jobs)
+    docs, jobs = [_doc(copy, restored_id)], [_job(copy, restored_id)]
+    versions.verify_cached_files("source", files, mapping, docs, jobs)
+    (copy.parent / "images/two.png").unlink()
+    with pytest.raises(ValidationError):
+        versions.verify_cached_files("source", files, mapping, docs, jobs)
+
+
+def test_markdown_never_collects_another_publication_or_unreferenced_files(root):
+    source = root.parent.parent
+    doc_id, attempt = uuid4().hex, storage_id(uuid4().hex)
+    raw = source / storage_id(doc_id) / "original.markdown"
+    raw.parent.mkdir()
+    for path in ("images/example.jpg", "original.pdf", "version/p.png", f"{attempt}/p.png", "other.assets/p.png"):
+        file = raw.parent / path
+        file.parent.mkdir(exist_ok=True)
+        file.write_bytes(b"private")
+    shared = source / "images/shared.png"
+    shared.parent.mkdir()
+    shared.write_bytes(b"shared")
+    legacy = source / "old_chapter.md"
+    legacy.write_text("![](images/shared.png)")
+    raw.write_text(
+        f"![](version/p.png)\n![]({attempt}/p.png)\n![](other.assets/p.png)\n"
+        "![](../images/shared.png)\n![](%2e%2e/images/shared.png)\n![](original.pdf)\n"
+        "![](https://example.invalid/images/example.jpg)\n```md\n![](images/example.jpg)\n```\n"
+        "![](images/not-uploaded.png)\n![](cover.png)\n"
+    )
+    (raw.parent / "cover.png").write_bytes(b"cover")
+    docs = [_doc(raw, doc_id), _doc(legacy, "old")]
+    files = versions.capture_files(root, "source", docs, [_job(raw, doc_id), _job(legacy, "old")])
+    assert versions.seal(root)[0] == raw.stat().st_size + legacy.stat().st_size + len(b"cover")
+    copied = root / "documents" / storage_id(doc_id) / "cover.png"
+    assert copied.read_bytes() == b"cover"
+    copied.write_bytes(b"other")
+    with pytest.raises(ValidationError, match="损坏"):
+        versions.restore_files(root, "source", files, {doc_id: "new", "old": "copy"})
+
+
+def test_markdown_rejects_linked_images_before_copying(root):
+    doc_id = uuid4().hex
+    raw = root.parent.parent / storage_id(doc_id) / "original.md"
+    raw.parent.mkdir()
+    raw.write_text("![](cover.png)")
+    outside = raw.parent.parent / "private.png"
+    outside.write_bytes(b"private")
+    try:
+        (raw.parent / "cover.png").hardlink_to(outside)
+    except PermissionError:
+        pytest.skip("The filesystem does not permit hard-link creation")
+    with pytest.raises(ValidationError, match="链接"):
+        versions.capture_files(root, "source", [_doc(raw, doc_id)], [_job(raw, doc_id)])
+    assert not (root / "documents" / storage_id(doc_id) / "cover.png").exists()
 
 
 def test_original_markdown_and_octx_body_are_preserved_without_fake_originals(root):

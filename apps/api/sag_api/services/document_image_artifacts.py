@@ -36,6 +36,7 @@ class DocumentImageArtifacts:
     expected_assets_dir: str | None = None
     complete: bool = False
     origin: str = "none"
+    native_markdown: bool = False
 
 
 def _legacy_cache(raw: Path) -> tuple[Path | None, bool]:
@@ -241,6 +242,10 @@ async def _resolve(
     # Keep the frequent image HTTP path independent of Markdown size. A bound
     # path alone identifies the sidecar, including a restored bundle's child.
     assets = None
+    native = (
+        parsed == raw and raw.suffix.lower() in {".md", ".markdown"}
+        and raw.parent != root and not row.octx_installation_id
+    )
     plain_text = parsed == raw and is_plain_text_path(str(raw))
     if plain_text and document is None:
         return DocumentImageArtifacts()
@@ -253,7 +258,7 @@ async def _resolve(
             return DocumentImageArtifacts("", parsed.parent, assets, True, "parsed")
         markdown = await asyncio.to_thread(_read_markdown, parsed, row.digest)
         if markdown is not None:
-            return DocumentImageArtifacts(markdown, parsed.parent, assets, True, "parsed")
+            return DocumentImageArtifacts(markdown, parsed.parent, assets, True, "parsed", native)
 
     # Native jobs persist the exact Markdown sent to SAG. Snapshot and bundle
     # jobs can have just the operation id and a path, without a source body.
@@ -271,7 +276,7 @@ async def _resolve(
                 return DocumentImageArtifacts()
             if not parsed:
                 assets = _legacy_assets(content, raw, original)
-            return DocumentImageArtifacts(content, (parsed or raw).parent, assets, True, "operation")
+            return DocumentImageArtifacts(content, (parsed or raw).parent, assets, True, "operation", native)
 
     if plain_text or row.image_checkpoint is not None:
         # Truncated engine output cannot prove a complete scan of a new publication.
