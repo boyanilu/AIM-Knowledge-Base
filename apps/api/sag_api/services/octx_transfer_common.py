@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.error_taxonomy import ErrorCode, ErrorLayer, ErrorStage
 from sag_api.core.errors import ConflictError, ValidationError
+from sag_api.core.paths import long_path, resolved_path, storage_id
 from sag_api.db.base import new_id
 from sag_api.db.models import (
     Document,
@@ -199,19 +200,19 @@ def _duration_seconds(started_at: datetime) -> int:
 
 def _promote_knowledge_documents(states: dict[str, Any], final_dir: str | Path) -> None:
     destination = Path(final_dir)
-    destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+    long_path(destination).mkdir(parents=True, exist_ok=True, mode=0o700)
     ready_states = [
         state for _, state in sorted(states.items()) if isinstance(state, dict) and state.get("status") == "ready"
     ]
     for position, state in enumerate(ready_states):
         source = Path(str(state["controlled_path"]))
         target = destination / f"{position:08d}.md"
-        if source.resolve() != target.resolve():
-            temporary = target.with_name(f".{target.name}.{new_id()}.tmp")
-            shutil.copyfile(source, temporary)
+        if resolved_path(source) != resolved_path(target):
+            temporary = long_path(target.with_name(f".{target.name}.{storage_id(new_id())}.tmp"))
+            shutil.copyfile(long_path(source), temporary)
             temporary.chmod(0o600)
-            temporary.replace(target)
-        elif not target.is_file():
+            temporary.replace(long_path(target))
+        elif not long_path(target).is_file():
             raise FileNotFoundError(f"promoted OCTX document is missing: {target}")
         state["controlled_path"] = str(target)
 

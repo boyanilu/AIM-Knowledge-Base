@@ -23,6 +23,7 @@ from zleap.sag.pipeline import (
 from zleap.sag.pipeline.events import StageEvent, StageEventType, StageName
 
 from sag_api.core.logging import get_logger
+from sag_api.core.paths import long_path
 from sag_api.parsing.text import normalize_newlines
 
 PauseCheck = Callable[[], Awaitable[bool]]
@@ -140,9 +141,11 @@ class IncrementalDocumentProcessor:
     ) -> ProcessSourceRequest:
         """Assemble once; the caller persists this public request before execution."""
         markdown = Path(path)
-        content_bytes = await asyncio.to_thread(markdown.read_bytes)
+        content_bytes = await asyncio.to_thread(long_path(markdown).read_bytes)
         original = Path(original_path) if original_path is not None else markdown
-        original_bytes = content_bytes if original == markdown else await asyncio.to_thread(original.read_bytes)
+        original_bytes = (
+            content_bytes if original == markdown else await asyncio.to_thread(long_path(original).read_bytes)
+        )
         language = self._engine.resources.prompts.language
         return ProcessSourceRequest(
             context=context.model_copy(

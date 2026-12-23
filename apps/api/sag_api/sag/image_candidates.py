@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
 
+from sag_api.core.paths import long_path
 from sag_api.parsing.mineru_artifacts import (
     checked_image_stat,
     iter_asset_image_references,
@@ -18,7 +19,11 @@ from sag_api.parsing.mineru_artifacts import (
 )
 
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10MB
-_RASTER_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
+IMAGE_MIME_TYPES = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".webp": "image/webp", ".bmp": "image/bmp", ".gif": "image/gif",
+}
+_RASTER_EXTENSIONS = tuple(IMAGE_MIME_TYPES)
 _SKIP_FILENAME_TOKENS = ("equation", "formula")
 _MIN_SIDE_PX = 80
 _MIN_AREA_PX = 12_000
@@ -49,7 +54,7 @@ def read_image_bytes(file_path: str) -> bytes:
     original = checked_image_stat(path)
     if not 0 < original.st_size <= _MAX_IMAGE_BYTES:
         raise OSError("图片文件大小异常")
-    with path.open("rb") as fp:
+    with long_path(path).open("rb") as fp:
         current = os.fstat(fp.fileno())
         if not os.path.samestat(original, current) or current.st_nlink != 1:
             raise OSError("读取期间图片文件已被替换")
@@ -150,12 +155,12 @@ def _image_eligibility(
     if not lower_name.endswith(_RASTER_EXTENSIONS):
         return False
     try:
-        size = os.path.getsize(file_path)
+        size = long_path(file_path).stat().st_size
     except OSError:
         return None
     if size > _MAX_IMAGE_BYTES:
         return False
-    dims = _read_image_dimensions(file_path)
+    dims = _read_image_dimensions(str(long_path(file_path)))
     if dims is None:
         return None
     width, height = dims
@@ -204,6 +209,8 @@ def scan_document_images(
     publication_id: str | None = None,
     published_parent: os.PathLike[str] | None = None,
     expected_assets_dir: str | None = None,
+    native_markdown: bool = False,
+    allow_missing_native_images: bool = False,
     resolve_asset: Callable[[str, str], str | None] | None = None,
 ) -> ImageScan:
     """Scan a single publication. Only its committed sidecar can satisfy a legacy alias."""
@@ -217,6 +224,21 @@ def scan_document_images(
 
     for ref in iter_asset_image_references(markdown, include_unrewritten=allowed is not None):
         scan.references_found += 1
+        if native_markdown and ref.local_path and published_parent:
+            # A native images/ link belongs to the original, outside the published sidecar.
+            # Verify the attachment but never publish it or send it to the embedding provider.
+            try:
+                checked_image_stat(Path(published_parent) / ref.local_path)
+            except FileNotFoundError:
+                if ref.html or allow_missing_native_images:
+                    scan.filtered += 1
+                else:
+                    scan.missing_files += 1
+            except (OSError, ValueError):
+                scan.invalid_paths += 1
+            else:
+                scan.filtered += 1
+            continue
         if ref.parts is None or (allowed is not None and ref.parts[0] not in allowed):
             scan.invalid_paths += 1
             continue
@@ -242,7 +264,7 @@ def scan_document_images(
             continue
         eligible = _image_eligibility(path, image_path)
         if eligible is None:
-            if os.path.isfile(path):
+            if long_path(path).is_file():
                 scan.invalid_paths += 1
             else:
                 scan.missing_files += 1

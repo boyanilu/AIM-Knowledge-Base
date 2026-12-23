@@ -14,8 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, NotFoundError, ValidationError
+from sag_api.core.paths import long_path, resolved_path, storage_id
 from sag_api.db.models import Document, Job, OctxInstallation, Source
 from sag_api.enums import DocumentStatus, OctxInstallationStatus
+from sag_api.parsing.document_paths import is_publication_directory, original_name
 from sag_api.parsing.image_captions import image_captions
 from sag_api.parsing.mineru_artifacts import (
     iter_asset_image_references,
@@ -206,7 +208,7 @@ async def image_chunk_content(
     def check_file() -> None:
         path = resolve_published_asset_path(artifacts, source, assets_dir, image_path, upload_dir=settings.upload_dir)
         if path:
-            with Path(path).open("rb") as stream:
+            with long_path(path).open("rb") as stream:
                 if stream.read(1):
                     return
         raise NotFoundError("引用的图片资源不可用")
@@ -267,14 +269,18 @@ def _original(doc: Document) -> Path | None:
     if doc.octx_installation_id or not doc.storage_path:
         return None
     try:
-        path = Path(doc.storage_path).resolve()
-        root = (Path(settings.upload_dir) / doc.source_id).resolve()
+        path = resolved_path(doc.storage_path)
+        root = resolved_path(settings.upload_dir) / storage_id(doc.source_id)
         uploaded = path.parent == root and path.name == f"{doc.id}_{doc.filename}"
-        snapshot = path.parent.parent == root / ".document-candidates" / doc.id and path.name == doc.filename
-        if not (uploaded or snapshot) or not path.is_file():
+        managed = path == root / storage_id(doc.id) / original_name(doc.filename)
+        snapshot = (
+            is_publication_directory(path.parent, root, doc.id)
+            and path.name in {doc.filename, original_name(doc.filename)}
+        )
+        if not (uploaded or managed or snapshot) or not long_path(path).is_file():
             return None
         if path.suffix.lower() == ".pdf":
-            with path.open("rb") as stream:
+            with long_path(path).open("rb") as stream:
                 return path if b"%PDF-" in stream.read(1024) else None
         return path if path.suffix.lower() in {".md", ".markdown"} else None
     except (OSError, RuntimeError):
@@ -285,11 +291,11 @@ def _read_original(path: Path, digest: str | None) -> Path | str:
     try:
         if path.suffix.lower() == ".pdf":
             if digest:
-                with path.open("rb") as stream:
+                with long_path(path).open("rb") as stream:
                     if file_digest(stream, "sha256").hexdigest() != digest:
                         raise ConflictError("原始 PDF 与引用版本不一致")
             return path
-        data = path.read_bytes()
+        data = long_path(path).read_bytes()
         if digest and sha256(data).hexdigest() != digest:
             raise ConflictError("原始 Markdown 与引用版本不一致")
         return decode_text_bytes(data).text

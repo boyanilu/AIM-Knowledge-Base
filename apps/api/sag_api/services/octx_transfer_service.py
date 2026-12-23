@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sag_api.core.config import settings
 from sag_api.core.error_taxonomy import ErrorCode, ErrorLayer, ErrorStage
 from sag_api.core.errors import ConflictError, ValidationError
+from sag_api.core.paths import long_path, storage_id
 from sag_api.db.base import new_id
 from sag_api.db.models import (
     Document,
@@ -605,16 +606,16 @@ async def execute_structured_import(
     )
     transition_installation(installation, OctxInstallationStatus.ACTIVE)
 
-    document_dir = Path(settings.upload_dir) / source_id / f"octx-{installation.id}"
-    document_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
+    document_dir = Path(settings.upload_dir) / storage_id(source_id) / f"octx-{storage_id(installation.id)}"
+    long_path(document_dir).mkdir(parents=True, exist_ok=False, mode=0o700)
     document_models: list[Document] = []
     with OctxPlanStore(plan_path, id_namespace, create=False) as plan:
         for position, document in enumerate(plan.iter_records("document")):
             document_id = str(document["id"])
             body = str(document.get("body") or "")
-            path = document_dir / f"{position:08d}-{document_id}.md"
-            path.write_text(body, encoding="utf-8")
-            path.chmod(0o600)
+            path = document_dir / f"{position:08d}-{storage_id(document_id)}.md"
+            long_path(path).write_text(body, encoding="utf-8")
+            long_path(path).chmod(0o600)
             chunk_count, event_count = plan.document_counts(document_id)
             filename, content_type, extraction_model = document_display_metadata(document)
             document_models.append(
@@ -811,14 +812,14 @@ async def execute_knowledge_import(
     states = knowledge_checkpoint.get("documents") or {}
     _promote_knowledge_documents(
         states,
-        Path(settings.upload_dir) / source_id / f"octx-{installation.id}",
+        Path(settings.upload_dir) / storage_id(source_id) / f"octx-{storage_id(installation.id)}",
     )
     document_models = [
         Document(
             source_id=source_id,
             filename=Path(str(state.get("logical_path") or "document.md")).name[:512],
             content_type="text/markdown",
-            size_bytes=Path(str(state["controlled_path"])).stat().st_size,
+            size_bytes=long_path(state["controlled_path"]).stat().st_size,
             storage_path=str(state["controlled_path"]),
             status=DocumentStatus.READY,
             chunk_count=int(state.get("chunk_count") or 0),

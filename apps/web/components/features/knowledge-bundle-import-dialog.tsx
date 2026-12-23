@@ -141,6 +141,12 @@ function SavedSegments({ detail }: { detail: KnowledgeBundleSegment }) {
   );
 }
 
+const imageRebuildReasons = [
+  "legacy_fingerprint_mismatch", "model_mismatch", "model_version_mismatch",
+  "schema_dimension_mismatch", "request_dimension_mismatch", "recipe_mismatch",
+  "input_changed", "vector_missing", "reuse_disabled", "reset_requested",
+] as const;
+
 function ImageIndexSummary({ images, reset, status }: {
   images: KnowledgeBundleImageIndex;
   reset: boolean;
@@ -153,11 +159,20 @@ function ImageIndexSummary({ images, reset, status }: {
   const complete = status === "READY";
   const reused = reset && !complete ? 0 : images.reused;
   const rebuilt = images.total - reused;
+  const reasons = reset && !complete ? { reset_requested: rebuilt } : images.rebuild_reasons;
+  const codes = imageRebuildReasons.filter((code) => (reasons?.[code] ?? 0) > 0);
   return (
     <div className="space-y-1" aria-live="polite">
       <p className="font-medium text-foreground">
         {t(complete ? "imagesRestored" : "imagesPreview", { total: images.total, reused, rebuilt })}
       </p>
+      {rebuilt > 0 && reasons && codes.length > 0 && (
+        <ul className="list-disc space-y-0.5 pl-4">
+          {codes.map((code) => (
+            <li key={code}>{t(`imageRebuildReasons.${code}`, { count: reasons[code] })}</li>
+          ))}
+        </ul>
+      )}
       {status === "DECISION_REQUIRED" && rebuilt > 0 && (
         <p className="text-amber-800 dark:text-amber-300">{t("imageRebuildCost")}</p>
       )}

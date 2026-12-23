@@ -25,6 +25,7 @@ from sag_api.api.v1.system import _request_is_loopback
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal, init_db
 from sag_api.core.errors import NotFoundError
+from sag_api.core.paths import storage_id
 from sag_api.db.models import Document, Job, Setting, Source, User
 from sag_api.enums import DocumentStatus, JobStatus
 from sag_api.services import dsh_integration_service
@@ -842,7 +843,7 @@ async def test_connector_citation_preview_is_bound_to_the_published_document(mon
     from sag_api.sag.dto import ChunkInfo
 
     async with _connector_api_resource() as (client, app, jwt, headers, sid, _ids):
-        directory = Path(settings.upload_dir) / sid
+        directory = Path(settings.upload_dir) / storage_id(sid)
         directory.mkdir(parents=True, exist_ok=True)
         doc_id, pdf_id, publication = uuid4().hex, uuid4().hex, uuid4().hex
         operation = uuid4().hex

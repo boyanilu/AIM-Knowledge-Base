@@ -12,6 +12,7 @@ import weakref
 import zipfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 from xml.etree import ElementTree
 
@@ -22,7 +23,9 @@ from sag_api.core.errors import (
     UpstreamError,
     ValidationError,
 )
+from sag_api.core.paths import long_path
 from sag_api.parsing import anydoc as anydoc_parser
+from sag_api.parsing.document_paths import is_managed_original, parser_cache_path
 from sag_api.parsing.mineru import MinerUClient, ParsePaused, PauseCallback
 from sag_api.parsing.mineru_artifacts import (
     remove_path,
@@ -115,7 +118,7 @@ async def prepare_document(
     # Rebuild plain-text caches from their originals: older Windows writers could
     # insert extra blank lines, which are indistinguishable from intentional ones.
     cache_name = f"{signature}-text-v2" if is_plain_text_path(path) else signature
-    cache_path = f"{path}.parsed.{cache_name}.md"
+    cache_path = parser_cache_path(path, cache_name)
     if _is_cached(cache_path):
         await _emit_cached_state(
             state, provider, signature, cache_path, settings, on_state
@@ -227,7 +230,7 @@ async def _prepare_and_cache(
 
     if provider == "mineru":
         fallback_signature = _signature("markitdown", settings)
-        fallback_cache_path = f"{path}.parsed.{fallback_signature}.md"
+        fallback_cache_path = parser_cache_path(path, fallback_signature)
         fallback_marker_path = _fallback_marker_path(
             path, "mineru", signature, settings
         )
@@ -349,7 +352,7 @@ async def _prepare_anydoc(
         if should_pause is not None and await should_pause():
             raise ParsePaused() from unsupported
         fallback_signature = _signature("markitdown", settings)
-        fallback_cache_path = f"{path}.parsed.{fallback_signature}.md"
+        fallback_cache_path = parser_cache_path(path, fallback_signature)
         fallback_marker_path = _fallback_marker_path(
             path, "anydoc", signature, settings
         )
@@ -533,7 +536,7 @@ def _cached_fallback_document(
         return None
     source: FallbackSource = "mineru" if provider == "mineru" else "anydoc"
     markitdown_signature = _signature("markitdown", settings)
-    cache_path = f"{path}.parsed.{markitdown_signature}.md"
+    cache_path = parser_cache_path(path, markitdown_signature)
     marker_path = _fallback_marker_path(path, source, signature, settings)
     if not (_is_cached(marker_path) and _is_cached(cache_path)):
         return None
@@ -557,6 +560,8 @@ def _fallback_marker_path(
     parts.append(str(settings.mineru_base_url or "") if source == "mineru" else "")
     parts.append(_mineru_key_fingerprint(settings) if source == "mineru" else "")
     digest = hashlib.sha256("\0".join(parts).encode()).hexdigest()[:16]
+    if is_managed_original(Path(path)):
+        return str(Path(path).with_name(f"parsed.fallback-{digest}.marker"))
     return f"{path}.parsed.{signature}.fallback-{digest}.marker"
 
 
@@ -567,11 +572,12 @@ def _write_fallback_marker(path: str) -> None:
 
 def _is_cached(path: str) -> bool:
     try:
-        if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+        target = long_path(path)
+        if not target.is_file() or target.stat().st_size <= 0:
             return False
         if not path.lower().endswith(".md"):
             return True
-        with open(path, encoding="utf-8") as cached:
+        with target.open(encoding="utf-8") as cached:
             return _is_meaningful_markdown(cached.read(4096))
     except (OSError, UnicodeError):
         return False
@@ -607,9 +613,9 @@ def remove_parsed_sidecars(path: str) -> None:
 def parsed_sidecar_paths(path: str) -> list[str]:
     """列出一个原文件旁的解析缓存，供删除文档时一并清理。"""
     directory = os.path.dirname(path) or "."
-    prefix = os.path.basename(path) + ".parsed."
+    prefix = "parsed." if is_managed_original(Path(path)) else os.path.basename(path) + ".parsed."
     try:
-        names = os.listdir(directory)
+        names = os.listdir(long_path(directory))
     except OSError:
         return []
     return [os.path.join(directory, name) for name in names if name.startswith(prefix)]
@@ -712,7 +718,7 @@ def _markitdown_sync(path: str) -> str:
     from markitdown import MarkItDown, StreamInfo
 
     if path.lower().endswith(_DOCX_EXTENSION):
-        with open(path, "rb") as source:
+        with long_path(path).open("rb") as source:
             content = _without_dangling_docx_image_relationships(source.read())
         result = MarkItDown().convert_stream(
             io.BytesIO(content),
@@ -723,7 +729,7 @@ def _markitdown_sync(path: str) -> str:
             ),
         )
     else:
-        result = MarkItDown().convert(path)
+        result = MarkItDown().convert(str(long_path(path)))
     markdown = getattr(result, "markdown", None)
     if markdown is None:  # 兼容 0.0.x / 早期 0.1.x 返回对象
         markdown = getattr(result, "text_content", None)
@@ -867,6 +873,7 @@ def _relationship_target_is_missing(
 
 
 def _write_markdown(path: str, markdown: str) -> None:
+    path = str(long_path(path))
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     fd, temp_path = tempfile.mkstemp(
         prefix=os.path.basename(path) + ".staging-", suffix=".md", dir=os.path.dirname(path) or "."

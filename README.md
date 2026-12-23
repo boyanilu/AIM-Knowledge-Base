@@ -308,7 +308,7 @@ apps/
     │   ├── connectors/     File/web source connectors and registry
     │   ├── parsing/        MarkItDown and MinerU normalization
     │   ├── jobs/           Background ingest → extract state machine
-    │   ├── sag/            The only application adapter importing zleap-sag
+    │   ├── sag/            zleap-sag adapter for engine lifecycle and queries
     │   ├── generation/     Retrieved evidence → streamed cited answer
     │   ├── mcp/            Knowledge MCP server and HTTP mount
     │   ├── services/       Application/domain orchestration

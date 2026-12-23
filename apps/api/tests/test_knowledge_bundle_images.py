@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import zipfile
 from datetime import UTC, datetime, timedelta
@@ -9,16 +10,19 @@ from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
+import pyarrow as pa
 import pytest
 from sqlalchemy import select
 from zleap.sag.db.models import Article, ArticleParseStatus, SourceChunk
 
 from sag_api.core.config import Settings
 from sag_api.core.errors import ValidationError
+from sag_api.core.paths import storage_id
 from sag_api.db.models import Document, Job, OctxTransfer
 from sag_api.enums import JobType, OctxTransferStatus
 from sag_api.jobs import octx_tasks
 from sag_api.octx.runner import OctxRunner
+from sag_api.parsing.document_paths import parser_cache_path
 from sag_api.sag import EngineManager, bundle_image_vectors, image_vectors
 from sag_api.sag.embedding_adapters import DashScopeEmbeddingAdapter
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
@@ -35,7 +39,7 @@ _SECOND = [0.0, 1.0] * 8
 
 
 @pytest.fixture
-async def library(bundle_sessions, tmp_path, monkeypatch):
+async def library(bundle_sessions, tmp_path, monkeypatch, request):
     from sag_api.core.config import settings
 
     config = Settings(
@@ -63,20 +67,36 @@ async def library(bundle_sessions, tmp_path, monkeypatch):
     engine = EngineManager(config)
     try:
         async with bundle_sessions() as session:
-            # Both parser names exceed the generic 180-character shortening
-            # threshold. Shortening their different suffixes breaks image links.
-            source, doc, _ = await _source_with_documents(session, tmp_path, filename="a" * 144 + ".pdf")
+            # Preserve the original long-sidecar case and cover compact names
+            # even when the display name alone would exceed a path component.
+            layout = getattr(request, "param", "managed")
+            native = layout == "markdown"
+            managed = layout != "long-sidecars"
+            filename = "中文图册" * 75 + ".PDF" if managed else "a" * 144 + ".pdf"
+            if native:
+                filename = "guide.md"
+            source, doc, _ = await _source_with_documents(session, tmp_path, filename=filename, managed=managed)
             source.config = {"octx_vector_identity": configured_embedding_identity(config)}
             doc.vector_identity = source.config["octx_vector_identity"]
             doc.event_count = 0
             await session.commit()
-            parsed = Path(f"{doc.storage_path}.parsed.test.md")
+            parsed = Path(doc.storage_path) if native else Path(parser_cache_path(doc.storage_path, "test"))
             assets = parsed.with_suffix(".assets")
             markdown = (
                 f"# Manual\n![section]({assets.name}/images/page.png)\nFigure 1. Section\n\n"
                 f"![detail]({assets.name}/images/detail.png)\nFigure 2. Detail\n"
             )
-            parsed.write_text(markdown, encoding="utf-8")
+            if native:
+                markdown += "\n![private](images/local.png)\n"
+                (parsed.parent / "images").mkdir()
+                (parsed.parent / "images/local.png").write_bytes(_make_png(212, 120))
+                (parsed.parent / "images/unrelated.png").write_bytes(b"private")
+                doc.parser_provider = "original"
+                doc.content_type = "text/markdown"
+            parsed.write_bytes(markdown.encode())
+            if native:
+                doc.size_bytes = parsed.stat().st_size
+                await session.commit()
             (assets / "images/page.png").write_bytes(_make_png(180, 120))
             (assets / "images/detail.png").write_bytes(_make_png(200, 130))
             partition = source.sag_source_config_id
@@ -96,10 +116,14 @@ async def library(bundle_sessions, tmp_path, monkeypatch):
                 partition, {}, session_factory=sessions, vector_store=await engine._vector_store(partition, source),
                 embedding_client=await engine.get_sag_embedding(partition, source),
             )
-            assert await image_vectors.index_document_images_if_enabled(
-                settings=config, source_id=source.id, document_id=doc.id, publication_id=doc.sag_source_id,
-                markdown=markdown, published_parent=parsed.parent, expected_assets_dir=assets.name,
-            ) == 2
+            adapter = image_vectors.build_multimodal_embedding_adapter(config)
+            try:
+                inputs = image_vectors.restored_image_inputs(
+                    config, source.id, doc.id, doc.sag_source_id, parsed, adapter, original_path=doc.storage_path,
+                )
+                assert await image_vectors.index_document_images(**inputs) == 2
+            finally:
+                await adapter.close()
             assert len(calls) == 2
             calls.clear()
             async with _bundle_client(monkeypatch, session, storage, engine=engine) as client:
@@ -167,11 +191,15 @@ async def _hits(engine, doc, query=_FIRST):
     )
 
 
+@pytest.mark.parametrize("library", ["managed", "long-sidecars"], indirect=True)
 async def test_round_trip_reuses_image_vectors_on_new_publications_and_reexport(library):
     _, engine, _, client, original, calls = library
     current = original
     assert len(await _hits(engine, original)) == 2
-    for _ in range(2):
+    for url, limit in (
+        ("https://dashscope.aliyuncs.com/compatible-mode/v1", 8192),
+        ("http://private.invalid:8123/tenant/api/v1", 512),
+    ):
         artifact = await _export(library, current.source_id)
         with zipfile.ZipFile(BytesIO(artifact)) as archive:
             manifest = json.loads(archive.read("bundle-manifest.json"))
@@ -179,11 +207,18 @@ async def test_round_trip_reuses_image_vectors_on_new_publications_and_reexport(
             assert images["count"] == 2 and images["dimensions"] == len(_FIRST)
             assert images["path"] in {entry["path"] for entry in manifest["files"]}
             assert b"offline" not in archive.read(images["path"])
+            assert images["portable"]["model"] == "qwen3-vl-embedding"
+            assert engine.settings.embedding_base_url not in json.dumps(images)
+            assert "max_tokens" not in images["portable"]
+        engine.settings.embedding_base_url = url
+        engine.settings.embedding_max_tokens = limit
+        engine.settings.embedding_api_key = "another-test-key"
         transfer, preview = await _confirm(library, artifact)
         assert preview == {"status": "enabled", "total": 2, "reused": 2, "rebuilt": 0}
         restored = await _run(library, transfer)
         assert not calls
         assert restored.source_id != current.source_id and restored.id != current.id
+        assert restored.filename == original.filename and Path(restored.storage_path).name == "original.pdf"
         assert restored.sag_source_id != current.sag_source_id
         assert restored.total_images == restored.reused_images == 2
         assert transfer.checkpoint["imported_sources"][0]["image_index"] == preview
@@ -197,14 +232,36 @@ async def test_round_trip_reuses_image_vectors_on_new_publications_and_reexport(
         current = restored
 
 
-@pytest.mark.parametrize("case", ["reset", "legacy", "no_originals", "no_vectors", "model_input"])
+@pytest.mark.parametrize("library", ["markdown"], indirect=True)
+async def test_bundle_keeps_private_markdown_images_out_of_the_published_index(library):
+    _, engine, _, _, original, calls = library
+    excluded = await _export(library, original.source_id, originals=False)
+    with zipfile.ZipFile(BytesIO(excluded)) as archive:
+        assert not any(name.endswith(".png") for name in archive.namelist())
+    current = original
+    for vectors in (True, False):
+        artifact = await _export(library, current.source_id, vectors=vectors)
+        with zipfile.ZipFile(BytesIO(artifact)) as archive:
+            names = [Path(name).name for name in archive.namelist() if name.endswith(".png")]
+            assert sorted(names) == ["detail.png", "local.png", "page.png"]
+        transfer, preview = await _confirm(library, artifact)
+        assert preview["total"] == 2 and preview["reused"] == (2 if vectors else 0)
+        current = await _run(library, transfer)
+        raw = Path(current.storage_path)
+        assert raw.read_bytes() == Path(original.storage_path).read_bytes()
+        assert (raw.parent / "images/local.png").read_bytes() == _make_png(212, 120)
+        assert {hit.image_path for hit in await _hits(engine, current)} == {"page.png", "detail.png"}
+        assert len(calls) == (0 if vectors else 2)
+
+
+@pytest.mark.parametrize("case", ["reset", "legacy", "no_originals", "no_vectors", "request_dimensions"])
 async def test_bundle_image_options(library, case):
     _, engine, _, _, original, calls = library
     artifact = await _export(
         library, original.source_id, originals=case != "no_originals", vectors=case != "no_vectors",
     )
-    if case == "model_input":
-        engine.settings.embedding_max_tokens += 1
+    if case == "request_dimensions":
+        engine.settings.embedding_request_dimensions = 8
     if case == "no_vectors":
         with zipfile.ZipFile(BytesIO(artifact)) as archive:
             assert not any(name.endswith("image-vectors.arrow") for name in archive.namelist())
@@ -229,18 +286,36 @@ async def test_bundle_image_options(library, case):
     else:
         assert preview["reused"] == (2 if case == "reset" else 0)
         assert doc.reused_images == 0 and len(calls) == len(await _hits(engine, doc)) == 2
-        assert transfer.checkpoint["imported_sources"][0]["image_index"]["rebuilt"] == 2
+        result = transfer.checkpoint["imported_sources"][0]["image_index"]
+        assert result["rebuilt"] == 2
+        reason = {"reset": "reset_requested", "request_dimensions": "request_dimension_mismatch"}
+        assert result["rebuild_reasons"] == {reason.get(case, "vector_missing"): 2}
+
+
+async def test_only_changed_wire_text_needs_a_new_vector(library, monkeypatch):
+    _, engine, _, _, original, calls = library
+    # A deterministic tokenizer boundary, independent of the machine's offline BPE cache.
+    monkeypatch.setattr("sag_api.sag.embedding_adapters.truncate_for_embedding", lambda text, limit: text[:limit])
+    artifact = await _export(library, original.source_id)
+    engine.settings.embedding_max_tokens = len("Manual Figure 2. Detail")
+    transfer, preview = await _confirm(library, artifact)
+    assert preview["reused"] == 1 and preview["rebuild_reasons"] == {"input_changed": 1}
+    restored = await _run(library, transfer)
+    assert restored.reused_images == 1 and calls == ["Manual Figure 1. Section"]
 
 
 @pytest.mark.parametrize("resume", [True, False])
 async def test_partial_image_update_preserves_live_rows_until_retry(library, monkeypatch, resume):
     session, engine, storage, _, original, calls = library
     source_id, doc_id, old_publication = original.source_id, original.id, original.sag_source_id
-    parsed = Path(f"{original.storage_path}.parsed.test.md")
+    parsed = Path(parser_cache_path(original.storage_path, "test"))
     parsed.write_text(parsed.read_text(encoding="utf-8").replace("Detail", "Revised detail"), encoding="utf-8")
     artifact = await _export(library, source_id)
+    engine.settings.embedding_base_url = "https://another.invalid/api/v1"
     transfer, preview = await _confirm(library, artifact, action="update")
-    assert preview == {"status": "enabled", "total": 2, "reused": 1, "rebuilt": 1}
+    assert preview == {
+        "status": "enabled", "total": 2, "reused": 1, "rebuilt": 1, "rebuild_reasons": {"vector_missing": 1},
+    }
     previous_id = transfer.id
     encode = DashScopeEmbeddingAdapter.batch_generate_multimodal
 
@@ -259,7 +334,7 @@ async def test_partial_image_update_preserves_live_rows_until_retry(library, mon
     await session.refresh(original)
     assert original.is_active and len(await _hits(engine, original)) == 2
     staged_id = transfer.checkpoint["restore_targets"][0]["document_ids"][doc_id]
-    staged = Path(engine.settings.upload_dir) / source_id / staged_id
+    staged = Path(engine.settings.upload_dir) / storage_id(source_id) / storage_id(staged_id)
     assert staged.is_dir()
     # Even after the original upload expires, the last failed attempt can be resumed.
     transfer.expires_at = datetime.now(UTC) - timedelta(hours=1)
@@ -292,6 +367,10 @@ async def test_preview_binds_model_and_never_calls_provider(library, tmp_path):
     inspected = importer.inspect_bundle_archive(path, tmp_path / "inspected")
     source = inspected["metadata"]["sources"][0]
     cache = inspected["image_caches"][original.source_id]
+    assert importer.restore_profile(engine.settings) == importer.restore_profile(engine.settings, [{}])
+    assert importer.restore_profile(engine.settings) != importer.restore_profile(
+        engine.settings, inspected["manifest"]["sources"],
+    )
     # Legacy text uploads may name the raw file as their parser output.
     # Such a file has no bound image sidecar and need not be UTF-8.
     (cache.path.parent / "raw/notes.md").write_bytes("原始文稿".encode("gbk"))
@@ -299,19 +378,26 @@ async def test_preview_binds_model_and_never_calls_provider(library, tmp_path):
         "snapshot_document_id": "notes", "parser_provider": "original",
         "original": {"parser_artifact": {"path": "raw/notes.md"}},
     })
-    for changes, status, rebuilt in (
-        ({"embedding_model": "text-only"}, "disabled", 0),
-        ({"embedding_schema_dimensions": 32}, "enabled", 2),
-        ({"octx_arrow_vector_reuse_enabled": False}, "enabled", 2),
+    for changes, reason in (
+        ({"embedding_model": "text-only"}, None),
+        ({"embedding_schema_dimensions": 32}, "schema_dimension_mismatch"),
+        ({"embedding_model": "qwen3-vl-embedding:v2"}, "model_version_mismatch"),
+        ({"octx_arrow_vector_reuse_enabled": False}, "reuse_disabled"),
     ):
-        summary, _ = bundle_image_vectors.preview_images(
+        summary, _, _ = bundle_image_vectors.preview_images(
             cache.path.parent, original.source_id, source["documents"], cache,
             engine.settings.model_copy(update=changes), originals=True,
         )
-        assert summary == {"status": status, "total": 2, "reused": 0, "rebuilt": rebuilt}
+        if reason:
+            assert summary == {
+                "status": "enabled", "total": 2, "reused": 0, "rebuilt": 2, "rebuild_reasons": {reason: 2},
+            }
+        else:
+            assert summary == {"status": "disabled", "total": 2, "reused": 0, "rebuilt": 0}
 
     transfer, preview = await _preflight(library, artifact)
     assert "image_digests" not in preview["sources"][0]
+    assert "image_reuse_digests" not in preview["sources"][0]
     engine.settings.embedding_max_tokens += 1
     decision = await client.post(f"/api/v1/knowledge-bundle/imports/{transfer.id}/decision", json={
         "action": "update", "decision_token": preview["decision_token"],
@@ -320,37 +406,91 @@ async def test_preview_binds_model_and_never_calls_provider(library, tmp_path):
     assert len(await _hits(engine, original)) == 2
 
 
+async def test_endpoint_change_is_allowed_between_machines_but_not_after_preview(library):
+    _, engine, _, client, original, calls = library
+    artifact = await _export(library, original.source_id)
+    engine.settings.embedding_base_url = "https://proxy.invalid/gateway/api/v1"
+    transfer, preview = await _preflight(library, artifact)
+    assert preview["sources"][0]["image_index"]["reused"] == 2
+    engine.settings.embedding_base_url = "https://other.invalid/api/v1"
+    response = await client.post(f"/api/v1/knowledge-bundle/imports/{transfer.id}/decision", json={
+        "action": "new", "decision_token": preview["decision_token"],
+    })
+    assert response.status_code == 409 and not calls
+
+
+async def test_confirmed_reuse_cannot_fall_back_to_provider_when_cache_load_is_incomplete(library, monkeypatch):
+    _, _, _, _, original, calls = library
+    transfer, preview = await _confirm(library, await _export(library, original.source_id))
+    assert preview["reused"] == 2
+    monkeypatch.setattr(bundle_image_vectors.ImageCache, "load", lambda self, snapshot_id: {})
+    with pytest.raises(ValidationError, match="图片向量文件"):
+        await _run(library, transfer)
+    assert not calls
+
+
+def _replace_image_batch(src, manifest, batch, metadata):
+    name = manifest["sources"][0]["image_vectors"]["path"]
+    stream = BytesIO()
+    with pa.ipc.new_file(stream, batch.schema) as writer:
+        writer.write_batch(batch, custom_metadata=metadata)
+    payload = stream.getvalue()
+    entry = next(item for item in manifest["files"] if item["path"] == name)
+    entry.update(sha256=hashlib.sha256(payload).hexdigest(), size_bytes=len(payload))
+    archive = BytesIO()
+    with zipfile.ZipFile(archive, "w") as dst:
+        dst.writestr("bundle-manifest.json", json.dumps(manifest))
+        for item in manifest["files"]:
+            key = item["path"]
+            dst.writestr(key, payload if key == name else src.read(key))
+    return archive.getvalue()
+
+
+async def test_legacy_image_rows_still_require_strict_fingerprints(library):
+    _, engine, _, _, original, calls = library
+    with zipfile.ZipFile(BytesIO(await _export(library, original.source_id))) as src:
+        manifest = json.loads(src.read("bundle-manifest.json"))
+        info = manifest["sources"][0]["image_vectors"]
+        info.pop("portable")
+        batch = pa.ipc.open_file(BytesIO(src.read(info["path"]))).get_batch(0)
+        legacy = _replace_image_batch(src, manifest, batch, None)
+    transfer, preview = await _confirm(library, legacy)
+    assert preview["reused"] == 2
+    assert (await _run(library, transfer)).reused_images == 2
+    engine.settings.embedding_base_url = "https://changed.invalid/api/v1"
+    _, preview = await _preflight(library, legacy)
+    images = preview["sources"][0]["image_index"]
+    assert images["reused"] == 0 and images["rebuild_reasons"] == {"legacy_fingerprint_mismatch": 2}
+    assert not calls
+
+
 async def test_rejects_corrupt_or_ambiguous_image_cache_before_publication(library, tmp_path):
-    import hashlib
-
-    import pyarrow as pa
-
     _, engine, _, _, original, calls = library
     archive = await _export(library, original.source_id)
     with zipfile.ZipFile(BytesIO(archive)) as src:
         manifest = json.loads(src.read("bundle-manifest.json"))
-        name = manifest["sources"][0]["image_vectors"]["path"]
-        table = pa.ipc.open_file(BytesIO(src.read(name))).read_all()
-        entry = next(item for item in manifest["files"] if item["path"] == name)
+        info = manifest["sources"][0]["image_vectors"]
+        batch, metadata = pa.ipc.open_file(BytesIO(src.read(info["path"]))).get_batch_with_custom_metadata(0)
+        inputs = metadata[b"aim.image.inputs.v1"]
+        assert len(inputs) == 64 and inputs[:32] != inputs[32:]
+        for i, bad in enumerate((None, inputs[:-1], inputs[32:] + inputs[:32])):
+            changed = None if bad is None else {**dict(metadata), b"aim.image.inputs.v1": bad}
+            path = tmp_path / f"metadata-{i}.zip"
+            path.write_bytes(_replace_image_batch(src, manifest, batch, changed))
+            with pytest.raises(ValidationError, match="图片向量文件"):
+                importer.inspect_bundle_archive(path, tmp_path / f"metadata-{i}")
+        # Exercise legacy row validation independently of the new batch binding.
+        info.pop("portable")
         for i, change in enumerate((
             {"vector": [float("nan")] * len(_FIRST)},
             {"snapshot_document_id": "another-document"},
-            {"image_path": table.column("image_path")[1].as_py()},
+            {"image_path": batch.column("image_path")[1].as_py()},
         )):
-            rows = table.to_pylist()
+            rows = batch.to_pylist()
             rows[0].update(change)
-            stream = BytesIO()
-            with pa.ipc.new_file(stream, table.schema) as writer:
-                writer.write_table(pa.Table.from_pylist(rows, schema=table.schema))
-            # A correct outer checksum does not make invalid Arrow content safe to reuse.
-            payload = stream.getvalue()
-            entry.update(sha256=hashlib.sha256(payload).hexdigest(), size_bytes=len(payload))
+            changed = pa.RecordBatch.from_pylist(rows, schema=batch.schema)
             path = tmp_path / f"bad-{i}.zip"
-            with zipfile.ZipFile(path, "w") as dst:
-                dst.writestr("bundle-manifest.json", json.dumps(manifest))
-                for item in manifest["files"]:
-                    key = item["path"]
-                    dst.writestr(key, payload if key == name else src.read(key))
+            path.write_bytes(_replace_image_batch(src, manifest, changed, None))
             with pytest.raises(ValidationError, match="图片向量文件"):
                 importer.inspect_bundle_archive(path, tmp_path / f"bad-{i}")
     assert not calls and len(await _hits(engine, original)) == 2

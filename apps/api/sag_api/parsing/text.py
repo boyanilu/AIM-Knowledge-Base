@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 from charset_normalizer import from_bytes
 
+from sag_api.core.paths import long_path
+
 _PLAIN_TEXT_SUFFIXES = {
     ".txt",
     ".text",
@@ -67,7 +69,7 @@ def is_text_preview(filename: str, content_type: str | None) -> bool:
 
 
 def read_text_file(path: str) -> DecodedText:
-    with open(path, "rb") as source:
+    with long_path(path).open("rb") as source:
         return decode_text_bytes(source.read())
 
 

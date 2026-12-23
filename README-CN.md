@@ -310,7 +310,7 @@ apps/
     │   ├── connectors/     文件/网页信源连接器与注册表
     │   ├── parsing/        MarkItDown 与 MinerU 文档规范化
     │   ├── jobs/           后台 ingest → extract 状态机
-    │   ├── sag/            应用内唯一导入 zleap-sag 的适配层
+    │   ├── sag/            zleap-sag 适配层，管理引擎生命周期和查询
     │   ├── generation/     检索证据 → 流式带引用回答
     │   ├── mcp/            知识库 MCP Server 与 HTTP 挂载
     │   ├── services/       应用与领域编排

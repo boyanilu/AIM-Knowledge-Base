@@ -16,6 +16,7 @@ from sag_api.core.deps import (
     get_job_queue,
 )
 from sag_api.core.errors import ForbiddenError, NotFoundError
+from sag_api.core.paths import long_path
 from sag_api.db.models import Document, Job, Source, SourceSnapshot, User
 from sag_api.enums import JobStatus, JobType
 from sag_api.jobs import JobQueue
@@ -188,7 +189,7 @@ async def _preview(
     )
     headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
     if isinstance(result, Path):
-        return FileResponse(result, media_type="application/pdf", headers=headers)
+        return FileResponse(long_path(result), media_type="application/pdf", headers=headers)
     response.headers.update(headers)
     return result
 
@@ -253,7 +254,7 @@ async def get_source_asset_image(
         raise NotFoundError("图片资源不存在")
     media_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
     return FileResponse(
-        path,
+        long_path(path),
         media_type=media_type,
         headers={
             "X-Content-Type-Options": "nosniff",

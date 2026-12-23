@@ -1069,6 +1069,7 @@ export interface KnowledgeBundleImageIndex {
   total: number;
   reused: number;
   rebuilt: number;
+  rebuild_reasons?: Record<string, number>;
 }
 
 export interface KnowledgeBundleSource {

@@ -24,12 +24,16 @@ from sag_api.services.octx_checkpoint import has_import_progress, merge_checkpoi
 from sag_api.services.octx_transfer_common import _ensure_transfer_active
 
 
-def restore_profile(settings: Settings) -> str:
+def restore_profile(settings: Settings, sources: list[dict] | None = None) -> str:
     # Change the format version when the mapping or cursor semantics change.
     profile = [
         2, configured_embedding_identity(settings), settings.sag_vector_provider,
         vector_target(settings), settings.octx_arrow_vector_reuse_enabled,
     ]
+    # Older clients can read the same Arrow columns but make a different reuse decision.
+    # Only invalidate those checkpoints, leaving legacy ZIPs resumable.
+    if any("portable" in (source.get("image_vectors") or {}) for source in sources or ()):
+        profile.append("portable-images.v1")
     return hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
 
 

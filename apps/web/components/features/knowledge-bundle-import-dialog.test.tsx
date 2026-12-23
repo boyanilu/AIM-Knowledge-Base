@@ -155,6 +155,28 @@ describe("KnowledgeBundleImportSummary", () => {
     expect(html).toContain("保留 3 张图片，跳过图片索引");
     expect(html).not.toContain(zh.KnowledgeBundle.imageRebuildCost);
   });
+
+  it("explains partial image reuse independently of text and graph compatibility", () => {
+    const transfer = transferFixture({
+      sources: [{
+        source_id: "a",
+        vector_status: "compatible",
+        image_index: {
+          status: "enabled", total: 536, reused: 532, rebuilt: 4,
+          rebuild_reasons: { vector_missing: 1, input_changed: 2, unknown_future_reason: 1 },
+        },
+      }],
+    });
+    const html = renderSummary(transfer);
+    expect(html).toContain("文本和图谱向量可复用");
+    expect(html).toContain("预计复用 532 张，补建 4 张");
+    expect(html).toContain("数据包未包含 1 张图片的向量");
+    expect(html).toContain("2 张图片的内容或实际输入模型的标题、图注有变化");
+    expect(html).not.toContain("unknown_future_reason");
+    const withReset = renderSummary({ ...transfer, reset_vectors: true });
+    expect(withReset).toContain("已选择重置向量，涉及 536 张图片");
+    expect(withReset).not.toContain("数据包未包含");
+  });
 });
 
 describe("knowledgeBundleArtifactFilename", () => {
@@ -613,6 +635,7 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     const reset = document.querySelector<HTMLButtonElement>("#knowledge-bundle-reset-vectors");
     await act(async () => reset!.click());
     expect(document.body.textContent).toContain("预计复用 0 张，补建 2 张");
+    expect(document.body.textContent).toContain("已选择重置向量，涉及 2 张图片");
     expect(document.body.textContent).toContain(zh.KnowledgeBundle.imageRebuildCost);
   });
 

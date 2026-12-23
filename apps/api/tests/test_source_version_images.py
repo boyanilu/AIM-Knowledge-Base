@@ -47,7 +47,7 @@ def _document(document_id, publication):
 
 
 def _files(settings, document_id):
-    parent = Path(settings.upload_dir) / "src" / ".document-candidates" / document_id / "version"
+    parent = Path(settings.upload_dir) / "src" / document_id / "version"
     diagram = parent / _ASSET / "images" / "diagram.png"
     diagram.parent.mkdir(parents=True)
     diagram.write_bytes(_make_png(180, 120))
@@ -136,6 +136,44 @@ async def test_restore_does_not_treat_missing_assets_as_an_empty_index(configure
     assert not adapter.calls
 
 
+async def test_restoring_native_markdown_distinguishes_local_files_from_parser_images(configured, monkeypatch):
+    doc = _document("restored", "after")
+    raw = Path(configured.upload_dir) / "src" / doc.id / "version" / "original.md"
+    monkeypatch.chdir(Path(configured.upload_dir).parent)
+    doc.storage_path = str(raw.relative_to(Path.cwd()))
+    for name in ("original.assets/images/diagram.png", "images/local.png"):
+        image = raw.parent / name
+        image.parent.mkdir(parents=True)
+        image.write_bytes(_make_png(180, 120))
+    raw.write_text(
+        _MARKDOWN.replace(_ASSET, "original.assets") + '\n![](images/local.png)\n<img src="images/absent.png">',
+        encoding="utf-8",
+    )
+    adapter = _FakeMultimodalAdapter({"Section": _SECOND})
+    monkeypatch.setattr(images, "build_multimodal_embedding_adapter", lambda settings: adapter)
+    for parsed in (str(raw), doc.storage_path):
+        await snapshots.restore_images(
+            raw.parent, "src", {"saved": doc.id}, [doc], {doc.id: parsed}, reuse_vectors=False,
+        )
+    assert sum(map(len, adapter.calls)) == 1
+    row, = snapshots._source_images("src", {doc.id: doc.sag_source_id}, vectors=False)
+    assert row["assets_dir"] == "original.assets" and row["image_path"] == "diagram.png"
+    (raw.parent / "images/local.png").unlink()
+    inputs = images.restored_image_inputs(
+        configured, "src", doc.id, "after", raw, adapter, original_path=doc.storage_path,
+    )
+    assert images.prepare_image_index(**inputs).scan.missing_files == 1
+    # Older snapshots omitted private attachments. The published sidecar is still mandatory.
+    await snapshots.restore_images(
+        raw.parent, "src", {"saved": doc.id}, [doc], {doc.id: str(raw)}, reuse_vectors=False,
+    )
+    (raw.parent / "original.assets/images/diagram.png").unlink()
+    with pytest.raises(images.ImageIndexError, match="IncompleteImageReferences"):
+        await snapshots.restore_images(
+            raw.parent, "src", {"saved": doc.id}, [doc], {doc.id: str(raw)}, reuse_vectors=False,
+        )
+
+
 async def test_parked_image_does_not_consume_top_k(configured, monkeypatch):
     await _index(configured, _document("parked", "before"), _FIRST)
     await _index(configured, _document("active", "after"), _SECOND)
@@ -175,7 +213,7 @@ async def test_hot_switch_requires_the_parked_publications_images(configured, tm
         snapshots.verify_cached_images(tmp_path, "src", [parked], document_ids=mapping, required=True)
 
 
-@pytest.mark.parametrize("case", ["missing", "partial", "archived", "foreign", "filtered", "text"])
+@pytest.mark.parametrize("case", ["missing", "partial", "archived", "foreign", "filtered", "text", "legacy"])
 async def test_hot_switch_checks_verified_markdown_without_rebuilding_text(configured, monkeypatch, case):
     monkeypatch.setattr(worker, "settings", configured)
     monkeypatch.setattr(worker.files, "settings", configured)
@@ -196,6 +234,8 @@ async def test_hot_switch_checks_verified_markdown_without_rebuilding_text(confi
         (parsed.parent / _ASSET / "images" / "diagram.png").write_bytes(_make_png(24, 24))
     elif case == "text":
         configured.embedding_model = "local-test"
+    elif case == "legacy":
+        parsed.write_text(_MARKDOWN + "\n![](images/cached.png)\n![](images/omitted.png)", encoding="utf-8")
     doc.storage_path = str(parsed)
     doc.published_operation_id = "operation"
     doc.vector_identity = worker.configured_embedding_identity(configured)
@@ -212,6 +252,10 @@ async def test_hot_switch_checks_verified_markdown_without_rebuilding_text(confi
     )
     if case == "archived":
         images.delete_by_documents(configured.effective_data_dir, [doc.id])
+    elif case == "legacy":
+        # Only the parked original still has this file. The old snapshot stored neither private image.
+        (parsed.parent / "images").mkdir()
+        (parsed.parent / "images/cached.png").write_bytes(_make_png(140, 140))
     doc.is_active = False
     cache = SimpleNamespace(
         documents={doc.id: doc.id}, generation=configured.active_vector_generation, partition_id="parked",
@@ -229,9 +273,9 @@ async def test_hot_switch_checks_verified_markdown_without_rebuilding_text(confi
             assert prepared == (cache, [], {})
     worker.engine.materialize.assert_not_awaited()
     worker.files.verify(root, snapshot.digest)
-    assert sum(map(len, adapter.calls)) == (1 if case in {"missing", "partial"} else 0)
+    assert sum(map(len, adapter.calls)) == (1 if case in {"missing", "partial", "legacy"} else 0)
     rows = list(snapshots._source_images("src", {doc.id: doc.sag_source_id}, vectors=False))
-    assert len(rows) == {"missing": 1, "partial": 2, "archived": 1}.get(case, 0)
+    assert len(rows) == {"missing": 1, "partial": 2, "archived": 1, "legacy": 1}.get(case, 0)
 
 
 async def test_retired_image_cleanup_opens_each_generation_once_and_preserves_neighbors(configured, monkeypatch):

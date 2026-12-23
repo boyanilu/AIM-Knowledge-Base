@@ -10,6 +10,7 @@ from sag_api.api.v1.documents import get_parsed
 from sag_api.core.config import Settings
 from sag_api.core.db import SessionLocal, init_db
 from sag_api.core.errors import ConflictError, NotFoundError
+from sag_api.core.paths import storage_id
 from sag_api.db.models import Document, Source
 from sag_api.enums import DocumentStatus
 from sag_api.sag import EngineManager
@@ -926,7 +927,7 @@ async def test_asset_links_follow_visible_publications(publication_body, tmp_pat
     monkeypatch.setitem(app.dependency_overrides, get_engine_manager, lambda: manager)
     for dependency in (get_current_user, get_current_user_or_connector):
         monkeypatch.setitem(app.dependency_overrides, dependency, lambda: None)
-    root = tmp_path / source.id
+    root = tmp_path / storage_id(source.id)
     engine_session = await manager.get_sag_session_factory(source.sag_source_config_id)
     base = f"/api/v1/sources/{source.id}"
 

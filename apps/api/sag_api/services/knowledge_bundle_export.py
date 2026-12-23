@@ -31,6 +31,7 @@ from sag_api.core.errors import (
     ServiceUnavailableError,
     ValidationError,
 )
+from sag_api.core.paths import long_path, resolved_path, storage_id
 from sag_api.db.models import Document, Job, OctxTransfer, Source
 from sag_api.enums import (
     DocumentStatus,
@@ -40,6 +41,7 @@ from sag_api.enums import (
 )
 from sag_api.octx.runner import BuildPackageRequest
 from sag_api.octx.storage import FileSignature, StoredUpload
+from sag_api.parsing.document_paths import is_publication_directory
 from sag_api.parsing.mineru_artifacts import assets_dir_for
 from sag_api.sag.bundle_image_vectors import export_images
 from sag_api.sag.octx_importer import extraction_model_metadata
@@ -49,6 +51,7 @@ from sag_api.services.deletion_cleanup import remove_path_strict
 from sag_api.services.octx_checkpoint import merge_checkpoint
 from sag_api.services.octx_gc_service import remove_transfer_staging
 from sag_api.services.octx_transfer_common import _create_job, _ensure_transfer_active, _export_progress
+from sag_api.services.source_version_files import markdown_image_files
 
 if TYPE_CHECKING:
     from sag_api.jobs import JobQueue
@@ -114,17 +117,6 @@ def _json_default(value: object) -> object:
 def _write_json(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(_json(value) + "\n", encoding="utf-8")
-
-
-def long_path(path: Path) -> Path:
-    if os.name != "nt":
-        return path
-    absolute = os.path.abspath(path)
-    if absolute.startswith("\\\\?\\"):
-        return Path(absolute)
-    if absolute.startswith("\\\\"):
-        return Path("\\\\?\\UNC\\" + absolute[2:])
-    return Path("\\\\?\\" + absolute)
 
 
 def _file_blocks(stream: BinaryIO, stop: threading.Event | None) -> Iterator[bytes]:
@@ -546,9 +538,9 @@ def _embedding_profile_from_document(document: Document) -> dict[str, Any] | Non
 
 def _safe_source_file(path: Path, source_root: Path) -> Path | None:
     try:
-        resolved = path.resolve()
-        root = source_root.resolve()
-        if resolved == root or root not in resolved.parents or not resolved.is_file():
+        resolved = resolved_path(path)
+        root = resolved_path(source_root)
+        if resolved == root or root not in resolved.parents or not long_path(resolved).is_file():
             return None
         return resolved
     except OSError:
@@ -570,6 +562,7 @@ def _copy_originals(
 
     originals: dict[str, dict[str, Any]] = {}
     warnings: list[dict[str, Any]] = []
+    root = resolved_path(source_root)
     jobs_by_document: dict[str, list[Job]] = {}
     for job in jobs:
         if job.document_id:
@@ -590,6 +583,14 @@ def _copy_originals(
             "sha256": checksum,
             "size_bytes": target.stat().st_size,
         }
+        # Keep private Markdown attachments outside the publishable parser sidecar.
+        if raw.suffix.lower() in {".md", ".markdown"} and (
+            raw.parent == root / storage_id(document.id) or is_publication_directory(raw.parent, root, document.id)
+        ):
+            for relative, image in markdown_image_files(raw, target, copied_assets=raw.with_suffix(".assets")):
+                attachment = destination / "attachments" / document.id / relative
+                long_path(attachment.parent).mkdir(parents=True, exist_ok=True)
+                _copy_bundle_file(image, attachment, stop=stop)
         candidates = sorted(jobs_by_document.get(document.id, []), key=lambda job: job.created_at, reverse=True)
         for job in candidates:
             payload = job.payload or {}
@@ -605,7 +606,7 @@ def _copy_originals(
             # resolved parent with the literal child to reject links to siblings.
             if parsed.parent != raw.parent and not (
                 operation_id
-                and raw.parent == source_root.resolve()
+                and raw.parent == root
                 and raw.name.startswith(f"{document.id}_")
                 and parsed.parent == raw.parent / document.id
             ):
@@ -616,10 +617,10 @@ def _copy_originals(
             _copy_bundle_file(parsed, parsed_target, stop=stop)
             record["parser_artifact"] = {"path": parsed_relative.as_posix(), "filename": parsed.name}
             assets = Path(assets_dir_for(str(parsed)))
-            if assets.is_dir():
+            if long_path(assets).is_dir():
                 assets_relative = PurePosixPath("assets") / document.id
                 assets_target = long_path(destination / Path(*assets_relative.parts))
-                shutil.copytree(assets, assets_target, copy_function=copy_asset)
+                shutil.copytree(long_path(assets), assets_target, copy_function=copy_asset)
                 record["parser_artifact"]["assets_path"] = assets_relative.as_posix()
                 record["parser_artifact"]["assets_filename"] = assets.name
             break
@@ -780,7 +781,7 @@ async def _build_export(
         ):
             raise ConflictError("READY document selection changed after export was queued")
         selected_documents = [by_id[item] for item in expected_ids]
-        source_root = upload_root / source.id
+        source_root = upload_root / storage_id(source.id)
         vector_store = None
         if include_vectors:
             try:

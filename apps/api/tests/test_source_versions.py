@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sag_api.api.v1.activity import list_activity
 from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, NotFoundError, ServiceUnavailableError
+from sag_api.core.paths import storage_id
 from sag_api.db.base import Base, new_id
 from sag_api.db.models import Document, Job, SnapshotResource, Source, SourceSnapshot, UniverseDirtySource, User
 from sag_api.enums import DocumentStatus, JobStatus, JobType
@@ -309,6 +310,36 @@ async def test_rapid_switches_keep_two_latest_partitions_and_all_saved_versions(
     await ws.complete(fourth)
     assert engine.materialize.await_count == 4
     assert (await ws.history()).ready_count == 4
+
+
+async def test_markdown_attachment_checksums_preserve_legacy_records_and_guard_cached_files(workspace):
+    first = await workspace.complete()
+    doc = await workspace.publish("manual.md")
+    raw = Path(doc.storage_path).parent / storage_id(doc.id) / "original.md"
+    raw.parent.mkdir()
+    raw.write_bytes(b"![](cover.png)")
+    image = raw.parent / "cover.png"
+    image.write_bytes(b"saved")
+    async with workspace.sessions.begin() as session:
+        doc.storage_path, doc.size_bytes = str(raw), raw.stat().st_size
+        session.add(doc)
+        session.add(worker._artifact_job(doc, str(raw), first))
+    second = await workspace.complete()
+    async with workspace.sessions() as session:
+        snapshot = await versions.get_snapshot(session, "source", second, detail=True)
+        record = snapshot.manifest["files"][doc.id]
+        # Older releases compare every key of the individual file record.
+        assert set(record) == {"name", "size_bytes", "sha256", "parsed", "markdown_only"}
+        assert set(snapshot.manifest["markdown_images_sha256"]) == {doc.id}
+    await workspace.complete(first)
+    image.write_bytes(b"other")
+    await workspace.complete(second)
+    assert engine.materialize.await_count == 2
+    async with workspace.sessions() as session:
+        restored = await session.scalar(select(Document).where(
+            Document.snapshot_origin_id == doc.id, Document.is_active.is_(True),
+        ))
+        assert (Path(restored.storage_path).parent / "cover.png").read_bytes() == b"saved"
 
 
 async def test_invalid_parked_copy_falls_back_and_mismatched_model_rebuilds(workspace, monkeypatch):
