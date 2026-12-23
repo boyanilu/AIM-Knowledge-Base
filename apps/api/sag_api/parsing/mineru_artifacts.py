@@ -18,13 +18,16 @@ import os
 import posixpath
 import re
 import shutil
+import stat
 import tempfile
 import uuid
 import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from html import unescape
+from pathlib import Path
 from typing import Any
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, unquote_plus
 
 from sag_api.core.errors import UpstreamError
 
@@ -37,12 +40,21 @@ STRUCTURED_CONTENT_FILE = "structured_content.json"
 _MARKDOWN_NAMES = {"full.md", "full.markdown", "markdown.md"}
 _IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg")
 _TITLE_BLOCK_TYPES = {"title", "doc_title", "paragraph_title"}
-# Markdown 图片 ``![alt](target)`` 与表格 HTML 中的 ``<img src="target">``。
-_IMAGE_START = re.compile(r"""!\[[^\]]*\]\(|<img\b[^>]*?\bsrc=(["'])([^"']+)\1""", re.IGNORECASE)
+# Skip examples before looking for Markdown images and HTML table images.
+_IMAGE_START = re.compile(
+    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[ \t\r]*$|\Z)"
+    r"|(?P<ticks>`+)[^`\n]*?(?P=ticks)|<!--.*?-->|<(?P<code>pre|code|script|style)\b[^>]*>.*?</(?P=code)>"
+    r"|(?<!\\)!(?P<gap>\s*)\[(?P<alt>[^\]\n]*)\](?P<split>\s*)\((?P<leading>\s*)"
+    r"""|(?P<html><img\b(?:[^'">]|"[^"]*"|'[^']*')*>)""",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+_IMAGE_ATTRIBUTE = re.compile(r"""\s(src|alt)\s*=\s*(?:(["'])(.*?)\2|([^\s"'=<>]+))""", re.IGNORECASE | re.DOTALL)
+_EXTERNAL_IMAGE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|/api/v1/)", re.IGNORECASE)
 _ANGLE_TARGET = re.compile(r"<([^>\n]+)>")
-_MARKDOWN_IMAGE_END = re.compile(r'(?:\s+"[^"]*")?\)')
+_MARKDOWN_IMAGE_END = re.compile(r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^)\n]*\)))?[ \t]*\)""")
 # Older caches embedded the unescaped directory basename, including unmatched parentheses.
-_CACHED_IMAGES_PREFIX = re.compile(r"(?:\./)?(?:(?!\]\()[^/\s<>])+\.parsed\.[\w.-]+\.assets/images/")
+_CACHED_IMAGES_PREFIX = re.compile(r"(?:\./)?(?:(?!\]\()[^/\r\n<>])+\.parsed\.[\w.-]+\.assets/images/")
+_SPLIT_IMAGE_MARKER = "!\n\n[]("
 # Bare destinations already handled by the original writer, including simple paired parentheses.
 _PLAIN_CACHE_PATH = re.compile(r"(?:[^()%]|\([^()%]*\))*")
 
@@ -262,13 +274,29 @@ def assets_dir_for(cache_path: str) -> str:
     return stem + ASSETS_SUFFIX
 
 
-def _image_targets(markdown: str) -> Iterator[tuple[int, int]]:
-    """Yield the URL spans, leaving alt text, optional titles and HTML quotes intact."""
+@dataclass(frozen=True, slots=True)
+class _ImageTarget:
+    start: int
+    end: int
+    alt: str
+    complete: bool
+    delimiter: str
+    split_marker: bool = False
+
+
+def _image_targets(markdown: str) -> Iterator[_ImageTarget]:
+    """Keep incomplete references visible to index diagnostics."""
     position = 0
     while match := _IMAGE_START.search(markdown, position):
         position = match.end()
-        if match[2] is not None:  # HTML src
-            yield match.span(2)
+        if match["html"] is not None:
+            attrs = {m[1].lower(): m for m in _IMAGE_ATTRIBUTE.finditer(markdown, match.start(), match.end())}
+            if src := attrs.get("src"):
+                alt = attrs.get("alt")
+                description = unescape(alt[3] if alt[2] else alt[4]) if alt else ""
+                yield _ImageTarget(*src.span(3 if src[2] else 4), description, True, src[2] or "=")
+            continue
+        if match["alt"] is None:  # code or comment
             continue
 
         if angle := _ANGLE_TARGET.match(markdown, position):
@@ -288,20 +316,34 @@ def _image_targets(markdown: str) -> Iterator[tuple[int, int]]:
                 elif char == ")":
                     depth -= 1
                 end += 1
-            if depth or end == start:
-                continue
-            suffix = _MARKDOWN_IMAGE_END.match(markdown, end)
+            suffix = _MARKDOWN_IMAGE_END.match(markdown, end) if not depth and end > start else None
+        # Joining old SAG chunks can split the image marker or the destination.
+        broken = match["gap"] or match["split"] or "\n" in match["leading"]
+        split_marker = (
+            match[0] == _SPLIT_IMAGE_MARKER and suffix is not None
+            and (match.start() == 0 or markdown[match.start() - 1] == "\n")
+            and _CACHED_IMAGES_PREFIX.match(markdown, position) is not None
+        )
+        yield _ImageTarget(start, end, match["alt"], bool(suffix and not broken), markdown[start - 1], split_marker)
         if suffix:
-            yield start, end
             position = suffix.end()
 
 
-def _rewrite_images(markdown: str, resolve: Callable[[str, str], str | None]) -> str:
+def _rewrite_images(
+    markdown: str, resolve: Callable[[str, str], str | None], *, join_split_markers: bool = False,
+) -> str:
     parts = []
     previous = 0
-    for start, end in _image_targets(markdown):
-        replacement = resolve(markdown[start:end], markdown[start - 1])
+    for token in _image_targets(markdown):
+        if not token.complete and not (join_split_markers and token.split_marker):
+            continue
+        start, end = token.start, token.end
+        replacement = resolve(markdown[start:end], token.delimiter)
         if replacement is not None:
+            if token.split_marker:
+                # Keep citation line numbers stable and only repair a validated local image.
+                start -= len(_SPLIT_IMAGE_MARKER)
+                replacement = "\n\n![](" + replacement
             parts.extend((markdown[previous:start], replacement))
             previous = end
     parts.append(markdown[previous:])
@@ -315,11 +357,13 @@ def rewrite_image_links(markdown: str, assets_dirname: str, files: dict[str, byt
         return markdown
 
     def resolve(target: str, delimiter: str) -> str | None:
+        if delimiter in {"'", '"', "="}:
+            target = unescape(target)
         normalized = posixpath.normpath(target.removeprefix("./"))
         if normalized not in images:
             return None
         path = f"{assets_dirname}/{normalized}"
-        if delimiter in {"'", '"'}:
+        if delimiter in {"'", '"', "="}:
             return quote(path, safe="/")
         # The engine opens local Markdown images as filesystem paths, without URL decoding.
         if _PLAIN_CACHE_PATH.fullmatch(path) and not any(c.isspace() for c in normalized):
@@ -331,25 +375,87 @@ def rewrite_image_links(markdown: str, assets_dirname: str, files: dict[str, byt
 
 
 def _valid_single_segment(value: str) -> bool:
-    return bool(value) and value not in {".", ".."} and "/" not in value and "\\" not in value and "\x00" not in value
+    return bool(value) and value not in {".", ".."} and not any(c in value for c in ("/", "\\", ":", "\x00"))
 
 
 def _normalize_image_rel_path(image_path: str) -> str | None:
-    if not image_path or "\\" in image_path or image_path.startswith("/") or "\x00" in image_path:
+    if not all(_valid_single_segment(segment) for segment in image_path.split("/")):
         return None
-    normalized = posixpath.normpath(image_path)
-    if normalized in {".", ".."} or normalized.startswith(("../", "/")):
+    if not image_path.lower().endswith(_IMAGE_EXTENSIONS):
         return None
-    if not normalized.lower().endswith(_IMAGE_EXTENSIONS):
-        return None
-    return normalized
+    return image_path
 
 
-def resolve_source_asset_image(
+def source_asset_url(source_id: str, publication_id: str | None, assets_dir: str, image_path: str) -> str:
+    """Encode an already validated local image reference for the published asset endpoint."""
+    query = f"?publication={quote(publication_id, safe='')}" if publication_id else ""
+    return (
+        f"/api/v1/sources/{quote(source_id, safe='')}/assets/{quote(assets_dir, safe='')}/"
+        f"images/{quote(image_path, safe='/')}{query}"
+    )
+
+
+def parse_source_asset_url(url: str) -> tuple[str, str | None, str, str] | None:
+    """Parse a local API image link once. Callers must still check publication ownership."""
+    match = re.fullmatch(
+        r"/api/v1/sources/([^/?#]+)/assets/([^/?#]+)/images/([^?#]+)(?:\?publication=([^&#?]+))?", url,
+    )
+    if not match or re.search(r"[\x00-\x20\x7f]|%(?![\da-fA-F]{2})", url):
+        return None
+    source, directory, path, publication = match.groups()
+    try:
+        source, directory, path = (unquote(part, errors="strict") for part in (source, directory, path))
+        if publication:
+            publication = unquote_plus(publication, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if (
+        not _valid_single_segment(source) or not _valid_single_segment(directory)
+        or not directory.endswith(ASSETS_SUFFIX) or not _normalize_image_rel_path(path)
+        or re.search(r"[\x00-\x1f\x7f]", source + directory + path + (publication or ""))
+    ):
+        return None
+    return source, publication, directory, path
+
+
+def iter_api_image_references(markdown: str) -> Iterator[tuple[str, str]]:
+    """Yield complete local image links in rewritten tool passages, including HTML tables."""
+    for token in _image_targets(markdown):
+        if not token.complete:
+            continue
+        url = markdown[token.start:token.end]
+        if token.delimiter in {"'", '"', "="}:
+            url = unescape(url)
+        if parse_source_asset_url(url) is not None:
+            yield token.alt, url
+
+
+def shorten_image_links(markdown: str, links: dict[str, str]) -> str:
+    """Apply per-turn aliases only to complete image targets, including HTML table cells."""
+    def resolve(target: str, delimiter: str) -> str | None:
+        return links.get(unescape(target) if delimiter in {"'", '"', "="} else target)
+
+    return _rewrite_images(markdown, resolve)
+
+
+def checked_image_stat(path: Path) -> os.stat_result:
+    """Revalidate an already confined absolute path before opening the file."""
+    try:
+        if path.resolve() != path:
+            raise OSError("图片路径已重定向")
+    except RuntimeError as exc:
+        raise OSError("图片路径存在循环链接") from exc
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise OSError("图片不是独立的普通文件")
+    return info
+
+
+def source_asset_image_path(
     upload_dir: str, source_id: str, assets_dir: str, image_path: str,
     *, published_parent: os.PathLike[str] | None = None,
 ) -> str | None:
-    """Read within the published input's image directory, confined to its source."""
+    """Return a confined path even for a missing image. Reject redirects between documents."""
     if not _valid_single_segment(source_id):
         return None
     if not _valid_single_segment(assets_dir) or not assets_dir.endswith(ASSETS_SUFFIX):
@@ -357,68 +463,111 @@ def resolve_source_asset_image(
     normalized = _normalize_image_rel_path(image_path)
     if normalized is None:
         return None
-    source_root = os.path.realpath(os.path.join(upload_dir, source_id))
-    parent = os.path.realpath(published_parent) if published_parent is not None else source_root
-    images_root = os.path.join(parent, assets_dir, "images")
-    candidate = os.path.realpath(os.path.join(images_root, *normalized.split("/")))
-    try:
-        if os.path.commonpath([source_root, parent]) != source_root or os.path.realpath(images_root) != images_root:
-            return None
-        if os.path.commonpath([images_root, candidate]) != images_root:
-            return None
-    except ValueError:
+    # The configured upload root itself can be a link. Its descendants must not
+    # redirect even to a sibling publication in the same source.
+    raw_root = Path(os.path.abspath(upload_dir)) / source_id
+    source_root = Path(os.path.realpath(upload_dir)) / source_id
+    parent = Path(os.path.abspath(published_parent)) if published_parent is not None else source_root
+    if parent.is_relative_to(raw_root):
+        parent = source_root / parent.relative_to(raw_root)
+    elif not parent.is_relative_to(source_root):
         return None
-    return candidate if os.path.isfile(candidate) else None
+    candidate = parent / assets_dir / "images" / normalized
+    try:
+        checked_image_stat(candidate)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        return None
+    return str(candidate)
 
 
-def _decode_asset_segment(segment: str) -> str:
-    decoded = unquote(segment)
-    return decoded if _valid_single_segment(decoded) else segment
+def resolve_source_asset_image(
+    upload_dir: str, source_id: str, assets_dir: str, image_path: str,
+    *, published_parent: os.PathLike[str] | None = None,
+) -> str | None:
+    """Read within the published input's image directory, confined to its source."""
+    candidate = source_asset_image_path(
+        upload_dir, source_id, assets_dir, image_path, published_parent=published_parent,
+    )
+    return candidate if candidate is not None and os.path.isfile(candidate) else None
 
 
 def legacy_asset_name(name: str) -> str:
     """Spelling received from a cache whose writer escaped only spaces."""
-    return _decode_asset_segment(name.replace(" ", "%20"))
+    try:
+        decoded = unquote(name, errors="strict")
+    except UnicodeDecodeError:
+        return name
+    return decoded if _valid_single_segment(decoded) else name
 
 
 def _asset_image_parts(target: str, delimiter: str) -> tuple[str, str] | None:
-    if re.match(r"^(?:https?:|data:|blob:|/api/v1/)", target, re.IGNORECASE):
+    if _EXTERNAL_IMAGE.match(target):
         return None
-    if delimiter not in {"'", '"'}:
+    if delimiter in {"'", '"', "="}:
+        target = unescape(target)
+    else:
         target = target.replace(r"\%", "%25")  # A Markdown-escaped percent is a literal filename character.
     assets, separator, rest = target.removeprefix("./").partition("/images/")
-    assets = _decode_asset_segment(assets)
+    try:
+        assets = unquote(assets, errors="strict")
+        image = _normalize_image_rel_path(unquote(rest, errors="strict"))
+    except UnicodeDecodeError:
+        return None
     if not separator or not _valid_single_segment(assets) or not assets.endswith(ASSETS_SUFFIX):
         return None
-    image = _normalize_image_rel_path(unquote(rest))
     return (assets, image) if image is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class AssetImageReference:
+    """A local image reference. Missing parts indicate malformed or unsafe input."""
+
+    line_index: int
+    alt: str
+    parts: tuple[str, str] | None
+    html: bool = False
+    offset: int = field(default=0, compare=False)
+
+
+def iter_asset_image_references(markdown: str, *, include_unrewritten: bool = False) -> Iterator[AssetImageReference]:
+    """Include raw MinerU image paths as diagnostics only when a sidecar is expected."""
+    line_index = previous = 0
+    for token in _image_targets(markdown):
+        target = markdown[token.start:token.end]
+        if _EXTERNAL_IMAGE.match(target):
+            continue
+        parts = _asset_image_parts(target, token.delimiter) if token.complete else None
+        unrewritten = include_unrewritten and target.removeprefix("./").startswith("images/")
+        if parts is None and not unrewritten and ASSETS_SUFFIX not in unquote(target):
+            continue
+        line_index += markdown.count("\n", previous, token.start)
+        previous = token.start
+        yield AssetImageReference(line_index, token.alt, parts, token.delimiter in {"'", '"', "="}, token.start)
 
 
 def references_asset_directory(markdown: str, assets_dir: str) -> bool:
     spellings = {assets_dir, legacy_asset_name(assets_dir)}
-    for start, end in _image_targets(markdown):
-        parts = _asset_image_parts(markdown[start:end], markdown[start - 1])
-        if parts is not None and parts[0] in spellings:
-            return True
-    return False
+    return any(ref.parts and ref.parts[0] in spellings for ref in iter_asset_image_references(markdown))
 
 
-def rewrite_api_image_links(markdown: str, source_id: str, publication_id: str | None = None) -> str:
+def rewrite_api_image_links(
+    markdown: str, source_id: str, publication_id: str | None = None, *, expected_assets_dir: str | None = None,
+) -> str:
     """把解析缓存里的相对图片路径 ``<xxx>.assets/images/<file>`` 改写为可鉴权访问的 API 路径。"""
     if not markdown or not _valid_single_segment(source_id):
         return markdown
-    encoded_source = quote(source_id, safe="")
-    query = f"?publication={quote(publication_id, safe='')}" if publication_id else ""
+    alias = legacy_asset_name(expected_assets_dir) if expected_assets_dir else None
 
     def resolve(target: str, delimiter: str) -> str | None:
         parts = _asset_image_parts(target, delimiter)
         if parts is None:
             return None
-        encoded_assets = quote(parts[0], safe="")
-        encoded_image = quote(parts[1], safe="/")
-        return f"/api/v1/sources/{encoded_source}/assets/{encoded_assets}/images/{encoded_image}{query}"
+        directory = expected_assets_dir if expected_assets_dir and parts[0] == alias else parts[0]
+        return source_asset_url(source_id, publication_id, directory, parts[1])
 
-    return _rewrite_images(markdown, resolve)
+    return _rewrite_images(markdown, resolve, join_split_markers=bool(publication_id))
 
 
 def _quarantine(path: str) -> str | None:

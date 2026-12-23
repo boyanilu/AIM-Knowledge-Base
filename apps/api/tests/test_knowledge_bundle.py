@@ -71,7 +71,7 @@ def _bundle_client(monkeypatch, session, storage, *, user_id="owner", engine=Non
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
-async def _source_with_documents(session, tmp_path: Path):
+async def _source_with_documents(session, tmp_path: Path, *, filename="manual.pdf"):
     from sag_api.db.base import new_id
     from sag_api.db.models import Document, Job, Source
     from sag_api.enums import DocumentStatus, JobStatus, JobType
@@ -102,7 +102,7 @@ async def _source_with_documents(session, tmp_path: Path):
     ready = Document(
         id=new_id(),
         source_id=source.id,
-        filename="manual.pdf",
+        filename=filename,
         content_type="application/pdf",
         size_bytes=4,
         storage_path=str(tmp_path / "uploads" / source.id / "placeholder"),
@@ -126,7 +126,7 @@ async def _source_with_documents(session, tmp_path: Path):
     )
     session.add_all([ready, pending])
     await session.flush()
-    original = tmp_path / "uploads" / source.id / f"{ready.id}_manual.pdf"
+    original = tmp_path / "uploads" / source.id / f"{ready.id}_{filename}"
     original.parent.mkdir(parents=True)
     original.write_bytes(b"PDF!")
     ready.storage_path = str(original)
@@ -428,6 +428,124 @@ async def test_export_freezes_ready_documents_and_writes_safe_portable_bundle(bu
 
 
 @pytest.mark.asyncio
+async def test_export_progress_tracks_each_source_through_vectors_and_originals(
+    bundle_sessions, export_worker, tmp_path, monkeypatch,
+):
+    from sag_api.sag.octx_snapshot import SnapshotStats
+    from sag_api.services import knowledge_bundle_export as service
+
+    async def snapshot(*_args, on_progress, **_kwargs):
+        await on_progress({"phase": "snapshot", "kind": "entities", "completed": 9240, "total": 9240})
+        await on_progress({"phase": "vectors", "kind": "entity.name", "completed": 9192, "total": 9240})
+        await on_progress({"phase": "snapshot_complete", "kind": "complete"})
+        return SnapshotStats(counts={"documents": 1}, vector_roles=frozenset({"entity.name"}))
+
+    monkeypatch.setattr(service, "export_snapshot", snapshot)
+    storage, runner = export_worker
+    async with bundle_sessions() as session:
+        first, *_ = await _source_with_documents(session, tmp_path)
+        second, *_ = await _source_with_documents(session, tmp_path)
+        transfer = await service.create_export_transfer(
+            session, source_ids=[first.id, second.id], all_sources=False,
+            include_originals=True, include_vectors=True, job_queue=Queue(),
+        )
+        updates = []
+
+        @event.listens_for(session.sync_session, "after_commit")
+        def record_progress(_session):
+            updates.append((transfer.progress, transfer.checkpoint.get("progress_detail", {})))
+
+        await service.execute_export(session, transfer, storage=storage, runner=runner, engine_manager=ExportEngine())
+
+    assert [value for value, _ in updates] == sorted(value for value, _ in updates)
+    for index, source in enumerate((first, second), 1):
+        steps = [detail for _, detail in updates if detail.get("source_id") == source.id]
+        assert [step["phase"] for step in steps] == [
+            "snapshot", "vectors", "snapshot_complete", "originals", "image_vectors", "originals_complete",
+        ]
+        assert steps[1] == {
+            "phase": "vectors", "kind": "entity.name", "completed": 9192, "total": 9240,
+            "source_id": source.id, "source_index": index, "total_sources": 2,
+        }
+
+
+@pytest.mark.asyncio
+async def test_export_lists_unfinished_images_and_rechecks_even_if_ready_ids_are_unchanged(
+    bundle_sessions, export_worker, tmp_path, monkeypatch,
+):
+    from sag_api.core.errors import ConflictError
+    from sag_api.db.models import Job, OctxTransfer
+    from sag_api.enums import DocumentStatus, JobStatus, JobType, OctxTransferStatus
+    from sag_api.jobs.octx_tasks import export_octx
+    from sag_api.services import knowledge_bundle_export as service
+
+    storage, runner = export_worker
+    queue = Queue()
+    async with bundle_sessions() as session:
+        source, ready, pending = await _source_with_documents(session, tmp_path)
+        other, failed, _ = await _source_with_documents(session, tmp_path)
+        other.name = "Other"
+        failed.status, failed.processing_stage = DocumentStatus.FAILED, "image_indexing"
+        pending.sag_source_id, pending.published_operation_id = str(uuid.uuid4()), uuid.uuid4().hex
+        pending.status, pending.processing_stage = DocumentStatus.PAUSED, "image_indexing"
+        await session.commit()
+        async with _bundle_client(monkeypatch, session, storage) as client:
+            response = await client.post(
+                "/api/v1/knowledge-bundle/exports",
+                json={"all_sources": True, "include_originals": False, "include_vectors": False},
+            )
+        assert response.status_code == 409
+        error = response.json()["error"]
+        assert error["code"] == "image_index_incomplete" and "图片索引" in error["message"]
+        assert set(error["incomplete_image_documents"].split("、")) == {
+            "Flight Manual / pending.txt", "Other / manual.pdf",
+        }
+        assert not await session.scalar(select(OctxTransfer.id))
+
+        # A paused text candidate keeps the existing export behavior.
+        pending.processing_stage = "extracting"
+        await session.commit()
+        transfer = await service.create_export_transfer(
+            session, source_ids=[source.id], all_sources=False, include_originals=True,
+            include_vectors=True, job_queue=queue,
+        )
+        assert transfer.checkpoint["sources"][0]["document_ids"] == [ready.id]
+        # A replacement owns the display stage, while the published images are still incomplete.
+        previous = Job(
+            source_id=source.id, document_id=pending.id, type=JobType.PROCESS_DOCUMENT,
+            status=JobStatus.FAILED, payload={"replacement_job_id": uuid.uuid4().hex},
+            image_checkpoint={
+                "phase": "image_indexing", "operation_id": pending.published_operation_id,
+                "publication_id": pending.sag_source_id, "control_revision": pending.control_revision,
+            },
+        )
+        session.add(previous)
+        pending.control_revision += 1
+        pending.status, pending.processing_stage = DocumentStatus.PENDING, "queued"
+        # Neither ID alone is enough to associate a past checkpoint with an unrelated candidate.
+        checkpoint = previous.image_checkpoint
+        for key in ("operation_id", "publication_id"):
+            previous.image_checkpoint = {**checkpoint, key: uuid.uuid4().hex}
+            await session.flush()
+            assert await service._export_documents(session, source) == ([ready], [])
+        previous.image_checkpoint = checkpoint
+        await session.commit()
+        with pytest.raises(ConflictError, match="pending.txt"):
+            await service.create_export_transfer(
+                session, source_ids=[source.id], all_sources=False, include_originals=False,
+                include_vectors=False, job_queue=queue,
+            )
+        pending.status, pending.processing_stage = DocumentStatus.FAILED, "parsing"
+        job = await session.get(Job, queue.ids[0])
+        job.status = JobStatus.RUNNING
+        await session.commit()
+        with pytest.raises(ConflictError, match="pending.txt"):
+            await export_octx(session, job, engine_manager=ExportEngine())
+        assert transfer.status == OctxTransferStatus.FAILED and "图片索引" in transfer.error["message"]
+        assert not runner.build_calls and not storage.staging_dir(transfer.id).exists()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["snapshot", "build", "publish", "failure"])
 async def test_export_stops_and_removes_only_its_staging(bundle_sessions, tmp_path, monkeypatch, phase):
     from sag_api.core.errors import ConflictError, ForbiddenError
@@ -635,7 +753,7 @@ async def test_cancel_during_large_file_io_stops_after_current_block(
         resume = threading.Event()
         reads = []
         open_path = Path.open
-        run_step = service._run_export_step
+        run_step = service.run_bundle_step
         stop = None
 
         async def observe_step(*args, **kwargs):
@@ -665,7 +783,7 @@ async def test_cancel_during_large_file_io_stops_after_current_block(
 
         with monkeypatch.context() as patch:
             patch.setattr(Path, "open", block_first_read)
-            patch.setattr(service, "_run_export_step", observe_step)
+            patch.setattr(service, "run_bundle_step", observe_step)
             task = asyncio.create_task(export_octx(session, job, engine_manager=ExportEngine()))
             try:
                 await asyncio.wait_for(started.wait(), timeout=5)

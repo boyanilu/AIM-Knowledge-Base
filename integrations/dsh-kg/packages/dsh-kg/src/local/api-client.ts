@@ -22,6 +22,8 @@ export interface CreateSourceRequest {
 /** Parameters for structured workspace search. */
 export interface KgSearchRequest {
   readonly query: string
+  /** Present only for one image selected from the current DSH user message. */
+  readonly image?: Pick<KgDownloadedImage, 'data' | 'mediaType'>
   readonly sourceIds?: readonly string[]
   readonly topK?: number
   readonly strategy?: string
@@ -57,6 +59,10 @@ export interface KgSearchSection {
 /** One image hit returned by KG's multimodal channel. */
 export interface KgImageHit {
   readonly citation?: KgCitation
+  readonly chunkId?: string
+  readonly matchKind?: string
+  readonly contextStatus?: string
+  readonly reason?: string
   readonly id: string
   readonly sourceId: string
   readonly sourceName: string | null
@@ -288,9 +294,15 @@ function parseSearchImages(value: unknown): readonly KgImageHit[] {
   return value.flatMap((item, index): readonly KgImageHit[] => {
     const image = object(item, `search response images[${index}]`)
     if (typeof image.id !== 'string' || typeof image.image_url !== 'string' || !image.image_url) return []
+    const { citation } = citationFields(image.citation)
     return [{
       id: image.id,
-      ...citationFields(image.citation),
+      ...(citation && citation.documentId === image.document_id ? { citation } : {}),
+      ...(typeof image.chunk_id === 'string' && image.chunk_id && (!image.context_status || image.context_status === 'chunk')
+        ? { chunkId: image.chunk_id } : {}),
+      ...(typeof image.match_kind === 'string' && image.match_kind ? { matchKind: image.match_kind } : {}),
+      ...(typeof image.context_status === 'string' && image.context_status ? { contextStatus: image.context_status } : {}),
+      ...(typeof image.reason === 'string' && image.reason ? { reason: image.reason } : {}),
       sourceId: typeof image.source_id === 'string' ? image.source_id : '',
       sourceName: typeof image.source_name === 'string' ? image.source_name : null,
       documentId: typeof image.document_id === 'string' ? image.document_id : '',
@@ -396,6 +408,7 @@ export class KgApiClient {
     try {
       response = await this.fetch(`${this.descriptor.apiUrl}${path}`, {
         ...init,
+        redirect: 'error',
         headers,
         signal: requestSignal(init, signal),
       })
@@ -483,13 +496,23 @@ export class KgApiClient {
 
   /** Search one or more sources using KG's structured workspace response. */
   async search(request: KgSearchRequest, signal: AbortSignal): Promise<KgSearchResult> {
-    const payload = await this.requestJson('/search', this.json('POST', {
+    const fields = {
       query: request.query,
       ...(request.sourceIds === undefined ? {} : { source_ids: request.sourceIds }),
       ...(request.topK === undefined ? {} : { top_k: request.topK }),
       ...(request.strategy === undefined ? {} : { strategy: request.strategy }),
-      save_exploration: false,
-    }), signal)
+    }
+    let payload: unknown
+    if (request.image) {
+      signal.throwIfAborted()
+      const { mediaType, data } = request.image
+      const form = new FormData()
+      for (const [name, value] of Object.entries(fields)) form.set(name, typeof value === 'string' ? value : JSON.stringify(value))
+      form.set('file', new Blob([Uint8Array.from(data)], { type: mediaType }), `query.${mediaType.slice('image/'.length)}`)
+      payload = await this.requestJson('/search/image', { method: 'POST', body: form }, signal)
+    } else {
+      payload = await this.requestJson('/search', this.json('POST', { ...fields, save_exploration: false }), signal)
+    }
     const root = object(payload, 'search response')
     if (!Array.isArray(root.sections)) throw new Error('dsh-kg: search response sections must be an array')
     const sections = root.sections.flatMap((item, index): readonly KgSearchSection[] => {
@@ -507,7 +530,7 @@ export class KgApiClient {
       }]
     })
     return {
-      query: string(root.query, 'search response query'),
+      query: request.image && root.query === '' ? '' : string(root.query, 'search response query'),
       sections,
       images: parseSearchImages(root.images).map(image => ({ ...image, imageUrl: this.absoluteUrl(image.imageUrl) })),
       summary: typeof root.summary === 'string' ? root.summary : '',

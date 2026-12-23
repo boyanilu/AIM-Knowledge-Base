@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.5-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.6-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="许可" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -140,7 +140,11 @@ Docker Compose 或 `.env` 中的 `SAG_LLM_*` 用于提供首次启动时的模�
 
 快速配置建议使用生成模型 `qwen3.8-flash`。未显式设置生成模型的部署仍沿用 `qwen3.6-flash`。Docker Compose 默认使用百炼的 `qwen3-vl-embedding`（2560 维）进行文本和图片向量化。请在根目录 `.env` 填写百炼密钥 `SAG_EMBEDDING_API_KEY`，或在设置页配置[向量连接](docs/chatbot-connections.md#configuration)。快速配置会采用所选服务商的向量预设。
 
-**升级已有知识库前**，请保留原向量模型、服务地址、密钥和维度。若原来依赖 Compose 的默认值，请先在根目录 `.env` 固定 `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`、`SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` 和 `SAG_EMBEDDING_DIMENSIONS=1024`。需要切换模型或维度时，在 **设置 → 模型 → 向量模型** 测试新连接，再选择 **重置所有知识库向量**。
+**从 0.0.5 升级时**，保留现有向量模型、服务地址、密钥和维度。两版 Compose 都默认使用 `qwen3-vl-embedding`（2560 维）。仅当旧索引实际使用早期默认配置时，才在根目录 `.env` 保留 `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`、`SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` 和 `SAG_EMBEDDING_DIMENSIONS=1024`。切换模型或维度时，在 **设置 → 模型 → 向量模型** 测试新连接，选择 **全部向量**，再点 **重建知识库向量**。
+
+已配置 `qwen3-vl-embedding` 时，选择 **仅补建图片向量**，再点 **重建知识库向量**。系统会利用已保存的解析结果[修复图片索引](docs/chatbot-connections.md#rebuilding-vectors)，预览时不会调用模型。
+
+Compose 默认核对图片像素，使用单路检索。在根目录 `.env` 设置 `SAG_CHAT_IMAGE_VERIFICATION=graded` 可试用局部匹配和近似图片分级。设置 `SAG_CHAT_IMAGE_DUAL_RECALL=true` 后，单张图片加文字的问题会额外检索一次纯图，可能增加向量服务费用。修改任一选项后，需重新创建 API 容器。
 
 如需由部署环境强制统一配置，请设置 `SAG_LOCK_LLM_CONFIG=true`。SAG 会在设置页明确显示生成模型字段已锁定，并持续使用 `SAG_LLM_*` 的值。此时请修改 Docker Compose 或 `.env`，再重新创建 API 容器使改动生效。API Key 始终由部署环境管理，Settings API 不会返回密钥明文。
 
@@ -154,9 +158,11 @@ Docker Compose 或 `.env` 中的 `SAG_LLM_*` 用于提供首次启动时的模�
 
 创建信源后，可以添加 Markdown、文本、PDF、Office 等支持的文档。SAG 会先将文档规范化为 Markdown，再在后台完成分块、向量化、事件抽取和实体抽取。
 
-上传时显示真实传输进度。后台处理时，文档列表和详情显示当前阶段与可用的分块计数（例如“已处理 810 / 2,033 个分块”），不显示整体百分比。文档变为**就绪**后即可检索。
+文档列表和详情分别显示上传、抽取和图片向量化进度。正文发布后即可检索，图片索引可能仍在构建。任务失败时，**重新处理** 会从断点继续。如果只有图片索引失败，就只重试图片。需要重新解析原件时，选择 **从头处理整份文档** 并确认。新版本就绪前仍可检索原有正文。
 
 在信源详情页点击 **快照**，可以保存已就绪的文档、图谱和索引，查看各版本与当前内容的差异，再切换到选定版本。切换前请先保存需要保留的改动。详见[信源版本快照](docs/source-versions.md)。
+
+跨实例迁移时，在 **导出知识包** 中同时勾选 **包含原始文件** 和 **包含向量索引数据**。**导出向量索引** 单独显示进度。导入前可查看每个信源能复用和需补建的图片向量数。补建可能产生费用，缺少解析图片的包无法恢复图片检索。详见[用知识包迁移图片索引](docs/multimodal-qa.md#用知识包迁移图片索引)。
 
 通过**导入数据包**恢复信源 ZIP 时，弹窗会分别显示总进度和当前阶段已保存的段数。每个信源的导入计划、知识图谱和向量索引各按记录数分为 1 至 10 段。全部信源检查通过后才会发布，覆盖更新期间仍可使用原信源。
 
@@ -180,6 +186,8 @@ SAG 支持通过自托管 MinerU 4.4.6 Tasks API 解析 PDF。安装、模型准
 
 Agent 会在本轮知识范围内检索、流式生成回答，并附上可点击引用。同一套对话能力也通过 OpenAI 兼容接口开放。
 
+配置图片向量服务后，可以在搜索页以图搜图，或在一条消息中上传最多 4 张图片。只发图片时默认解读图意。要追问已上传的图片，点击 **继续问这张图**。点击图源可核对图片所在的原文或查看解析件。相似图片可能来自不同文档。详见[多模态检索与图源核对](docs/multimodal-qa.md)。
+
 通过 `@` 选择信源，可以缩小某个问题的知识检索范围。每个问题选择的信源标签会保留在对话历史中，点击“重试”时会复用该问题保存的范围。标签表示选定的检索范围，回答中的引用表示实际使用的证据。详见[对话历史中的信源范围](docs/chat-source-scope.md)。
 
 在任意页面点击侧栏的“新建对话”，都可以打开空白草稿。即使旧对话仍在生成回答，返回聊天页时也会保留新草稿的选中状态。原有对话仍保留在历史中，新草稿会在发送第一个问题后保存为对话。SAG 一次生成一个回答，因此需要等待当前回答结束或先停止它，再在新草稿中发送问题。
@@ -192,63 +200,19 @@ Agent 会在本轮知识范围内检索、流式生成回答，并附上可点�
 
 在信源中从列表切换到图谱，可以查看 SAG 索引生成的事件、实体和关联关系。
 
+### 用 Codex 或 Claude Code 查询个人知识库
+
+从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载并[安装个人版 CLI](integrations/aimkb-cli/README.md)，或按[源码指南](docs/aimkb-cli.md)构建并授权。让 Agent 读取 [aimkb-cli Skill](skills/aimkb-cli/SKILL.md)，即可运行本地命令检索指定的库并核对原文。
+
 ### MCP 指南
 
-推荐路径分两步：**CLI** 挂载 MCP，**Skill** 教会 Agent 怎么高效探索。二者组合即可开箱即用，不需要手改任何配置文件。
-
-#### 第一步：用 CLI 挂载 MCP
-
-[`@zleap-ai/sag-cli`](docs/sag-cli.md) 是 SAG 的官方命令行客户端。它会自动发现本机 Docker SAG 容器，验证 MCP 可用，并把它接入 Codex 或 Claude Code —— 本机 Docker 路径全程不需要 JWT。
-
-安装（Node.js ≥ 20.19）：
-
-```bash
-npm install --global @zleap-ai/sag-cli
-```
-
-一条命令接入 MCP：
-
-```bash
-sag mcp test                     # 验证 SAG MCP 可用
-sag agent connect codex          # 挂载进 Codex
-sag agent connect claude-code    # 或挂载进 Claude Code
-sag agent status                 # 查看当前接入状态
-```
-
-接入远程 SAG 实例（本机没有 Docker）时，先在终端登录：
-
-```bash
-sag profile add prod https://sag.example.com
-sag profile use prod
-sag auth login --name "你的名字" # 直接登录 SAG
-sag agent connect claude-code
-```
-
-CLI **不会**把 JWT 写入 Agent 配置文件，可用时优先保存到操作系统凭据存储，且只会删除自己创建的 MCP 条目。任何写入操作都可以用 `--dry-run` 预览。完整使用指南见 [SAG CLI 使用指南](docs/sag-cli.md)。
-
-#### 第二步：安装 Skill
-
-Skill 随 [`@zleap-ai/sag-cli`](docs/sag-cli.md) 发布，复制到 Agent 的 skills 目录即可：
-
-```bash
-# Claude Code
-SKILL_SRC="$(npm root -g)/@zleap-ai/sag-cli"
-cp -r "$SKILL_SRC/skill" ~/.claude/skills/sag-knowledge
-
-# Codex
-SKILL_SRC="$(npm root -g)/@zleap-ai/sag-cli"
-cp -r "$SKILL_SRC/skill" ~/.codex/skills/sag-knowledge
-```
-
-#### 手动挂载（备选）
-
-不方便安装 CLI 时，可以在 SAG 中打开 **设置 → 集成 → 知识库 MCP**，选择 HTTP 或本地命令，把完整配置复制粘贴到 Agent 的 MCP 配置文件里。HTTP 配置已自动带入当前 JWT，默认开放全部信源，也可以通过 `source_id` 限定范围。
+如需直接连接后端的知识库 MCP，在 SAG 的 **设置 → 集成 → 知识库 MCP** 中选择 HTTP 或本地命令，按页面说明配置宿主。HTTP 配置含当前 JWT，请妥善保管。使用 `source_id` 可限定单个信源。
 
 ### 在 DeepSeek Harness 中使用 KG
 
 通过 `@aim-lab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.5** 已在 **DeepSeek Harness 0.3.0-rc.4** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
 
-启动知识库，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载插件，或按[打包说明](integrations/dsh-kg/docs/releasing.md)自行构建。保留带版本号的文件名，在安装包所在目录执行以下命令。
+启动知识库，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载插件，或按[打包说明](integrations/dsh-kg/docs/releasing.md)自行构建。**从 AIM 0.0.5 升级时，请把本次发布的同名 KG 包下载到新目录**，保留文件名，在该目录执行下列命令。每个使用中的 profile 都要重新安装并重启 DSH，才能使用新的连接设置和图片检索。
 
 ```sh
 dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
@@ -281,6 +245,8 @@ SAG 可以通过专用兼容端点接入 Dify 的“连接外部知识库”，�
 
 ### 运行与更新
 
+升级前暂停写入，一起备份数据库、上传文件和引擎数据。保留原来的 `.env`、Compose 项目名和数据卷。默认部署可用以下命令更新。使用 PostgreSQL 或 Dify 时，请继续带上原来的 `-f` 参数。
+
 ```bash
 docker compose ps                  # api 和 web 应显示 healthy
 docker compose logs -f api web     # 持续查看日志
@@ -289,7 +255,11 @@ docker compose down                # 停止并保留全部数据
 
 git pull --ff-only                 # 更新本地代码
 docker compose up -d --build       # 重建服务，不删除数据卷
+curl -fsS http://localhost:8000/api/v1/system/ready
+curl -fsS http://localhost:8000/
 ```
+
+如果修改过 API 端口，请相应调整地址。等就绪接口返回 `ready`，核对根路径的版本号，再打开已有文档并试查一次。可在 **设置 → 诊断 → 最近错误** 查看失败记录。提问账号可以在回答下方选择 **导出本轮问答诊断**。文件包含问答原文和提示词预览，分享前请[检查敏感信息](docs/startup.md#查看错误日志)。
 
 默认持久化方式：
 
@@ -316,7 +286,7 @@ docker compose up -d --build
 
 `password` 模式首次打开 Web 页面时会引导创建邮箱和密码；此后登录必须同时提供正确邮箱和密码，不再按名字或首个用户兜底。`SAG_ALLOW_REGISTRATION=false` 仍允许建立首个正式凭据，建立后会关闭后续注册。
 
-`NEXT_PUBLIC_API_BASE` 会在构建时写入 Web 镜像，因此修改后必须带 `--build`。服务器部署还应配置强 `SAG_SECRET_KEY`、HTTPS，以及 VPN、IP 白名单或反向代理限流等防护。当前 `sag auth login --name` 只适用于 `local` 模式；`password` 模式下可先通过 Web 登录，并通过 `SAG_TOKEN` 向 CLI 提供已签发的令牌。
+`NEXT_PUBLIC_API_BASE` 会在构建时写入 Web 镜像，因此修改后必须带 `--build`。服务器部署还应配置强 `SAG_SECRET_KEY`、HTTPS，以及 VPN、IP 白名单或反向代理限流等防护。个人版 CLI 在 `local` 模式下使用已有名称登录，在 `password` 模式下通过浏览器批准设备。
 
 ---
 
@@ -347,7 +317,7 @@ apps/
     │   └── tools/          内置工具与远端 MCP Agent 工具
     └── sag_agent/          与框架无关的 Agent Runtime Core
 deploy/                     部署初始化资源
-integrations/               DeepSeek Harness 知识库插件、嵌入式运行时、品牌插件和预设
+integrations/               个人版 AIM-KB CLI、DeepSeek Harness 知识库插件、嵌入式运行时、品牌插件和预设
 docs/assets/readme/         README 配图与示意图
 ```
 
@@ -387,7 +357,7 @@ cd apps/web && npm run build
 
 ### 桌面客户端
 
-Electron 客户端将同一套 Next.js 应用与本地 FastAPI 后端一起打包。桌面开发、分平台发布构建、签名、更新配置和数据目录见 [`apps/desktop/README.md`](apps/desktop/README.md)。
+桌面版仅发布 Windows x64 安装包，内含 Next.js 工作台和本地 FastAPI 后端。请在 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 选择带有 `AIM-Knowledge-Base-Setup-*-win-x64.exe` 的版本。[桌面版指南](apps/desktop/README.md)介绍安装、更新、数据目录和手动发布流程。
 
 ### 直接使用 `zleap-sag`
 

@@ -362,6 +362,9 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
+        ctx.inject?.(['locale', 'configForms'], scope => {
+          registerConnectionSettings(scope, React, require('@deepseek-ai/dsh-client-ui-primitives/client'))
+        })
         ctx.inject?.(['locale', 'sidebarRightTabs', 'documentPreviews'], registerPreview)
         ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
           name: 'tool.call.toolview', key: 'kg_read_image', id: 'dsh-kg-image',

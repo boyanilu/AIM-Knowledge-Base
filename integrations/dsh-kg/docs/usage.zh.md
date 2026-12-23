@@ -10,7 +10,7 @@
 
 插件 **0.0.5** 已在 DeepSeek Harness **0.3.0-rc.4** 上验证。安装本版后，DSH 在 `>=0.3.0-rc.1 <1.0.0-0` 范围内升级（含预发布版）时，无需同步升级插件。
 
-准备 Node.js 24.22.3 和 pnpm 11.7.0，确保 `dsh` 与 `pnpm` 在 PATH 中。KG 需要包含 **设置 → 集成 → 连接 dsh** 和本地连接器 API。
+准备 Node.js 24.22.3 和 pnpm 11.7.0，确保 `dsh` 与 `pnpm` 在 PATH 中。KG 需要包含 **设置 → 集成 → Agent 插件** 和连接器 API。
 
 ## 安装并启动
 
@@ -20,7 +20,7 @@
 npm install --global @deepseek-ai/dsh@0.3.0-rc.4
 ```
 
-在安装包所在目录执行以下命令。
+在安装包所在目录执行以下命令。AIM 0.0.5 和 0.0.6 的 KG 包同名。升级时请将新包保存在新目录，在该目录为各个使用中的 profile 重新执行 `add`。
 
 ```sh
 dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
@@ -34,22 +34,48 @@ dsh --profile web
 
 ## 保存连接
 
-如果自动发现没有成功，任选一种方式配置连接。
+### 桌面版和 Web
+
+打开 **插件 → 已安装插件 → AIM 知识库 → 知识库连接**。默认的 `local` 模式支持本机和远程 AIM 后端。直接托管 Python 引擎的 `embedded` 模式不使用此设置。
+
+| 场景 | 操作 |
+| --- | --- |
+| 本机自动连接 | 选择 **自动发现**，核对插件找到的地址。 |
+| 本机使用其他端口 | 在 **后端地址** 输入 `http://127.0.0.1`，在 **端口** 输入实际端口，如 `18000`。也可以粘贴完整地址。 |
+| 首次连接远程服务，或更换主机、协议、路径、令牌 | 登录目标 AIM，在 **设置 → 集成 → Agent 插件 → 下载配置** 获取 `agent-connection.json`。在 DSH 选择 **导入配置**。文件内含令牌，请妥善保管。远程服务建议使用 HTTPS。 |
+| 同一远程后端只改了端口 | 修改端口并确认新端口仍由该服务使用。确认后插件才会把已保存的凭据发往新端口。 |
+
+**测试连接** 只检查当前填写的地址。**保存** 会再次检查 REST 和 MCP，验证失败时保留原配置。成功后，下一次知识库操作立即使用新连接。插件会同步更新 `/api/v1` 和 `/mcp/`，并保留共同的反向代理路径前缀。端口留空时使用协议默认值。
+
+界面保存的令牌由 DSH Credentials 按 profile 分开管理。旧版 `setup` 保存的共享令牌仍可读取。每台电脑都要单独导入远程配置，AIM 重建连接后需重新导入新文件。
+
+### 命令行
 
 ```sh
 # 自动发现已经启动的本机 KG
 dsh plugin --profile web exec dsh-kg setup
 
-# 使用 KG“连接 dsh”设置导出的文件
-dsh plugin --profile web exec dsh-kg setup ./kg-dsh.json
+# 使用「Agent 插件」设置导出的文件
+dsh plugin --profile web exec dsh-kg setup ./agent-connection.json
 
 # 指定 KG 的本机地址
 dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 ```
 
-使用导出文件时，请在文件所在目录执行命令，或将 `./kg-dsh.json` 替换为实际路径。配置后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启 dsh。
+使用导出文件时，请在文件所在目录执行命令，或将 `./agent-connection.json` 替换为实际路径。配置后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启 dsh。
 
 所有步骤使用同一 profile 和相同的 `DSH_HOME`。自定义 profile 请一致替换所有命令中的 `web`。
+
+### Headless 的限制
+
+DSH `0.3.0-rc.3` 的默认 Headless 配置禁用了本地模式所需的 `credentials` 服务。此时即使 `doctor` 能连接 KG，会话也不会注册 KG 工具。若允许该配置使用 DSH 凭据服务，可在 `$DSH_HOME/profiles/headless/cordis.patch.yml` 中启用已有条目。插件不会自行更改此设置。
+
+```yaml
+- id: credentials
+  disabled: false
+```
+
+Headless 命令行只接收文本任务，也没有图形预览。以图检索需要宿主把图片作为本条用户消息的附件提交。可在桌面版或 Web 中直接上传。
 
 ## local 模式工具
 
@@ -76,6 +102,10 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 
 内容问答可以直接引用 `kg_search` 返回的文字。本地词法命中可能只显示摘录，`kg_read` 可读取同一分块中省略的文字或链接。用户要求回读、工具明确截断输出或摘录缺少作答所需的具体内容时，传入该命中的完整 `evidence_ref`，需要下一页才使用返回的偏移量。缺少其他分块的依据时，定向检索缺项。`hasMore` 表示还有匹配项，已有证据足够时可以直接回答。启用图片向量的部署还会返回图片命中，包含说明、所在标题、来源名称和原图地址。
 
+用户要求以图查出处时，本地模式会在 KG 声明 `knowledge.search.image` 后，将本条用户消息中选中的一张图片和原文一起发送到当前 KG。纯图也能检索。支持 PNG、JPEG、WebP 和 GIF 静态图，大小不超过 10 MiB，像素数不超过 8,388,608，同时遵守 DSH 附件限制。多张图逐张检索。不能传路径、URL、历史附件或工具结果作为输入。
+
+图片命中可以单独引用。DSH 可能缩放或转码图片，匹配基于它保存的附件。`matchKind` 中的 `exact` 表示像素一致，`near_duplicate` 表示高度匹配，`partial_match` 只对应局部，`similar` 表示相似候选，`unverified` 表示尚未核实。唯一定位到分块时，图片和同一分块的文字共用引用。否则引用可用的文档级出处。出现 `imageError` 时说明检索不完整，不能断言库中没有此图。
+
 需要显示图片时，将图片命中的原始 `imageUrl` 原样传给 `kg_read_image`；如果正文中有图注明确的 KG 资产图片链接，也可以使用该完整链接。插件只接受当前 KG 源下的图片资产地址，按 DSH 附件大小限制下载，并通过附件服务保存图片。浏览器视图使用会话级授权加载附件，不会暴露 Connector Token，也不要求公开图片 URL。
 
 ## 问答 skill
@@ -96,7 +126,8 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 
 | `kg_search` 参数 | 选择依据 |
 | --- | --- |
-| `query` | 必填，不能全为空白。本地接口最多 4,000 字符。保留对象、适用条件、专有名词和编号。可用原文中的特有措辞改写查询。 |
+| `query` | 文字检索必填，不能全为空白。本地接口最多 4,000 字符。保留对象、适用条件、专有名词和编号。可用原文中的特有措辞改写查询。 |
+| `image_index`（本地） | 当前用户消息中的图片序号，从 1 开始。传入后自动使用用户原文，忽略 `query`。改写的检索词可单独做文字检索。 |
 | `source_ids`（本地） | 把已选知识库 ID 放进同一非空数组，最多 256 个。仅知道库名时先用 `kg_list_sources` 解析 ID。书名放进 `query`。未限定知识库范围才省略。 |
 | `strategy`（本地） | 日常语义检索优先 `vector`。需要词法实体匹配和多跳事项时可选 `multi_es_fast`，它跳过 LLM 精排。需要关系扩展和 LLM 精排时可选 `multi`。已配置 JEV 评分服务时可选 `multi_jev`。后端须支持词法检索才能用 `multi_es_fast` 或 `multi_jev`。 |
 | `namespaces`（嵌入） | 只传已配置的命名空间 ID 数组。省略时检索全部已配置空间。 |
@@ -138,6 +169,7 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 | 需求 | 工具 | JSON 参数 |
 | --- | --- | --- |
 | 按书名和主题查原文 | `kg_search` | `{"query":"《工程制图》剖面线方向","strategy":"vector"}` |
+| 在指定库查本条消息第 2 张图的出处 | `kg_search` | `{"image_index":2,"source_ids":["src-demo"]}` |
 | 已选库内并行查拉杆伸长 | `kg_search` | `{"query":"等截面直杆 轴向伸长","source_ids":["src-demo"],"strategy":"vector","limit":8}` |
 | 同轮查另一项独立依据 | `kg_search` | `{"query":"圆轴 扭转角","source_ids":["src-demo"],"strategy":"vector","limit":8}` |
 | 读取指定命中的前 500 个字符 | `kg_read` | `{"evidence_ref":"<evidence_ref>","offset":0,"max_chars":500}` |

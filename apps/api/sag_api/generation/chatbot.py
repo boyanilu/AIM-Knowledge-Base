@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from sag_agent import AgentRuntime
-from sag_api.generation.llm import LLMClient
+from sag_api.generation.llm import LLMClient, image_input_error
 from sag_api.services import chatbot_service as rt
 
 
 def sanitized_provider_error(exc):
-    return rt.safe_failure("LLM", exc)
+    return image_input_error(str(exc)) or rt.safe_failure("LLM", exc)
 
 
 class SafeLLM(LLMClient):
@@ -100,7 +100,7 @@ class QueryLLM:
                     await stream.aclose()
             except Exception as exc:
                 if snapshot.connections["llm"].enabled:
-                    raise rt.safe_failure("LLM", exc) from None
+                    raise sanitized_provider_error(exc) from None
                 raise
 
 

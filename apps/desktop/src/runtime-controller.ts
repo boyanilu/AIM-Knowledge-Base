@@ -11,7 +11,7 @@ export interface RuntimeSession {
 export class RuntimeStartError extends AggregateError {
   readonly cleanup: () => Promise<void>;
   constructor(errors: unknown[], cleanup: () => Promise<void>) {
-    super(errors, "本地服务启动失败且未能完成清理，请退出 SAG 后重试");
+    super(errors, "本地服务启动失败且未能完成清理，请退出应用后重试");
     this.cleanup = cleanup;
   }
 }

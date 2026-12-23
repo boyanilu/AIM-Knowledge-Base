@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -45,6 +46,20 @@ def _attr(value: Any, name: str, default: Any = None) -> Any:
     if isinstance(value, dict):
         return value.get(name, default)
     return getattr(value, name, default)
+
+
+def image_input_error(message: str) -> UpstreamError | None:
+    """Recognize a provider's modality refusal without preserving its request or response."""
+    detail = message[:2048].partition("data:image/")[0]
+    if re.search(r"image|vision|multimodal|图片|视觉", detail, re.I) and re.search(
+        r"unsupported|(?:not|doesn't) support|不支持|only supports? text|only supported by certain models",
+        detail, re.I,
+    ) and not re.search(r"image[ _-]?(?:format|type|size)|图片(?:格式|大小)", detail, re.I):
+        return UpstreamError(
+            "当前问答模型不支持图片输入，请切换视觉模型。",
+            code=ErrorCode.IMAGE_INPUT_UNSUPPORTED, stage=ErrorStage.GENERATE,
+        )
+    return None
 
 
 def _classify_llm_error(e: Exception, *, stage: ErrorStage) -> ApiError:
@@ -265,6 +280,11 @@ class LLMClient:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
+            if any(isinstance(message.content, list) for message in request.messages):
+                if refusal := image_input_error(str(e)):
+                    raise refusal from None
+                if "data:image/" in str(e):
+                    raise UpstreamError("模型处理图片失败。", stage=ErrorStage.GENERATE) from None
             log.warning("LLM 轮次流式调用失败：%s", e)
             raise _classify_llm_error(e, stage=ErrorStage.GENERATE) from e
         finally:

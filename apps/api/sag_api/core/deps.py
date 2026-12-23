@@ -70,6 +70,7 @@ async def get_current_user(
         if user is None or not user.is_active:
             raise AuthError("用户不存在或已停用")
         request.state.user, request.state.auth_kind = user, "client"
+        request.state.error_owner = user.id
         return user
     try:
         payload = decode_token(token)
@@ -81,6 +82,7 @@ async def get_current_user(
     if user is None or not user.is_active:
         raise AuthError("用户不存在或已停用")
     request.state.user = user
+    request.state.error_owner = user.id
     request.state.auth_kind = "jwt"
     return user
 
@@ -98,6 +100,7 @@ async def get_current_user_or_connector(
         raise AuthError("令牌无效或已过期")
     user, auth_kind = principal
     request.state.user = user
+    request.state.error_owner = user.id
     request.state.auth_kind = auth_kind
     return user
 

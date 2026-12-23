@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { boot, getDshRuntimeVersion, readProfilePatches, type ProfileContext } from '@deepseek-ai/dsh-app-boot'
+import * as Connection from '@deepseek-ai/dsh-client-connection'
 import ConfigEditor from '@deepseek-ai/dsh-config-editor'
 import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local'
 import SettingsForms from '@deepseek-ai/dsh-settings'
@@ -82,6 +83,63 @@ afterEach(async () => {
 })
 
 describe('selected-profile connection persistence', () => {
+  it('switches the live tools through the owner-only settings route and reopens the same grant in the CLI', async () => {
+    const { withFakeKgServer } = await import('../../../examples/local/fake-kg-server.mjs')
+    const { home, dir } = await profile()
+    const hosted = await host(home, dir)
+    const { ctx } = hosted
+    try {
+      const transport = await ctx.plugin(Connection)
+      const handler = ctx.connection.createSharedFetchHandler('/api')
+      const url = 'http://localhost/api/aim-kg/connection'
+      const request = (body?: object) => new Request(url, body && {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      })
+      const owner = ctx.connection.browserPeer
+      const call = (body?: object) => handler.fetch(request(body), owner)
+      const list = async () => {
+        const batch = await ctx.tools.execute({
+          calls: [{ type: 'tool-call', id: ToolCallId('list'), name: 'kg_list_sources', arguments: '{}' }],
+          signal: new AbortController().signal,
+        })
+        expect(batch.results[0]!.result.isError).toBe(false)
+      }
+      const guest = ctx.connection.createPeer({ principal: { kind: 'guest' } as never })
+      expect((await handler.fetch(request({ action: 'save' }), guest)).status).toBe(403)
+      await withFakeKgServer(async (first: { origin: string; requests: string[] }) => {
+        const patch = join(dir, 'cordis.patch.yml')
+        const before = await readFile(patch, 'utf8')
+        const tested = await call({ action: 'test', url: first.origin })
+        expect(await tested.json()).toEqual({ url: first.origin, sourceCount: 1, saved: false })
+        expect(await readFile(patch, 'utf8')).toBe(before)
+        expect((await call({ action: 'save', url: first.origin })).ok).toBe(true)
+        await list()
+        const previous = first.requests.length
+        await withFakeKgServer(async (second: { origin: string; requests: string[] }) => {
+          const exported = await (await fetch(second.origin + '/api/v1/system/dsh-connection')).json()
+          const saved = await call({ action: 'save', url: second.origin, descriptor: exported })
+          expect(await saved.json()).toEqual({ url: second.origin, sourceCount: 1, saved: true })
+          const queries = () => second.requests.filter(route => route === 'GET /api/v1/sources').length
+          const count = queries()
+          await list()
+          expect(queries()).toBeGreaterThan(count)
+          expect(first.requests).toHaveLength(previous)
+          expect(await (await call()).json()).toEqual({ url: second.origin, source: 'saved' })
+          const contents = await readFile(patch, 'utf8')
+          expect(contents).not.toContain(exported.accessToken)
+          expect(parse(contents)[0].config).toMatchObject({ maxReadChars: 12345, connection: {
+            apiUrl: exported.apiUrl, mcpUrl: exported.mcpUrl, credentialId: 'profile',
+          } })
+          await expect(ctx.credentials.readRecord(KG_CREDENTIAL_KEY)).resolves.toBeUndefined()
+          const cli = await createCliRuntime({ dshHome: home, profileDir: dir })
+          try { await expect(cli.store.load()).resolves.toEqual(exported) } finally { await cli.dispose() }
+        })
+      })
+      await transport.dispose()
+      expect((await call()).status).toBe(404)
+    } finally { await hosted.dispose() }
+  })
+
   it('reads CLI setup from real SettingsForms after restart and preserves ordinary config', async () => {
     const { home, dir } = await profile()
     const cli = await createCliRuntime({ dshHome: home, profileDir: dir })
@@ -161,7 +219,9 @@ describe('selected-profile connection persistence', () => {
     try {
       await expect(cli.store.save(descriptor)).rejects.toThrow(/incompatible with dsh 0\.2\.2-rc\.5/)
       expect(await readFile(join(dir, 'cordis.patch.yml'), 'utf8')).toBe(original)
-      await expect(cli.store.load()).resolves.toBeUndefined()
+      // Selecting a profile grant requires resolving the profile before reading any record.
+      await expect(cli.store.load()).rejects.toThrow(/incompatible with dsh 0\.2\.2-rc\.5/)
+      await expect(readFile(join(home, '.credentials.yaml'))).rejects.toMatchObject({ code: 'ENOENT' })
     } finally { await cli.dispose() }
   })
 

@@ -1,6 +1,7 @@
 import { API_BASE } from "./api";
 import { getToken } from "./auth";
 import { getDiagnosticsStore } from "./diagnostics";
+import { reportError } from "./error-log";
 import { readClientLocale } from "../i18n/client";
 import { clientErrorMessage, serverErrorMessage } from "../i18n/client-errors";
 
@@ -41,6 +42,7 @@ export interface AgentEvent {
 export interface AgentRunOutcome {
   status: "completed" | "failed" | "cancelled";
   runId: string;
+  requestId?: string;
   messageId?: string;
   error?: AgentErrorPayload;
 }
@@ -71,16 +73,18 @@ const terminalTypes = new Set<AgentEventType>([
 
 function toOutcome(event: AgentEvent): AgentRunOutcome {
   const error = event.payload.error as AgentErrorPayload | undefined;
+  const messageId = typeof event.payload.message_id === "string" ? event.payload.message_id : undefined;
   if (event.type === "run.completed") {
     return {
       status: "completed",
       runId: event.run_id,
-      messageId: event.payload.message_id as string | undefined,
+      messageId,
     };
   }
   return {
     status: event.type === "run.cancelled" ? "cancelled" : "failed",
     runId: event.run_id,
+    messageId,
     error: error
       ? { ...error, message: serverErrorMessage(error.code, error.message) }
       : undefined,
@@ -158,6 +162,7 @@ async function streamPost(
     throw e;
   }
 
+  const requestId = response.headers.get("X-Request-Id");
   if (!response.ok || !response.body) {
     const durationMs = Date.now() - startMs;
     let message = clientErrorMessage("generationFailed");
@@ -186,16 +191,45 @@ async function streamPost(
       error_layer: layer,
       error_stage: stage,
       retryable,
-      request_id: response.headers.get("X-Request-Id") ?? undefined,
+      request_id: requestId ?? undefined,
     });
-    throw new AgentHttpError(
+    const failure = new AgentHttpError(
       serverErrorMessage(code, message, response.status),
       code,
       response.status,
     );
+    if (response.ok && !signal?.aborted) {
+      void reportError({ operation: "sse", code: "stream_interrupted" }, requestId, failure);
+    }
+    throw failure;
   }
 
-  const reader = response.body.getReader();
+  let inCallback = false;
+  let runId: string | undefined;
+  try {
+    const outcome = await readEvents(response.body.getReader(), (event) => {
+      runId ??= event.run_id;
+      inCallback = true;
+      onEvent(event);
+      inCallback = false;
+    });
+    return { ...outcome, requestId: requestId ?? undefined };
+  } catch (error) {
+    if (!signal?.aborted) {
+      const code = error instanceof AgentStreamProtocolError ? "invalid_response" : "stream_interrupted";
+      void reportError({
+        operation: "sse", code: inCallback ? "javascript_error" : code,
+        run_id: runId && /^[0-9a-f]{32}$/.test(runId) ? runId : undefined,
+      }, requestId, error);
+    }
+    throw error;
+  }
+}
+
+async function readEvents(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  onEvent: (event: AgentEvent) => void,
+): Promise<AgentRunOutcome> {
   const decoder = new TextDecoder();
   let buffer = "";
   let terminal: AgentRunOutcome | null = null;
@@ -211,7 +245,15 @@ async function streamPost(
   };
 
   while (true) {
-    const { done, value } = await reader.read();
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await reader.read();
+    } catch (error) {
+      // A closed socket after a complete terminal frame cannot invalidate that answer.
+      if (terminal) return terminal;
+      throw error;
+    }
+    const { done, value } = chunk;
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     let separator = buffer.match(/\r?\n\r?\n/);
@@ -237,6 +279,7 @@ export function streamAgentAsk(
   body: {
     query: string;
     attachments?: string[];
+    history_message_id?: string;
     source_ids?: string[];
     knowledge_only?: boolean;
     web_enabled: boolean;

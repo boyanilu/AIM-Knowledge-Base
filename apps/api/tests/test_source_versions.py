@@ -193,6 +193,100 @@ async def test_partial_save_excludes_unpublished_documents_without_marking_live_
     assert (await ws.history()).excluded_count == 0
 
 
+async def test_snapshot_rechecks_published_images_before_capture_and_unblocks_after_retry(workspace):
+    ws = workspace
+    doc = await ws.publish("图册.md")
+    op = await ws.queue_operation()
+    async with ws.sessions.begin() as session:
+        current = await session.get(Document, doc.id)
+        current.status = DocumentStatus.EXTRACTING
+        current.processing_stage = "image_indexing"
+    history = await ws.run(op)
+    assert history.operation.status == JobStatus.FAILED and not history.snapshots
+    assert history.incomplete_image_documents == "图册.md"
+    assert "图册.md" in history.operation.error and "图片索引" in history.operation.error
+
+    async with ws.sessions.begin() as session:
+        (await session.get(Document, doc.id)).status = DocumentStatus.FAILED
+    with pytest.raises(ConflictError, match="图册.md"):
+        await ws.queue_operation(include_vectors=False)
+    async with ws.sessions.begin() as session:
+        current = await session.get(Document, doc.id)
+        current.status, current.processing_stage = DocumentStatus.READY, "ready"
+    assert (await ws.history()).incomplete_image_documents is None
+    await ws.complete()
+    assert (await ws.history()).snapshots[0].document_count == 2
+
+
+async def test_reparse_cannot_hide_the_unfinished_publication_from_snapshot_capture(workspace):
+    ws = workspace
+    doc = await ws.publish("补图.md")
+    op = await ws.queue_operation()
+    async with ws.sessions.begin() as session:
+        current = await session.get(Document, doc.id)
+        session.add(Job(
+            source_id=doc.source_id, document_id=doc.id, type=JobType.PROCESS_DOCUMENT,
+            status=JobStatus.FAILED, payload={"replacement_job_id": new_id()},
+            image_checkpoint={
+                "phase": "image_indexing", "operation_id": doc.published_operation_id,
+                "publication_id": doc.sag_source_id, "control_revision": doc.control_revision,
+            },
+        ))
+        current.control_revision += 1
+        current.status, current.processing_stage = DocumentStatus.PENDING, "queued"
+    assert (await ws.history()).incomplete_image_documents == "补图.md"
+
+    async with ws.sessions.begin() as session:
+        current = await session.get(Document, doc.id)
+        current.status, current.processing_stage = DocumentStatus.FAILED, "parsing"
+    history = await ws.run(op)
+    assert history.operation.status == JobStatus.FAILED and not history.snapshots
+    assert "补图.md" in history.operation.error and "图片索引" in history.operation.error
+    with pytest.raises(ConflictError, match="补图.md"):
+        await ws.queue_operation(include_vectors=False)
+
+    async with ws.sessions.begin() as session:
+        current = await session.get(Document, doc.id)
+        current.published_operation_id, current.sag_source_id = new_id(), new_id()
+        current.status, current.processing_stage = DocumentStatus.READY, "ready"
+    await ws.complete()
+    assert (await ws.history()).snapshots[0].document_count == 2
+
+
+async def test_switch_retires_paused_image_work_only_on_commit(workspace, monkeypatch):
+    ws = workspace
+    target = await ws.complete()
+    doc = await ws.publish("待继续.md")
+    async with ws.sessions.begin() as session:
+        current = await session.get(Document, doc.id)
+        current.status, current.processing_stage = DocumentStatus.PAUSED, "image_indexing"
+        job = Job(
+            source_id="source", document_id=doc.id, type=JobType.PROCESS_DOCUMENT,
+            status=JobStatus.PAUSED, image_checkpoint={"phase": "image_indexing"},
+        )
+        session.add(job)
+    with pytest.raises(ConflictError, match="待继续.md"):
+        await ws.queue_operation()
+    switch = worker._switch
+
+    async def interrupt_switch(*args):
+        await switch(*args)
+        raise OSError("interrupted before commit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "_switch", interrupt_switch)
+        history = await ws.run(await ws.queue_operation(target))
+    assert history.operation.status == JobStatus.FAILED and history.incomplete_image_documents == "待继续.md"
+    async with ws.sessions() as session:
+        assert (await session.get(Job, job.id)).status == JobStatus.PAUSED
+    await ws.complete(target)
+    assert (await ws.history()).incomplete_image_documents is None
+    async with ws.sessions() as session:
+        assert not (await session.get(Document, doc.id)).is_active
+        retired = await session.get(Job, job.id)
+        assert retired.status == JobStatus.FAILED and retired.finished_at
+
+
 async def test_rapid_switches_keep_two_latest_partitions_and_all_saved_versions(workspace):
     ws = workspace
     versions_by_age = [await ws.complete()]

@@ -4,18 +4,17 @@ from __future__ import annotations
 
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import func, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import undefer
 
 from sag_api.core.config import settings
-from sag_api.core.errors import ConflictError, NotFoundError, ServiceUnavailableError
+from sag_api.core.errors import ConflictError, IncompleteImageIndexError, NotFoundError, ServiceUnavailableError
 from sag_api.db.base import new_id
 from sag_api.db.models import Document, Job, SnapshotResource, Source, SourceSnapshot
 from sag_api.enums import DocumentStatus, JobStatus, JobType
-from sag_api.jobs.queue import JobQueue
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity, vector_identities_compatible
 from sag_api.schemas.source_snapshot import (
     SnapshotCreate,
@@ -28,6 +27,9 @@ from sag_api.schemas.source_snapshot import (
     SnapshotRestore,
 )
 from sag_api.services.source_operation_service import acquire_transfer_operation_lease
+
+if TYPE_CHECKING:
+    from sag_api.jobs.queue import JobQueue
 
 ACTIVE = (JobStatus.QUEUED, JobStatus.RUNNING)
 EXCLUDED = (DocumentStatus.PAUSED, DocumentStatus.FAILED)
@@ -92,7 +94,8 @@ def operation_out(job: Job) -> SnapshotOperation:
 def _counts(source_id: str):
     ready = func.count().filter(Document.status == DocumentStatus.READY, Document.has_publication)
     busy = func.count().filter(Document.status.not_in((*EXCLUDED, DocumentStatus.READY)))
-    return select(ready.label("ready"), busy.label("busy"), func.count().label("total")).where(
+    pending_images = func.aggregate_strings(Document.filename, "、").filter(Document.has_incomplete_image_index)
+    return select(ready.label("ready"), busy.label("busy"), func.count().label("total"), pending_images).where(
         Document.source_id == source_id, Document.is_active.is_(True),
     )
 
@@ -112,12 +115,13 @@ async def list_snapshots(session: AsyncSession, source_id: str) -> SnapshotList:
     )).all()
     if not rows:
         raise NotFoundError("信源不存在或正在删除")
-    revision, active_id, job, _, ready, busy, total = rows[0]
+    revision, active_id, job, _, ready, busy, total, pending_images = rows[0]
     snapshots = [snapshot_out(row.SourceSnapshot) for row in rows if row.SourceSnapshot]
     return SnapshotList(
         source_id=source_id, revision=revision,
         active_snapshot_id=active_id, operation=operation_out(job) if job else None,
         ready_count=ready, excluded_count=total - ready - busy, busy_count=busy, snapshots=snapshots,
+        incomplete_image_documents=pending_images,
         total_bytes=sum(item.size_bytes for item in snapshots),
     )
 
@@ -210,7 +214,9 @@ async def queue_snapshot(
         source = await _editable(session, source_id)
         if source.snapshot_revision != body.expected_revision:
             raise ConflictError(CHANGED)
-        ready, busy, _ = (await session.execute(_counts(source_id))).one()
+        ready, busy, _, pending_images = (await session.execute(_counts(source_id))).one()
+        if isinstance(body, SnapshotCreate) and pending_images is not None:
+            raise IncompleteImageIndexError(pending_images)
         if busy or await embedding_reset_pending(session):
             raise ConflictError(BUSY)
         now = datetime.now(UTC)

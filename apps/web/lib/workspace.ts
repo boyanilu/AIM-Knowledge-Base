@@ -1,3 +1,5 @@
+import { AIM_DESKTOP } from "@/lib/branding";
+
 export type WorkspaceSection = "search" | "answer" | "knowledge";
 
 export interface WorkspaceSectionDefinition {
@@ -10,8 +12,8 @@ export interface WorkspaceSectionDefinition {
  * 工作台能力的单一入口配置。normal 与 mini 只改变呈现方式，不再各自维护菜单。
  */
 export const WORKSPACE_SECTIONS: readonly WorkspaceSectionDefinition[] = [
-  { id: "search", href: "/search", shortcut: "⌘K" },
-  { id: "answer", href: "/chat", shortcut: "⌘J" },
+  { id: "search", href: "/search", shortcut: AIM_DESKTOP ? "Ctrl+K" : "⌘K" },
+  { id: "answer", href: "/chat", shortcut: AIM_DESKTOP ? "Ctrl+J" : "⌘J" },
   { id: "knowledge", href: "/knowledge" },
 ];
 

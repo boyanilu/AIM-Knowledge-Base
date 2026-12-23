@@ -45,7 +45,7 @@ function redacted(error: unknown, token: string): string {
 function productionSession(descriptor: KgConnectionDescriptor): McpProbeSession {
   const client = new Client({ name: 'dsh-kg-probe', version: '1.0.0' })
   const transport = new StreamableHTTPClientTransport(new URL(descriptor.mcpUrl), {
-    requestInit: { headers: { Authorization: `Bearer ${descriptor.accessToken}` } },
+    requestInit: { redirect: 'error', headers: { Authorization: `Bearer ${descriptor.accessToken}` } },
   }) as Transport
   let connected = false
   return {

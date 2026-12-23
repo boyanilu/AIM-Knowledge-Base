@@ -1,6 +1,7 @@
 import { resolveApiBase } from "./api-base";
 import { getToken, redirectExpiredSession } from "./auth";
 import { getDiagnosticsStore } from "./diagnostics";
+import { reportError } from "./error-log";
 import { generateUuidV4 } from "./uuid";
 import { readClientLocale } from "../i18n/client";
 import { clientErrorMessage, serverErrorMessage } from "../i18n/client-errors";
@@ -23,6 +24,7 @@ import type {
   EmbeddingResetDraft,
   EmbeddingResetJob,
   EmbeddingResetPreview,
+  EmbeddingResetScope,
   MessagePage,
   ModelConfig,
   ModelConfigPatch,
@@ -59,7 +61,7 @@ import type {
   OctxTransfer,
 } from "./types";
 
-export type QuickSetupEmbeddingProvider = "302" | "zhipu" | "bailian";
+export type QuickSetupEmbeddingProvider = "302" | "zhipu" | "bailian" | "bailian_vl";
 
 export const API_BASE = resolveApiBase(process.env.NEXT_PUBLIC_API_BASE);
 
@@ -101,6 +103,11 @@ export class ApiError extends Error {
 export interface UploadDocumentOptions {
   folderImportId?: string;
 }
+
+type DocumentRecoveryRequest =
+  | { retry_from_checkpoint: true; retry_images_only?: never; restart_from_original?: never; confirmation_token?: never }
+  | { retry_images_only: true; retry_from_checkpoint?: never; restart_from_original?: never; confirmation_token?: never }
+  | { restart_from_original: true; retry_from_checkpoint?: never; retry_images_only?: never; confirmation_token?: string };
 
 export interface UploadDocumentResult {
   document: Doc;
@@ -288,6 +295,9 @@ async function streamGlobalSearch(
   }
   if (!response.ok || !response.body) {
     clearStreamTimeout();
+    if (response.ok) {
+      void reportError({ operation: "search", code: "stream_interrupted" }, response.headers.get("X-Request-Id"));
+    }
     let code = "search_stream_error";
     let message = response.statusText || clientErrorMessage("searchFailed");
     try {
@@ -305,6 +315,7 @@ async function streamGlobalSearch(
       path: "/api/v1/search/stream",
       duration_ms: Date.now() - searchStartMs,
       status: response.status,
+      request_id: response.headers.get("X-Request-Id") ?? undefined,
       error_code: code,
       error_message: message,
     });
@@ -430,12 +441,18 @@ async function streamGlobalSearch(
     if (completed) await cancelReader();
   } catch (error) {
     await cancelReader();
-    if (timeoutReason) throw timeoutError();
+    if (timeoutReason) {
+      void reportError({ operation: "search", code: "timeout" }, response.headers.get("X-Request-Id"));
+      throw timeoutError();
+    }
     if (error instanceof DOMException && error.name === "AbortError") {
       throw new ApiError(0, "aborted", clientErrorMessage("cancelled"));
     }
     if (signal?.aborted)
       throw new ApiError(0, "aborted", clientErrorMessage("cancelled"));
+    if (!(error instanceof ApiError) || error.code === "invalid_search_stream") {
+      void reportError({ operation: "search", code: "stream_interrupted" }, response.headers.get("X-Request-Id"));
+    }
     throw error;
   } finally {
     clearStreamTimeout();
@@ -443,6 +460,7 @@ async function streamGlobalSearch(
   }
 
   if (!completed) {
+    void reportError({ operation: "search", code: "stream_interrupted" }, response.headers.get("X-Request-Id"));
     throw new ApiError(
       0,
       "search_stream_incomplete",
@@ -527,6 +545,7 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     let retryable: boolean | undefined;
     let restartReason: string | undefined;
     let confirmationToken: string | undefined;
+    let incompleteImages: string | undefined;
     try {
       const j = await res.json();
       if (j?.error) {
@@ -537,6 +556,9 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
         retryable = typeof j.error.retryable === "boolean" ? j.error.retryable : undefined;
         restartReason = typeof j.error.restart_reason === "string" ? j.error.restart_reason : undefined;
         confirmationToken = typeof j.error.confirmation_token === "string" ? j.error.confirmation_token : undefined;
+        if (code === "image_index_incomplete" && typeof j.error.incomplete_image_documents === "string") {
+          incompleteImages = j.error.incomplete_image_documents;
+        }
       } else if (j?.detail) {
         message =
           typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
@@ -561,7 +583,9 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     throw new ApiError(
       res.status,
       code,
-      serverErrorMessage(code, message, res.status),
+      incompleteImages
+        ? clientErrorMessage("imageIndexIncomplete", { label: incompleteImages })
+        : serverErrorMessage(code, message, res.status),
       requestId,
       { layer, stage, retryable, restartReason, confirmationToken },
     );
@@ -583,9 +607,19 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
 
   if (res.status === 204) return undefined as T;
   const ct = res.headers.get("content-type") || "";
-  return ct.includes("application/json")
-    ? res.json()
-    : ((await res.text()) as unknown as T);
+  try {
+    return ct.includes("application/json") ? await res.json() : ((await res.text()) as unknown as T);
+  } catch (error) {
+    if (requestInit.signal?.aborted) throw error;
+    const requestId = res.headers.get("X-Request-Id") ?? undefined;
+    const timedOut = timeoutSignal?.aborted;
+    const code = timedOut ? "timeout" : "invalid_response";
+    const failure = new ApiError(
+      timedOut ? 0 : res.status, code, clientErrorMessage(timedOut ? "requestTimeout" : "invalidResponse"), requestId,
+    );
+    void reportError({ operation: "api", code }, requestId, failure);
+    throw failure;
+  }
 }
 
 function isRetryableOctxExportStartError(error: unknown): error is ApiError {
@@ -730,6 +764,10 @@ async function decideKnowledgeBundleImport(
   );
 }
 
+function embeddingResetBody(target: EmbeddingResetDraft, scope: EmbeddingResetScope, confirmationToken?: string) {
+  return JSON.stringify({ scope, target: scope === "images_only" ? {} : target, confirmation_token: confirmationToken });
+}
+
 export const api = {
   // auth / system
   authStatus: () => request<AuthStatus>("/api/v1/auth/status"),
@@ -755,6 +793,8 @@ export const api = {
       redirectOnUnauthorized: false,
     }),
   capabilities: () => request<Capabilities>("/api/v1/system/capabilities"),
+  runDiagnostics: (runId: string) =>
+    request<{ run_id: string }>(`/api/v1/system/diagnostics/runs/${encodeURIComponent(runId)}`, { cache: "no-store" }),
   getSystemPreferences: () =>
     request<SystemPreferences>("/api/v1/system/preferences"),
   saveSystemPreferences: (preferences: SystemPreferences) =>
@@ -847,13 +887,13 @@ export const api = {
       "/api/v1/system/model-config/embedding/test",
       { method: "POST", body: JSON.stringify(b ?? {}) },
     ),
-  previewEmbeddingReset: (target: EmbeddingResetDraft) =>
+  previewEmbeddingReset: (target: EmbeddingResetDraft, scope: EmbeddingResetScope = "all") =>
     request<EmbeddingResetPreview>("/api/v1/system/model-config/embedding/reset/preview", {
-      method: "POST", body: JSON.stringify({ target }), timeoutMs: null,
+      method: "POST", body: embeddingResetBody(target, scope), timeoutMs: null,
     }),
-  startEmbeddingReset: (target: EmbeddingResetDraft, confirmationToken: string) =>
+  startEmbeddingReset: (target: EmbeddingResetDraft, confirmationToken: string, scope: EmbeddingResetScope = "all") =>
     request<EmbeddingResetJob>("/api/v1/system/model-config/embedding/reset", {
-      method: "POST", body: JSON.stringify({ target, confirmation_token: confirmationToken }),
+      method: "POST", body: embeddingResetBody(target, scope, confirmationToken), timeoutMs: null,
     }),
   getEmbeddingReset: (signal?: AbortSignal) =>
     request<EmbeddingResetJob | null>("/api/v1/system/model-config/embedding/reset", { signal }),
@@ -938,20 +978,25 @@ export const api = {
       };
       xhr.upload.onload = () => onUploadComplete?.();
       xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300)
-          resolve({
-            document: JSON.parse(xhr.responseText),
-            requestId: xhr.getResponseHeader("X-Request-Id") ?? undefined,
-          });
-        else {
+        let requestId = xhr.getResponseHeader("X-Request-Id") ?? undefined;
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve({ document: JSON.parse(xhr.responseText), requestId });
+          } catch {
+            void reportError({ operation: "upload", code: "invalid_response" }, requestId);
+            reject(new ApiError(xhr.status, "invalid_response", clientErrorMessage("uploadFailed"), requestId));
+          }
+        } else {
           let msg = clientErrorMessage("uploadFailed");
-          let requestId: string | undefined;
           try {
             const error = JSON.parse(xhr.responseText)?.error;
             msg = error?.message ?? msg;
-            requestId = error?.request_id;
+            requestId = error?.request_id ?? requestId;
           } catch {
             /* noop */
+          }
+          if (!requestId && xhr.status >= 400) {
+            void reportError({ operation: "upload", code: "http_error", status: xhr.status });
           }
           reject(
             new ApiError(
@@ -963,10 +1008,12 @@ export const api = {
           );
         }
       };
-      xhr.onerror = () =>
+      xhr.onerror = () => {
+        void reportError({ operation: "upload", code: "network" });
         reject(
           new ApiError(0, "network_error", clientErrorMessage("uploadNetwork")),
         );
+      };
       const fd = new FormData();
       fd.append("file", file);
       xhr.send(fd);
@@ -980,10 +1027,10 @@ export const api = {
       body: fd,
     });
   },
-  reprocessDocument: (sid: string, did: string, confirmationToken?: string) =>
+  reprocessDocument: (sid: string, did: string, input?: string | DocumentRecoveryRequest) =>
     request<BackgroundJob>(`/api/v1/sources/${sid}/documents/${did}/reprocess`, {
       method: "POST",
-      body: confirmationToken === undefined ? undefined : JSON.stringify({ confirmation_token: confirmationToken }),
+      body: JSON.stringify(typeof input === "string" ? { confirmation_token: input } : input),
     }),
   pauseDocument: (sid: string, did: string) =>
     request<BackgroundJob>(`/api/v1/sources/${sid}/documents/${did}/pause`, {
@@ -1204,14 +1251,14 @@ export const api = {
     request<ExplorationDetail>(`/api/v1/universe/explorations/${id}`),
 
   // 引用溯源：分块原文
-  getChunk: (sourceId: string, chunkId: string) =>
+  getChunk: (sourceId: string, chunkId: string, imageUrl?: string) =>
     request<{
       chunk_id: string;
       heading: string;
       content: string;
       source_id: string;
       source_name: string;
-    }>(`/api/v1/sources/${sourceId}/chunks/${chunkId}`),
+    }>(`/api/v1/sources/${sourceId}/chunks/${chunkId}${imageUrl ? `?${new URLSearchParams({ image_url: imageUrl })}` : ""}`),
 
   // 检索结果关联实体
   listEntities: (sid: string) =>

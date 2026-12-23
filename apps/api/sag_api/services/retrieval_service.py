@@ -45,8 +45,15 @@ def event_scores_from_evidence(sections: list[RetrievedSection]) -> EventScoreMa
     return scores
 
 
-async def published_document_inputs(sources: list[SearchSource]) -> DocumentSourceScope:
-    """Resolve only current qualified publication pointers, including paused candidates."""
+@dataclass(frozen=True)
+class PublicationSnapshot:
+    inputs: DocumentSourceScope
+    # A re-publish may retain the original engine publication ID.
+    revisions: frozenset[tuple[str, str, str, str, str | None]]
+
+
+async def publication_snapshot(sources: list[SearchSource], *, revisions: bool = True) -> PublicationSnapshot:
+    """Read qualified pointers and, for image requests, their document revisions in one query."""
     from sqlalchemy import select
 
     from sag_api.core.db import SessionLocal
@@ -55,21 +62,33 @@ async def published_document_inputs(sources: list[SearchSource]) -> DocumentSour
     by_source = {source.id: source.sag_source_config_id for source in sources}
     values: dict[str, set[str]] = {source.sag_source_config_id: set() for source in sources}
     if not by_source:
-        return {}
+        return PublicationSnapshot({}, frozenset())
+    fields = [Document.source_id, Document.sag_source_id]
+    if revisions:
+        fields.extend((Source.sag_source_config_id, Document.id, Document.published_operation_id))
     async with SessionLocal() as session:
         rows = (
             await session.execute(
-                select(Document.source_id, Document.sag_source_id).join(Source, Document.source_id == Source.id).where(
+                select(*fields).join(Source, Document.source_id == Source.id).where(
                     Document.source_id.in_(by_source),
                     Document.has_publication,
                     Source.is_deleting.is_(False),
                 )
             )
         ).all()
-    for source_id, input_id in rows:
-        if input_id:
-            values[by_source[source_id]].add(input_id)
-    return {scid: tuple(sorted(ids)) for scid, ids in values.items()}
+    for row in rows:
+        config = by_source[row.source_id]
+        if row.sag_source_id and (not revisions or row.sag_source_config_id == config):
+            values[config].add(row.sag_source_id)
+    return PublicationSnapshot(
+        {scid: tuple(sorted(ids)) for scid, ids in values.items()},
+        frozenset(tuple(row) for row in rows) if revisions else frozenset(),
+    )
+
+
+async def published_document_inputs(sources: list[SearchSource]) -> DocumentSourceScope:
+    """Resolve only current qualified publication pointers, including paused candidates."""
+    return (await publication_snapshot(sources, revisions=False)).inputs
 
 
 def filter_images_by_publication(
@@ -605,7 +624,7 @@ async def synthesize_search_answer(
     try:
         answer = await llm.complete(messages)
     except Exception as error:  # noqa: BLE001
-        log.warning("搜索答案生成失败，回退证据摘要：%s", error)
+        log.error("搜索答案生成失败，回退证据摘要", extra={"error_code": "search_answer_failed", "failure": error})
         return fallback
     return _validated_answer(answer, evidence_count) or fallback
 
@@ -637,7 +656,7 @@ async def stream_synthesize_search_answer(
     except asyncio.CancelledError:
         raise
     except Exception as error:  # noqa: BLE001
-        log.warning("搜索答案流生成失败，回退证据摘要：%s", error)
+        log.error("搜索答案流生成失败，回退证据摘要", extra={"error_code": "search_answer_failed", "failure": error})
         yield SearchAnswerUpdate(kind="completed", text=fallback)
         return
 

@@ -10,10 +10,10 @@ permissions:
 
 jobs:
   packages:
-    name: Build and test DSH packages
+    name: Build and test the AIM-KB CLI and DSH packages
     if: github.repository == 'boyanilu/AIM-Knowledge-Base' && github.event.created && !github.event.deleted
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -32,6 +32,18 @@ jobs:
           }
           node scripts/release-public.mjs --verify "$GITHUB_REF_NAME"
           node scripts/release-public.mjs --verify-latest "$GITHUB_REF_NAME" "$GITHUB_SHA"
+      - name: Build and install-test the personal CLI and bundled skill
+        working-directory: integrations/aimkb-cli
+        shell: bash
+        run: |
+          npm ci --ignore-scripts
+          npm run typecheck
+          npm run pack
+          npm test
+          npm run test:pack
+          mkdir -p "$RUNNER_TEMP/packages/cli"
+          cp artifacts/*.tgz "$RUNNER_TEMP/packages/cli/"
+          node ../../scripts/cli-release-asset.mjs "$RUNNER_TEMP/packages/cli"
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
         with:
           version: 11.7.0
@@ -45,23 +57,23 @@ jobs:
           dsh_version=$(node -p "require('./packages/dsh-kg/package.json').devDependencies['@deepseek-ai/dsh-app-boot']")
           npm install --prefix "$RUNNER_TEMP/dsh-host" --no-audit --no-fund "@deepseek-ai/dsh@$dsh_version"
           echo "DSH_BIN=$RUNNER_TEMP/dsh-host/node_modules/.bin/dsh" >> "$GITHUB_ENV"
-      - name: Install all three archives in a clean DSH profile
+      - name: Install all three DSH archives in a clean profile
         working-directory: integrations/dsh-kg
         shell: bash
         run: |
           npm --prefix ../dsh-brand run pack
-          pnpm run check:pack --with-web-integrations --pack-destination "$RUNNER_TEMP/dsh-packages"
+          pnpm run check:pack --with-web-integrations --pack-destination "$RUNNER_TEMP/packages/dsh"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
-          name: dsh-packages-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dsh-packages/*.tgz
+          name: release-packages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packages/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
 
   publish:
-    name: Publish source and DSH packages
+    name: Publish source, personal CLI and DSH packages
     needs: packages
     runs-on: ubuntu-24.04
     concurrency: publish-${{ github.repository }}
@@ -75,7 +87,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.packages.outputs.artifact }}
           merge-multiple: true
-          path: ${{ runner.temp }}/dsh-packages
+          path: ${{ runner.temp }}/packages
       - name: Revalidate the tag and build release notes from the verified packages
         shell: bash
         run: |
@@ -85,20 +97,21 @@ jobs:
           previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "$GITHUB_REF_NAME" HEAD 2>/dev/null || true)
           {
             printf '## Source code\n\n[ZIP](%s.zip) · [tar.gz](%s.tar.gz)\n\n' "$archive" "$archive"
-            node scripts/dsh-release-assets.mjs "$RUNNER_TEMP/dsh-packages" "$repo/releases/download/$GITHUB_REF_NAME"
+            node scripts/cli-release-asset.mjs "$RUNNER_TEMP/packages/cli" "$repo/releases/download/$GITHUB_REF_NAME"
+            node scripts/dsh-release-assets.mjs "$RUNNER_TEMP/packages/dsh" "$repo/releases/download/$GITHUB_REF_NAME"
             printf '## Changes\n\n'
             node scripts/release-public.mjs --notes "$GITHUB_REF_NAME"
             if [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               printf '\n[Compare %s with %s](%s/compare/%s...%s)\n' "$previous" "$GITHUB_REF_NAME" "$repo" "$previous" "$GITHUB_REF_NAME"
             fi
           } > "$RUNNER_TEMP/release-notes.md"
-      - name: Publish GitHub Release with the three tested DSH packages
+      - name: Publish GitHub Release with the four tested packages
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           # Distinguish a missing release from an API failure, including on retries.
-          packages=("$RUNNER_TEMP"/dsh-packages/*.tgz)
+          packages=("$RUNNER_TEMP"/packages/{cli,dsh}/*.tgz)
           existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
             jq -c --arg tag "$GITHUB_REF_NAME" '.[] | select(.tag_name == $tag)')
           if [[ -n "$existing" ]]; then

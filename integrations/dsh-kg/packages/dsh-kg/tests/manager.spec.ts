@@ -52,6 +52,17 @@ describe('KgConnectionManager', () => {
     expect(setup.store.save).not.toHaveBeenCalled()
   })
 
+  it('does not switch to an unrelated auto-discovered KG when the selected server is down', async () => {
+    const saved = { ...descriptor, apiUrl: 'https://other.test/api/v1', mcpUrl: 'https://other.test/mcp/', accessToken: 'other' }
+    const setup = manager()
+    setup.store.load.mockResolvedValue(saved)
+    setup.inspect.mockResolvedValueOnce({ status: 'unreachable', health: false, ready: false, sourceCount: 0 })
+    await expect(setup.instance.ensureConnected(new AbortController().signal)).resolves.toMatchObject({
+      descriptor: saved, status: 'unreachable',
+    })
+    expect(setup.inspect).toHaveBeenCalledOnce()
+  })
+
   it('does not persist or report ready when discovery handshake is incompatible', async () => {
     const setup = manager()
     setup.inspect.mockResolvedValue({ status: 'incompatible', health: true, ready: true, sourceCount: 1 })

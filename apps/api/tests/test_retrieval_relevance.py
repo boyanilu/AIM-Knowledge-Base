@@ -751,7 +751,7 @@ async def test_image_attachment_preserves_requested_text_strategy(strategy, monk
     direct = AsyncMock()
     engine = SimpleNamespace(
         _settings=Settings(_env_file=None, search_top_k=8),
-        _search=SimpleNamespace(search_chunk_vectors_by_vector=direct),
+        search_chunk_vectors_by_vector=direct,
     )
     body = GlobalSearchRequest(query="attitude", image_attachment_id="query.png", strategy=strategy)
 
@@ -790,7 +790,7 @@ async def test_image_attachment_uses_disclosed_multimodal_fallback_only_after_em
     ))
     engine = SimpleNamespace(
         _settings=Settings(_env_file=None, search_top_k=8),
-        _search=SimpleNamespace(search_chunk_vectors_by_vector=direct),
+        search_chunk_vectors_by_vector=direct,
     )
     body = GlobalSearchRequest(query="attitude", image_attachment_id="query.png", strategy="multi")
 

@@ -15,6 +15,7 @@ from sag_api.core.config import Settings
 from sag_api.core.errors import ConflictError
 from sag_api.db.models import OctxTransfer, Source
 from sag_api.enums import OctxImportAction, OctxTransferDirection, OctxTransferStatus
+from sag_api.sag.image_vectors import vector_target
 from sag_api.sag.octx_importer import import_segment_ends
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
 from sag_api.services.knowledge_bundle_export import TRANSFER_KIND, KnowledgeBundleStorage, file_sha256
@@ -25,8 +26,8 @@ from sag_api.services.octx_transfer_common import _ensure_transfer_active
 def restore_profile(settings: Settings) -> str:
     # Change the format version when the mapping or cursor semantics change.
     profile = [
-        1, configured_embedding_identity(settings), settings.sag_vector_provider,
-        settings.active_vector_generation, settings.octx_arrow_vector_reuse_enabled,
+        2, configured_embedding_identity(settings), settings.sag_vector_provider,
+        vector_target(settings), settings.octx_arrow_vector_reuse_enabled,
     ]
     return hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
 
@@ -115,6 +116,24 @@ async def claim_resume(
     return previous
 
 
+async def discard_saved_imports(session: AsyncSession, transfer: OctxTransfer) -> None:
+    """Starting over retires only unclaimed attempts for this uploader and identical ZIP."""
+    owner = transfer.checkpoint.get("requested_by_user_id")
+    if not owner or not transfer.upload_sha256:
+        return
+    await session.execute(
+        update(OctxTransfer).where(
+            OctxTransfer.direction == OctxTransferDirection.IMPORT,
+            OctxTransfer.upload_sha256 == transfer.upload_sha256,
+            OctxTransfer.status == OctxTransferStatus.FAILED,
+            OctxTransfer.checkpoint["transfer_kind"].as_string() == TRANSFER_KIND,
+            OctxTransfer.checkpoint["requested_by_user_id"].as_string() == owner,
+            OctxTransfer.checkpoint["files_staged"].as_boolean().is_(True),
+            OctxTransfer.checkpoint["resumed_by"].as_string().is_(None),
+        ).values(cancellation_requested=True).execution_options(synchronize_session=False)
+    )
+
+
 def copy_saved_plan(storage: KnowledgeBundleStorage, receipt: dict, destination: Path) -> bool:
     """The plan is a cache. Rebuild it from the new validated archive if it has changed or expired."""
     if not receipt.get("key") or not receipt.get("sha256"):
@@ -165,7 +184,9 @@ class ImportProgress:
         # Preserve the existing phase weights. Never rewind the visible progress
         # while revalidating an earlier stage on a retry.
         fraction = completed / total if total else 1
-        if phase == "restoring_vectors":
+        if phase == "restoring_images":
+            progress = 0.80 + 0.05 * (self.index + fraction) / self.total_sources
+        elif phase == "restoring_vectors":
             progress = 0.45 + 0.35 * (self.index + fraction) / self.total_sources
         else:
             within_source = 0.3 * fraction if phase == "building_plan" else 0.3 + 0.7 * fraction

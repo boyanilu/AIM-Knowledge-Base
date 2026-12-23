@@ -6,12 +6,13 @@ import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { KnowledgeBundleExportDialog } from "@/components/features/knowledge-bundle-export-dialog";
+import { useKnowledgeBundleTransferPolling } from "@/components/features/knowledge-bundle-transfer";
 import { api } from "@/lib/api";
 import type { KnowledgeBundleTransfer, Source } from "@/lib/types";
 import zh from "@/messages/zh-CN.json";
 
 vi.mock("./knowledge-bundle-transfer", () => ({
-  useKnowledgeBundleTransferPolling: () => {},
+  useKnowledgeBundleTransferPolling: vi.fn(),
 }));
 
 function transferFixture(): KnowledgeBundleTransfer {
@@ -38,6 +39,7 @@ function transferFixture(): KnowledgeBundleTransfer {
       { source_id: "src-a", code: "vectors_unavailable" },
       { document_id: "doc-1", code: "original_missing" },
       { document_id: "doc-2", code: "original_missing" },
+      { source_id: "src-a", code: "image_vectors_missing", count: 3 },
     ],
     error: null,
     created_at: "2026-12-08T00:00:00Z",
@@ -97,7 +99,12 @@ describe("KnowledgeBundleExportDialog", () => {
     return found;
   }
 
-  async function start() {
+  function task(label: string) {
+    const rows = document.querySelectorAll('section[aria-labelledby="knowledge-bundle-export-tasks"] li');
+    return Array.from(rows).find((row) => row.textContent?.startsWith(label));
+  }
+
+  async function start({ vectors = true } = {}) {
     const onOpenChange = vi.fn();
     container = document.createElement("div");
     document.body.append(container);
@@ -116,9 +123,86 @@ describe("KnowledgeBundleExportDialog", () => {
       );
     });
 
+    if (!vectors) {
+      await act(async () => document.getElementById("knowledge-bundle-include-vectors")!.click());
+    }
     await act(async () => button("开始导出").click());
     return onOpenChange;
   }
+
+  it("keeps source, graph, vector and original progress on their own steps as polling advances", async () => {
+    const transfer = transferFixture();
+    transfer.progress_detail = { phase: "snapshot", completed_sources: 0, total_sources: 2 };
+    vi.spyOn(api, "exportKnowledgeBundle").mockResolvedValue(transfer);
+    await start();
+    const { onTransfer } = vi.mocked(useKnowledgeBundleTransferPolling).mock.lastCall![0];
+    const update = (progress_detail: KnowledgeBundleTransfer["progress_detail"]) =>
+      act(async () => onTransfer({ ...transfer, progress_detail }));
+    const { taskInitLabel, taskSnapshotLabel, taskVectorsLabel, taskOriginalsLabel } = zh.KnowledgeBundle;
+    expect(task(taskInitLabel)?.textContent).toContain("信源 0/2");
+
+    for (const [kind, unit] of Object.entries({
+      documents: "文档", chunks: "文本分块", entities: "实体", events: "事件", event_entities: "事件与实体关联",
+    })) {
+      await update({ phase: "snapshot", kind, completed: 10, total: 20 });
+      expect(task(taskSnapshotLabel)?.textContent).toContain(`${unit} 10/20`);
+    }
+    expect(task(taskVectorsLabel)?.textContent).toContain("等待中");
+
+    await update({
+      phase: "vectors", kind: "entity.name", completed: 9192, total: 9240, source_index: 2, total_sources: 2,
+    });
+    expect(document.body.textContent).toContain("信源 2/2");
+    expect(task(taskSnapshotLabel)?.textContent).toContain(zh.KnowledgeBundle.taskSnapshotDone);
+    expect(task(taskVectorsLabel)?.textContent).toContain("实体名称向量 9,192/9,240");
+    expect(task(taskVectorsLabel)?.querySelector('[role="status"]')).toBeTruthy();
+    expect(document.body.textContent).not.toContain("信源 9,192/9,240");
+
+    await update({ phase: "snapshot_complete", kind: "complete", completed: 28720, total: 28720 });
+    expect(task(taskVectorsLabel)?.textContent).toContain(zh.KnowledgeBundle.taskWaitingImages);
+    expect(document.body.textContent).not.toContain("28,720");
+    await update({ phase: "originals" });
+    expect(task(taskOriginalsLabel)?.querySelector('[role="status"]')).toBeTruthy();
+    await update({ phase: "image_vectors" });
+    expect(task(taskOriginalsLabel)?.textContent).toContain(zh.KnowledgeBundle.taskOriginalsDone);
+    expect(task(taskVectorsLabel)?.textContent).toContain(zh.KnowledgeBundle.taskImageVectors);
+    await update({ phase: "packaging" });
+    expect(task(taskVectorsLabel)?.textContent).toContain(zh.KnowledgeBundle.taskVectorsDone);
+  });
+
+  it("tracks vector roles without originals and attributes a failure to the active step", async () => {
+    const transfer = { ...transferFixture(), include_originals: false, warnings: [] };
+    vi.spyOn(api, "exportKnowledgeBundle").mockResolvedValue(transfer);
+    await start();
+    const { onTransfer } = vi.mocked(useKnowledgeBundleTransferPolling).mock.lastCall![0];
+    const { taskInitLabel, taskVectorsLabel, taskOriginalsLabel, status } = zh.KnowledgeBundle;
+    expect(task(taskOriginalsLabel)).toBeUndefined();
+    for (const [kind, unit] of Object.entries({
+      "chunk.heading": "分块标题向量", "chunk.content": "分块正文向量",
+      "event.title": "事件标题向量", "event.content": "事件正文向量",
+      "event_entity.relation": "事件与实体关联向量",
+    })) {
+      await act(async () => onTransfer({
+        ...transfer, progress_detail: { phase: "vectors", kind, completed: 0, total: 2474 },
+      }));
+      expect(task(taskVectorsLabel)?.textContent).toContain(`${unit} 0/2,474`);
+    }
+    await act(async () => onTransfer({ ...transfer, status: "FAILED", progress_detail: { phase: "vectors" } }));
+    expect(task(taskVectorsLabel)?.textContent).toContain(status.FAILED);
+    expect(task(taskInitLabel)?.textContent).not.toContain(status.FAILED);
+  });
+
+  it("omits unselected vectors and never labels unknown record counts as sources", async () => {
+    const create = vi.spyOn(api, "exportKnowledgeBundle").mockResolvedValue({
+      ...transferFixture(), include_vectors: false, warnings: [],
+      progress_detail: { phase: "snapshot", kind: "unknown", completed: 10, total: 20 },
+    });
+    await start({ vectors: false });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ include_vectors: false }));
+    expect(task(zh.KnowledgeBundle.taskVectorsLabel)).toBeUndefined();
+    expect(task(zh.KnowledgeBundle.taskSnapshotLabel)?.textContent).toContain("处理中");
+    expect(document.body.textContent).not.toContain("信源 10/20");
+  });
 
   it("surfaces skipped sources and export warnings", async () => {
     vi.spyOn(api, "exportKnowledgeBundle").mockResolvedValue(transferFixture());
@@ -130,6 +214,7 @@ describe("KnowledgeBundleExportDialog", () => {
     expect(text).toContain("有 1 个信源因没有就绪文档而被跳过");
     expect(text).toContain("有 2 个原始文件缺失");
     expect(text).toContain("有 1 个信源没有可复用的向量");
+    expect(text).toContain("有 3 张图片缺少可复用的向量");
   });
 
   it("keeps the dialog available for retry if cancellation fails", async () => {

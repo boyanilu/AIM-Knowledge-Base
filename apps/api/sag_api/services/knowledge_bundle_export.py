@@ -19,11 +19,18 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, BinaryIO, TypeVar
 
 from fastapi import UploadFile
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
-from sag_api.core.errors import ConflictError, ForbiddenError, NotFoundError, ServiceUnavailableError, ValidationError
+from sag_api.core.errors import (
+    ConflictError,
+    ForbiddenError,
+    IncompleteImageIndexError,
+    NotFoundError,
+    ServiceUnavailableError,
+    ValidationError,
+)
 from sag_api.db.models import Document, Job, OctxTransfer, Source
 from sag_api.enums import (
     DocumentStatus,
@@ -34,13 +41,14 @@ from sag_api.enums import (
 from sag_api.octx.runner import BuildPackageRequest
 from sag_api.octx.storage import FileSignature, StoredUpload
 from sag_api.parsing.mineru_artifacts import assets_dir_for
+from sag_api.sag.bundle_image_vectors import export_images
 from sag_api.sag.octx_importer import extraction_model_metadata
 from sag_api.sag.octx_snapshot import export_snapshot
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
 from sag_api.services.deletion_cleanup import remove_path_strict
 from sag_api.services.octx_checkpoint import merge_checkpoint
 from sag_api.services.octx_gc_service import remove_transfer_staging
-from sag_api.services.octx_transfer_common import _create_job, _ensure_transfer_active
+from sag_api.services.octx_transfer_common import _create_job, _ensure_transfer_active, _export_progress
 
 if TYPE_CHECKING:
     from sag_api.jobs import JobQueue
@@ -322,21 +330,28 @@ async def _selected_sources(
     return [by_id[source_id] for source_id in ordered]
 
 
-async def _ready_documents(session: AsyncSession, source_id: str) -> list[Document]:
-    return list(
-        (
-            await session.scalars(
-                select(Document)
-                .where(
-                    Document.source_id == source_id,
-                    Document.is_active.is_(True),
-                    Document.status == DocumentStatus.READY,
-                    Document.sag_source_id.is_not(None),
-                )
-                .order_by(Document.created_at, Document.id)
-            )
-        ).all()
+async def _export_documents(session: AsyncSession, source: Source) -> tuple[list[Document], list[str]]:
+    # Take one inventory so a document can't move between a readiness query and
+    # a separate image check. Other unfinished uploads remain out of scope.
+    documents = await session.scalars(
+        select(Document)
+        .where(
+            Document.source_id == source.id,
+            Document.is_active.is_(True),
+            Document.sag_source_id.is_not(None),
+            or_(Document.status == DocumentStatus.READY, Document.has_incomplete_image_index),
+        )
+        .order_by(Document.created_at, Document.id)
+        .execution_options(populate_existing=True)
     )
+    ready, pending_images = [], []
+    for document in documents:
+        if document.status == DocumentStatus.READY:
+            ready.append(document)
+        else:
+            # The inventory includes only READY rows and incomplete image publications.
+            pending_images.append(f"{source.name} / {document.filename}")
+    return ready, pending_images
 
 
 async def create_export_transfer(
@@ -353,8 +368,10 @@ async def create_export_transfer(
     used_slugs: set[str] = set()
     selected: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
+    pending_images: list[str] = []
     for source in candidates:
-        documents = await _ready_documents(session, source.id)
+        documents, pending = await _export_documents(session, source)
+        pending_images.extend(pending)
         if not documents:
             skipped.append({"source_id": source.id, "name": source.name, "reason": "no_ready_documents"})
             continue
@@ -366,6 +383,8 @@ async def create_export_transfer(
                 "article_ids": [str(document.sag_source_id) for document in documents],
             }
         )
+    if pending_images:
+        raise IncompleteImageIndexError("、".join(pending_images))
     if not selected:
         raise ConflictError("no sources with READY documents are available for export")
     transfer = OctxTransfer(
@@ -608,7 +627,7 @@ def _copy_originals(
     return originals, warnings
 
 
-def _snapshot_progress_callback(
+def _source_progress_callback(
     *,
     transfer: OctxTransfer,
     session: AsyncSession,
@@ -616,23 +635,25 @@ def _snapshot_progress_callback(
     index: int,
     source_count: int,
 ):
-    state = {"value": float(transfer.progress or 0)}
-
     async def save_progress(detail: dict[str, Any]) -> None:
-        await _ensure_transfer_active(session, transfer, stage="snapshot")
-        completed = int(detail.get("completed") or 0)
-        total = max(1, int(detail.get("total") or 0))
-        fraction = 1.0 if detail.get("phase") == "snapshot_complete" else min(1.0, completed / total)
-        value = max(state["value"], 0.02 + 0.23 * (index + fraction) / source_count)
-        state["value"] = value
-        transfer.progress = round(value, 3)
-        merge_checkpoint(transfer, progress_detail={**detail, "source_id": source_id})
+        phase = detail["phase"]
+        await _ensure_transfer_active(session, transfer, stage=phase)
+        # Divide 2–50% between sources. Within each source OCTX reports progress
+        # by record kind and vector role, followed by the outer ZIP's assets.
+        fraction = {"originals": 0.70, "image_vectors": 0.90, "originals_complete": 1.0}.get(phase)
+        if fraction is None:
+            fraction = _export_progress(detail)
+        value = 0.02 + 0.48 * (index + fraction) / source_count
+        transfer.progress = max(transfer.progress, round(value, 3))
+        merge_checkpoint(transfer, progress_detail={
+            **detail, "source_id": source_id, "source_index": index + 1, "total_sources": source_count,
+        })
         await session.commit()
 
     return save_progress
 
 
-async def _run_export_step(
+async def run_bundle_step(
     session: AsyncSession,
     transfer: OctxTransfer,
     stage: str,
@@ -661,7 +682,7 @@ async def _run_export_step(
 
 async def _zip_digest(session: AsyncSession, transfer: OctxTransfer, path: Path) -> str:
     stop = threading.Event()
-    digest = await _run_export_step(
+    digest = await run_bundle_step(
         session, transfer, "hashing", asyncio.to_thread(file_sha256, path, stop=stop), stop=stop,
     )
     return "sha256:" + digest
@@ -749,7 +770,9 @@ async def _build_export(
         source = await session.get(Source, selection["source_id"])
         if source is None or source.is_deleting:
             raise ConflictError("an export source is no longer available")
-        documents = await _ready_documents(session, source.id)
+        documents, pending_images = await _export_documents(session, source)
+        if pending_images:
+            raise IncompleteImageIndexError("、".join(pending_images))
         by_id = {document.id: document for document in documents}
         expected_ids = list(selection["document_ids"])
         if list(by_id) != expected_ids or [str(by_id[item].sag_source_id) for item in expected_ids] != list(
@@ -768,7 +791,7 @@ async def _build_export(
         session_factory = await engine_manager.get_sag_session_factory(source.sag_source_config_id, source)
         producer_state = snapshots / f"{source.id}.json"
         snapshot_workspace = snapshots / source.id
-        save_progress = _snapshot_progress_callback(
+        save_progress = _source_progress_callback(
             transfer=transfer,
             session=session,
             source_id=source.id,
@@ -801,7 +824,7 @@ async def _build_export(
                 **({"vectors": "0.1"} if stats.vector_roles else {}),
             },
         )
-        await _run_export_step(session, transfer, "building", runner.build_package(request))
+        await run_bundle_step(session, transfer, "building", runner.build_package(request))
         producer = (
             json.loads(producer_state.read_text(encoding="utf-8")) if producer_state.is_file() else {"mappings": {}}
         )
@@ -817,6 +840,7 @@ async def _build_export(
             raise ValidationError("snapshot document identity mapping is incomplete")
         originals: dict[str, dict[str, Any]] = {}
         if include_originals:
+            await save_progress({"phase": "originals"})
             jobs = list((await session.scalars(select(Job).where(Job.document_id.in_(expected_ids)))).all())
             stop = threading.Event()
             copy = asyncio.to_thread(
@@ -827,25 +851,30 @@ async def _build_export(
                 destination=bundle_root / "sources" / selection["slug"],
                 stop=stop,
             )
-            originals, original_warnings = await _run_export_step(
+            originals, original_warnings = await run_bundle_step(
                 session, transfer, "originals", copy, stop=stop,
             )
             warnings.extend(original_warnings)
         for item in document_models:
             if original := originals.get(item["id"]):
                 item["original"] = original
-        source_finish_progress = 0.25 + 0.25 * (index + 1) / len(selections)
-        transfer.progress = round(source_finish_progress, 3)
-        merge_checkpoint(
-            transfer,
-            progress_detail={
-                "phase": "originals_complete",
-                "source_id": source.id,
-                "completed_sources": index + 1,
-                "total_sources": len(selections),
-            },
-        )
-        await session.commit()
+        image_vectors = None
+        if include_vectors and originals:
+            await save_progress({"phase": "image_vectors"})
+            stop = threading.Event()
+            image_vectors, missing = await run_bundle_step(
+                session, transfer, "image_vectors",
+                asyncio.to_thread(
+                    export_images, long_path(knowledge_path.parent), source.id, document_models,
+                    {doc.id: str(doc.sag_source_id) for doc in selected_documents}, settings, stop,
+                ),
+                stop=stop,
+            )
+            if missing:
+                warnings.append({"source_id": source.id, "code": "image_vectors_missing", "count": missing})
+        elif include_vectors and not include_originals:
+            warnings.append({"source_id": source.id, "code": "images_excluded"})
+        await save_progress({"phase": "originals_complete", "completed_sources": index + 1})
         metadata_sources.append(
             {
                 "id": source.id,
@@ -885,6 +914,7 @@ async def _build_export(
                 "source_id": source.id,
                 "slug": selection["slug"],
                 "knowledge_path": f"sources/{selection['slug']}/knowledge.octx",
+                **({"image_vectors": image_vectors} if image_vectors else {}),
                 "counts": counts,
                 "originals_included": include_originals,
             }
@@ -893,7 +923,7 @@ async def _build_export(
     _write_json(bundle_root / "metadata.json", {"version": BUNDLE_VERSION, "sources": metadata_sources})
     _write_json(bundle_root / "model-profiles.json", {"version": BUNDLE_VERSION, "sources": profile_sources})
     stop = threading.Event()
-    all_files, files = await _run_export_step(
+    all_files, files = await run_bundle_step(
         session, transfer, "manifest", asyncio.to_thread(_manifest_files, bundle_root, stop), stop=stop,
     )
     checksums = {file["path"]: file["sha256"] for file in files}

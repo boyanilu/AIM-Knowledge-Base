@@ -8,13 +8,16 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
-def extraction_display_percent(completed: int, total: int, *, committed: bool) -> int:
-    """Map extraction to the final 80%, reserving 100% for a committed batch."""
+def extraction_display_percent(completed: int, total: int) -> int:
+    """Leave the last ten points for publication, images and the final commit."""
     if total <= 0:
         return 20
-    if committed and completed >= total:
-        return 100
-    return min(99, 20 + round(80 * max(0, completed) / total))
+    return min(90, 20 + round(70 * max(0, completed) / total))
+
+
+def image_display_percent(verified: int, total: int) -> int:
+    """Even a fully verified manifest needs a successful publication transaction."""
+    return 95 + min(4, 4 * max(verified, 0) // total) if total > 0 else 95
 
 
 class RetrievedSection(BaseModel):
@@ -80,6 +83,8 @@ class ChunkInfo(BaseModel):
     chunk_id: str
     publication_id: str | None = Field(default=None, exclude=True)
     raw_content: str = Field(default="", exclude=True)
+    # Split-table line lookup may replace raw_content with just the contiguous rows.
+    original_raw_content: str | None = Field(default=None, exclude=True)
     # Optional offsets are hints into the published body, verified before navigation.
     source_span: tuple[int, int] | None = Field(default=None, exclude=True)
     heading: str = ""

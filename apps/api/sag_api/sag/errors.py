@@ -39,8 +39,11 @@ except Exception:  # noqa: BLE001 - 依赖缺失时退化为不可能匹配的�
 
 def operation_failure(result: OperationResult, *, stage: ErrorStage) -> UpstreamError:
     """Preserve the SDK's structured failure at the existing business boundary."""
+    message = result.failure_message or "引擎持久操作未完成"
+    if result.status == "failed" and result.checkpoint == "extract_prepared" and result.retryable is True:
+        message = "向量化或写入暂时失败，抽取结果已保留，请稍后重试。"
     return UpstreamError(
-        result.failure_message or "引擎持久操作未完成",
+        message,
         code=result.failure_code,
         layer=ErrorLayer.ENGINE,
         stage=stage,

@@ -1,7 +1,7 @@
 {
   "name": "sag-desktop",
   "productName": "SAG",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "private": true,
   "description": "SAG desktop client for macOS and Windows",
   "author": "Zleap AI",
@@ -14,11 +14,13 @@
   "main": "dist/main.js",
   "packageManager": "npm@10.9.2",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12.0"
   },
   "scripts": {
     "clean": "node ./scripts/clean.mjs",
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/*.test.mts",
+    "test:windows-installer": "node ./scripts/check-windows-installer.mjs",
+    "test:windows-backend": "node ./scripts/check-windows-backend.mjs",
     "test:packaged-web": "node ./scripts/check-packaged-web.mjs",
     "test:fnos-host": "node ./scripts/fnos-host-smoke.cjs",
     "typecheck": "tsc --noEmit",

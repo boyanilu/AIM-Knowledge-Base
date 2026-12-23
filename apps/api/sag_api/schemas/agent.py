@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from sag_api.enums import BindingTargetType, MessageRole, MessageStatus
 
@@ -77,6 +77,9 @@ class MessageOut(BaseModel):
 
     id: str
     thread_id: str
+    run_id: str | None = None
+    request_id: str | None = None
+    reply_to_id: str | None = None
     role: MessageRole
     content: str
     citations: list[dict[str, Any]]
@@ -90,6 +93,11 @@ class MessageOut(BaseModel):
     error: dict[str, Any] | None = None
     created_at: datetime
 
+    @field_validator("attachments")
+    @classmethod
+    def public_attachments(cls, attachments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{k: v for k, v in item.items() if k != "owner_id"} for item in attachments]
+
 
 class MessagePageOut(BaseModel):
     items: list[MessageOut] = Field(default_factory=list)
@@ -101,6 +109,8 @@ class AskRequest(BaseModel):
     query: str = Field(default="", max_length=4000)
     # 图片附件 id 列表（≤4，经 POST /attachments 上传）
     attachments: list[str] = Field(default_factory=list, max_length=4)
+    # Explicitly reuse only the selected attachments of a user turn in this thread.
+    history_message_id: str | None = Field(default=None, min_length=1, max_length=64)
     # @知识库 范围限定：仅在这些信源内检索（空=默认全部）
     source_ids: list[str] = Field(default_factory=list, max_length=8)
     # 联网能力由用户逐轮授权；默认关闭，开启后才暴露 Agent 配置的外部/MCP 工具。
@@ -111,6 +121,8 @@ class AskRequest(BaseModel):
 
     @model_validator(mode="after")
     def require_text_or_attachment(self):
+        if self.history_message_id and not self.attachments:
+            raise ValueError("请选择要继续提问的历史图片")
         if not self.query.strip() and not self.attachments:
             raise ValueError("问题或图片至少提供一项")
         return self

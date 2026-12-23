@@ -49,6 +49,18 @@ mineru-kit api-server --host 127.0.0.1 --port 8001 --tier standard
 
 启动后可查看[服务状态](http://127.0.0.1:8001/v1/health)。安装、模型下载和 API 接入见 [MinerU 部署指南](mineru-setup.md)。
 
+## 查看错误日志
+
+打开 **设置 → 诊断 → 最近错误**，按日期、错误码或请求 ID 筛选。点击“刷新”读取最新记录。“导出诊断日志”包含全部已加载的记录、当前会话事件和可用的桌面运行日志，分享前请检查内容。
+
+要排查一次问答，在回答下方或带有运行 ID 的错误详情里点击 **导出本轮问答诊断**，确认后下载 JSON。只有提问账号可以导出已保存的问题和回答。旧记录缺少关联信息，或其中一条消息已删除时，无法导出。
+
+文件用 `run_id` 关联本轮问答、仍在保留期内的错误和当前浏览器会话中的相关事件。`request_id` 对应 HTTP 请求，`answer.reply_to_id` 指向原问题。文件包含问答原文、当时的模型和信源范围、联网开关、工具步骤、引用及附件元数据。提示词预览可能包含系统指令和历史对话片段，长上下文会截断。分享前请检查并移除敏感内容。
+
+后端默认写入 `apps/api/.data/logs/errors.jsonl`，每个文件 512 KiB，保留一份轮转备份。修改 `SAG_DATA_DIR` 后，日志目录与引擎数据目录同级。页面最多读取当前账号和共享后台任务的最近 200 条错误，未登录请求的错误仅保存在服务端文件里。错误历史不保存问答正文，正常问答不会写入错误历史。
+
+浏览器上报失败时，按账号在本机保留最近 50 条错误。无法识别账号时不写入本地存储。没有请求 ID 的同类网络错误或超时，若相邻两次间隔小于 30 秒，会合并显示次数和最后发生时间。
+
 ## 端口被占用时
 
 把启动命令中的 `--port` 换成空闲端口，访问和检查地址也用新端口。根目录 `.env` 中的 `WEB_PORT` 和 `API_PORT` 用于 Docker Compose，对上面的命令无效。
@@ -64,7 +76,8 @@ mineru-kit api-server --host 127.0.0.1 --port 8001 --tier standard
 <details>
 <summary>使用 DSH 或其他客户端时，还要检查 apps/api/.env</summary>
 
-- 若 API 改用 `18000` 且 DSH 读取本地连接文件，设置 `SAG_DSH_PUBLIC_URL=http://127.0.0.1:18000`，重启 API 后连接文件会自动刷新。
+- 在 Windows 上，API 启动时会为个人版 CLI 和 DSH 插件生成同一份 `%APPDATA%\AIM-KB\connection.json`。文件含插件访问令牌，请勿分享。若自定义路径，请为三个进程设置相同的 `SAG_DSH_CONNECTION_FILE` 绝对路径，插件专用的 `KG_DSH_CONNECTION_FILE` 会优先于它。
+- 若 API 改用 `18000`，设置 `SAG_DSH_PUBLIC_URL=http://127.0.0.1:18000`，重启 API 后连接文件会自动刷新。
 - 若 `SAG_CLIENT_PUBLIC_URL` 或 `SAG_CLIENT_WEB_URL` 指向旧端口，分别更新为新的 API 或 Web 地址，再重启 API。
 
 </details>

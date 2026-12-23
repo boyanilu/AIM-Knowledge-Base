@@ -27,6 +27,9 @@ const messages = {
     requestTimeout: "请求超时，请检查网络后重试",
     octxExportStartBusy: "导出检查暂时繁忙，请稍后重试",
     requestFailed: "请求失败",
+    invalidResponse: "无法解析服务端响应，请重试。",
+    renderFailed: "页面加载出错，请重试。",
+    retry: "重试",
     uploadFailed: "上传失败",
     uploadNetwork: "网络错误，上传中断",
     newConversation: "新会话",
@@ -36,6 +39,11 @@ const messages = {
     queryOrAttachmentRequired: "问题或附件至少提供一项",
     conversationCreateFailed: "创建会话失败",
     connectionInterrupted: "连接中断",
+    imageAnswerUnconfirmed: "图片回答尚未定稿。请稍后刷新对话，查看已保存的回答。",
+    imageInputUnsupported: "当前问答模型不支持图片输入，请切换视觉模型。",
+    imageDecoderUnavailable: "缺少图片解码组件，暂时无法处理图片。",
+    historyImageUnavailable: "历史图片已过期或无法读取，请重新上传。",
+    historyImageForbidden: "请选择本会话中自己上传的历史图片。",
     userRejected: "用户拒绝执行",
     messageMissing: "消息不存在",
     originalQuestionMissing: "找不到原始问题",
@@ -68,6 +76,8 @@ const messages = {
     askEvent: ({ label }: ClientErrorValues) => `解释事件“${label || "-"}”的背景、关键实体和后续关联，并标出知识库依据。`,
     serverNotFound: "请求的资源不存在",
     serverConflict: "当前操作与资源状态冲突",
+    imageIndexIncomplete: ({ label }: ClientErrorValues) =>
+      `${label} 的图片索引尚未完成。请等待处理完成，或继续已暂停的任务、重试失败的任务。`,
     serverInvalidRequest: "请求内容无效，请检查后重试",
     serverUnauthorized: "登录状态已失效，请重新登录",
     serverForbidden: "你没有执行此操作的权限",
@@ -94,6 +104,9 @@ const messages = {
     requestTimeout: "The request timed out. Check your connection and try again.",
     octxExportStartBusy: "The export check is temporarily busy. Try again shortly.",
     requestFailed: "Request failed",
+    invalidResponse: "The server response could not be read. Please try again.",
+    renderFailed: "This page could not load. Please try again.",
+    retry: "Retry",
     uploadFailed: "Upload failed",
     uploadNetwork: "A network error interrupted the upload",
     newConversation: "New conversation",
@@ -103,6 +116,11 @@ const messages = {
     queryOrAttachmentRequired: "Provide a question or at least one attachment",
     conversationCreateFailed: "Failed to create conversation",
     connectionInterrupted: "Connection interrupted",
+    imageAnswerUnconfirmed: "The image answer could not be confirmed. Refresh the conversation later to check for a saved answer.",
+    imageInputUnsupported: "This model cannot process images. Select a vision model and try again.",
+    imageDecoderUnavailable: "Images cannot be processed because the image decoder is unavailable.",
+    historyImageUnavailable: "The saved image has expired or cannot be read. Upload it again.",
+    historyImageForbidden: "Choose an image you uploaded in this conversation.",
     userRejected: "User rejected the action",
     messageMissing: "Message not found",
     originalQuestionMissing: "Original question not found",
@@ -135,6 +153,8 @@ const messages = {
     askEvent: ({ label }: ClientErrorValues) => `Explain the background, key entities, and later relationships of “${label || "-"}”, citing the supporting knowledge sources.`,
     serverNotFound: "The requested resource was not found",
     serverConflict: "This action conflicts with the current resource state",
+    imageIndexIncomplete: ({ label }: ClientErrorValues) =>
+      `Image indexing is incomplete for ${label}. Wait for processing to finish, resume paused tasks, or retry failed tasks.`,
     serverInvalidRequest: "The request is invalid. Check it and try again.",
     serverUnauthorized: "Your session has expired. Sign in again.",
     serverForbidden: "You do not have permission to perform this action",
@@ -173,7 +193,11 @@ export function serverErrorMessage(
 
   const normalizedCode = (code ?? "").toLowerCase();
   let key: ClientErrorKey = "serverRequestFailed";
-  if (normalizedCode.includes("not_found") || status === 404) key = "serverNotFound";
+  if (normalizedCode === "image_input_unsupported") key = "imageInputUnsupported";
+  else if (normalizedCode === "image_decoder_unavailable") key = "imageDecoderUnavailable";
+  else if (normalizedCode === "history_image_unavailable") key = "historyImageUnavailable";
+  else if (normalizedCode === "history_image_forbidden") key = "historyImageForbidden";
+  else if (normalizedCode.includes("not_found") || status === 404) key = "serverNotFound";
   else if (normalizedCode.includes("conflict") || status === 409) key = "serverConflict";
   else if (normalizedCode.includes("unauthorized") || status === 401) key = "serverUnauthorized";
   else if (normalizedCode.includes("forbidden") || status === 403) key = "serverForbidden";

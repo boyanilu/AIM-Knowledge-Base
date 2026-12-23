@@ -128,7 +128,7 @@ describe('package manifest', () => {
 
     for (const readme of [root, zh, en]) {
       expect(readme).toContain('dsh plugin --profile web exec dsh-kg setup\n')
-      expect(readme).toContain('dsh plugin --profile web exec dsh-kg setup ./kg-dsh.json')
+      expect(readme).toContain('dsh plugin --profile web exec dsh-kg setup ./agent-connection.json')
       expect(readme).toContain('dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000')
     }
     expect(zh).toContain('docs/embedded.md')

@@ -2,8 +2,8 @@
 
 协议参照 MinerU 4.2 官方 `POST /v1/tasks` 异步任务规范：
 创建任务 → 按需 PUT 原始字节（服务端已缓存时跳过）→ 轮询 `GET /v1/tasks/{task_id}`
-→ 从完成文件的 `result_url` 下载 zip 结果。自部署服务常位于本机或内网，因此只有显式开启
-`mineru_allow_private_base_url` 时，才放行用户配置的 Base URL 指向内网/loopback；
+→ 从完成文件的 `result_url` 下载 zip 结果。自部署服务常位于本机或内网，由部署方显式放行私网地址，
+或由桌面用户单独授权一个本机回环端口。
 结果下载与带鉴权的上传必须与 Base URL 同源。
 """
 
@@ -15,6 +15,7 @@ import logging
 import os
 import time
 import unicodedata
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
@@ -342,7 +343,7 @@ class SelfHostedMinerUClient(MinerU302Client):
         return payload
 
     async def _check_base_host(self) -> None:
-        if self._allow_private:
+        if self._allow_private or _trusted_desktop_mineru(self._api_root):
             return
         parsed = urlparse(self._api_root)
         try:
@@ -352,6 +353,27 @@ class SelfHostedMinerUClient(MinerU302Client):
                 "MinerU 自部署 Base URL 指向本机或内网地址；确认可信后请设置 "
                 "SAG_MINERU_ALLOW_PRIVATE_BASE_URL=true"
             ) from exc
+
+
+def _trusted_desktop_mineru(api_root: str) -> bool:
+    # Only the isolated desktop process receives this path. Recheck on each request
+    # so revocation also applies to clients constructed before the preference changed.
+    permission = os.environ.get("SAG_DESKTOP_MINERU_PERMISSION")
+    if os.environ.get("SAG_DESKTOP_PROFILE") != "aim" or not permission:
+        return False
+    if not api_root.startswith("http://127.0.0.1:"):
+        return False
+    try:
+        port = Path(permission).read_text(encoding="ascii")
+    except (OSError, UnicodeError):
+        return False
+    return (
+        4 <= len(port) <= 5
+        and port.isdecimal()
+        and not port.startswith("0")
+        and 1024 <= int(port) <= 65535
+        and api_root == f"http://127.0.0.1:{port}"
+    )
 
 
 def _v1_api_root(base_url: str) -> str:

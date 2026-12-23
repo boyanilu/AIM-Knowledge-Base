@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -14,16 +15,19 @@ from typing import Any
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased, undefer
 
+from sag_api import __version__
 from sag_api.branding import DEFAULT_AGENT_AVATAR, DEFAULT_AGENT_NAME
-from sag_api.core.attachments import attachment_path, media_type_for_attachment
+from sag_api.core.attachments import ATTACHMENT_ID_RE, attachment_path, media_type_for_attachment
 from sag_api.core.config import settings
 from sag_api.core.error_taxonomy import ErrorCode
-from sag_api.core.errors import ConflictError, NotFoundError, ValidationError
-from sag_api.db.models import Agent, AgentBinding, Message, Source, Thread
+from sag_api.core.errors import ConfigurationError, ConflictError, NotFoundError, ValidationError
+from sag_api.db.base import new_id
+from sag_api.db.models import Agent, AgentBinding, Message, Source, Thread, User
 from sag_api.enums import BindingTargetType, MessageRole, MessageStatus
 from sag_api.generation import build_agent_messages, build_prompt_preview
-from sag_api.generation.prompt import estimate_tokens
+from sag_api.generation.prompt import estimate_tokens, prepare_image_input
 from sag_api.sag import EngineManager
 from sag_api.services.chatbot_service import query_operation
 from sag_api.services.source_service import search_source_candidates
@@ -473,12 +477,16 @@ class AskPlan:
     """一次问答的提示词计划（agent-first：检索由循环内工具按需完成，不预置资料区）。"""
 
     query: str = ""
-    messages: list[dict[str, str]] = field(default_factory=list)
+    messages: list[dict[str, Any]] = field(default_factory=list)
     citations: list[dict] = field(default_factory=list)
     prompt_preview: str = ""
     source_ids: list[str] | None = None  # @范围：限定循环内检索工具可见的信源
     source_scope: list[dict[str, str]] | None = None
     user_message_id: str | None = None
+    run_id: str | None = None
+    request_id: str | None = None
+    asked_by_id: str | None = None
+    run_config: dict = field(default_factory=dict)
     attachments: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -488,17 +496,19 @@ def build_ask_context(
     query: str,
     history: list[dict[str, str]] | None = None,
     attachments: list[dict] | None = None,
+    image_input: str | list[dict] | None = None,
     source_ids: list[str] | None = None,
 ) -> AskPlan:
     """组装带系统提示的消息（不落库，对话与 OpenAI 端点复用）。是否检索由模型经工具决定。"""
+    if attachments and image_input is None:
+        image_input, attachments = prepare_image_input(query, attachments)
     messages = build_agent_messages(
         agent.name,
         agent.persona or {},
-        query,
+        query if image_input is None else image_input,
         history=history,
         language=settings.sag_language,
         timezone=settings.timezone,
-        attachments=attachments,
     )
     return AskPlan(
         query=query,
@@ -516,18 +526,53 @@ async def prepare_ask(
     agent: Agent,
     thread: Thread,
     query: str,
+    request_id: str | None = None,
     attachments: list[str] | None = None,
+    user_id: str | None = None,
+    history_message_id: str | None = None,
     source_ids: list[str] | None = None,
     llm=None,
 ) -> AskPlan:
     """落库用户消息（含图片附件 meta）、解析历史（超上下文阈值时主动压缩），组装计划。"""
+    requested_ids = attachments or []
+    if history_message_id:
+        previous = await session.scalar(
+            select(Message.attachments).where(
+                Message.id == history_message_id,
+                Message.thread_id == thread.id,
+                Message.role == MessageRole.USER,
+            )
+        )
+        # Older single-user conversations did not record the sender. Do not
+        # assume an owner when multiple local identities exist.
+        selected = [a for a in previous or [] if isinstance(a, dict) and a.get("id") in requested_ids]
+        legacy = any(not a.get("owner_id") for a in selected)
+        single_owner = legacy and list(await session.scalars(select(User.id).limit(2))) == [user_id]
+        allowed = {
+            a["id"] for a in selected
+            if (a.get("owner_id") == user_id or (not a.get("owner_id") and single_owner))
+            and str(a.get("media_type", "")).startswith("image/")
+        }
+        if not user_id or not requested_ids or not set(requested_ids).issubset(allowed):
+            raise ValidationError("请选择本会话中自己上传的历史图片", code=ErrorCode.HISTORY_IMAGE_FORBIDDEN)
+
     resolved: list[dict] = []
-    for aid in attachments or []:
-        path = attachment_path(aid)
-        if path is None:
-            raise ValidationError(f"附件不存在或已过期：{aid}")
-        media_type = media_type_for_attachment(aid)
-        resolved.append({"id": aid, "media_type": media_type, "path": path})
+    for aid in requested_ids:
+        if not ATTACHMENT_ID_RE.fullmatch(aid):
+            raise ValidationError("图片附件标识无效")
+        resolved.append({
+            "id": aid,
+            "media_type": media_type_for_attachment(aid),
+            "path": attachment_path(aid),
+        })
+
+    image_input = None
+    if resolved:
+        image_input, resolved = await asyncio.to_thread(prepare_image_input, query, resolved)
+        if history_message_id and any(not item["path"] for item in resolved):
+            if any(item.get("decoder_unavailable") for item in resolved):
+                raise ConfigurationError("缺少图片解码组件，暂时无法处理图片", code=ErrorCode.IMAGE_DECODER_UNAVAILABLE)
+            raise ValidationError("历史图片已过期或无法读取，请重新上传", code=ErrorCode.HISTORY_IMAGE_UNAVAILABLE)
 
     selected_ids = list(dict.fromkeys(source_ids or []))
     selected_sources = await search_source_candidates(session, selected_ids) if selected_ids else []
@@ -536,10 +581,13 @@ async def prepare_ask(
     source_scope = [{"id": source_id, "name": names_by_id.get(source_id) or source_id} for source_id in selected_ids]
     user_msg = Message(
         thread_id=thread.id,
+        run_id=new_id(),
+        request_id=request_id,
+        asked_by_id=user_id,
         role=MessageRole.USER,
         content=query,
         citations=[],
-        attachments=[{k: a[k] for k in ("id", "media_type")} for a in resolved],
+        attachments=[{"id": a["id"], "media_type": a["media_type"], "owner_id": user_id} for a in resolved],
         source_scope=source_scope,
     )
     session.add(user_msg)
@@ -559,11 +607,47 @@ async def prepare_ask(
         query=query,
         history=history,
         attachments=resolved or None,
+        image_input=image_input,
         source_ids=source_ids,
     )
     plan.user_message_id = user_msg.id
+    plan.run_id = user_msg.run_id
+    plan.request_id = request_id
+    plan.asked_by_id = user_id
+    # Snapshot only the settings needed for diagnosis, never connection credentials.
+    plan.run_config = {
+        "version": __version__,
+        "llm_provider": active.settings.llm_provider,
+        "llm_model": active.settings.llm_model,
+        "context_window": active.settings.llm_context_window,
+        "embedding_model": active.settings.embedding_model,
+    }
     plan.source_scope = source_scope
     return plan
+
+
+async def get_run_messages(session: AsyncSession, run_id: str, user_id: str) -> tuple[str, Message, Message]:
+    """Resolve one owned pair. Request IDs are client supplied and may be reused."""
+    question = aliased(Message)
+    result = await session.execute(
+        select(Thread.agent_id, question, Message)
+        .options(undefer(Message.run_config))
+        .join_from(Message, Thread, Thread.id == Message.thread_id)
+        .join_from(Message, question, question.id == Message.reply_to_id)
+        .where(
+            Message.run_id == run_id,
+            Message.role == MessageRole.ASSISTANT,
+            Message.asked_by_id == user_id,
+            question.run_id == run_id,
+            question.role == MessageRole.USER,
+            question.asked_by_id == user_id,
+            question.thread_id == Message.thread_id,
+        )
+    )
+    pair = result.tuples().one_or_none()
+    if pair is None:
+        raise NotFoundError("问答记录不存在")
+    return pair
 
 
 async def delete_message(session: AsyncSession, agent_id: str, thread_id: str, message_id: str) -> None:
@@ -583,6 +667,7 @@ async def persist_answer(
     steps: list[dict] | None = None,
     prompt_preview: str = "",
     *,
+    plan: AskPlan,
     status: MessageStatus = MessageStatus.OK,
     error: dict | None = None,
 ) -> str:
@@ -591,6 +676,11 @@ async def persist_answer(
     async with session_factory() as session:
         message = Message(
             thread_id=thread_id,
+            run_id=plan.run_id,
+            request_id=plan.request_id,
+            asked_by_id=plan.asked_by_id,
+            reply_to_id=plan.user_message_id,
+            run_config=plan.run_config,
             role=MessageRole.ASSISTANT,
             content=answer,
             citations=citations,

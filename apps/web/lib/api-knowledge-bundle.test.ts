@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as clientLocale from "@/i18n/client";
 import { api } from "./api";
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -37,6 +39,17 @@ function knowledgeBundleTransfer(status: string, decisionToken?: string | null, 
     updated_at: "2026-12-08T00:00:00Z",
   };
 }
+
+it("keeps document names in the localized image index conflict when exporting", async () => {
+  vi.spyOn(clientLocale, "readClientLocale").mockReturnValue("en-US");
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ error: {
+    code: "image_index_incomplete", message: "图片索引尚未完成", incomplete_image_documents: "Reports / 第五章.pdf",
+  } }, 409)));
+  await expect(api.exportKnowledgeBundle({ all_sources: true })).rejects.toMatchObject({
+    status: 409, code: "image_index_incomplete",
+    message: expect.stringContaining("Image indexing is incomplete for Reports / 第五章.pdf"),
+  });
+});
 
 it("cancels a knowledge bundle export by its encoded transfer ID", async () => {
   const fetchMock = vi.fn().mockResolvedValue(jsonResponse({

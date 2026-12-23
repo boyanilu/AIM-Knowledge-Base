@@ -8,7 +8,7 @@ dsh-kg 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) �
 
 插件 `0.0.5` 已在 DeepSeek Harness `0.3.0-rc.4` 上验证。默认连接已运行的 KG，无需 Python。高级 embedded 模式使用 `zleap-sag==0.15.0`。
 
-从旧版插件升级时，在原 profile 中用下面的 `add` 命令覆盖安装一次。此后，DSH 在 `>=0.3.0-rc.1 <1.0.0-0` 范围内升级（含预发布版）时，无需同步升级插件。
+从 AIM 0.0.5 升级时，AIM 0.0.6 的 KG 包仍叫 `aim-lab-dsh-kg-0.0.5.tgz`。请将新包保存在新目录，在该目录为各个使用中的 profile 重新执行下方的 `add` 命令并重启 DSH。单独升级 DSH 宿主时，在 `>=0.3.0-rc.1 <1.0.0-0` 范围内（含预发布版）无需同步升级插件。
 
 先启动 KG，准备 Node.js 24.22.3 和 pnpm 11.7.0。如果尚未安装 dsh，可以运行 `npm install --global @deepseek-ai/dsh@0.3.0-rc.4`。
 
@@ -20,15 +20,19 @@ dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
-`doctor` 显示“KG 已连接”后，直接在 dsh 中提出任务，例如“在 KG 里查找上传限制，并引用原文”。如果未发现 KG，可自动发现、使用 KG 导出的连接文件，或指定本机地址：
+在 DSH 桌面版或 Web 中打开 **插件 → 已安装插件 → AIM 知识库 → 知识库连接**。本机可以选 **自动发现**，也可以填写后端地址（如 `http://127.0.0.1`）和端口（如 `18000`）。首次连接远程后端时，从 AIM **设置 → 集成 → Agent 插件 → 下载配置** 获取 `agent-connection.json`，再选 **导入配置**。文件含访问令牌，请勿上传到聊天。
+
+**测试连接** 只检查目标后端。**保存** 会重新验证 REST 和 MCP，通过后在当前 profile 生效，无需重启。此时可直接提问，例如“在 KG 里查找上传限制，并引用原文”。[连接说明](docs/usage.zh.md#保存连接)介绍了远程改端口和凭据的处理。
+
+无图形界面时，可用命令行保存连接。
 
 ```sh
 dsh plugin --profile web exec dsh-kg setup
-dsh plugin --profile web exec dsh-kg setup ./kg-dsh.json
+dsh plugin --profile web exec dsh-kg setup ./agent-connection.json
 dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 ```
 
-使用导出文件时，请在文件所在目录执行命令，或将 `./kg-dsh.json` 替换为实际路径。
+使用导出文件时，请在文件所在目录执行命令，或将 `./agent-connection.json` 替换为实际路径。
 
 ## 安装问答 skill
 

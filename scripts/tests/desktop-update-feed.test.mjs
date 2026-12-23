@@ -5,12 +5,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { cliPackage } from '../cli-release-asset.mjs';
 import { dshPackages } from '../dsh-release-assets.mjs';
 
 const root = new URL('../../', import.meta.url);
 const script = new URL('../desktop-update-feed.mjs', import.meta.url);
 const repository = 'boyanilu/AIM-Knowledge-Base';
-const installers = ['SAG-0.0.4-mac-arm64.zip', 'SAG-0.0.4-mac-arm64.dmg', 'SAG-Setup-0.0.4-win-x64.exe'];
+const installer = 'AIM-Knowledge-Base-Setup-0.0.4-win-x64.exe';
+const hash = createHash('sha512').update('windows installer').digest('base64');
+const contents = {
+  [installer]: 'windows installer',
+  [`${installer}.blockmap`]: 'blockmap',
+  'latest.yml': `version: 0.0.4\npath: ${installer}\nsha512: ${hash}\n`,
+};
+const files = Object.keys(contents);
+const checksums = files.map(name =>
+  `${createHash('sha256').update(contents[name]).digest('hex')}  ${name}\n`).join('');
 
 function builder(env) {
   return spawnSync(process.execPath, ['-e', 'console.log(JSON.stringify(require("./apps/desktop/electron-builder.config.cjs").publish))'], {
@@ -36,55 +46,59 @@ test('self-hosted feed remains available and conflicting providers are rejected'
 async function fixture(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'aim-manual-feed-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  for (const filename of installers) {
-    await writeFile(path.join(dir, filename), `signed payload ${filename}`);
-  }
-  await writeFile(path.join(dir, 'SHA256SUMS.txt'), 'test checksums\n');
+  for (const [name, content] of Object.entries(contents)) await writeFile(path.join(dir, name), content);
   return dir;
 }
 
-test('manual feed uses immutable release assets and correct SHA512 integrity metadata', async (t) => {
-  const { buildManualFeed } = await import(script);
-  const dir = await fixture(t);
-  const feed = await buildManualFeed({ assetsDir: dir, repository, tag: 'v0.0.4' });
-  for (const [name, count] of [['latest-mac.yml', 2], ['latest.yml', 1]]) {
-    const info = JSON.parse(feed[name]);
-    assert.equal(info.version, '0.0.4');
-    assert.equal(info.releaseName, 'AIM Knowledge Base v0.0.4');
-    assert.equal(info.files.length, count);
-    for (const file of info.files) {
-      const filename = decodeURIComponent(new URL(file.url).pathname.split('/').at(-1));
-      const payload = `signed payload ${filename}`;
-      assert.equal(file.url, `https://github.com/${repository}/releases/download/v0.0.4/${filename}`);
-      assert.equal(file.sha512, createHash('sha512').update(payload).digest('base64'));
-      assert.equal(file.size, Buffer.byteLength(payload));
-    }
-    assert.equal(info.path, info.files[0].url);
-    assert.equal(info.sha512, info.files[0].sha512);
-  }
+test('Windows release hashes only the installer, blockmap and metadata and serves an absolute URL', async (t) => {
+  const { prepareWindowsRelease } = await import(script);
+  const assetsDir = await fixture(t);
+  await writeFile(path.join(assetsDir, 'unrelated.zip'), 'ignore');
+  const payload = await prepareWindowsRelease({ assetsDir, repository, tag: 'v0.0.4' });
+  assert.deepEqual(payload.files, files);
+  assert.equal(payload.checksums, checksums);
+  const info = JSON.parse(payload.feed);
+  const url = `https://github.com/${repository}/releases/download/v0.0.4/${installer}`;
+  assert.equal(info.version, '0.0.4');
+  assert.equal(info.releaseName, 'AIM Knowledge Base v0.0.4');
+  assert.deepEqual(info.files, [{ url, sha512: hash, size: Buffer.byteLength(contents[installer]) }]);
+  assert.equal(info.path, url);
+  assert.equal(info.sha512, hash);
 });
 
-test('invalid targets, empty or incomplete payloads fail before publication', async (t) => {
-  const { buildManualFeed } = await import(script);
-  const dir = await fixture(t);
+test('invalid targets, incomplete Windows files and mismatched metadata fail before publication', async (t) => {
+  const { prepareWindowsRelease } = await import(script);
+  const assetsDir = await fixture(t);
+  const prepare = (options = {}) => prepareWindowsRelease({ assetsDir, repository, tag: 'v0.0.4', ...options });
   for (const tag of ['../main', 'v0.0.4-beta', 'v0.0.04', '0.0.4']) {
-    await assert.rejects(buildManualFeed({ assetsDir: dir, repository, tag }), /Expected stable/);
+    await assert.rejects(prepare({ tag }), /Expected stable/);
   }
-  await assert.rejects(buildManualFeed({ assetsDir: dir, repository: '../SAG', tag: 'v0.0.4' }), /Invalid GitHub/);
-  await writeFile(path.join(dir, 'SAG-Setup-0.0.4-win-x64.exe'), '');
-  await assert.rejects(buildManualFeed({ assetsDir: dir, repository, tag: 'v0.0.4' }), /empty release payload/);
+  await assert.rejects(prepare({ repository: '../SAG' }), /Invalid GitHub/);
+  for (const field of ['version', 'path', 'sha512']) {
+    await writeFile(path.join(assetsDir, 'latest.yml'), contents['latest.yml'].replace(field + ': ', field + ': wrong'));
+    await assert.rejects(prepare(), /metadata does not match/);
+  }
+  await writeFile(path.join(assetsDir, 'latest.yml'), contents['latest.yml']);
+  await writeFile(path.join(assetsDir, installer), '');
+  await assert.rejects(prepare(), /empty release payload/);
+  await writeFile(path.join(assetsDir, installer), contents[installer]);
+  await rm(path.join(assetsDir, installer + '.blockmap'));
+  await assert.rejects(prepare(), /ENOENT/);
 });
 
 const stableRelease = { draft: false, prerelease: false, assets: [] };
-const dshRelease = { ...stableRelease, assets: dshPackages.map(({ filename }) => ({ name: filename, state: 'uploaded' })) };
+const uploadedAsset = name => ({ name, state: 'uploaded', size: 100 });
+const packageRelease = {
+  ...stableRelease, assets: [...dshPackages, cliPackage].map(({ filename }) => uploadedAsset(filename)),
+};
 const desktopRelease = {
-  ...stableRelease, assets: [...dshRelease.assets, ...['SHA256SUMS.txt', ...installers].map((name) => ({ name, state: 'uploaded' }))],
+  ...stableRelease, assets: [...packageRelease.assets, ...['SHA256SUMS.txt', ...files].map(uploadedAsset)],
 };
 const updateChannel = { draft: false, prerelease: true, assets: [{ name: 'latest.yml' }, { name: 'latest-mac.yml' }] };
 
 async function publication(t, {
-  target = repository, channel = updateChannel, published = stableRelease,
-  remoteChecksums = 'test checksums\n', uploadFailures = 0, failInstallers = false,
+  target = repository, channel = updateChannel, published = packageRelease,
+  remoteChecksums = checksums, uploadFailures = 0, failInstallers = false,
 } = {}) {
   const { publishDesktopRelease } = await import(script);
   const assetsDir = await fixture(t);
@@ -102,6 +116,9 @@ async function publication(t, {
       const dir = args[args.indexOf('--dir') + 1];
       const filename = args[args.indexOf('--pattern') + 1];
       await writeFile(path.join(dir, filename), filename === 'SHA256SUMS.txt' ? remoteChecksums : 'previous metadata');
+    }
+    if (args[1] === 'upload' && args[2] === 'v0.0.4' && args[3].endsWith('SHA256SUMS.txt')) {
+      assert.equal(await readFile(args[3], 'utf8'), checksums);
     }
     if (args[1] === 'upload' && args[2] === 'v0.0.4' && failInstallers && !args[3].endsWith('SHA256SUMS.txt')) {
       throw new Error('interrupted installer upload');
@@ -124,18 +141,18 @@ test('publication rejects another repository before calling GitHub', async (t) =
   assert.equal(calls.length, 0);
 });
 
-test('manual publication preserves the three DSH packages when attaching installers', async (t) => {
-  const { calls, error } = await publication(t, { target: repository.toLowerCase(), channel: null, published: dshRelease });
+test('first publication preserves all four packages and creates a Windows-only update channel', async (t) => {
+  const { calls, error } = await publication(t, { target: repository.toLowerCase(), channel: null, published: packageRelease });
   assert.equal(error, undefined);
   const writes = calls.filter((args) => args[0] === 'release');
   assert.deepEqual(writes.map((args) => args.slice(1, 3)), [
     ['upload', 'v0.0.4'], ['upload', 'v0.0.4'], ['create', 'desktop-manual-updates'],
   ]);
   assert.equal(path.basename(writes[0][3]), 'SHA256SUMS.txt');
-  assert.deepEqual(writes[1].slice(3, writes[1].indexOf('--repo')).map((file) => path.basename(file)), [...installers].sort());
+  assert.deepEqual(writes[1].slice(3, writes[1].indexOf('--repo')).map((file) => path.basename(file)), files);
   assert.ok(writes.every((args) => !args.includes('--clobber')));
   assert.deepEqual(writes[2].slice(3, writes[2].indexOf('--repo')).map((file) => path.basename(file)).sort(),
-    ['latest-mac.yml', 'latest.yml']);
+    ['latest.yml']);
   assert.ok(writes[2].includes('--prerelease'));
   assert.ok(writes[2].includes('--latest=false'));
 });
@@ -148,7 +165,7 @@ test('a failed installer upload leaves the channel untouched and a retry only ad
   const retry = await publication(t, { published: partial });
   assert.equal(retry.error, undefined);
   const upload = retry.calls.find((args) => args[1] === 'upload' && args[2] === 'v0.0.4');
-  assert.deepEqual(upload.slice(3, upload.indexOf('--repo')).map((file) => path.basename(file)), [installers.at(-1)]);
+  assert.deepEqual(upload.slice(3, upload.indexOf('--repo')).map((file) => path.basename(file)), [files.at(-1)]);
   assert.equal(upload.includes('--clobber'), false);
 });
 
@@ -171,14 +188,19 @@ test('publication retry resumes feed upload without overwriting a verified versi
   assert.equal(uploads.length, 1);
   assert.equal(uploads[0][2], 'desktop-manual-updates');
   assert.ok(uploads[0].includes('--clobber'));
+  assert.ok(!calls.flat().some(arg => arg.endsWith('latest-mac.yml')));
+  assert.equal(path.basename(uploads[0][3]), 'latest.yml');
 });
 
 test('unverified or conflicting assets block both installer and feed uploads', async (t) => {
   for (const [published, reason] of [
     [desktopRelease, /checksums differ/],
-    [{ ...stableRelease, assets: [{ name: 'unknown.zip', state: 'uploaded' }] }, /no checksum manifest/],
-    [{ ...stableRelease, assets: dshRelease.assets.slice(1) }, /no checksum manifest/],
-    [{ ...stableRelease, assets: [...dshRelease.assets, { name: 'extra.tgz', state: 'uploaded' }] }, /no checksum manifest/],
+    [stableRelease, /Missing DSH or CLI/],
+    [{ ...stableRelease, assets: packageRelease.assets.slice(0, -1) }, /Missing DSH or CLI/],
+    [{ ...stableRelease, assets: packageRelease.assets.slice(1) }, /Missing DSH or CLI/],
+    [{ ...stableRelease, assets: [...packageRelease.assets, uploadedAsset('extra.tgz')] }, /Unexpected/],
+    [{ ...stableRelease, assets: [...packageRelease.assets, uploadedAsset(installer)] }, /no checksum manifest/],
+    [{ ...stableRelease, assets: [{ ...uploadedAsset(cliPackage.filename), size: 0 }] }, /Incomplete release asset/],
     [{ ...stableRelease, assets: [{ name: 'SHA256SUMS.txt', state: 'starter' }] }, /Incomplete release asset/],
   ]) {
     const { calls, error } = await publication(t, { published, remoteChecksums: 'different artifacts' });

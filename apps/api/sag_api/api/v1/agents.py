@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
+from contextlib import aclosing
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
@@ -232,8 +233,14 @@ async def messages(
     agent = await svc.get_agent(session, agent_id)
     thread = await svc.get_thread(session, agent.id, thread_id)
     page = await svc.list_messages_page(session, thread.id, limit=limit, cursor=cursor)
+    items = []
+    for message in page.items:
+        item = MessageOut.model_validate(message)
+        if message.asked_by_id != _user.id:
+            item.run_id = item.request_id = item.reply_to_id = None
+        items.append(item)
     return MessagePageOut(
-        items=[MessageOut.model_validate(message) for message in page.items],
+        items=items,
         next_cursor=page.next_cursor,
         has_more=page.has_more,
     )
@@ -340,6 +347,7 @@ async def ask(
     agent_id: str,
     thread_id: str,
     body: AskRequest,
+    request: Request,
     _user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     engine_manager: EngineManager = Depends(get_engine_manager),
@@ -356,16 +364,20 @@ async def ask(
         agent=agent,
         thread=thread,
         query=body.query,
+        request_id=request.state.request_id,
         attachments=body.attachments,
+        user_id=_user.id,
+        history_message_id=body.history_message_id,
         source_ids=body.source_ids,
         llm=llm,
     )
+    request.state.run_id = plan.run_id
     web_enabled = body.effective_web_enabled
 
     async def event_gen():
         last = None
         try:
-            async for event in agent_service.generate_stream(
+            stream = agent_service.generate_stream(
                 SessionLocal,
                 plan=plan,
                 agent=agent,
@@ -375,24 +387,33 @@ async def ask(
                 tool_registry=tool_registry,
                 runtime=agent_runtime,
                 knowledge_only=not web_enabled,
-            ):
-                last = event
-                yield _sse(event.type, event.data)
-        except Exception as e:  # noqa: BLE001
-            log.exception("ask 流异常终止：%s", e)
-            run_id = last.data.get("run_id", "") if last is not None else ""
+            )
+            async with aclosing(stream):
+                async for event in stream:
+                    encoded = _sse(event.type, event.data)
+                    last = event
+                    yield encoded
+        except Exception as error:  # noqa: BLE001
+            log.error(
+                "ask 流异常终止 (%s)", type(error).__name__,
+                exc_info=not plan.attachments,
+                extra={"error_code": ErrorCode.STREAM_ERROR, "run_id": plan.run_id, "failure": error},
+            )
+            if last and last.type in (EventType.RUN_COMPLETED, EventType.RUN_FAILED, EventType.RUN_CANCELLED):
+                return
             sequence = int(last.data.get("sequence", 0)) + 1 if last is not None else 0
             data = {
                 "version": 1,
                 "type": EventType.RUN_FAILED.value,
-                "run_id": run_id,
+                "run_id": plan.run_id,
                 "sequence": sequence,
                 "timestamp": datetime.now(UTC).isoformat(),
                 "turn": 0,
                 "payload": {
+                    "output_unconfirmed": True,
                     "error": {
                         "code": ErrorCode.STREAM_ERROR,
-                        "message": f"生成中断：{getattr(e, 'message', None) or e}",
+                        "message": "生成中断，回答尚未定稿，请刷新会话确认。",
                         "retryable": True,
                         "details": {},
                     }

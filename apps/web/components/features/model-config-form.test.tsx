@@ -195,7 +195,9 @@ describe("self-hosted MinerU", () => {
     expect(container.querySelector("#mineru-model")).toBeNull();
     expect(container.querySelector<HTMLInputElement>("#mineru-url")!.value).toBe("");
     expect(container.querySelector<HTMLInputElement>("#mineru-key")!.value).toBe("");
-    expect(fieldDescription("#mineru-url")).toBe("mineruSelfHostedHint");
+    expect(fieldDescription("#mineru-url")).toBe(
+      process.env.NEXT_PUBLIC_AIM_DESKTOP === "1" ? "mineruDesktopHint" : "mineruSelfHostedHint",
+    );
     expect(fieldDescription("#mineru-key")).toBe("mineruKeyReset");
     await save("parserTitle");
     expect(mocks.saveModelConfig).not.toHaveBeenCalled();
@@ -507,7 +509,7 @@ describe("generation connection tests", () => {
   });
 });
 
-describe("resetting all knowledge base vectors", () => {
+describe("rebuilding knowledge base vectors", () => {
   const target = { model: "target-model", dimensions: 8, provider: "openai" };
   const draft = { embedding_model: target.model, embedding_dimensions: target.dimensions };
   const queued = { id: "job-reset", status: "queued", stage: "queued", progress: 0, target,
@@ -516,22 +518,135 @@ describe("resetting all knowledge base vectors", () => {
   const preview = { confirmation_token: "reset-token", target, source_count: 1, document_count: 3,
     distribution: [{ model: "historical-model", dimensions: 3, document_count: 2 },
       { model: null, dimensions: null, document_count: 1 }] };
+  const multimodal = { ...original, embedding_model: "DashScope/Qwen3-VL-Embedding:latest" };
+  const imagePreview = { ...preview, scope: "images_only", target: { ...target, model: multimodal.embedding_model },
+    image_references: 15, image_filtered: 5, image_total: 10, image_reused: 4, image_pending: 6 };
+  const scope = (value: string) =>
+    container.querySelector<HTMLInputElement>(`input[name="embedding-reset-scope"][value="${value}"]`);
   const resetButton = () => [...container.querySelectorAll("button")]
     .find(button => button.textContent === english.ModelConfig.resetAll)!;
 
-  it("enables the reset only for a different model or effective index dimension", async () => {
+  it("allows a full rebuild of a saved text model and requires saving connection-only edits", async () => {
     mocks.getModelConfig.mockResolvedValue({ ...original, embedding_dimensions: null });
+    mocks.previewEmbeddingReset.mockResolvedValue(preview);
     await mount();
-    expect(resetButton().disabled).toBe(true);
+    expect(scope("images_only")).toBeNull();
+    await act(async () => resetButton().click());
+    expect(mocks.previewEmbeddingReset).toHaveBeenCalledExactlyOnceWith({}, "all");
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="alertdialog"] button')!.click());
     await edit("#emb-dims", "1024");
     await edit("#emb-url", "https://new.invalid/v1");
     await edit("#emb-key", "changed-key");
     expect(resetButton().disabled).toBe(true);
+    expect(container.textContent).toContain(english.ModelConfig.resetSaveHint);
     await edit("#emb-dims", "2048");
     expect(resetButton().disabled).toBe(false);
     await edit("#emb-dims", "");
     await edit("#emb-model", "changed-model");
     expect(resetButton().disabled).toBe(false);
+  });
+
+  it("previews and starts the saved model's image backfill, reporting coverage separately from processed documents", async () => {
+    mocks.getModelConfig.mockResolvedValue(multimodal);
+    mocks.previewEmbeddingReset.mockResolvedValue(imagePreview);
+    const scanning = { ...queued, ...imagePreview, status: "running", stage: "scanning", completed_documents: 1 };
+    mocks.startEmbeddingReset.mockImplementation(async () => {
+      mocks.getEmbeddingReset.mockResolvedValue(scanning);
+      return scanning;
+    });
+    await mount();
+    expect(scope("images_only")?.checked).toBe(true);
+    await act(async () => resetButton().click());
+    expect(mocks.previewEmbeddingReset).toHaveBeenCalledExactlyOnceWith({}, "images_only");
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("15 image references, filtered out 5");
+    expect(dialog.textContent).toContain("4 reusable image vectors and 6 to build");
+    expect(dialog.textContent).toContain(english.ModelConfig.resetCost);
+    expect(dialog.textContent).not.toContain(english.ModelConfig.resetPriorModels);
+    const confirm = [...dialog.querySelectorAll("button")].find(button =>
+      button.textContent === english.ModelConfig.resetImageConfirm)!;
+    await act(async () => confirm.click());
+    expect(mocks.startEmbeddingReset).toHaveBeenCalledExactlyOnceWith({}, preview.confirmation_token, "images_only");
+    expect(container.textContent).toContain(english.ModelConfig.resetScanning);
+    expect(container.textContent).toContain("1 / 3 documents processed");
+    expect(container.querySelector('[role="progressbar"]')).toBeNull();
+    const indexing = { ...scanning, stage: "images", completed_documents: 2, image_indexed: 3 };
+    mocks.getEmbeddingReset.mockResolvedValue(indexing);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(container.textContent).toContain("7 / 10 images indexed (70%) · 3 new · 4 reused");
+    expect(container.textContent).not.toContain("0 / 50");
+    mocks.getEmbeddingReset.mockResolvedValue({ ...indexing, status: "succeeded", stage: "completed",
+      completed_documents: 3, image_failed: 3, image_failures: [{
+        source_id: "s1", document_id: "d1", filename: "manual.pdf", error_type: "MissingImage",
+      }] });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(container.textContent).toContain(english.ModelConfig.resetCompleteWithImageFailures);
+    expect(container.textContent).toContain("Failed to index 3 images");
+    expect(container.textContent).toContain("1 document(s)");
+    expect(container.textContent).toContain("manual.pdf · MissingImage");
+    expect(container.textContent).toContain("3 / 3 documents processed");
+    expect(container.textContent).toContain(english.ModelConfig.resetImageRetryHint);
+    expect(mocks.getModelConfig).toHaveBeenCalledTimes(1);
+    expect(resetButton().disabled).toBe(false);
+  });
+
+  it("returns a no-work summary without starting a job, including source errors with no image count", async () => {
+    mocks.getModelConfig.mockResolvedValue(multimodal);
+    mocks.previewEmbeddingReset.mockResolvedValue({ ...imagePreview, image_reused: 10, image_pending: 0,
+      image_failed: 0, image_failures: [{ source_id: "s1", document_id: "d1", filename: "book.pdf",
+        error_type: "MissingMarkdown" }] });
+    await mount();
+    await act(async () => resetButton().click());
+    expect(container.textContent).toContain(english.ModelConfig.resetNothingPending);
+    expect(container.textContent).toContain("10 reusable image vectors and 0 to build");
+    expect(container.textContent).toContain("book.pdf · MissingMarkdown");
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(mocks.startEmbeddingReset).not.toHaveBeenCalled();
+    expect(resetButton().disabled).toBe(false);
+    await act(async () => scope("all")!.click());
+    expect(container.textContent).not.toContain(english.ModelConfig.resetNothingPending);
+    mocks.previewEmbeddingReset.mockResolvedValue({ ...imagePreview, scope: "all" });
+    await act(async () => resetButton().click());
+    expect(mocks.previewEmbeddingReset).toHaveBeenLastCalledWith({}, "all");
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(english.ModelConfig.resetPriorModels);
+  });
+
+  it("keeps a partial rebuild visible after reopening and never rounds incomplete coverage up to 100%", async () => {
+    mocks.getModelConfig.mockResolvedValue(multimodal);
+    mocks.getEmbeddingReset.mockResolvedValue({ ...queued, scope: "all", status: "succeeded", stage: "completed",
+      image_total: 2041, image_reused: 0, image_indexed: 2040, image_failed: 1, completed_documents: 3 });
+    await mount();
+    expect(container.textContent).toContain(english.ModelConfig.resetCompleteWithImageFailures);
+    expect(container.textContent).toContain("2040 / 2041 images indexed (99%)");
+    expect(scope("images_only")?.checked).toBe(true);
+    expect(resetButton().disabled).toBe(false);
+  });
+
+  it("blocks image backfills with pending connection changes and forces a full rebuild for a new dimension", async () => {
+    mocks.getModelConfig.mockResolvedValue(multimodal);
+    mocks.previewEmbeddingReset.mockResolvedValue(preview);
+    await mount();
+    await edit("#emb-key", "new-key");
+    expect(resetButton().disabled).toBe(true);
+    expect(scope("images_only")).toBeNull();
+    expect(container.textContent).toContain(english.ModelConfig.resetSaveHint);
+    await edit("#emb-dims", "8");
+    expect(scope("images_only")).toBeNull();
+    expect(container.textContent).toContain(english.ModelConfig.resetFullHint);
+    await act(async () => resetButton().click());
+    expect(mocks.previewEmbeddingReset).toHaveBeenCalledExactlyOnceWith({
+      embedding_api_key: "new-key", embedding_dimensions: 8,
+    }, "all");
+  });
+
+  it("does not confirm an unscoped legacy preview for an image-only request", async () => {
+    mocks.getModelConfig.mockResolvedValue(multimodal);
+    mocks.previewEmbeddingReset.mockResolvedValue(preview);
+    await mount();
+    await act(async () => resetButton().click());
+    expect(container.textContent).toContain(english.ModelConfig.resetScopeMismatch);
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(mocks.startEmbeddingReset).not.toHaveBeenCalled();
   });
 
   it("tests the embedding draft before confirmation and keeps cancel focused without queueing", async () => {
@@ -541,7 +656,7 @@ describe("resetting all knowledge base vectors", () => {
     await edit("#emb-model", target.model);
     await edit("#emb-dims", "8");
     await act(async () => resetButton().click());
-    expect(mocks.previewEmbeddingReset).toHaveBeenCalledExactlyOnceWith(draft);
+    expect(mocks.previewEmbeddingReset).toHaveBeenCalledExactlyOnceWith(draft, "all");
     const dialog = document.querySelector('[role="alertdialog"]')!;
     expect(dialog.textContent).toContain("historical-model · dimensions: 3 · documents: 2");
     expect(dialog.textContent).toContain("Unrecorded model · dimensions: unknown · documents: 1");
@@ -569,7 +684,7 @@ describe("resetting all knowledge base vectors", () => {
     const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')]
       .find(button => button.textContent === english.ModelConfig.resetConfirm)!;
     await act(async () => confirm.click());
-    expect(mocks.startEmbeddingReset).toHaveBeenCalledExactlyOnceWith(draft, preview.confirmation_token);
+    expect(mocks.startEmbeddingReset).toHaveBeenCalledExactlyOnceWith(draft, preview.confirmation_token, "all");
     expect(resetButton().disabled).toBe(true);
     expect(container.textContent).toContain(english.ModelConfig.resetQueued);
     expect(container.textContent).not.toContain("0 / 50");
@@ -590,7 +705,7 @@ describe("resetting all knowledge base vectors", () => {
     expect(container.textContent).toContain(english.ModelConfig.resetComplete);
     expect(container.querySelector<HTMLInputElement>("#emb-model")!.value).toBe(target.model);
     expect(mocks.refreshCapabilities).toHaveBeenCalledTimes(1);
-    expect(resetButton().disabled).toBe(true);
+    expect(resetButton().disabled).toBe(false);
     await edit("#emb-model", "next-target");
     expect(resetButton().disabled).toBe(false);
     await act(async () => root.unmount());

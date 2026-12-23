@@ -1,6 +1,6 @@
 {
   "name": "@aim-lab/dsh-kg",
-  "description": "Local KG personal knowledge base plugin for DeepSeek Harness",
+  "description": "在对话中搜索 AIM 知识库、查看图片、上传和管理文档。",
   "version": "0.0.5",
   "keywords": [
     "deepseek-harness",
@@ -22,6 +22,7 @@
       "default": "./lib/index.js"
     },
     "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml"
   },
@@ -29,6 +30,8 @@
     "lib/**/*.js",
     "lib/**/*.d.ts",
     "cordis.patch.yml",
+    "locale/*.json",
+    "docs/DETAIL*.md",
     "runtime",
     "scripts/setup-runtime.mjs",
     "docs/embedded.md",

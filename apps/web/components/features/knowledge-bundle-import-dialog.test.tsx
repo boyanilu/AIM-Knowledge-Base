@@ -138,6 +138,21 @@ describe("KnowledgeBundleImportSummary", () => {
     expect(html).toContain("0 个信源");
     expect(html).not.toMatch(/<li(?:\s|>)/);
   });
+
+  it("reports final image counts separately from sources without image search", () => {
+    const html = renderSummary(transferFixture({
+      status: "READY",
+      sources: [
+        { source_id: "a", image_index: { status: "enabled", total: 7, reused: 5, rebuilt: 2 } },
+        { source_id: "b", image_index: { status: "no_originals", total: 0, reused: 0, rebuilt: 0 } },
+        { source_id: "c", image_index: { status: "disabled", total: 3, reused: 0, rebuilt: 0 } },
+      ],
+    }));
+    expect(html).toContain("已恢复 7 张图片的向量，复用 5 张，补建 2 张");
+    expect(html).toContain(zh.KnowledgeBundle.imagesUnavailable);
+    expect(html).toContain("保留 3 张图片，跳过图片索引");
+    expect(html).not.toContain(zh.KnowledgeBundle.imageRebuildCost);
+  });
 });
 
 describe("knowledgeBundleArtifactFilename", () => {
@@ -505,7 +520,25 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     expect(document.querySelector("#knowledge-bundle-reset-vectors")).not.toBeNull();
   });
 
-  it("does not offer a forced reset when every source has compatible vectors", async () => {
+  it("updates image reuse and cost before confirming a forced reset", async () => {
+    await mountDialog({
+      transfer: decisionTransfer({
+        sources: [{
+          source_id: "src-a", vector_status: "compatible",
+          image_index: { status: "enabled", total: 2, reused: 2, rebuilt: 0 },
+        }],
+      }),
+    });
+    await chooseFile();
+    expect(document.body.textContent).toContain("预计复用 2 张，补建 0 张");
+    expect(document.body.textContent).not.toContain(zh.KnowledgeBundle.imageRebuildCost);
+    const reset = document.querySelector<HTMLButtonElement>("#knowledge-bundle-reset-vectors");
+    await act(async () => reset!.click());
+    expect(document.body.textContent).toContain("预计复用 0 张，补建 2 张");
+    expect(document.body.textContent).toContain(zh.KnowledgeBundle.imageRebuildCost);
+  });
+
+  it("does not offer a forced reset when every text-only source has compatible vectors", async () => {
     await mountDialog({
       transfer: decisionTransfer({
         sources: [

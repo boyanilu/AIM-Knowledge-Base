@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local'
 import { profileConnectionSettings, type CliProfileOptions } from './profile-settings.js'
@@ -122,7 +122,10 @@ export async function createCliRuntime(options: CliProfileOptions = {}): Promise
       const layer = await activatedLayer(() => ctx.plugin({
         inject: ['credentials'],
         apply(child: Context) {
-          store = new KgConnectionStore({ credentials: child.credentials, settings: profileConnectionSettings(options) })
+          store = new KgConnectionStore({
+            credentials: child.credentials, settings: profileConnectionSettings(options),
+            profile: basename(resolve(options.profileDir ?? process.cwd())),
+          })
         },
       }))
       if (store === undefined) {

@@ -31,7 +31,9 @@ async function client() {
   })
   const ctx = {
     effect: (fn: () => void) => fn(),
-    inject: (_: unknown, fn: (scope: any) => void) => fn(ctx),
+    inject: (services: string[], fn: (scope: any) => void) => {
+      if (services.every(name => name in ctx)) fn(ctx)
+    },
     locale: { register: vi.fn(), bind: () => (key: string) => key },
     sidebarRightTabs: { register(value: unknown) { definition = value } },
     documentPreviews: { register(value: unknown) { renderer = value } },

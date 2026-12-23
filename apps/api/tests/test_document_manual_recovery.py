@@ -15,7 +15,9 @@ from sag_api.jobs.inproc import InProcessAsyncQueue
 from sag_api.services.document_service import pause_document, resume_document
 from sag_api.services.source_operation_service import acquire_source_processing_lease
 from tests.document_requests import (
+    RecordingQueue,
     UncommittedDocumentManager,
+    assert_publication_dispatch,
     controller_processing_identity,
     document_receipt,
     document_request,
@@ -277,14 +279,94 @@ async def test_restart_leaves_every_unfinished_document_operation_for_manual_act
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stage", "bound", "expected"),
+    [
+        ("extracting", True, "extracting"),
+        ("waiting_manual", True, "extracting"),
+        ("waiting_retry", True, "extracting"),
+        ("queued", False, "waiting_manual"),
+        ("waiting_manual", False, "waiting_manual"),
+        ("parsing", False, "parsing"),
+        ("indexing", True, "indexing"),
+    ],
+)
+async def test_restart_preserves_the_paused_step_without_replaying_extraction(stage, bound, expected):
+    await init_db()
+    _, document_id, job_id, _ = await seed_document()
+    async with SessionLocal() as session:
+        document = await session.get(Document, document_id)
+        document.processing_stage = stage
+        document.processing_run_id = "interrupted-run"
+        document.progress = 43
+        document.processed_chunks, document.total_chunks = 1, 3
+        job = await session.get(Job, job_id)
+        if not bound:
+            job.payload = {"control_revision": document.control_revision}
+        await session.commit()
+    queue = InProcessAsyncQueue(SessionLocal, ReadOnlyRecoveryEngine(None))
+    for _ in range(2):
+        await queue._recover()
+        assert queue._queue.empty()
+        async with SessionLocal() as session:
+            document = await session.get(Document, document_id)
+            job = await session.get(Job, job_id)
+            assert job.status == JobStatus.PAUSED and job.payload["_scheduler"]["blocked_reason"] == "manual_recovery"
+            assert document.status == DocumentStatus.PAUSED and document.processing_run_id is None
+            assert document.processing_stage == expected
+            assert (document.progress, document.processed_chunks, document.total_chunks) == (43, 1, 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["ahead", "other-request", "other-total", "older"])
+async def test_restart_recovers_only_newer_extraction_counts_from_the_bound_receipt(case):
+    await init_db()
+    _, document_id, job_id, request = await seed_document()
+    async with SessionLocal() as session:
+        document = await session.get(Document, document_id)
+        document.processing_stage = "extracting"
+        document.progress = 43 if case == "older" else 20
+        document.processed_chunks, document.total_chunks = int(case == "older"), 3
+        (await session.get(Job, job_id)).progress = document.progress / 100
+        await session.commit()
+    result = document_receipt(request).model_copy(update={
+        "status": "running", "checkpoint": "indexed",
+        "request_digest": "wrong" if case == "other-request" else request.context.request_digest,
+        "extraction_progress": {"chunk_succeeded": 0 if case == "older" else 1,
+                                "chunk_total": 4 if case == "other-total" else 3},
+    })
+    engine = ReadOnlyRecoveryEngine(result)
+    queue = InProcessAsyncQueue(SessionLocal, engine)
+    await queue._recover()
+    assert engine.status_reads == [request.context.operation_id] and queue._queue.empty()
+    async with SessionLocal() as session:
+        document, job = await session.get(Document, document_id), await session.get(Job, job_id)
+        assert (document.status, document.processing_stage) == (DocumentStatus.PAUSED, "extracting")
+        assert job.status == JobStatus.PAUSED
+        expected = (1, 3, 43) if case in {"ahead", "older"} else (0, 3, 20)
+        assert (document.processed_chunks, document.total_chunks, document.progress) == expected
+        assert job.progress == document.progress / 100
+
+
+async def _recover_dispatch(queue):
+    await queue._recover()
+    job_ids = []
+    while not queue._queue.empty():
+        job_ids.append(queue._queue.get_nowait()[2])
+        queue._queue.task_done()
+    async with SessionLocal() as reader:
+        await assert_publication_dispatch(reader, job_ids)
+    return set(job_ids)
+
+
+@pytest.mark.asyncio
 async def test_restart_reconciles_only_an_already_committed_receipt_once():
     await init_db()
     source_id, document_id, job_id, request = await seed_document()
     engine = ReadOnlyRecoveryEngine(document_receipt(request, chunk_count=2, event_count=1))
     queue = InProcessAsyncQueue(SessionLocal, engine, concurrency=2)
-    await queue._recover()
-    await queue._recover()
-    assert queue._queue.empty()
+    scheduled = await _recover_dispatch(queue)
+    assert await _recover_dispatch(queue) == scheduled
     async with SessionLocal() as reader:
         document = await reader.get(Document, document_id)
         job = await reader.get(Job, job_id)
@@ -306,10 +388,7 @@ async def test_manual_resume_reconciles_a_complete_receipt_before_restart_confir
     )
     engine = ReadOnlyRecoveryEngine(document_receipt(request, chunk_count=2, event_count=1))
 
-    class Queue:
-        async def enqueue(self, _job_id):
-            pytest.fail("a completed operation was queued again")
-
+    queue = RecordingQueue()
     async with SessionLocal() as session:
         job = await session.get(Job, job_id)
         job.payload = {**job.payload, "restart_required": "resume_configuration_changed"}
@@ -318,10 +397,11 @@ async def test_manual_resume_reconciles_a_complete_receipt_before_restart_confir
             session,
             await session.get(Source, source_id),
             document_id,
-            job_queue=Queue(),
+            job_queue=queue,
             engine_manager=engine,
         )
         assert result.id == job_id and result.status == JobStatus.SUCCEEDED
+        await assert_publication_dispatch(session, queue.ids)
     async with SessionLocal() as session:
         document = await session.get(Document, document_id)
         source = await session.get(Source, source_id)
@@ -367,10 +447,9 @@ async def test_unreadable_receipt_cannot_undo_another_documents_reconciliation()
     _, second_document, second_job, _ = await seed_document()
     engine = ReadOnlyRecoveryEngine(document_receipt(request, chunk_count=2))
     queue = InProcessAsyncQueue(SessionLocal, engine)
-    await queue._recover()
+    await _recover_dispatch(queue)
     async with SessionLocal() as reader:
         assert (await reader.get(Document, first_document)).status == DocumentStatus.READY
         assert (await reader.get(Job, first_job)).status == JobStatus.SUCCEEDED
         assert (await reader.get(Document, second_document)).status == DocumentStatus.PAUSED
         assert (await reader.get(Job, second_job)).payload["_scheduler"]["blocked_reason"] == "manual_recovery"
-    assert queue._queue.empty()

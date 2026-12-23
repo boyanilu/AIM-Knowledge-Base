@@ -120,6 +120,7 @@ export interface SourceSnapshots {
   ready_count: number;
   excluded_count: number;
   busy_count: number;
+  incomplete_image_documents?: string | null;
   total_bytes: number;
   snapshots: SourceSnapshot[];
   /** Most recent operation, including operations that already finished. */
@@ -174,10 +175,14 @@ export interface Doc {
   chunk_count: number;
   event_count: number;
   progress: number;
-  /** Current processing stage and observed chunk counts, separate from durable checkpoints. */
+  /** Current stage and observed counts for display. Verified images include reused images. */
   processing_stage?: string | null;
   processed_chunks?: number | null;
   total_chunks?: number | null;
+  processed_images?: number | null;
+  total_images?: number | null;
+  reused_images?: number | null;
+  failed_images?: number | null;
   token_usage: number;
   error: string | null;
   /** 失败责任层（api / llm / engine / storage / network），仅失败时有值。 */
@@ -207,6 +212,14 @@ export interface CitationEventRef {
   start_time?: string | null;
 }
 
+export interface ImageCitationRef {
+  /** Canonical, publication-bound resource URL. */
+  image_url: string;
+  match_kind: string;
+  /** One-based position in the current message. */
+  input_index?: number;
+}
+
 export interface Citation {
   n: number;
   /** Missing on legacy messages; legacy citations are internal knowledge references. */
@@ -218,9 +231,12 @@ export interface Citation {
   summary?: string;
   /** Real extracted events associated with this knowledge chunk, ordered by relevance. */
   event_refs?: CitationEventRef[];
+  image_refs?: ImageCitationRef[];
   /** Source chunk used to locate the original passage; not rendered as event copy. */
   snippet: string;
   score: number;
+  /** A directly linked image passage has no text ranking score. */
+  score_source?: string;
   source_id: string | null;
   source_name?: string | null;
   /** Present for external tool/web references only. */
@@ -315,17 +331,36 @@ export interface ChatbotConfigPatch {
 export type EmbeddingResetDraft = Pick<ModelConfigPatch,
   "embedding_model" | "embedding_base_url" | "embedding_api_key" | "embedding_dimensions">;
 
+export type EmbeddingResetScope = "all" | "images_only";
+
 interface EmbeddingResetIdentity {
   model: string;
   provider: string | null;
   dimensions: number;
 }
 
-export interface EmbeddingResetPreview {
-  confirmation_token: string;
+interface EmbeddingResetInventory {
+  // Earlier API versions only report the model, document and source counts.
+  scope?: EmbeddingResetScope;
+  image_references?: number;
+  image_filtered?: number;
+  image_total?: number;
+  image_reused?: number;
+  image_pending?: number;
+  image_failed?: number;
+  image_failures?: Array<{
+    source_id: string;
+    document_id: string;
+    filename: string;
+    error_type: string;
+  }>;
   target: EmbeddingResetIdentity;
   source_count: number;
   document_count: number;
+}
+
+export interface EmbeddingResetPreview extends EmbeddingResetInventory {
+  confirmation_token: string;
   distribution: {
     model: string | null;
     provider: string | null;
@@ -334,27 +369,19 @@ export interface EmbeddingResetPreview {
   }[];
 }
 
-export interface EmbeddingResetJob {
+export interface EmbeddingResetJob extends EmbeddingResetInventory {
   id: string;
   status: "queued" | "running" | "paused" | "failed" | "succeeded";
   stage: string;
   failed_stage?: string | null;
   progress: number;
-  source_count: number;
-  document_count: number;
+  completed_documents?: number;
   completed_sources: number;
   completed_vectors: number;
   total_vectors: number;
   current_source: string | null;
-  target: EmbeddingResetIdentity;
   error: string | null;
   image_indexed: number;
-  image_failures: Array<{
-    source_id: string;
-    document_id: string;
-    filename: string;
-    error_type: string;
-  }>;
 }
 
 export interface ModelConfig {
@@ -497,6 +524,8 @@ export interface Thread {
   updated_at: string;
 }
 
+type ImageRoutes = Record<string, { count: number; error?: string | null }>;
+
 export interface MessageStep {
   kind: "thinking" | "tool" | "answer";
   step: number;
@@ -508,12 +537,35 @@ export interface MessageStep {
     count?: number;
     scope?: "knowledge" | "internet";
     sources?: { id?: string; name?: string }[];
+    image_mode?: string;
+    image_count?: number;
+    image_error?: string | null;
+    image_routes?: ImageRoutes;
+    image_inputs?: { input_index: number; count: number; error: string | null; routes?: ImageRoutes }[];
+    image_matches?: {
+      rank?: number;
+      input_index?: number;
+      image_url?: string;
+      match_kind?: string;
+      n?: number | null;
+      context_status?: string;
+      chunk_id?: string;
+      reason?: string;
+      heading?: string;
+      caption?: string;
+      filename?: string;
+      panel?: string;
+      source_id?: string;
+      source_name?: string;
+      routes?: { mode: string; rank: number }[];
+    }[];
     matches?: {
       n?: number;
       chunk_id?: string | null;
       heading?: string;
       snippet?: string;
       score?: number;
+      score_source?: string;
       source_id?: string | null;
       source_name?: string;
     }[];
@@ -547,6 +599,9 @@ export interface MessageSourceScope {
 export interface Message {
   id: string;
   thread_id: string;
+  run_id?: string | null;
+  request_id?: string | null;
+  reply_to_id?: string | null;
   role: "user" | "assistant" | "system";
   content: string;
   citations: Citation[];
@@ -647,6 +702,10 @@ export interface ImageHit {
   source_name?: string | null;
   document_id: string;
   image_url: string;
+  chunk_id?: string | null;
+  match_kind?: string | null;
+  context_status?: string | null;
+  reason?: string | null;
   caption: string;
   heading: string;
   score: number;
@@ -998,6 +1057,13 @@ export interface KnowledgeBundleModelInfo {
 
 export type KnowledgeBundleModel = string | KnowledgeBundleModelInfo;
 
+export interface KnowledgeBundleImageIndex {
+  status: "enabled" | "disabled" | "empty" | "no_originals";
+  total: number;
+  reused: number;
+  rebuilt: number;
+}
+
 export interface KnowledgeBundleSource {
   id?: string;
   source_id?: string;
@@ -1015,6 +1081,7 @@ export interface KnowledgeBundleSource {
   vector_identity_status?: "compatible" | "partial" | "missing" | "incompatible";
   vector_reuse_roles?: string[];
   vector_rebuild_roles?: string[];
+  image_index?: KnowledgeBundleImageIndex;
 }
 
 export interface KnowledgeBundleConflict {
@@ -1034,6 +1101,7 @@ export interface KnowledgeBundleWarning {
   source_id?: string;
   document_id?: string;
   code?: string;
+  count?: number;
 }
 
 export interface KnowledgeBundleSegment {
