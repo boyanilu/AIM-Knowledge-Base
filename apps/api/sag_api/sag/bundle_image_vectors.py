@@ -42,27 +42,37 @@ def _schema(dimensions: int):
     ])
 
 
-def _batch_binding(profile: dict, batch, inputs: bytes) -> bytes:
+def _batch_binding(profile: dict | None, batch, inputs: bytes) -> bytes:
     # Bind the row order to the metadata. A length check alone misses swapped digests.
     columns = [batch.column(i).to_pylist() for i in range(4)]
     binding = hashlib.sha256(json.dumps([profile, columns], sort_keys=True, separators=(",", ":")).encode())
     binding.update(inputs)
-    values = batch.column(4).flatten()
-    if values.null_count or len(values) != batch.num_rows * profile["schema_dimensions"]:
+    vectors = batch.column(4)
+    values = vectors.flatten()
+    dimensions = profile["schema_dimensions"] if profile else vectors.type.list_size
+    if values.null_count or len(values) != batch.num_rows * dimensions:
         raise _invalid()
     binding.update(values.buffers()[1].slice(values.offset * 4, len(values) * 4))
     return binding.digest()
 
 
-def _batch_inputs(profile: dict, batch, metadata) -> bytes:
+def _read_batch(reader, index: int, profile: dict | None) -> tuple[Any, bytes | None, bytes]:
+    batch, metadata = reader.get_batch_with_custom_metadata(index)
+    batch.validate(full=True)
+    if not 0 < batch.num_rows <= _BATCH:
+        raise _invalid()
+    if profile is None:
+        # Legacy archives have no portable metadata. Bind their rows in memory only.
+        return batch, None, _batch_binding(None, batch, b"")
     if metadata is None:
         raise _invalid()
     inputs = metadata.get_all(_INPUTS)
     if len(inputs) != 1 or len(inputs[0]) != batch.num_rows * 32:
         raise _invalid()
-    if metadata.get_all(_BINDING) != [_batch_binding(profile, batch, inputs[0])]:
+    binding = _batch_binding(profile, batch, inputs[0])
+    if metadata.get_all(_BINDING) != [binding]:
         raise _invalid()
-    return inputs[0]
+    return batch, inputs[0], binding
 
 
 def _parser(document: dict) -> dict:
@@ -183,22 +193,31 @@ class ImageCache:
     profile: dict | None = None
     fingerprints: dict[str, dict[AssetKey, str]] = field(default_factory=dict)
     portable: dict[str, dict[AssetKey, bytes]] = field(default_factory=dict)
-    batches: dict[str, list[int]] = field(default_factory=dict)
+    batches: dict[str, list[tuple[int, bytes]]] = field(default_factory=dict)
 
     def load(self, snapshot_id: str) -> dict[AssetKey, list[float]]:
         import pyarrow as pa
 
         if snapshot_id not in self.batches:
             return {}
-        if FileSignature.from_path(self.path) != self.signature:
-            raise _invalid()
-        with self.path.open("rb") as stream:
-            reader = pa.ipc.open_file(stream)
-            return {
-                (row["assets_dir"], row["image_path"]): row["vector"]
-                for index in self.batches[snapshot_id]
-                for row in reader.get_batch(index).to_pylist()
-            }
+        vectors = {}
+        try:
+            if FileSignature.from_path(self.path) != self.signature:
+                raise _invalid()
+            with self.path.open("rb") as stream:
+                reader = pa.ipc.open_file(stream)
+                if reader.schema != _schema(self.dimensions):
+                    raise _invalid()
+                for index, expected in self.batches[snapshot_id]:
+                    # Different documents can share the same parser directory and image names.
+                    batch, _, binding = _read_batch(reader, index, self.profile)
+                    if binding != expected:
+                        raise _invalid()
+                    for row in batch.to_pylist():
+                        vectors[row["assets_dir"], row["image_path"]] = row["vector"]
+        except (OSError, ValueError, TypeError, IndexError, OverflowError, pa.ArrowException) as error:
+            raise _invalid() from error
+        return vectors
 
     def verified_vectors(
         self, snapshot_id: str, plan: images.ImageIndexPlan, matched: dict[AssetKey, str],
@@ -242,17 +261,15 @@ def inspect_cache(
             if reader.schema != _schema(cache.dimensions) or reader.num_record_batches > info["count"]:
                 raise _invalid()
             for index in range(reader.num_record_batches):
-                batch, metadata = reader.get_batch_with_custom_metadata(index)
-                batch.validate(full=True)
-                if not 0 < batch.num_rows <= _BATCH or count + batch.num_rows > info["count"]:
+                batch, inputs, binding = _read_batch(reader, index, cache.profile)
+                if count + batch.num_rows > info["count"]:
                     raise _invalid()
                 snapshot_id = batch.column(0)[0].as_py()
                 parser = by_id.get(snapshot_id)
                 if not parser or not parser.get("assets_path"):
                     raise _invalid()
-                cache.batches.setdefault(snapshot_id, []).append(index)
+                cache.batches.setdefault(snapshot_id, []).append((index, binding))
                 seen = cache.fingerprints.setdefault(snapshot_id, {})
-                inputs = _batch_inputs(cache.profile, batch, metadata) if cache.profile else None
                 for offset, row in enumerate(batch.to_pylist()):
                     key = row["assets_dir"], row["image_path"]
                     fingerprint = row["input_fingerprint"]
