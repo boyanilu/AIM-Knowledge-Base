@@ -19,7 +19,11 @@ from sag_api.parsing.mineru_artifacts import (
 )
 
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10MB
-_RASTER_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
+IMAGE_MIME_TYPES = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".webp": "image/webp", ".bmp": "image/bmp", ".gif": "image/gif",
+}
+_RASTER_EXTENSIONS = tuple(IMAGE_MIME_TYPES)
 _SKIP_FILENAME_TOKENS = ("equation", "formula")
 _MIN_SIDE_PX = 80
 _MIN_AREA_PX = 12_000
