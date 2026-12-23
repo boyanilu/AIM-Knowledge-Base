@@ -357,7 +357,7 @@ cd apps/web && npm run build
 
 ### 桌面客户端
 
-桌面版仅发布 Windows x64 安装包，内含 Next.js 工作台和本地 FastAPI 后端。请在 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 选择带有 `AIM-Knowledge-Base-Setup-*-win-x64.exe` 的版本。[桌面版指南](apps/desktop/README.md)介绍安装、更新、数据目录和手动发布流程。
+正式版发布 CLI 和 DSH 包后会自动构建 Windows x64 安装包，内含 Next.js 工作台和本地 FastAPI 后端。请在 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-*-win-x64.exe`。[桌面版指南](apps/desktop/README.md)介绍安装、更新、数据目录和发布失败后的恢复步骤。
 
 ### 直接使用 `zleap-sag`
 

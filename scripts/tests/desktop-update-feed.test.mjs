@@ -96,6 +96,35 @@ const desktopRelease = {
 };
 const updateChannel = { draft: false, prerelease: true, assets: [{ name: 'latest.yml' }, { name: 'latest-mac.yml' }] };
 
+test('desktop builds start once and a verified release can be rerun without another build', async (t) => {
+  const { desktopReleaseState, prepareWindowsRelease } = await import(script);
+  const tag = 'v0.0.4';
+  const { feed } = await prepareWindowsRelease({ assetsDir: await fixture(t), repository, tag });
+  const assets = desktopRelease.assets.map(asset => contents[asset.name] ? {
+    ...asset, size: Buffer.byteLength(contents[asset.name]),
+    digest: 'sha256:' + createHash('sha256').update(contents[asset.name]).digest('hex'),
+  } : asset);
+  const state = ({ release = { ...stableRelease, assets }, channel = updateChannel, metadata = feed,
+    sums = checksums, builder = contents['latest.yml'] } = {}) => desktopReleaseState(tag, args => {
+    if (args[0] === 'api') {
+      if (args[1].endsWith('/' + tag)) return JSON.stringify(release);
+      if (args[1].endsWith('/desktop-manual-updates')) return channel && JSON.stringify(channel);
+    }
+    assert.deepEqual(args.slice(0, 2), ['release', 'download']);
+    assert.deepEqual(args.slice(-2), ['--output', '-']);
+    if (args[2] === 'desktop-manual-updates') return metadata;
+    return args.includes('SHA256SUMS.txt') ? sums : builder;
+  });
+  assert.equal(await state({ release: packageRelease, channel: null }), 'build');
+  assert.equal(await state({ release: packageRelease }), 'build');
+  assert.equal(await state(), 'published');
+  await assert.rejects(state({ release: { ...stableRelease, assets: assets.slice(0, -1) } }), /original publish job/);
+  await assert.rejects(state({ channel: null }), /original publish job/);
+  await assert.rejects(state({ sums: 'wrong' }), /SHA256SUMS/);
+  await assert.rejects(state({ metadata: feed.replaceAll('v0.0.4/', 'v0.0.3/') }), /channel mismatch/);
+  await assert.rejects(state({ builder: contents['latest.yml'].replace(hash, 'wrong') }), /metadata does not match/);
+});
+
 async function publication(t, {
   target = repository, channel = updateChannel, published = packageRelease,
   remoteChecksums = checksums, uploadFailures = 0, failInstallers = false,

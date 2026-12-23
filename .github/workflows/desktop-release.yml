@@ -1,6 +1,11 @@
 name: Desktop Release
 
 on:
+  workflow_call:
+    inputs:
+      publish_tag:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       publish_tag:
@@ -19,7 +24,8 @@ permissions:
 jobs:
   quality:
     name: Release quality gates
-    if: github.repository == 'boyanilu/AIM-Knowledge-Base'
+    needs: metadata
+    if: needs.metadata.outputs.state == 'build'
     uses: ./.github/workflows/ci.yml
 
   metadata:
@@ -28,6 +34,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      state: ${{ steps.version.outputs.state }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,16 +52,20 @@ jobs:
           fi
           version=$(node -p "require('./apps/desktop/package.json').version")
           node scripts/release-public.mjs --verify "v$version"
+          state=build
           if [[ -n "$RELEASE_TAG" ]]; then
             [[ "$RELEASE_TAG" == "v$version" ]] || { echo "::error::Version and requested tag differ"; exit 1; }
             node scripts/release-public.mjs --verify-latest "$RELEASE_TAG" "$GITHUB_SHA"
-            node scripts/desktop-update-feed.mjs --check-release "$RELEASE_TAG"
+            state=$(node scripts/desktop-update-feed.mjs --check-release "$RELEASE_TAG")
           fi
+          echo "Desktop release state: $state"
+          [[ "$state" == build || "$state" == published ]] || exit 1
+          echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   windows:
     name: Windows 2025 · x64 · unsigned
-    if: github.repository == 'boyanilu/AIM-Knowledge-Base'
+    if: needs.metadata.outputs.state == 'build'
     needs: [metadata]
     runs-on: windows-2025
     outputs:
@@ -116,7 +127,12 @@ jobs:
 
   publish:
     name: Publish Windows installer and update channel
-    if: github.repository == 'boyanilu/AIM-Knowledge-Base' && github.event_name == 'workflow_dispatch' && inputs.publish_tag != ''
+    # A reusable workflow receives the caller's push event.
+    if: >-
+      github.repository == 'boyanilu/AIM-Knowledge-Base' && inputs.publish_tag != '' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && github.event.created && !github.event.deleted &&
+        github.ref_type == 'tag' && github.ref_name == inputs.publish_tag))
     needs: [quality, metadata, windows]
     runs-on: ubuntu-24.04
     concurrency: publish-${{ github.repository }}
@@ -141,3 +157,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: node scripts/desktop-update-feed.mjs --publish "$RELEASE_TAG" release-assets
+      - name: Confirm published Windows checksums and update channel
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          state=$(node scripts/desktop-update-feed.mjs --check-release "$RELEASE_TAG")
+          [[ "$state" == published ]]

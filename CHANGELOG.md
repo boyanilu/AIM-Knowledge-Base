@@ -8,6 +8,10 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+### Maintenance
+
+- Stable version tags now publish the Windows x64 Desktop installer and in-app update feed after the CLI and DSH packages. The manual workflow remains available for testing and recovery.
+
 ## [0.0.6] - 2026-12-23
 
 ### Upgrade notes
