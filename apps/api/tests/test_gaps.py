@@ -1,7 +1,7 @@
 """回归：删除信源收尾（绑定清理 + 引擎槽释放 + 上传目录移除）、注册开关。"""
 
 import asyncio
-import os
+from pathlib import Path
 
 import httpx
 import pytest
@@ -13,6 +13,7 @@ from tests.test_dsh_integration import _draining_app_lifespan
 async def test_delete_cleanup_and_registration():
     from sag_api.core.config import settings
     from sag_api.core.db import SessionLocal
+    from sag_api.core.paths import long_path, storage_id
     from sag_api.db.models import Source
     from sag_api.main import app
 
@@ -33,8 +34,8 @@ async def test_delete_cleanup_and_registration():
                 headers=H,
                 files={"file": ("a.md", b"# t\nhello\n", "text/markdown")},
             )
-            upload_dir = os.path.join(settings.upload_dir, sid)
-            assert os.path.isdir(upload_dir), "上传目录应已创建"
+            upload_dir = long_path(Path(settings.upload_dir) / storage_id(sid))
+            assert upload_dir.is_dir(), "上传目录应已创建"
 
             agent = (await c.post("/api/v1/agents", headers=H, json={"name": "小助"})).json()
             await c.post(
@@ -64,7 +65,7 @@ async def test_delete_cleanup_and_registration():
             bindings = (await c.get(f"/api/v1/agents/{agent['id']}/bindings", headers=H)).json()
             assert bindings == [], "指向已删信源的绑定应被清理"
             assert sag_id not in app.state.engine_manager._slots, "引擎槽应已释放"
-            assert not os.path.exists(upload_dir), "上传目录应已删除"
+            assert not upload_dir.exists(), "上传目录应已删除"
 
             # 注册开关（首个用户后可关闭）
             settings.allow_registration = False

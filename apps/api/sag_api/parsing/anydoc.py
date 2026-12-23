@@ -26,6 +26,7 @@ from sag_api.core.errors import (
     ConfigurationError,
     ValidationError,
 )
+from sag_api.core.paths import long_path
 from sag_api.parsing.text import TextDecodingError, read_text_file
 
 #: 本地适配规则版本。CSV 编码规范化规则、格式路由和异常映射的语义变更都要提升它，
@@ -87,7 +88,7 @@ def convert(path: str) -> str:
 def _convert_path_sync(path: str) -> str:
     anydoc = _load_anydoc()
     markdown = _call_with_classified_errors(
-        anydoc, lambda: anydoc.to_markdown(path, ocr="reject")
+        anydoc, lambda: anydoc.to_markdown(str(long_path(path)), ocr="reject")
     )
     return _require_markdown(markdown)
 

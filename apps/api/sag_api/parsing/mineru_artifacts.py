@@ -30,6 +30,7 @@ from typing import Any
 from urllib.parse import quote, unquote, unquote_plus
 
 from sag_api.core.errors import UpstreamError
+from sag_api.core.paths import long_path, resolved_path, storage_id
 
 ASSETS_SUFFIX = ".assets"
 HEADINGS_FILE = "headings.json"
@@ -53,7 +54,7 @@ _EXTERNAL_IMAGE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|/api/v1/)", re.IGNORECA
 _ANGLE_TARGET = re.compile(r"<([^>\n]+)>")
 _MARKDOWN_IMAGE_END = re.compile(r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^)\n]*\)))?[ \t]*\)""")
 # Older caches embedded the unescaped directory basename, including unmatched parentheses.
-_CACHED_IMAGES_PREFIX = re.compile(r"(?:\./)?(?:(?!\]\()[^/\r\n<>])+\.parsed\.[\w.-]+\.assets/images/")
+_CACHED_IMAGES_PREFIX = re.compile(r"(?:\./)?(?:(?:(?!\]\()[^/\r\n<>])+\.)?parsed\.[\w.-]+\.assets/images/")
 _SPLIT_IMAGE_MARKER = "!\n\n[]("
 # Bare destinations already handled by the original writer, including simple paired parentheses.
 _PLAIN_CACHE_PATH = re.compile(r"(?:[^()%]|\([^()%]*\))*")
@@ -269,7 +270,7 @@ def _load_json(content: bytes | None) -> Any:
 
 
 def assets_dir_for(cache_path: str) -> str:
-    """``x.pdf.parsed.<sig>.md`` → ``x.pdf.parsed.<sig>.assets``（与缓存同前缀，便于一并清理）。"""
+    """解析稿与附件目录共用文件名主体，例如 parsed.<key>.md 和 parsed.<key>.assets。"""
     stem, _ = os.path.splitext(cache_path)
     return stem + ASSETS_SUFFIX
 
@@ -440,12 +441,13 @@ def shorten_image_links(markdown: str, links: dict[str, str]) -> str:
 
 def checked_image_stat(path: Path) -> os.stat_result:
     """Revalidate an already confined absolute path before opening the file."""
+    io_path = long_path(path)
     try:
-        if path.resolve() != path:
+        if not path.is_absolute() or ".." in path.parts or io_path.resolve() != io_path:
             raise OSError("图片路径已重定向")
     except RuntimeError as exc:
         raise OSError("图片路径存在循环链接") from exc
-    info = path.lstat()
+    info = io_path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise OSError("图片不是独立的普通文件")
     return info
@@ -465,8 +467,9 @@ def source_asset_image_path(
         return None
     # The configured upload root itself can be a link. Its descendants must not
     # redirect even to a sibling publication in the same source.
-    raw_root = Path(os.path.abspath(upload_dir)) / source_id
-    source_root = Path(os.path.realpath(upload_dir)) / source_id
+    directory = storage_id(source_id)
+    raw_root = Path(os.path.abspath(upload_dir)) / directory
+    source_root = resolved_path(upload_dir) / directory
     parent = Path(os.path.abspath(published_parent)) if published_parent is not None else source_root
     if parent.is_relative_to(raw_root):
         parent = source_root / parent.relative_to(raw_root)
@@ -490,7 +493,7 @@ def resolve_source_asset_image(
     candidate = source_asset_image_path(
         upload_dir, source_id, assets_dir, image_path, published_parent=published_parent,
     )
-    return candidate if candidate is not None and os.path.isfile(candidate) else None
+    return candidate if candidate is not None and long_path(candidate).is_file() else None
 
 
 def legacy_asset_name(name: str) -> str:
@@ -603,7 +606,7 @@ def _discard_tree(path: str) -> None:
 
 def write_assets(cache_path: str, files: dict[str, bytes]) -> str | None:
     """原子地替换 sidecar 目录；没有 sidecar 时清掉旧目录并返回 None。"""
-    target = assets_dir_for(cache_path)
+    target = str(long_path(assets_dir_for(cache_path)))
     parent = os.path.dirname(target) or "."
     if not files:
         stale = _quarantine(target)
@@ -631,11 +634,12 @@ def write_assets(cache_path: str, files: dict[str, bytes]) -> str | None:
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    return target
+    return assets_dir_for(cache_path)
 
 
 def remove_path(path: str) -> None:
     """删除文件或 sidecar 目录，忽略已不存在或无权限的条目。"""
+    path = str(long_path(path))
     try:
         if os.path.isdir(path) and not os.path.islink(path):
             shutil.rmtree(path, ignore_errors=True)

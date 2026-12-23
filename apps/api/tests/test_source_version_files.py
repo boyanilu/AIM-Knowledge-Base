@@ -63,6 +63,7 @@ async def test_restored_publication_has_its_own_download_parser_and_image(root):
     mapping = {"doc": "restored"}
     restored = versions.restore_files(root, "source", json.loads(json.dumps(files)), mapping)["doc"]
     new_raw, new_parsed = Path(restored["storage_path"]), Path(restored["parsed_path"])
+    assert new_raw.parent == root.parent.parent / "restored" / "version"
     assert new_raw.read_bytes() == b"%PDF" and restored["size_bytes"] == 4
     assert new_raw.parent == new_parsed.parent and new_parsed.read_bytes() == parsed.read_bytes()
     assert (new_parsed.with_suffix(".assets") / "headings.json").read_text() == "[]"

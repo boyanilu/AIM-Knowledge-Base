@@ -47,7 +47,7 @@ def _document(document_id, publication):
 
 
 def _files(settings, document_id):
-    parent = Path(settings.upload_dir) / "src" / ".document-candidates" / document_id / "version"
+    parent = Path(settings.upload_dir) / "src" / document_id / "version"
     diagram = parent / _ASSET / "images" / "diagram.png"
     diagram.parent.mkdir(parents=True)
     diagram.write_bytes(_make_png(180, 120))

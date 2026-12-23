@@ -18,10 +18,11 @@ from typing import TypeVar
 
 from sag_api.core.config import settings
 from sag_api.core.errors import ValidationError
+from sag_api.core.paths import long_path, resolved_path, storage_id
 from sag_api.db.models import Document, Job
+from sag_api.parsing.document_paths import is_managed_original, is_publication_directory
 from sag_api.parsing.mineru_artifacts import assets_dir_for, iter_asset_image_references, legacy_asset_name
 from sag_api.services.deletion_cleanup import remove_path_strict
-from sag_api.services.knowledge_bundle_export import long_path
 
 _Item = TypeVar("_Item")
 _Result = TypeVar("_Result")
@@ -76,11 +77,12 @@ def _under(root: Path, *names: str) -> Path:
 
 
 def source_upload_dir(source_id: str, *, upload_dir: str | None = None) -> Path:
-    return _under(Path(upload_dir if upload_dir is not None else settings.upload_dir).resolve(), _id(source_id))
+    root = resolved_path(upload_dir if upload_dir is not None else settings.upload_dir)
+    return _under(root, storage_id(_id(source_id)))
 
 
 def snapshot_dir(source_id: str, snapshot_id: str) -> Path:
-    return _under(source_upload_dir(source_id), ".versions", _id(snapshot_id))
+    return _under(source_upload_dir(source_id), ".versions", storage_id(_id(snapshot_id)))
 
 
 def _check_root(root: Path, source_id: str | None = None) -> None:
@@ -168,16 +170,20 @@ def publication_file_paths(
 
     raw = owned(storage_path)
     upload = raw.parent == source and raw.name.startswith(f"{doc_id}_")
-    candidate = raw.parent.parent == source / ".document-candidates" / doc_id
-    installed = installation_id and raw.parent == source / f"octx-{_id(installation_id)}"
-    if not (upload or candidate or installed):
+    managed = raw.parent == source / storage_id(doc_id) and (is_managed_original(raw) or raw.name == "snapshot.md")
+    candidate = is_publication_directory(raw.parent, source, doc_id)
+    installed = installation_id and raw.parent == source / f"octx-{storage_id(_id(installation_id))}"
+    if not (upload or managed or candidate or installed):
         raise ValidationError("文档存储路径与文档不匹配")
     parsed = owned(parsed_path) if parsed_path is not None else None
     if parsed is not None and parsed != raw:
-        # An imported bundle keeps the original parser name in a document child.
-        # Restored versions move this child next to the raw file.
+        # New uploads and bundle restores have a private directory. Legacy
+        # uploads share the source root and need a strictly bound parser name.
         restored = candidate and raw.parent.name == "version"
-        sibling = parsed.parent == raw.parent and (restored or parsed.name.startswith(raw.name + ".parsed."))
+        sibling = parsed.parent == raw.parent and (
+            restored or managed or parsed.name.startswith(raw.name + ".parsed.")
+            or is_managed_original(raw) and parsed.name.startswith("parsed.")
+        )
         if not sibling and not (upload and parsed.parent == source / doc_id):
             raise ValidationError("解析产物与已发布文档不匹配")
     return raw, parsed
@@ -187,7 +193,7 @@ def _publication_paths(
     source_id: str, documents: list[Document], jobs: list[Job],
 ) -> tuple[Path, dict[str, tuple[Path, Path | None]]]:
     source = source_upload_dir(source_id)
-    configured = Path(os.path.abspath(settings.upload_dir)) / source_id
+    configured = Path(os.path.abspath(settings.upload_dir)) / storage_id(source_id)
     publications = {doc.id: doc.published_operation_id for doc in documents}
     parsed_by_document = {}
     for job in jobs:
@@ -268,9 +274,9 @@ def capture_files(root: Path, source_id: str, documents: list[Document], jobs: l
 
     def capture(doc_id: str) -> tuple[str, dict]:
         raw, parsed = paths[doc_id]
-        record = _artifacts(source, raw, parsed, folder / doc_id)
+        record = _artifacts(source, raw, parsed, folder / storage_id(doc_id))
         if parsed:
-            _check_images(folder / doc_id / parsed.name)
+            _check_images(folder / storage_id(doc_id) / parsed.name)
         return doc_id, record
 
     result = dict(_map_io(capture, paths))
@@ -279,7 +285,10 @@ def capture_files(root: Path, source_id: str, documents: list[Document], jobs: l
         # OCTX owns a controlled Markdown body even when there was no original PDF.
         record["markdown_only"] = bool(
             doc.octx_installation_id
-            or doc.octx_document_id and record["name"] == f"{doc.id}_snapshot.md" and doc.filename != "snapshot.md"
+            or doc.octx_document_id and (
+                record["name"] == "snapshot.md"
+                or record["name"] == f"{doc.id}_snapshot.md" and doc.filename != "snapshot.md"
+            )
         )
         if not record["markdown_only"] and doc.size_bytes and doc.size_bytes != record["size_bytes"]:
             raise ValidationError("原始文件大小已发生变化，请重新处理后再创建快照")
@@ -316,7 +325,7 @@ def verify_cached_files(
 
 
 def _restored_dir(source: Path, document_id: str) -> Path:
-    return _under(source, ".document-candidates", _id(document_id), "version")
+    return _under(source, storage_id(_id(document_id)), "version")
 
 
 def restore_files(
@@ -328,7 +337,7 @@ def restore_files(
 
     def restore(old_id: str) -> tuple[str, dict]:
         record = files[old_id]
-        directory = root / "documents" / _id(old_id)
+        directory = root / "documents" / storage_id(_id(old_id))
         raw = directory / _name(record["name"])
         parsed = directory / _name(record["parsed"]) if record["parsed"] is not None else None
         destination = _restored_dir(source, document_ids[old_id])

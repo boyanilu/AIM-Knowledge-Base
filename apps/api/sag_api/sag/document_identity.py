@@ -21,6 +21,7 @@ from zleap.sag.modules.load.chunking import BlockType, MarkdownBlockParser, Mark
 
 from sag_api.core.config import Settings
 from sag_api.core.errors import ServiceUnavailableError
+from sag_api.core.paths import long_path, resolved_path
 from sag_api.core.responses import Config as ResponsesConfig
 from sag_api.parsing.service import document_parser_identity
 from sag_api.sag.incremental_processor import document_extraction_options
@@ -37,7 +38,7 @@ def _digest(value: object) -> str:
 
 def _file_digest(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as file:
+    with long_path(path).open("rb") as file:
         while block := file.read(64 * 1024):
             digest.update(block)
     return digest.hexdigest()
@@ -48,8 +49,8 @@ def _input_identity(path: str) -> dict:
     identity = {"format": original.suffix.lower(), "sha256": _file_digest(original)}
     if original.suffix.lower() not in {".md", ".markdown"}:
         return identity
-    content = original.read_text(encoding="utf-8-sig")
-    root = original.resolve().parent
+    content = long_path(original).read_text(encoding="utf-8-sig")
+    root = resolved_path(original).parent
     images: dict[str, str | None] = {}
     normalized = MarkdownInputNormalizer().normalize(content)
     for block in MarkdownBlockParser(parse_images=True).parse_blocks(normalized):
@@ -59,7 +60,7 @@ def _input_identity(path: str) -> dict:
         target = Path(reference)
         if urlsplit(reference).scheme or target.is_absolute():
             continue
-        resolved = (root / target).resolve()
+        resolved = resolved_path(root / target)
         if resolved.is_relative_to(root):
             images[reference] = _file_digest(resolved)
     identity["images"] = images

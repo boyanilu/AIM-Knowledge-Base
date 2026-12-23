@@ -7,6 +7,7 @@ from sqlalchemy import delete
 
 from sag_api.core.db import SessionLocal, init_db
 from sag_api.core.errors import ApiError
+from sag_api.core.paths import storage_id
 from sag_api.db.models import Document, Job, Source
 from sag_api.enums import DocumentStatus, JobStatus, JobType, SourceStatus
 from sag_api.jobs.inproc import InProcessAsyncQueue
@@ -55,7 +56,7 @@ async def deleting_source(tmp_path):
         source = Source(name="source-delete-controller", sag_source_config_id=uuid4().hex)
         session.add(source)
         await session.flush()
-        root = tmp_path / source.id
+        root = tmp_path / storage_id(source.id)
         root.mkdir()
         raw = root / "published.md"
         raw.write_text("published body", encoding="utf-8")

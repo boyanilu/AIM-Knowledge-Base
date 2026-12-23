@@ -34,6 +34,7 @@ from zleap.sag.db.models import (
 )
 from zleap.sag.modules.extract.saver import EventSaver
 
+from sag_api.core.paths import long_path, sqlite_file_uri
 from sag_api.db.models import Document, Source
 from sag_api.sag.engine_manager import EngineManager
 from sag_api.sag.octx_vector_protocol import ROLE_STORAGE
@@ -202,7 +203,7 @@ async def capture(
         raise ValueError("Invalid or duplicate source version inputs")
     partition = source.sag_source_config_id
     queries = _queries(partition, inputs)
-    path = directory / _FILE
+    path = long_path(directory / _FILE)
     path.touch(mode=0o600, exist_ok=False)
     async with manager.maintenance(partition, source=source) as engine, aiosqlite.connect(path) as db:
         await db.executescript("""
@@ -350,7 +351,7 @@ async def _verify(resources, partition: str, inputs: Inputs, expected: dict[str,
 
 
 def _open_archive(directory: Path):
-    uri = (directory / _FILE).resolve().as_uri() + "?mode=ro&immutable=1"
+    uri = sqlite_file_uri(directory / _FILE) + "?mode=ro&immutable=1"
     return aiosqlite.connect(uri, uri=True)
 
 

@@ -13,6 +13,7 @@ from sqlalchemy.orm import load_only
 
 from sag_api.core.config import Settings, settings
 from sag_api.core.errors import ConflictError, NotFoundError
+from sag_api.core.paths import long_path, resolved_path, storage_id
 from sag_api.db.models import Document, Job, OctxInstallation, OctxTransfer, Source
 from sag_api.db.models.octx import transition_installation
 from sag_api.enums import JobStatus, JobType, OctxInstallationStatus, OctxTransferDirection, OctxTransferStatus
@@ -118,8 +119,8 @@ async def delete_source_partition(
 def _controlled_document_path(
     raw_path: str, *, upload_root: Path, source_id: str
 ) -> Path | None:
-    root = (upload_root / source_id).resolve()
-    path = Path(raw_path).resolve()
+    root = resolved_path(upload_root) / storage_id(source_id)
+    path = resolved_path(raw_path)
     if path == root or root not in path.parents:
         return None
     return path
@@ -195,7 +196,7 @@ async def gc_installation(
             source_id=installation.source_id,
         )
         if controlled is not None:
-            controlled.unlink(missing_ok=True)
+            long_path(controlled).unlink(missing_ok=True)
         await session.delete(document)
     transition_installation(installation, OctxInstallationStatus.GC)
     await session.commit()
@@ -246,7 +247,6 @@ def _discarded_bundle_documents() -> ColumnElement[bool]:
 def _remove_bundle_documents(config: Settings, ids: list[str], targets: list[dict]) -> None:
     from sag_api.sag.image_vectors import delete_by_documents
     from sag_api.services.deletion_cleanup import remove_documents_upload_prefix_files
-    from sag_api.services.knowledge_bundle_export import long_path
     from sag_api.services.source_version_files import source_upload_dir
 
     delete_by_documents(config.effective_data_dir, ids, all_generations=True, strict=True)
@@ -258,7 +258,7 @@ def _remove_bundle_documents(config: Settings, ids: list[str], targets: list[dic
             # The importer generates these IDs locally. Never use an archive path for deletion.
             if not re.fullmatch(r"[0-9a-f]{32}", doc_id):
                 raise ValueError("invalid staged document id")
-            remove_path_strict(long_path(root / doc_id))
+            remove_path_strict(long_path(root / storage_id(doc_id)))
         remove_documents_upload_prefix_files(config.upload_dir, source_id, staged)
 
 
@@ -328,10 +328,8 @@ async def schedule_transfer_gc(session: AsyncSession) -> Job | None:
 
 async def remove_transfer_staging(root: Path, directory: Path) -> bool | None:
     """Return None on failure so the transfer stays eligible for another sweep."""
-    from sag_api.services.knowledge_bundle_export import long_path
-
     try:
-        if directory.parent != root / "staging" or directory.resolve() != directory:
+        if directory.parent != root / "staging" or resolved_path(directory) != directory:
             raise ValueError("unexpected redirect in transfer staging path")
         return await asyncio.to_thread(remove_path_strict, long_path(directory))
     except (OSError, ValueError, RuntimeError):
@@ -345,7 +343,7 @@ async def gc_expired_transfers(
     storage: OctxStorage,
 ) -> dict[str, int]:
     """Remove staging and knowledge bundle artifacts for expired transfers."""
-    from sag_api.services.knowledge_bundle_export import artifact_key_for, long_path
+    from sag_api.services.knowledge_bundle_export import artifact_key_for
 
     now = datetime.now(UTC)
     transfers = await session.execute(
@@ -387,7 +385,7 @@ async def gc_expired_transfers(
             continue
         try:
             artifact = storage.resolve_key(artifact_key)
-            if artifact != storage.root / artifact_key or artifact.is_dir():
+            if artifact != storage.root / artifact_key or long_path(artifact).is_dir():
                 raise ValueError("unexpected knowledge bundle artifact path")
             deleted = await asyncio.to_thread(remove_path_strict, long_path(artifact))
         except (OSError, ValueError, RuntimeError):
@@ -396,7 +394,7 @@ async def gc_expired_transfers(
             )
             continue
         try:
-            artifact.parent.rmdir()
+            long_path(artifact.parent).rmdir()
         except OSError:
             pass
         transfer.artifact_key = None
