@@ -447,15 +447,22 @@ def image_manifest_digest(fingerprints: dict[AssetKey, str]) -> str:
 
 def restored_image_inputs(
     settings: Settings, source_id: str, document_id: str, publication_id: str, parsed: Path, adapter: Any,
+    *, original_path: str | None = None,
 ) -> dict[str, Any]:
     """Bind snapshot and ZIP restoration to the new publication and its own parser output."""
     source_root = resolved_path(settings.upload_dir) / storage_id(source_id)
-    if not resolved_path(parsed).is_relative_to(source_root):
+    resolved = resolved_path(parsed)
+    if not resolved.is_relative_to(source_root):
         raise ValidationError("解析文件超出当前信源范围")
+    native = bool(
+        original_path and resolved.parent != source_root and resolved.suffix.lower() in {".md", ".markdown"}
+        and resolved == resolved_path(original_path)
+    )
     return dict(
         data_dir=settings.effective_data_dir, generation=settings.active_vector_generation,
         upload_dir=settings.upload_dir, source_id=source_id, document_id=document_id,
-        publication_id=publication_id, published_parent=parsed.parent,
+        publication_id=publication_id, published_parent=resolved.parent if native else parsed.parent,
+        native_markdown=native,
         expected_assets_dir=Path(assets_dir_for(str(parsed))).name,
         markdown=long_path(parsed).read_text(encoding="utf-8-sig"), adapter=adapter,
     )
@@ -474,11 +481,14 @@ def prepare_image_index(
     published_parent: os.PathLike[str] | None = None,
     expected_assets_dir: str | None = None,
     portable: dict[AssetKey, bytes] | None = None,
+    native_markdown: bool = False,
+    allow_missing_native_images: bool = False,
 ) -> ImageIndexPlan:
     """Read-only preflight. Neither the adapter nor the index is written during a scan."""
     scan = scan_document_images(
         markdown, upload_dir=upload_dir, source_id=source_id, publication_id=publication_id,
-        published_parent=published_parent, expected_assets_dir=expected_assets_dir,
+        published_parent=published_parent, expected_assets_dir=expected_assets_dir, native_markdown=native_markdown,
+        allow_missing_native_images=allow_missing_native_images,
     )
     dimensions = getattr(getattr(adapter, "config", None), "schema_dimensions", None)
     target = (data_dir, generation, source_id, document_id, publication_id)
@@ -566,6 +576,7 @@ async def index_document_images(
     generation: str | None = None,
     published_parent: os.PathLike[str] | None = None,
     expected_assets_dir: str | None = None,
+    native_markdown: bool = False,
     batch_size: int = _EMBED_BATCH_SIZE,
     cached_vectors: dict[AssetKey, list[float]] | None = None,
     cached_fingerprints: dict[AssetKey, str] | None = None,
@@ -579,7 +590,7 @@ async def index_document_images(
     plan = plan or await _image_io(
         prepare_image_index, data_dir=data_dir, generation=generation, upload_dir=upload_dir, source_id=source_id,
         document_id=document_id, publication_id=publication_id, markdown=markdown, adapter=adapter,
-        published_parent=published_parent, expected_assets_dir=expected_assets_dir,
+        published_parent=published_parent, expected_assets_dir=expected_assets_dir, native_markdown=native_markdown,
     )
     return await write_image_plan(
         plan=plan, adapter=adapter, data_dir=data_dir, generation=generation, source_id=source_id,

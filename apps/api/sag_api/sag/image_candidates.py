@@ -209,6 +209,8 @@ def scan_document_images(
     publication_id: str | None = None,
     published_parent: os.PathLike[str] | None = None,
     expected_assets_dir: str | None = None,
+    native_markdown: bool = False,
+    allow_missing_native_images: bool = False,
     resolve_asset: Callable[[str, str], str | None] | None = None,
 ) -> ImageScan:
     """Scan a single publication. Only its committed sidecar can satisfy a legacy alias."""
@@ -222,6 +224,21 @@ def scan_document_images(
 
     for ref in iter_asset_image_references(markdown, include_unrewritten=allowed is not None):
         scan.references_found += 1
+        if native_markdown and ref.local_path and published_parent:
+            # A native images/ link belongs to the original, outside the published sidecar.
+            # Verify the attachment but never publish it or send it to the embedding provider.
+            try:
+                checked_image_stat(Path(published_parent) / ref.local_path)
+            except FileNotFoundError:
+                if ref.html or allow_missing_native_images:
+                    scan.filtered += 1
+                else:
+                    scan.missing_files += 1
+            except (OSError, ValueError):
+                scan.invalid_paths += 1
+            else:
+                scan.filtered += 1
+            continue
         if ref.parts is None or (allowed is not None and ref.parts[0] not in allowed):
             scan.invalid_paths += 1
             continue

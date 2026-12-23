@@ -134,7 +134,7 @@ async def _source_with_documents(session, tmp_path: Path, *, filename="manual.pd
     original.parent.mkdir(parents=True)
     original.write_bytes(b"PDF!")
     ready.storage_path = str(original)
-    parsed = Path(parser_cache_path(str(original), "test"))
+    parsed = original if filename.endswith(".md") else Path(parser_cache_path(str(original), "test"))
     parsed.write_text(
         "# Manual\n\n![page](" + parsed.with_suffix(".assets").name + "/images/page.png)\n", encoding="utf-8"
     )
@@ -332,6 +332,33 @@ def test_copy_originals_rejects_sibling_document_directory(tmp_path):
 
     originals, _ = _copy_originals([doc], [job], source_root=root, destination=tmp_path / "bundle")
     assert "parser_artifact" not in originals[doc.id]
+
+
+def test_bundle_private_images_must_belong_to_the_original_even_without_a_parser(tmp_path):
+    from sag_api.core.errors import ValidationError
+    from sag_api.db.models import Document
+    from sag_api.services.knowledge_bundle_export import _copy_originals
+    from sag_api.services.knowledge_bundle_import import _validate_document_files
+
+    root, bundle = tmp_path / "uploads", tmp_path / "bundle"
+    doc = Document(id=uuid.uuid4().hex, filename="guide.md")
+    raw = root / storage_id(doc.id) / "version" / "original.md"
+    raw.parent.mkdir(parents=True)
+    raw.write_text('![](cover%20A.png)\n<img src="cover%20A.png">\n![](../other.png)')
+    doc.storage_path = str(raw)
+    for name in ("cover%20A.png", "cover A.png", "other.png"):
+        (raw.parent / name).write_bytes(name.encode())
+    originals, warnings = _copy_originals([doc], [], source_root=root, destination=bundle)
+    assert not warnings
+    document = {"id": doc.id, "filename": doc.filename, "original": originals[doc.id]}
+    _validate_document_files(bundle, document)
+    folder = bundle / "attachments" / doc.id
+    assert {file.name: file.read_bytes() for file in folder.iterdir()} == {
+        "cover%20A.png": b"cover%20A.png", "cover A.png": b"cover A.png",
+    }
+    (folder / "other.png").write_bytes(b"not referenced")
+    with pytest.raises(ValidationError, match="unreferenced"):
+        _validate_document_files(bundle, document)
 
 
 @pytest.mark.asyncio

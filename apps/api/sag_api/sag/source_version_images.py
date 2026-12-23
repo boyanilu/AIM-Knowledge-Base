@@ -149,11 +149,15 @@ async def restore_images(
                 adapter = images.build_multimodal_embedding_adapter(settings)
             inputs = await asyncio.to_thread(
                 images.restored_image_inputs, settings, source_id, new_id, by_id[new_id].sag_source_id, parsed, adapter,
+                original_path=by_id[new_id].storage_path,
             )
             if not inputs["markdown"]:
                 continue
-            # The verified parser output may contain images absent from an old manifest.
-            plan = await asyncio.to_thread(images.prepare_image_index, **inputs)
+            # The file inventory has verified every captured attachment. A link omitted
+            # by an older snapshot may survive in the original across subsequent saves.
+            plan = await asyncio.to_thread(
+                images.prepare_image_index, **inputs, allow_missing_native_images=True,
+            )
             if not plan.pending and plan.scan.complete:
                 continue
             cached, fingerprints = {}, {}

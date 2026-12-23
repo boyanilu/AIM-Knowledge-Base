@@ -134,7 +134,10 @@ async def _capture(session, source, job, current, manager):
             "embedding_model": (identity or {}).get("model"),
             "embedding_dimensions": (identity or {}).get("dimensions"),
         },
-        manifest={"documents": [_metadata(doc) for doc in selected], "files": inventory, "has_images": has_images},
+        manifest={
+            "documents": [_metadata(doc) for doc in selected], "has_images": has_images,
+            **files.file_manifest(inventory),
+        },
     )
     return row, resource
 
@@ -169,7 +172,7 @@ def _artifact_job(doc, parsed_path, snapshot_id):
     )
 
 
-async def _cached(session, source, snapshot, manager):
+async def _cached(session, source, snapshot, manager, inventory, *, legacy):
     from sag_api.sag.source_version_images import restore_images, verify_cached_images
 
     cache = await session.scalar(select(SnapshotResource).where(
@@ -193,7 +196,7 @@ async def _cached(session, source, snapshot, manager):
             inputs = {doc.sag_source_id: (doc.chunk_count, doc.event_count) for doc in docs}
             parsed, _ = await _parallel_io(
                 asyncio.to_thread(
-                    files.verify_cached_files, source.id, snapshot.manifest["files"], cache.documents, docs, jobs,
+                    files.verify_cached_files, source.id, inventory, cache.documents, docs, jobs, legacy=legacy,
                 ),
                 engine.verify_partition(manager, source, cache.partition_id, inputs, directory=root / "engine"),
             )
@@ -218,12 +221,13 @@ async def _cached(session, source, snapshot, manager):
 async def _prepare(session, source, snapshot, job, manager):
     from sag_api.sag.source_version_images import restore_images
 
-    cached = await _cached(session, source, snapshot, manager)
+    manifest = snapshot.manifest
+    inventory, legacy = files.read_file_manifest(manifest)
+    cached = await _cached(session, source, snapshot, manager, inventory, legacy=legacy)
     if cached:
         return cached, [], {}
     root = files.snapshot_dir(source.id, snapshot.id)
     await finish_io(asyncio.to_thread(files.verify, root, snapshot.digest))
-    manifest = snapshot.manifest
     mapping = {item["id"]: new_id() for item in manifest["documents"]}
     staging = SnapshotResource(
         source_id=source.id, partition_id=new_id(), documents=mapping, job_id=job.id,
@@ -233,7 +237,7 @@ async def _prepare(session, source, snapshot, job, manager):
     reuse = reusable(snapshot)
     inputs, artifacts = await _parallel_io(
         engine.materialize(manager, source, root / "engine", staging.partition_id, reuse_vectors=reuse),
-        asyncio.to_thread(files.restore_files, root, source.id, manifest["files"], mapping),
+        asyncio.to_thread(files.restore_files, root, source.id, inventory, mapping),
     )
     if set(inputs) != {item["input"] for item in manifest["documents"]} or len(inputs) != len(mapping):
         raise ValidationError("快照的文档和索引不匹配")

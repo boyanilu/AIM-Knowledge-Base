@@ -41,6 +41,7 @@ from sag_api.enums import (
 )
 from sag_api.octx.runner import BuildPackageRequest
 from sag_api.octx.storage import FileSignature, StoredUpload
+from sag_api.parsing.document_paths import is_publication_directory
 from sag_api.parsing.mineru_artifacts import assets_dir_for
 from sag_api.sag.bundle_image_vectors import export_images
 from sag_api.sag.octx_importer import extraction_model_metadata
@@ -50,6 +51,7 @@ from sag_api.services.deletion_cleanup import remove_path_strict
 from sag_api.services.octx_checkpoint import merge_checkpoint
 from sag_api.services.octx_gc_service import remove_transfer_staging
 from sag_api.services.octx_transfer_common import _create_job, _ensure_transfer_active, _export_progress
+from sag_api.services.source_version_files import markdown_image_files
 
 if TYPE_CHECKING:
     from sag_api.jobs import JobQueue
@@ -560,6 +562,7 @@ def _copy_originals(
 
     originals: dict[str, dict[str, Any]] = {}
     warnings: list[dict[str, Any]] = []
+    root = resolved_path(source_root)
     jobs_by_document: dict[str, list[Job]] = {}
     for job in jobs:
         if job.document_id:
@@ -580,6 +583,14 @@ def _copy_originals(
             "sha256": checksum,
             "size_bytes": target.stat().st_size,
         }
+        # Keep private Markdown attachments outside the publishable parser sidecar.
+        if raw.suffix.lower() in {".md", ".markdown"} and (
+            raw.parent == root / storage_id(document.id) or is_publication_directory(raw.parent, root, document.id)
+        ):
+            for relative, image in markdown_image_files(raw, target, copied_assets=raw.with_suffix(".assets")):
+                attachment = destination / "attachments" / document.id / relative
+                long_path(attachment.parent).mkdir(parents=True, exist_ok=True)
+                _copy_bundle_file(image, attachment, stop=stop)
         candidates = sorted(jobs_by_document.get(document.id, []), key=lambda job: job.created_at, reverse=True)
         for job in candidates:
             payload = job.payload or {}
@@ -595,7 +606,7 @@ def _copy_originals(
             # resolved parent with the literal child to reject links to siblings.
             if parsed.parent != raw.parent and not (
                 operation_id
-                and raw.parent == resolved_path(source_root)
+                and raw.parent == root
                 and raw.name.startswith(f"{document.id}_")
                 and parsed.parent == raw.parent / document.id
             ):

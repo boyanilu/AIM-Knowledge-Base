@@ -16,6 +16,7 @@ from sag_api.core.config import Settings
 from sag_api.core.errors import ConflictError, ValidationError
 from sag_api.core.paths import long_path
 from sag_api.octx.storage import FileSignature
+from sag_api.parsing.document_paths import original_name
 from sag_api.parsing.mineru_artifacts import assets_dir_for
 from sag_api.sag import image_index_store as store
 from sag_api.sag import image_vectors as images
@@ -95,6 +96,8 @@ def _scan(root: Path, source_id: str, document: dict, stop: threading.Event | No
         return ImageScan()
     directory = Path(assets_dir_for(filename)).name
     assets = root / parser["assets_path"] if parser.get("assets_path") else None
+    # Import restores these identical names to one file and checks their bytes match.
+    native = filename == original_name(str(document.get("filename") or "document"))
 
     def resolve(name: str, path: str) -> str | None:
         if stop and stop.is_set():
@@ -110,6 +113,9 @@ def _scan(root: Path, source_id: str, document: dict, stop: threading.Event | No
         raise _invalid() from error
     return scan_document_images(
         markdown, upload_dir=str(root), source_id=source_id,
+        # The ZIP manifest checks every included file. Older exports omitted private images.
+        native_markdown=native, allow_missing_native_images=True,
+        published_parent=root / "attachments" / str(document["id"]) if native else None,
         publication_id=document.get("publication_id"), expected_assets_dir=directory, resolve_asset=resolve,
     )
 
