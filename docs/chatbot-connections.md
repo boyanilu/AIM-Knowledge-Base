@@ -81,10 +81,29 @@ options are inherited only when the original and chatbot protocols match.
 
 ## Rebuilding vectors
 
-Open **Settings → Model → Embedding model**, select a scope and choose **Rebuild
-knowledge base vectors**. Both scopes use published documents and preserve the
-existing chunks, events, entities, relationships and citations. Neither runs OCR
-or document parsing. Provider calls after confirmation can incur charges.
+Open **Settings → Model → Embedding model** to check the effective **Embedding
+input token limit**. The API and Docker Compose use 512 when
+`SAG_EMBEDDING_MAX_TOKENS` is unset. Both example environment files set it to
+8192. New Windows Desktop workspaces use 8192 with the default multimodal
+preset. Keep the original limit and endpoint when exporting an existing image
+index so AIM can identify reusable vectors.
+
+If a local SQLite and LanceDB workspace reports a dimension mismatch, check the
+index status before rebuilding.
+
+- **Reinitialize empty index** applies the saved dimensions without calling
+  the embedding service. AIM offers this action only after verifying the index
+  is empty and safe to replace.
+- If AIM reports pending data, snapshots or unfinished imports, review them
+  first. For a busy index, wait for the current task to finish and select
+  **Check again**. If verification fails, check storage access and permissions.
+- For published documents, select **All vectors** to change dimensions.
+  Rebuilding only the image vectors cannot change the index dimensions.
+
+To rebuild, select a scope and choose **Rebuild knowledge base vectors**.
+Both scopes use published documents and preserve existing chunks, events,
+entities, relationships and citations. Neither runs OCR or document parsing.
+Provider calls after confirmation can incur charges.
 
 - **Missing image vectors only** uses the saved `qwen3-vl-embedding` connection.
   The local preview counts image references, filtered images, reusable vectors

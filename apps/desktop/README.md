@@ -128,12 +128,15 @@ Windows 桌面壳和安装器使用 `assets/aim.png`、`assets/aim.ico`，本地
 - 旧版 AIM 已在 `%APPDATA%\AIM Knowledge Base\.data\` 存有知识库、所选目录还没有知识库时，继续从原位置读写，沿用旧版配置和日志目录。所选目录中已有知识库时优先使用它。不会自动导入 SAG、开发环境或远程服务器的数据。
 - 运行密钥、登录状态、工作区连接和本机端口授权仍由 Windows 用户配置 `%APPDATA%\AIM Knowledge Base\` 管理。需要完整备份时，请退出应用并一并备份实际数据目录、配置和用户配置，妥善保管其中的凭据。
 
+从 0.0.6 原地升级到 0.0.7 时，保留原有目录名即可。桌面端会将上传目录的绝对路径传给本机 API。旧文档、历史对话图片和快照仍从原位置读取，新文档和快照使用较短的 Base32 目录名。[两种目录可以共存](../../docs/document-storage-plan.md#原地升级)，无需搬动文件或重建索引。
+
 macOS 继续使用 `~/Library/Application Support/SAG/`。直接运行 Windows 的 `win-unpacked` 仍使用用户配置目录，以免重新打包覆盖数据。
 
 ### Windows 首次配置
 
 - 仅在没有 `.env` 且未发现已有知识库时创建初始配置。默认上传上限为 256 MB，MinerU 轮询超时为 7200 秒。已有数据或外部向量配置会保留原有向量空间。
-- 新工作区默认选用百炼 `qwen3-vl-embedding`（2560 维），在快速设置中单独填写向量密钥。也可选择原来的纯文本预设。客户端不附带密钥。
+- 未设置任何 `SAG_EMBEDDING_*` 环境变量时，新工作区默认选用百炼 `qwen3-vl-embedding`（2560 维），写入 `SAG_EMBEDDING_MAX_TOKENS=8192`。在快速设置中单独填写向量密钥，也可选择纯文本预设。客户端不附带密钥。
+- 在 **设置 → 模型 → 向量模型** 查看实际生效的 **向量输入 Token 上限**。升级保留原配置。若本地索引维度不匹配，只有系统确认索引为空时才会提供 **重新初始化空索引**。已有入库文档时，切换模型或维度需要[重建全部向量](../../docs/chatbot-connections.md#rebuilding-vectors)。
 - 使用[本机 MinerU](../../docs/mineru-setup.md) 时，在 `Ctrl+Shift+W` 的工作区窗口授权一个可信端口，再在文档解析设置填写同一地址。仅允许 `http://127.0.0.1:<端口>`，随时可以撤销。
 - DSH 插件优先读取显式指定的连接文件。Windows 安装版将连接文件写入 `%APPDATA%\AIM-KB\connection.json`，与安装位置无关。
 
