@@ -229,7 +229,10 @@ def scan_document_images(
             try:
                 checked_image_stat(Path(published_parent) / ref.local_path)
             except FileNotFoundError:
-                scan.missing_files += 1
+                if ref.html:
+                    scan.filtered += 1
+                else:
+                    scan.missing_files += 1
             except (OSError, ValueError):
                 scan.invalid_paths += 1
             else:

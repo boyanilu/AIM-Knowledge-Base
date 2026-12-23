@@ -145,7 +145,10 @@ async def test_restoring_native_markdown_distinguishes_local_files_from_parser_i
         image = raw.parent / name
         image.parent.mkdir(parents=True)
         image.write_bytes(_make_png(180, 120))
-    raw.write_text(_MARKDOWN.replace(_ASSET, "original.assets") + "\n![](images/local.png)", encoding="utf-8")
+    raw.write_text(
+        _MARKDOWN.replace(_ASSET, "original.assets") + '\n![](images/local.png)\n<img src="images/absent.png">',
+        encoding="utf-8",
+    )
     adapter = _FakeMultimodalAdapter({"Section": _SECOND})
     monkeypatch.setattr(images, "build_multimodal_embedding_adapter", lambda settings: adapter)
     for parsed in (str(raw), doc.storage_path):

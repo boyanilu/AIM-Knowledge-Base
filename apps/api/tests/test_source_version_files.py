@@ -114,7 +114,7 @@ def test_native_markdown_images_survive_reprocessing_and_snapshot_switches(root)
     doc = _doc(raw, doc_id)
     doc.filename = "配图.md"
     identity = _input_identity(str(raw), settings.upload_dir)
-    assert identity["images"]["figures/panel%204.webp"] == hashlib.sha256(images[-1].encode()).hexdigest()
+    assert identity["images"]["figures/panel 4.webp"] == hashlib.sha256(images[-1].encode()).hexdigest()
     candidate = Path(_snapshot_document_input(doc, uuid4().hex)["path"])
     doc.storage_path = str(candidate)
     jobs = [_job(candidate, doc_id)]
@@ -142,6 +142,38 @@ def test_native_markdown_images_survive_reprocessing_and_snapshot_switches(root)
         versions.verify_cached_files("source", files, mapping, docs, jobs)
 
 
+def test_markdown_keeps_literal_filenames_distinct_from_html_urls(root):
+    doc_id = uuid4().hex
+    raw = root.parent.parent / storage_id(doc_id) / "original.md"
+    (raw.parent / "images").mkdir(parents=True)
+    raw.write_text(
+        "![literal](images/part%20A.png)\n"
+        '<img src="images/part%20A.png?size=1&amp;x=2#preview">\n'
+        "![windows](images\\two.png)\n![slashes](./images//three.png)\n"
+    )
+    names = ["images/part%20A.png", "images/part A.png", "images/two.png", "images/three.png"]
+    for name in names:
+        (raw.parent / name).write_bytes(name.encode())
+    doc = _doc(raw, doc_id)
+    doc.filename = "drawing.md"
+    identity = _input_identity(str(raw), settings.upload_dir)
+    assert set(identity["images"].values()) == {hashlib.sha256(name.encode()).hexdigest() for name in names}
+    candidate = Path(_snapshot_document_input(doc, uuid4().hex)["path"])
+    doc.storage_path = str(candidate)
+    files = versions.capture_files(root, "source", [doc], [_job(candidate, doc_id)])
+    restored = versions.restore_files(root, "source", files, {doc_id: "copy"})[doc_id]
+    for copy in (candidate, Path(restored["storage_path"])):
+        assert _input_identity(str(copy), settings.upload_dir) == identity
+        assert all((copy.parent / name).read_bytes() == name.encode() for name in names)
+
+
+def test_missing_html_image_does_not_block_input_verification(root):
+    raw = root.parent.parent / "doc" / "original.md"
+    raw.parent.mkdir()
+    raw.write_text('<img src="figures/nonexistent.png">')
+    assert _input_identity(str(raw), settings.upload_dir)["images"] == {}
+
+
 def test_markdown_never_collects_another_publication_or_unreferenced_files(root):
     source = root.parent.parent
     doc_id, attempt = uuid4().hex, storage_id(uuid4().hex)
@@ -159,6 +191,8 @@ def test_markdown_never_collects_another_publication_or_unreferenced_files(root)
     raw.write_text(
         f"![](version/p.png)\n![]({attempt}/p.png)\n![](other.assets/p.png)\n"
         "![](../images/shared.png)\n![](%2e%2e/images/shared.png)\n![](original.pdf)\n"
+        "![](..\\images\\shared.png)\n![](version\\p.png)\n"
+        '<img src="%2e%2e%5cimages%5cshared.png">\n'
         "![](https://example.invalid/images/example.jpg)\n```md\n![](images/example.jpg)\n```\n"
         "![](images/not-uploaded.png)\n![](cover.png)\n"
     )

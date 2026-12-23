@@ -53,10 +53,18 @@ def _input_identity(path: str, upload_dir: str) -> dict:
     root = resolved_path(original).parent
     images = {}
     paths = markdown_image_paths(content, original, shared=root.parent == resolved_path(upload_dir))
-    for reference, relative in paths.items():
-        image = root / relative
-        checked_image_stat(image)
-        images[reference] = _file_digest(image)
+    for path in paths:
+        if path.reference in images:
+            continue
+        image = root / path.relative
+        try:
+            checked_image_stat(image)
+        except FileNotFoundError:
+            # A standalone upload may contain HTML links without accompanying files.
+            if path.html:
+                continue
+            raise
+        images[path.reference] = _file_digest(image)
     identity["images"] = images
     return identity
 

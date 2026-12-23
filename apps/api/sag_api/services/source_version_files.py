@@ -243,7 +243,7 @@ def copy_markdown_images(
     digest = hashlib.sha256()
     found = False
     paths = markdown_image_paths(markdown, raw, shared=shared)
-    for relative in sorted(set(paths.values()), key=Path.as_posix):
+    for relative in sorted({image.relative for image in paths}, key=Path.as_posix):
         if raw.parent / relative.parts[0] == copied_assets:
             continue
         image = _under(raw.parent, *relative.parts)
