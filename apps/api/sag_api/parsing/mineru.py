@@ -28,6 +28,7 @@ from sag_api.core.errors import (
     UpstreamError,
     ValidationError,
 )
+from sag_api.core.paths import long_path
 from sag_api.parsing.mineru_artifacts import MinerUResult, result_from_zip
 
 StateCallback = Callable[[dict[str, Any]], Awaitable[None]]
@@ -167,13 +168,13 @@ class MinerU302Client:
 
     async def _upload(self, path: str) -> str:
         try:
-            if os.path.getsize(path) > 50 * 1024 * 1024:
+            if long_path(path).stat().st_size > 50 * 1024 * 1024:
                 raise ValidationError("302 文件上传接口限制 PDF 不得超过 50MB")
         except OSError as exc:
             raise UpstreamError(f"无法读取待解析 PDF：{exc}") from exc
         try:
             async with httpx.AsyncClient(timeout=self._request_timeout) as client:
-                with open(path, "rb") as source:
+                with long_path(path).open("rb") as source:
                     response = await client.post(
                         self._url("/302/upload-file"),
                         headers=self._headers,

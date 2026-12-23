@@ -15,6 +15,7 @@ from zleap.sag.db.models import SourceChunk
 from sag_api.api.v1 import search
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal
+from sag_api.core.paths import storage_id
 from sag_api.db.models import Document, Source
 from sag_api.main import create_app
 from sag_api.sag import SearchOutcome, image_vectors
@@ -51,7 +52,7 @@ async def image_client(publication_body, tmp_path, monkeypatch):
 
 async def test_same_publication_and_image_only_search_across_transports(image_client, tmp_path):
     client, jwt, connector, manager, source, doc = image_client
-    raw = tmp_path / source.id / f"{doc.id}_book.pdf"
+    raw = tmp_path / storage_id(source.id) / f"{doc.id}_book.pdf"
     raw.parent.mkdir()
     raw.write_bytes(b"%PDF")
     parsed = raw.with_name(raw.name + ".parsed.v1.md")

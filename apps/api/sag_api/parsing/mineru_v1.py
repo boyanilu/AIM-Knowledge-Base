@@ -27,6 +27,7 @@ from sag_api.core.errors import (
     ServiceUnavailableError,
     UpstreamError,
 )
+from sag_api.core.paths import long_path
 from sag_api.parsing import mineru as mineru_core
 from sag_api.parsing.mineru import MinerU302Client, ParsePaused, PauseCallback, StateCallback
 from sag_api.parsing.mineru_artifacts import MinerUResult, result_from_zip
@@ -143,7 +144,7 @@ class SelfHostedMinerUClient(MinerU302Client):
         self, path: str
     ) -> tuple[str, str, str | None, dict[str, Any] | None]:
         try:
-            size = os.path.getsize(path)
+            size = long_path(path).stat().st_size
             digest = await asyncio.to_thread(_sha256_file, path)
         except OSError as exc:
             raise UpstreamError(f"无法读取待解析文件：{exc}") from exc
@@ -186,7 +187,7 @@ class SelfHostedMinerUClient(MinerU302Client):
             raise UpstreamError("MinerU 上传响应中的 headers 无效")
         headers = dict(headers)
         try:
-            size = os.path.getsize(path)
+            size = long_path(path).stat().st_size
         except OSError as exc:
             raise UpstreamError(f"无法读取待解析文件：{exc}") from exc
         if not any(key.lower() == "content-length" for key in headers):
@@ -500,7 +501,7 @@ def _non_empty(value: Any) -> bool:
 
 def _sha256_file(path: str) -> str:
     digest = hashlib.sha256()
-    with open(path, "rb") as source:
+    with long_path(path).open("rb") as source:
         while chunk := source.read(1024 * 1024):
             digest.update(chunk)
     return digest.hexdigest()

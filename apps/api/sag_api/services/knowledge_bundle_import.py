@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, NotFoundError, ValidationError
+from sag_api.core.paths import long_path, storage_id
 from sag_api.db.base import new_id
 from sag_api.db.models import Document, Job, OctxTransfer, Source
 from sag_api.db.models.octx import transition_transfer
@@ -42,6 +43,7 @@ from sag_api.octx.decision_token import (
     verify_decision_token,
 )
 from sag_api.octx.storage import FileSignature, StoredUpload
+from sag_api.parsing.document_paths import original_name
 from sag_api.parsing.mineru_artifacts import assets_dir_for
 from sag_api.sag import bundle_image_vectors, image_index_store, image_vectors
 from sag_api.sag.octx_importer import build_structured_plan, import_structured_plan
@@ -56,7 +58,6 @@ from sag_api.services.knowledge_bundle_export import (
     KnowledgeBundleStorage,
     file_sha256,
     is_knowledge_bundle_transfer,
-    long_path,
     run_bundle_step,
     sanitize_config,
     stored_upload,
@@ -238,7 +239,7 @@ def _validate_manifest(root: Path, manifest: dict[str, Any], actual_names: set[s
 
 
 def inspect_bundle_archive(archive_path: str | Path, destination: str | Path) -> dict[str, Any]:
-    archive_path = Path(archive_path)
+    archive_path = long_path(archive_path)
     destination = long_path(Path(destination))
     if destination.exists():
         raise _validation("knowledge bundle extraction directory already exists")
@@ -710,7 +711,7 @@ def _restore_filename(value: Any, fallback: str) -> str:
 def _copy_file(source: Path, target: Path) -> None:
     target = long_path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, target)
+    shutil.copyfile(long_path(source), target)
     target.chmod(0o600)
 
 
@@ -749,7 +750,7 @@ def _restore_document_files(
         return shutil.copy2(source, destination)
 
     restored: dict[str, dict[str, Any]] = {}
-    destination = upload_root / target["target_source_id"]
+    destination = upload_root / storage_id(target["target_source_id"])
     long_path(destination).mkdir(parents=True, exist_ok=True, mode=0o700)
     # Open and close the SQLite plan on the same worker thread as the copy.
     with OctxPlanStore(plan_path, target["id_namespace"], create=False) as plan:
@@ -764,33 +765,38 @@ def _restore_document_files(
         original_id = str(document["id"])
         snapshot_id = str(document["snapshot_document_id"])
         new_document_id = target["document_ids"][original_id]
+        directory = destination / storage_id(new_document_id)
         original = document.get("original") if isinstance(document.get("original"), dict) else None
         storage_path: Path | None = None
         parser_path: Path | None = None
         if original and isinstance(original.get("path"), str):
             source = bundle_source_root.joinpath(*_safe_archive_name(original["path"]).parts)
-            filename = Path(str(document.get("filename") or "document")).name
-            storage_path = destination / f"{new_document_id}_{filename}"
+            storage_path = directory / original_name(str(document.get("filename") or "document"))
             _copy_file(source, storage_path)
             parser = original.get("parser_artifact")
             if isinstance(parser, dict) and isinstance(parser.get("path"), str):
                 parsed_source = bundle_source_root.joinpath(*_safe_archive_name(parser["path"]).parts)
-                # Keep a retry's parser artifacts separate from the currently published document.
-                artifacts = destination / new_document_id
                 parser_name, assets_name = _parser_output_names(parser)
-                parser_path = artifacts / parser_name
-                _copy_file(parsed_source, parser_path)
+                parser_path = directory / parser_name
+                if parser_path == storage_path:
+                    # Native Markdown may be its own parser output. A different
+                    # parser payload must never overwrite the original file.
+                    if file_sha256(parsed_source, stop=stop) != file_sha256(storage_path, stop=stop):
+                        raise _validation("解析文件与原件重名且内容不一致。")
+                else:
+                    _copy_file(parsed_source, parser_path)
                 if assets_name:
                     assets_source = bundle_source_root.joinpath(*_safe_archive_name(parser["assets_path"]).parts)
-                    assets_target = artifacts / assets_name
+                    assets_target = parser_path.with_suffix(".assets")
                     write_target = long_path(assets_target)
                     if write_target.exists():
                         shutil.rmtree(write_target)
-                    shutil.copytree(assets_source, write_target, copy_function=copy_asset)
+                    shutil.copytree(long_path(assets_source), write_target, copy_function=copy_asset)
         if storage_path is None:
             body = str(plan_documents[snapshot_id].get("body") or "")
-            storage_path = destination / f"{new_document_id}_snapshot.md"
+            storage_path = directory / "snapshot.md"
             write_target = long_path(storage_path)
+            write_target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             write_target.write_text(body, encoding="utf-8")
             write_target.chmod(0o600)
         operation_id = new_id()
@@ -1265,7 +1271,7 @@ async def _collect_replaced_sources(
                 logger.warning("failed to remove replaced knowledge bundle file=%s", path, exc_info=True)
         for directory in targets["candidate_directories"]:
             try:
-                shutil.rmtree(directory, ignore_errors=True)
+                shutil.rmtree(long_path(directory), ignore_errors=True)
             except Exception:
                 logger.warning(
                     "failed to remove replaced knowledge bundle directory=%s", directory, exc_info=True

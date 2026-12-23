@@ -15,6 +15,7 @@ from sag_api.core.config import settings
 from sag_api.core.error_taxonomy import ErrorCode
 from sag_api.core.errors import ApiError, ConflictError, NotFoundError, ValidationError
 from sag_api.core.logging import get_logger
+from sag_api.core.paths import storage_id
 from sag_api.db.base import new_id
 from sag_api.db.models import Document, Job, OctxInstallation, OctxTransfer, SnapshotResource, Source
 from sag_api.enums import (
@@ -233,7 +234,7 @@ async def delete_source(
         return await delete_source(session, source_id, upload_dir=upload_dir, job_queue=job_queue)
     await session.refresh(source)
     documents = list(await session.scalars(select(Document).where(Document.source_id == source_id)))
-    paths, directories = set(), {str(Path(upload_dir) / source_id)}
+    paths, directories = set(), {str(Path(upload_dir) / storage_id(source_id))}
     for document in documents:
         closure = await _document_cleanup_targets(session, document)
         paths.update(closure["artifact_paths"])

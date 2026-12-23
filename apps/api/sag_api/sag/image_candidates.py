@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
 
+from sag_api.core.paths import long_path
 from sag_api.parsing.mineru_artifacts import (
     checked_image_stat,
     iter_asset_image_references,
@@ -53,7 +54,7 @@ def read_image_bytes(file_path: str) -> bytes:
     original = checked_image_stat(path)
     if not 0 < original.st_size <= _MAX_IMAGE_BYTES:
         raise OSError("图片文件大小异常")
-    with path.open("rb") as fp:
+    with long_path(path).open("rb") as fp:
         current = os.fstat(fp.fileno())
         if not os.path.samestat(original, current) or current.st_nlink != 1:
             raise OSError("读取期间图片文件已被替换")
@@ -154,12 +155,12 @@ def _image_eligibility(
     if not lower_name.endswith(_RASTER_EXTENSIONS):
         return False
     try:
-        size = os.path.getsize(file_path)
+        size = long_path(file_path).stat().st_size
     except OSError:
         return None
     if size > _MAX_IMAGE_BYTES:
         return False
-    dims = _read_image_dimensions(file_path)
+    dims = _read_image_dimensions(str(long_path(file_path)))
     if dims is None:
         return None
     width, height = dims
@@ -246,7 +247,7 @@ def scan_document_images(
             continue
         eligible = _image_eligibility(path, image_path)
         if eligible is None:
-            if os.path.isfile(path):
+            if long_path(path).is_file():
                 scan.invalid_paths += 1
             else:
                 scan.missing_files += 1

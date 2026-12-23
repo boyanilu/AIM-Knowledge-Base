@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from sag_api.core.config import settings
 from sag_api.core.errors import ValidationError
+from sag_api.core.paths import long_path, sqlite_file_uri
 from sag_api.db.models import Document
 from sag_api.sag import image_vectors as images
 from sag_api.sag.image_index_store import valid_image_vector
@@ -46,7 +47,7 @@ def _capture(root: Path, source_id: str, publications: dict[str, str], vectors: 
     if first is None:
         return False
     dimensions = settings.effective_embedding_schema_dimensions
-    with closing(sqlite3.connect(root / _CACHE)) as cache, cache:
+    with closing(sqlite3.connect(long_path(root / _CACHE))) as cache, cache:
         cache.execute(
             "CREATE TABLE images (doc TEXT, assets TEXT, path TEXT, vector BLOB, input_fingerprint TEXT, "
             "PRIMARY KEY(doc, assets, path))"
@@ -74,7 +75,7 @@ async def capture_images(
 
 
 def _read_cache(path: Path):
-    return closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True))
+    return closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True))
 
 
 def verify_cached_images(
@@ -89,7 +90,7 @@ def verify_cached_images(
     cache = root / _CACHE
     if not images.is_image_embedding_enabled(settings):
         return
-    if not cache.is_file():
+    if not long_path(cache).is_file():
         if required:
             raise ValidationError("快照缺少图片索引清单")
         return
@@ -136,7 +137,7 @@ async def restore_images(
     """Prepare images for fresh or parked IDs before the source switches to them."""
     if not parsed_paths or not images.is_image_embedding_enabled(settings):
         return
-    cache = root / _CACHE if reuse_vectors and (root / _CACHE).is_file() else None
+    cache = root / _CACHE if reuse_vectors and long_path(root / _CACHE).is_file() else None
     by_id = {d.id: d for d in documents if d.source_id == source_id and d.sag_source_id}
     adapter = None
     try:

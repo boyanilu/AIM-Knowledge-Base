@@ -17,10 +17,12 @@ from zleap.sag.db.models import Article, ArticleParseStatus, SourceChunk
 
 from sag_api.core.config import Settings
 from sag_api.core.errors import ValidationError
+from sag_api.core.paths import storage_id
 from sag_api.db.models import Document, Job, OctxTransfer
 from sag_api.enums import JobType, OctxTransferStatus
 from sag_api.jobs import octx_tasks
 from sag_api.octx.runner import OctxRunner
+from sag_api.parsing.document_paths import parser_cache_path
 from sag_api.sag import EngineManager, bundle_image_vectors, image_vectors
 from sag_api.sag.embedding_adapters import DashScopeEmbeddingAdapter
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
@@ -37,7 +39,7 @@ _SECOND = [0.0, 1.0] * 8
 
 
 @pytest.fixture
-async def library(bundle_sessions, tmp_path, monkeypatch):
+async def library(bundle_sessions, tmp_path, monkeypatch, request):
     from sag_api.core.config import settings
 
     config = Settings(
@@ -65,14 +67,16 @@ async def library(bundle_sessions, tmp_path, monkeypatch):
     engine = EngineManager(config)
     try:
         async with bundle_sessions() as session:
-            # Both parser names exceed the generic 180-character shortening
-            # threshold. Shortening their different suffixes breaks image links.
-            source, doc, _ = await _source_with_documents(session, tmp_path, filename="a" * 144 + ".pdf")
+            # Preserve the original long-sidecar case and cover compact names
+            # even when the display name alone would exceed a path component.
+            managed = getattr(request, "param", "managed") == "managed"
+            filename = "中文图册" * 75 + ".PDF" if managed else "a" * 144 + ".pdf"
+            source, doc, _ = await _source_with_documents(session, tmp_path, filename=filename, managed=managed)
             source.config = {"octx_vector_identity": configured_embedding_identity(config)}
             doc.vector_identity = source.config["octx_vector_identity"]
             doc.event_count = 0
             await session.commit()
-            parsed = Path(f"{doc.storage_path}.parsed.test.md")
+            parsed = Path(parser_cache_path(doc.storage_path, "test"))
             assets = parsed.with_suffix(".assets")
             markdown = (
                 f"# Manual\n![section]({assets.name}/images/page.png)\nFigure 1. Section\n\n"
@@ -169,6 +173,7 @@ async def _hits(engine, doc, query=_FIRST):
     )
 
 
+@pytest.mark.parametrize("library", ["managed", "long-sidecars"], indirect=True)
 async def test_round_trip_reuses_image_vectors_on_new_publications_and_reexport(library):
     _, engine, _, client, original, calls = library
     current = original
@@ -195,6 +200,7 @@ async def test_round_trip_reuses_image_vectors_on_new_publications_and_reexport(
         restored = await _run(library, transfer)
         assert not calls
         assert restored.source_id != current.source_id and restored.id != current.id
+        assert restored.filename == original.filename and Path(restored.storage_path).name == "original.pdf"
         assert restored.sag_source_id != current.sag_source_id
         assert restored.total_images == restored.reused_images == 2
         assert transfer.checkpoint["imported_sources"][0]["image_index"] == preview
@@ -262,7 +268,7 @@ async def test_only_changed_wire_text_needs_a_new_vector(library, monkeypatch):
 async def test_partial_image_update_preserves_live_rows_until_retry(library, monkeypatch, resume):
     session, engine, storage, _, original, calls = library
     source_id, doc_id, old_publication = original.source_id, original.id, original.sag_source_id
-    parsed = Path(f"{original.storage_path}.parsed.test.md")
+    parsed = Path(parser_cache_path(original.storage_path, "test"))
     parsed.write_text(parsed.read_text(encoding="utf-8").replace("Detail", "Revised detail"), encoding="utf-8")
     artifact = await _export(library, source_id)
     engine.settings.embedding_base_url = "https://another.invalid/api/v1"
@@ -288,7 +294,7 @@ async def test_partial_image_update_preserves_live_rows_until_retry(library, mon
     await session.refresh(original)
     assert original.is_active and len(await _hits(engine, original)) == 2
     staged_id = transfer.checkpoint["restore_targets"][0]["document_ids"][doc_id]
-    staged = Path(engine.settings.upload_dir) / source_id / staged_id
+    staged = Path(engine.settings.upload_dir) / storage_id(source_id) / storage_id(staged_id)
     assert staged.is_dir()
     # Even after the original upload expires, the last failed attempt can be resumed.
     transfer.expires_at = datetime.now(UTC) - timedelta(hours=1)

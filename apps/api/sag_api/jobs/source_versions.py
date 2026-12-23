@@ -13,6 +13,7 @@ from sqlalchemy.orm import undefer
 
 from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, IncompleteImageIndexError, ValidationError
+from sag_api.core.paths import long_path
 from sag_api.db.base import new_id
 from sag_api.db.models import (
     Document,
@@ -103,7 +104,7 @@ async def _capture(session, source, job, current, manager):
     session.add(resource)
     await _progress(session, job, 0.1)
     root = files.snapshot_dir(source.id, snapshot_id)
-    (root / "engine").mkdir(parents=True, exist_ok=False, mode=0o700)
+    long_path(root / "engine").mkdir(parents=True, exist_ok=False, mode=0o700)
     identities = [doc.vector_identity for doc in selected]
     identity = identities[0] if all(item == identities[0] for item in identities) else None
     jobs = await _jobs(session, selected)
