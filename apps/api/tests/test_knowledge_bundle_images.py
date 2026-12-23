@@ -69,20 +69,34 @@ async def library(bundle_sessions, tmp_path, monkeypatch, request):
         async with bundle_sessions() as session:
             # Preserve the original long-sidecar case and cover compact names
             # even when the display name alone would exceed a path component.
-            managed = getattr(request, "param", "managed") == "managed"
+            layout = getattr(request, "param", "managed")
+            native = layout == "markdown"
+            managed = layout != "long-sidecars"
             filename = "中文图册" * 75 + ".PDF" if managed else "a" * 144 + ".pdf"
+            if native:
+                filename = "guide.md"
             source, doc, _ = await _source_with_documents(session, tmp_path, filename=filename, managed=managed)
             source.config = {"octx_vector_identity": configured_embedding_identity(config)}
             doc.vector_identity = source.config["octx_vector_identity"]
             doc.event_count = 0
             await session.commit()
-            parsed = Path(parser_cache_path(doc.storage_path, "test"))
+            parsed = Path(doc.storage_path) if native else Path(parser_cache_path(doc.storage_path, "test"))
             assets = parsed.with_suffix(".assets")
             markdown = (
                 f"# Manual\n![section]({assets.name}/images/page.png)\nFigure 1. Section\n\n"
                 f"![detail]({assets.name}/images/detail.png)\nFigure 2. Detail\n"
             )
-            parsed.write_text(markdown, encoding="utf-8")
+            if native:
+                markdown += "\n![private](images/local.png)\n"
+                (parsed.parent / "images").mkdir()
+                (parsed.parent / "images/local.png").write_bytes(_make_png(212, 120))
+                (parsed.parent / "images/unrelated.png").write_bytes(b"private")
+                doc.parser_provider = "original"
+                doc.content_type = "text/markdown"
+            parsed.write_bytes(markdown.encode())
+            if native:
+                doc.size_bytes = parsed.stat().st_size
+                await session.commit()
             (assets / "images/page.png").write_bytes(_make_png(180, 120))
             (assets / "images/detail.png").write_bytes(_make_png(200, 130))
             partition = source.sag_source_config_id
@@ -102,10 +116,14 @@ async def library(bundle_sessions, tmp_path, monkeypatch, request):
                 partition, {}, session_factory=sessions, vector_store=await engine._vector_store(partition, source),
                 embedding_client=await engine.get_sag_embedding(partition, source),
             )
-            assert await image_vectors.index_document_images_if_enabled(
-                settings=config, source_id=source.id, document_id=doc.id, publication_id=doc.sag_source_id,
-                markdown=markdown, published_parent=parsed.parent, expected_assets_dir=assets.name,
-            ) == 2
+            adapter = image_vectors.build_multimodal_embedding_adapter(config)
+            try:
+                inputs = image_vectors.restored_image_inputs(
+                    config, source.id, doc.id, doc.sag_source_id, parsed, adapter, original_path=doc.storage_path,
+                )
+                assert await image_vectors.index_document_images(**inputs) == 2
+            finally:
+                await adapter.close()
             assert len(calls) == 2
             calls.clear()
             async with _bundle_client(monkeypatch, session, storage, engine=engine) as client:
@@ -212,6 +230,28 @@ async def test_round_trip_reuses_image_vectors_on_new_publications_and_reexport(
             image = await client.get(best.image_url)
             assert image.status_code == 200 and image.content == _make_png(*size)
         current = restored
+
+
+@pytest.mark.parametrize("library", ["markdown"], indirect=True)
+async def test_bundle_keeps_private_markdown_images_out_of_the_published_index(library):
+    _, engine, _, _, original, calls = library
+    excluded = await _export(library, original.source_id, originals=False)
+    with zipfile.ZipFile(BytesIO(excluded)) as archive:
+        assert not any(name.endswith(".png") for name in archive.namelist())
+    current = original
+    for vectors in (True, False):
+        artifact = await _export(library, current.source_id, vectors=vectors)
+        with zipfile.ZipFile(BytesIO(artifact)) as archive:
+            names = [Path(name).name for name in archive.namelist() if name.endswith(".png")]
+            assert sorted(names) == ["detail.png", "local.png", "page.png"]
+        transfer, preview = await _confirm(library, artifact)
+        assert preview["total"] == 2 and preview["reused"] == (2 if vectors else 0)
+        current = await _run(library, transfer)
+        raw = Path(current.storage_path)
+        assert raw.read_bytes() == Path(original.storage_path).read_bytes()
+        assert (raw.parent / "images/local.png").read_bytes() == _make_png(212, 120)
+        assert {hit.image_path for hit in await _hits(engine, current)} == {"page.png", "detail.png"}
+        assert len(calls) == (0 if vectors else 2)
 
 
 @pytest.mark.parametrize("case", ["reset", "legacy", "no_originals", "no_vectors", "request_dimensions"])

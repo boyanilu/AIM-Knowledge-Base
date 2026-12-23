@@ -56,6 +56,7 @@ from sag_api.services.knowledge_bundle_export import (
     BUNDLE_FORMAT,
     BUNDLE_VERSION,
     KnowledgeBundleStorage,
+    bundle_files,
     file_sha256,
     is_knowledge_bundle_transfer,
     run_bundle_step,
@@ -76,6 +77,7 @@ from sag_api.services.octx_gc_service import collect_bundle_documents, delete_so
 from sag_api.services.octx_transfer_common import _claim_pending_decision, _create_job, _ensure_transfer_active
 from sag_api.services.octx_transfer_service import deactivate_import_target
 from sag_api.services.source_operation_service import touch_source_revision
+from sag_api.services.source_version_files import markdown_image_files
 
 if TYPE_CHECKING:
     from sag_api.jobs import JobQueue
@@ -111,6 +113,26 @@ def _load_json(path: Path) -> dict[str, Any]:
     return value
 
 
+def _markdown_attachments(root: Path, document: dict, source: Path) -> list[tuple[Path, Path]]:
+    """Bind each ZIP member to a safe, non-sidecar reference in this document's original."""
+    doc_id = str(document["id"])
+    if _safe_archive_name(doc_id).name != doc_id:
+        raise _validation("knowledge bundle document identifier is invalid")
+    directory = root / "attachments" / doc_id
+    if not long_path(directory).exists():
+        return []
+    raw = directory / original_name(str(document.get("filename") or "document"))
+    if raw.suffix not in {".md", ".markdown"} or not long_path(directory).is_dir():
+        raise _validation("knowledge bundle Markdown attachments do not belong to this document")
+    try:
+        images = list(markdown_image_files(raw, source, copied_assets=raw.with_suffix(".assets")))
+    except UnicodeError as error:
+        raise _validation("knowledge bundle Markdown original is invalid") from error
+    if {name for _, name in bundle_files(directory)} != {relative.as_posix() for relative, _ in images}:
+        raise _validation("knowledge bundle contains an unreferenced Markdown attachment")
+    return images
+
+
 def _validate_document_files(root: Path, document: dict) -> None:
     """Only this document's verified sidecar may supply an embedding input."""
     original = document.get("original")
@@ -126,6 +148,7 @@ def _validate_document_files(root: Path, document: dict) -> None:
                 or (raw.parent.parts == ("raw",) and raw.stem == doc_id))
     ):
         raise _validation("knowledge bundle original is missing")
+    _markdown_attachments(root, document, root.joinpath(*raw.parts))
     parser = original.get("parser_artifact")
     if parser is None:
         return
@@ -773,6 +796,10 @@ def _restore_document_files(
             source = bundle_source_root.joinpath(*_safe_archive_name(original["path"]).parts)
             storage_path = directory / original_name(str(document.get("filename") or "document"))
             _copy_file(source, storage_path)
+            for relative, image in _markdown_attachments(bundle_source_root, document, source):
+                if stop.is_set():
+                    raise ConflictError("import cancelled during file restoration")
+                _copy_file(image, directory / relative)
             parser = original.get("parser_artifact")
             if isinstance(parser, dict) and isinstance(parser.get("path"), str):
                 parsed_source = bundle_source_root.joinpath(*_safe_archive_name(parser["path"]).parts)
@@ -851,10 +878,12 @@ async def _restore_images(
             inputs = await asyncio.to_thread(
                 image_vectors.restored_image_inputs, settings, item["target"]["target_source_id"],
                 files["document_id"], files["publication_id"], Path(files["parsed_path"]), adapter,
+                original_path=files["storage_path"],
             )
             portable = {}
             plan = await asyncio.to_thread(
-                image_vectors.prepare_image_index, **inputs, portable=portable if cache and cache.profile else None,
+                image_vectors.prepare_image_index, **inputs, allow_missing_native_images=True,
+                portable=portable if cache and cache.profile else None,
             )
             if not plan.scan.complete:
                 raise _validation("导入的解析图片不完整，无法恢复图片索引。")

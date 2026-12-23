@@ -210,6 +210,7 @@ def scan_document_images(
     published_parent: os.PathLike[str] | None = None,
     expected_assets_dir: str | None = None,
     native_markdown: bool = False,
+    allow_missing_native_images: bool = False,
     resolve_asset: Callable[[str, str], str | None] | None = None,
 ) -> ImageScan:
     """Scan a single publication. Only its committed sidecar can satisfy a legacy alias."""
@@ -229,7 +230,7 @@ def scan_document_images(
             try:
                 checked_image_stat(Path(published_parent) / ref.local_path)
             except FileNotFoundError:
-                if ref.html:
+                if ref.html or allow_missing_native_images:
                     scan.filtered += 1
                 else:
                     scan.missing_files += 1

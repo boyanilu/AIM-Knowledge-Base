@@ -10,7 +10,7 @@ import hashlib
 import os
 import re
 import stat
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path, PureWindowsPath
@@ -235,21 +235,29 @@ def _publication_paths(
     return source, result
 
 
-def copy_markdown_images(
-    raw: Path, destination: Path | None, *, copied_assets: Path | None = None, shared: bool = False,
-) -> str | None:
-    """Copy only the staged Markdown's own images, or check them in place for a warm switch."""
-    markdown = long_path((destination or raw.parent) / raw.name).read_text(encoding="utf-8-sig")
-    digest = hashlib.sha256()
-    found = False
+def markdown_image_files(
+    raw: Path, staged: Path, *, copied_assets: Path | None = None, shared: bool = False,
+) -> Iterator[tuple[Path, Path]]:
+    """Read references from the staged bytes and check each source path before copying."""
+    markdown = long_path(staged).read_text(encoding="utf-8-sig")
     paths = markdown_image_paths(markdown, raw, shared=shared)
     for relative in sorted({image.relative for image in paths}, key=Path.as_posix):
         if raw.parent / relative.parts[0] == copied_assets:
             continue
         image = _under(raw.parent, *relative.parts)
-        if not long_path(image).is_file():
-            # Uploading a Markdown file alone does not upload the user's local pictures.
-            continue
+        # Uploading a Markdown file alone does not upload the user's local pictures.
+        if long_path(image).is_file():
+            yield relative, image
+
+
+def copy_markdown_images(
+    raw: Path, destination: Path | None, *, copied_assets: Path | None = None, shared: bool = False,
+) -> str | None:
+    """Copy only the staged Markdown's own images, or check them in place for a warm switch."""
+    staged = (destination or raw.parent) / raw.name
+    digest = hashlib.sha256()
+    found = False
+    for relative, image in markdown_image_files(raw, staged, copied_assets=copied_assets, shared=shared):
         target = _under(destination, *relative.parts) if destination else None
         if target:
             long_path(target.parent).mkdir(mode=0o700, parents=True, exist_ok=True)

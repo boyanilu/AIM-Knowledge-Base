@@ -482,11 +482,13 @@ def prepare_image_index(
     expected_assets_dir: str | None = None,
     portable: dict[AssetKey, bytes] | None = None,
     native_markdown: bool = False,
+    allow_missing_native_images: bool = False,
 ) -> ImageIndexPlan:
     """Read-only preflight. Neither the adapter nor the index is written during a scan."""
     scan = scan_document_images(
         markdown, upload_dir=upload_dir, source_id=source_id, publication_id=publication_id,
         published_parent=published_parent, expected_assets_dir=expected_assets_dir, native_markdown=native_markdown,
+        allow_missing_native_images=allow_missing_native_images,
     )
     dimensions = getattr(getattr(adapter, "config", None), "schema_dimensions", None)
     target = (data_dir, generation, source_id, document_id, publication_id)
