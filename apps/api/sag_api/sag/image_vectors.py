@@ -29,6 +29,7 @@ from sag_api.core.config import Settings
 from sag_api.core.embedding_policy import dashscope_base_url, is_qwen_vl_embedding
 from sag_api.core.errors import ValidationError
 from sag_api.core.logging import get_logger
+from sag_api.core.paths import long_path, resolved_path, storage_id
 from sag_api.parsing.mineru_artifacts import assets_dir_for, parse_source_asset_url, source_asset_url
 from sag_api.sag import image_index_store as store
 from sag_api.sag.image_candidates import (
@@ -108,7 +109,7 @@ def _image_uri(file_path: str, data: bytes) -> str:
 
 
 def image_file_to_data_uri(file_path: str) -> str:
-    return _image_uri(file_path, Path(file_path).read_bytes())
+    return _image_uri(file_path, long_path(file_path).read_bytes())
 
 
 def _all_lancedb_generations(data_dir: str, active_generation: str | None = None) -> list[str | None]:
@@ -425,15 +426,15 @@ def restored_image_inputs(
     settings: Settings, source_id: str, document_id: str, publication_id: str, parsed: Path, adapter: Any,
 ) -> dict[str, Any]:
     """Bind snapshot and ZIP restoration to the new publication and its own parser output."""
-    source_root = (Path(settings.upload_dir) / source_id).resolve()
-    if not parsed.resolve().is_relative_to(source_root):
+    source_root = resolved_path(settings.upload_dir) / storage_id(source_id)
+    if not resolved_path(parsed).is_relative_to(source_root):
         raise ValidationError("解析文件超出当前信源范围")
     return dict(
         data_dir=settings.effective_data_dir, generation=settings.active_vector_generation,
         upload_dir=settings.upload_dir, source_id=source_id, document_id=document_id,
         publication_id=publication_id, published_parent=parsed.parent,
         expected_assets_dir=Path(assets_dir_for(str(parsed))).name,
-        markdown=parsed.read_text(encoding="utf-8-sig"), adapter=adapter,
+        markdown=long_path(parsed).read_text(encoding="utf-8-sig"), adapter=adapter,
     )
 
 

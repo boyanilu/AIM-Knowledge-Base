@@ -1,4 +1,4 @@
-"""SIGKILL leaves owned artifacts discoverable without a committed Job binding."""
+"""Abrupt worker termination leaves owned artifacts discoverable without a committed Job binding."""
 
 import subprocess
 import sys
@@ -8,11 +8,15 @@ import pytest
 
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal
+from sag_api.core.paths import storage_id
 from sag_api.db.models import Job
 from sag_api.jobs.tasks import _delete_document_task_unlocked
 from sag_api.parsing.service import remove_parsed_sidecars
 from tests.document_requests import deletion_receipt
 from tests.test_document_public_deletion import deleting_document as deleting_document
+
+# TerminateProcess on Windows reports the supplied exit code, POSIX reports -SIGKILL.
+_KILLED = 9 if sys.platform == "win32" else -9
 
 
 async def test_delete_cleans_snapshot_killed_before_job_binding_and_keeps_peer(
@@ -21,7 +25,7 @@ async def test_delete_cleans_snapshot_killed_before_job_binding_and_keeps_peer(
     source_id, document_id, job_id, _range_id, raw, _candidate = deleting_document
     upload_root = tmp_path / "uploads"
     monkeypatch.setattr(settings, "upload_dir", str(upload_root))
-    peer_root = upload_root / source_id / ".document-candidates" / "peer-document"
+    peer_root = upload_root / storage_id(source_id) / storage_id(uuid4().hex)
     peer_root.mkdir(parents=True)
     peer_file = peer_root / "peer.md"
     peer_file.write_text("peer publication", encoding="utf-8")
@@ -33,14 +37,14 @@ from sag_api.services.document_service import _snapshot_document_input
 settings.upload_dir = sys.argv[1]
 document = SimpleNamespace(source_id=sys.argv[2], id=sys.argv[3], filename='published.md', storage_path=sys.argv[4])
 _snapshot_document_input(document, sys.argv[5])
-os.kill(os.getpid(), signal.SIGKILL)
+os.kill(os.getpid(), getattr(signal, "SIGKILL", 9))
 """
     killed = subprocess.run(
         [sys.executable, "-c", worker, str(upload_root), source_id, document_id, str(raw), uuid4().hex],
         capture_output=True, text=True, timeout=20,
     )
-    assert killed.returncode == -9, killed.stderr
-    owned_root = upload_root / source_id / ".document-candidates" / document_id
+    assert killed.returncode == _KILLED, killed.stderr
+    owned_root = upload_root / storage_id(source_id) / storage_id(document_id)
     assert list(owned_root.rglob("published.md")), "child never wrote the real unbound snapshot"
 
     class Engine:
@@ -68,7 +72,7 @@ from sag_api.parsing.service import _write_markdown
 _write_markdown(sys.argv[2], 'peer body')
 write_assets(sys.argv[2], {'image.png': b'peer image'})
 def kill_before_replace(*args):
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), getattr(signal, "SIGKILL", 9))
 os.replace = kill_before_replace
 if sys.argv[3] == 'markdown':
     _write_markdown(sys.argv[1], 'candidate A body')
@@ -79,7 +83,7 @@ else:
         [sys.executable, "-c", worker, cache, peer_cache, artifact],
         capture_output=True, text=True, timeout=20,
     )
-    assert killed.returncode == -9, killed.stderr
+    assert killed.returncode == _KILLED, killed.stderr
     before = set(tmp_path.iterdir())
     peer_owned = {peer, tmp_path / (peer.name + ".parsed.mineru.test.md"),
                   tmp_path / (peer.name + ".parsed.mineru.test.assets")}

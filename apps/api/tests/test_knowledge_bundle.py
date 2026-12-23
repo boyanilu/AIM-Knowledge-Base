@@ -18,6 +18,8 @@ from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.datastructures import UploadFile
 
+from sag_api.core.paths import storage_id
+
 
 class Queue:
     def __init__(self) -> None:
@@ -71,10 +73,11 @@ def _bundle_client(monkeypatch, session, storage, *, user_id="owner", engine=Non
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
-async def _source_with_documents(session, tmp_path: Path, *, filename="manual.pdf"):
+async def _source_with_documents(session, tmp_path: Path, *, filename="manual.pdf", managed=False):
     from sag_api.db.base import new_id
     from sag_api.db.models import Document, Job, Source
     from sag_api.enums import DocumentStatus, JobStatus, JobType
+    from sag_api.parsing.document_paths import original_name, parser_cache_path
 
     source = Source(
         id=new_id(),
@@ -105,7 +108,7 @@ async def _source_with_documents(session, tmp_path: Path, *, filename="manual.pd
         filename=filename,
         content_type="application/pdf",
         size_bytes=4,
-        storage_path=str(tmp_path / "uploads" / source.id / "placeholder"),
+        storage_path=str(tmp_path / "uploads" / storage_id(source.id) / "placeholder"),
         status=DocumentStatus.READY,
         sag_source_id=article_id,
         published_operation_id=new_id(),
@@ -121,16 +124,17 @@ async def _source_with_documents(session, tmp_path: Path, *, filename="manual.pd
         filename="pending.txt",
         content_type="text/plain",
         size_bytes=7,
-        storage_path=str(tmp_path / "uploads" / source.id / "pending.txt"),
+        storage_path=str(tmp_path / "uploads" / storage_id(source.id) / "pending.txt"),
         status=DocumentStatus.PENDING,
     )
     session.add_all([ready, pending])
     await session.flush()
-    original = tmp_path / "uploads" / source.id / f"{ready.id}_{filename}"
+    root = tmp_path / "uploads" / storage_id(source.id)
+    original = root / storage_id(ready.id) / original_name(filename) if managed else root / f"{ready.id}_{filename}"
     original.parent.mkdir(parents=True)
     original.write_bytes(b"PDF!")
     ready.storage_path = str(original)
-    parsed = original.with_name(original.name + ".parsed.test.md")
+    parsed = Path(parser_cache_path(str(original), "test"))
     parsed.write_text(
         "# Manual\n\n![page](" + parsed.with_suffix(".assets").name + "/images/page.png)\n", encoding="utf-8"
     )
@@ -1125,7 +1129,8 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
         assert restored.filename == "manual.pdf"
         assert Path(restored.storage_path).is_file()
         assert Path(restored.storage_path).read_bytes() == b"PDF!"
-        assert Path(restored.storage_path).parent == tmp_path / "restored-uploads" / restored_source.id
+        directory = tmp_path / "restored-uploads" / storage_id(restored_source.id) / storage_id(restored.id)
+        assert Path(restored.storage_path) == directory / "original.pdf"
         image_job = await session.scalar(
             select(Job).where(Job.document_id == restored.id, Job.status == JobStatus.SUCCEEDED)
         )
@@ -1135,6 +1140,8 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
         from sag_api.parsing.mineru_artifacts import assets_dir_for
 
         assets = Path(assets_dir_for(str(parsed_path)))
+        assert parsed_path.parent == directory
+        assert f"({assets.name}/images/page.png)" in parsed_path.read_text(encoding="utf-8")
         assert (assets / "images/page.png").is_file()
         assert "never-export" not in json.dumps(restored_source.config)
 
@@ -1369,6 +1376,47 @@ def test_bundle_files_walks_through_extended_length_root(tmp_path):
     assert listed[0][0].read_bytes() == b"PDF"
 
 
+def test_native_markdown_can_be_its_own_parser_output_but_cannot_be_overwritten(tmp_path):
+    from sag_api.core.errors import ValidationError
+    from sag_api.sag.octx_plan_store import OctxPlanStore
+    from sag_api.services.knowledge_bundle_import import _restore_document_files
+
+    source_id, old_id, new_id = (uuid.uuid4().hex for _ in range(3))
+    snapshot, namespace = _exchange_id(), str(uuid.uuid4())
+    plan = tmp_path / "plan.sqlite"
+    with OctxPlanStore(plan, namespace) as store:
+        store.add_record("document", {"id": snapshot})
+    original = b"# Native\r\n![](original.assets/images/page.png)\r\n"
+    (tmp_path / "raw.md").write_bytes(original)
+    parsed = tmp_path / "parsed.md"
+    parsed.write_bytes(original)
+    (tmp_path / "attachments/images").mkdir(parents=True)
+    (tmp_path / "attachments/images/page.png").write_bytes(b"page")
+    document = {
+        "id": old_id, "snapshot_document_id": snapshot, "filename": "手册.md",
+        "original": {"path": "raw.md", "parser_artifact": {
+            "path": "parsed.md", "filename": "original.md",
+            "assets_path": "attachments", "assets_filename": "original.assets",
+        }},
+    }
+    target = {"target_source_id": source_id, "id_namespace": namespace, "document_ids": {old_id: new_id}}
+
+    def restore():
+        return _restore_document_files(
+            {"documents": [document]}, target, plan, bundle_source_root=tmp_path,
+            upload_root=tmp_path / "uploads", stop=threading.Event(),
+        )[old_id]
+
+    restored = restore()
+    raw = Path(restored["storage_path"])
+    assert raw == Path(restored["parsed_path"]) and raw.read_bytes() == original
+    assert (raw.parent / "original.assets/images/page.png").read_bytes() == b"page"
+    parsed.write_bytes(b"conflicting contents")
+    with pytest.raises(ValidationError, match="重名"):
+        restore()
+    assert raw.read_bytes() == original
+
+
 def test_restore_filename_bounds_manifest_supplied_names():
     from sag_api.core.errors import ValidationError
     from sag_api.services.knowledge_bundle_import import _restore_filename
@@ -1517,8 +1565,9 @@ async def _check_restored_image(session, source, storage, engine, upload_dir, mo
         # A sibling directory with an identically named sidecar is not this document's publication.
         job = await session.scalar(select(Job).where(Job.document_id == doc.id))
         cache = Path(job.payload["parsed_artifact"]["path"])
-        assert cache.parent == Path(doc.storage_path).parent / doc.id
-        sibling = cache.parent.parent / uuid.uuid4().hex / cache.name
+        assert cache.parent == Path(doc.storage_path).parent
+        assert cache.parent.name == storage_id(doc.id)
+        sibling = cache.parent.parent / storage_id(uuid.uuid4().hex) / cache.name
         other = sibling.with_suffix(".assets") / "images" / "page.png"
         other.parent.mkdir(parents=True)
         other.write_bytes(b"unrelated")

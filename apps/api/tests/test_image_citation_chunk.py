@@ -7,6 +7,7 @@ from zleap.sag.db.models import ArticleSection, SourceChunk
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal
 from sag_api.core.deps import get_current_user_or_connector
+from sag_api.core.paths import storage_id
 from sag_api.db.models import Document
 from sag_api.main import create_app
 from sag_api.services import citation_preview
@@ -18,7 +19,7 @@ async def test_chunk_image_navigation_preserves_text_and_checks_the_complete_res
 ):
     manager, source, doc = publication_body
     monkeypatch.setattr(settings, "upload_dir", str(tmp_path))
-    raw = tmp_path / source.id / f"{doc.id}_book%20A.pdf"
+    raw = tmp_path / storage_id(source.id) / f"{doc.id}_book%20A.pdf"
     raw.parent.mkdir()
     raw.write_bytes(b"%PDF")
     parsed = raw.with_name(raw.name + ".parsed.v1.md")

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from sag_api.core.db import SessionLocal
 from sag_api.core.logging import get_logger
+from sag_api.core.paths import long_path
 from sag_api.sag import image_candidates
 from sag_api.sag.image_vectors import ImageSearchHit
 from sag_api.services.document_image_artifacts import published_image_assets, resolve_published_asset_path
@@ -77,7 +78,7 @@ def _pixels(path: str, visual: bool = False) -> _Frame:
 
     try:
         absolute = Path(path).absolute()
-        if absolute.stat().st_size > image_candidates._MAX_IMAGE_BYTES:
+        if long_path(absolute).stat().st_size > image_candidates._MAX_IMAGE_BYTES:
             raise _ImageError("byte_limit")
         data = image_candidates.read_image_bytes(str(absolute))
     except OSError as error:

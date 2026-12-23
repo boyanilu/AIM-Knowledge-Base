@@ -13,6 +13,7 @@ from sqlalchemy import Row, and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.errors import ValidationError
+from sag_api.core.paths import long_path, resolved_path, storage_id
 from sag_api.db.models import Document, Job, Source
 from sag_api.enums import JobStatus, JobType
 from sag_api.parsing.mineru_artifacts import (
@@ -40,7 +41,7 @@ class DocumentImageArtifacts:
 def _legacy_cache(raw: Path) -> tuple[Path | None, bool]:
     """Only the original, document-prefixed upload may own an unrecorded cache."""
     try:
-        entries = os.listdir(files.long_path(raw.parent))
+        entries = os.listdir(long_path(raw.parent))
     except FileNotFoundError:
         return None, False
     stems = set()
@@ -55,10 +56,10 @@ def _legacy_cache(raw: Path) -> tuple[Path | None, bool]:
 
 def _read_markdown(path: Path, digest: str | None) -> str | None:
     try:
-        if path.resolve() != path:
+        if resolved_path(path) != path:
             raise ValidationError("解析文件路径已重定向")
         before = files._stat(path)
-        with files.long_path(path).open("rb") as stream:
+        with long_path(path).open("rb") as stream:
             if not os.path.samestat(before, os.fstat(stream.fileno())):
                 raise ValidationError("解析文件已被替换")
             data = stream.read()
@@ -229,7 +230,7 @@ async def _resolve(
 
     root = files.source_upload_dir(source.id, upload_dir=upload_dir)
     raw, parsed = files.publication_file_paths(
-        root, Path(os.path.abspath(upload_dir)) / source.id, row.id, row.storage_path,
+        root, Path(os.path.abspath(upload_dir)) / storage_id(source.id), row.id, row.storage_path,
         row.parsed, row.octx_installation_id,
     )
     files._under(root, *raw.relative_to(root).parts)
@@ -297,7 +298,7 @@ async def _resolve(
     if parsed and assets:
         parent = parsed.parent
         has_refs = any(iter_asset_image_references(markdown, include_unrewritten=True))
-        complete = not has_refs and not (parent / assets / "images").exists()
+        complete = not has_refs and not long_path(parent / assets / "images").exists()
     else:
         parent = raw.parent
         assets = _legacy_assets(markdown, raw, original)

@@ -11,6 +11,7 @@ from typing import Any
 
 from sag_api.core.config import Settings
 from sag_api.core.errors import ConflictError, ValidationError
+from sag_api.core.paths import long_path
 from sag_api.octx.storage import FileSignature
 from sag_api.parsing.mineru_artifacts import assets_dir_for
 from sag_api.sag import image_index_store as store
@@ -65,7 +66,7 @@ def _scan(root: Path, source_id: str, document: dict, stop: threading.Event | No
         return str(assets / "images" / path)
 
     try:
-        markdown = parsed.read_text(encoding="utf-8-sig")
+        markdown = long_path(parsed).read_text(encoding="utf-8-sig")
     except UnicodeError as error:
         raise _invalid() from error
     return scan_document_images(
@@ -113,7 +114,7 @@ def export_images(
                 continue
             if writer is None:
                 schema = _schema(dimensions)
-                stream = stack.enter_context((root / _FILENAME).open("xb"))
+                stream = stack.enter_context(long_path(root / _FILENAME).open("xb"))
                 writer = stack.enter_context(pa.ipc.new_file(stream, schema))
             keys = list(vectors)
             for start in range(0, len(keys), _BATCH):
@@ -168,7 +169,7 @@ def inspect_cache(
     """Validate before decisions and again after extracting the confirmed upload."""
     import pyarrow as pa
 
-    path = root / _FILENAME
+    path = long_path(root / _FILENAME)
     if "image_vectors" not in source and not path.exists():
         return None
     info = source.get("image_vectors")
