@@ -68,6 +68,15 @@ class SystemPreferencesUpdate(BaseModel):
         return normalized
 
 
+class VectorSchemaStatus(BaseModel):
+    status: Literal[
+        "unsupported", "missing", "compatible", "repairable", "rebuild_required",
+        "busy", "protected", "unknown",
+    ]
+    expected_dimensions: int
+    index_dimensions: list[int]
+
+
 class ModelConfigUpdate(BaseModel):
     """模型与知识库配置的部分更新（未出现的字段保持不变）。
 

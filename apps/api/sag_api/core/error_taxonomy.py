@@ -111,6 +111,15 @@ class ErrorCode(StrEnum):
     DOCUMENT_RESTART_REQUIRED = "document_restart_required"
     """文档断点无法沿用，需要用户确认创建新的处理任务。"""
 
+    VECTOR_SCHEMA_BUSY = "vector_schema_busy"
+    """索引正在使用或已发生变化，需稍后重试。"""
+
+    VECTOR_SCHEMA_PROTECTED = "vector_schema_protected"
+    """索引涉及现有数据或未完成的恢复，不能自动切换。"""
+
+    VECTOR_SCHEMA_INCOMPATIBLE = "vector_schema_incompatible"
+    """无法安全确认向量存储结构或初始化新索引。"""
+
     IMAGE_INDEX_INCOMPLETE = "image_index_incomplete"
     """已发布文档尚未完成图片索引，暂时不能保存快照或导出知识包。"""
 

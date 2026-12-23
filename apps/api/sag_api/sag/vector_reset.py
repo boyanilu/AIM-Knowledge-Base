@@ -143,12 +143,16 @@ class _CheckedEmbedding:
         return vectors
 
 
+async def initialize_empty_schema(target):
+    # An empty workspace still needs its ordinary relational schema for restart detection.
+    await DataEngine(target, health_check=False).init_schema()
+
+
 async def rebuild_published_vectors(base, target, source_id, document_ids, checkpoint, on_checkpoint):
     dimensions = target.embedding.schema_dimensions
     await prepare_sql_destination(base, target)
     if not document_ids:
-        # An empty workspace still needs its ordinary relational schema for restart detection.
-        await DataEngine(target, health_check=False).init_schema()
+        await initialize_empty_schema(target)
         return {"chunks": 0, "events": 0, "entities": 0, "event_entities": 0}
     resources = build_container(target)
     try:

@@ -16,7 +16,7 @@ from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal, get_session
 from sag_api.core.deps import get_current_user, get_current_user_or_connector
 from sag_api.core.error_log import recent_errors
-from sag_api.core.errors import ApiError, ConflictError, ForbiddenError
+from sag_api.core.errors import ApiError, ConflictError, ForbiddenError, ValidationError
 from sag_api.core.logging import get_logger
 from sag_api.core.model_providers import model_provider_catalog
 from sag_api.db.models import Source, User
@@ -38,6 +38,7 @@ from sag_api.schemas.system import (
     ModelConfigUpdate,
     QuickModelSetupRequest,
     SystemPreferencesUpdate,
+    VectorSchemaStatus,
 )
 from sag_api.services import agent_domain, dsh_integration_service, settings_service
 from sag_api.services.knowledge_bundle_export import sanitize_config
@@ -351,6 +352,29 @@ async def get_model_config(
     return settings_service.effective_model_config()
 
 
+@router.get("/model-config/vector-schema")
+async def get_vector_schema(
+    _user: User = Depends(get_current_user), session: AsyncSession = Depends(get_session),
+) -> VectorSchemaStatus:
+    from sag_api.services.vector_schema import inspect
+
+    status, _ = await inspect(session, settings)
+    return status
+
+
+@router.post("/model-config/vector-schema/reinitialize")
+async def reinitialize_vector_schema(
+    request: Request, _user: User = Depends(get_current_user), session: AsyncSession = Depends(get_session),
+    body: dict | None = None,
+) -> VectorSchemaStatus:
+    if body or request.query_params:
+        raise ValidationError("重新初始化空索引仅使用已保存的配置，不接受自定义参数。")
+    await settings_service.save_model_config(
+        session, {}, runtime=request.app.state.knowledge_runtime, repair_only=True,
+    )
+    return await get_vector_schema(_user, session)
+
+
 @router.get("/model-providers")
 async def get_model_providers(
     _user: User = Depends(get_current_user),
@@ -434,9 +458,9 @@ async def quick_setup_302(
         raise ConflictError("模型配置已存在，请在设置中修改")
 
     config = await settings_service.save_302_quick_setup(
-        session, body.api_key, body.embedding_api_key or body.api_key, body.embedding_provider
+        session, body.api_key, body.embedding_api_key or body.api_key, body.embedding_provider,
+        runtime=request.app.state.knowledge_runtime,
     )
-    await request.app.state.knowledge_runtime.apply_settings(settings, reset_engines=True)
     return {"config": config, "capabilities": _capabilities(current=True)}
 
 
@@ -455,9 +479,9 @@ async def quick_setup_deepseek(
         raise ConflictError("生成模型配置已锁定，请通过部署环境配置")
 
     config = await settings_service.save_deepseek_quick_setup(
-        session, body.api_key, body.embedding_api_key, body.embedding_provider
+        session, body.api_key, body.embedding_api_key, body.embedding_provider,
+        runtime=request.app.state.knowledge_runtime,
     )
-    await request.app.state.knowledge_runtime.apply_settings(settings, reset_engines=True)
     return {"config": config, "capabilities": _capabilities(current=True)}
 
 
@@ -470,46 +494,7 @@ async def update_model_config(
 ) -> dict:
     """保存运行期配置；仅在模型/向量配置实际变化时安全重建引擎。"""
     patch = body.model_dump(exclude_unset=True)
-    before = settings_service.effective_model_config()
-    before_embedding_dimensions = (
-        settings.effective_embedding_schema_dimensions,
-        settings.effective_embedding_request_dimensions,
-    )
-    config = await settings_service.save_model_config(session, patch)
-
-    # 解析器/检索参数保存无需打断暖引擎；只有引擎配置真的变化才安全重建。
-    engine_fields = {
-        "llm_provider",
-        "llm_responses_provider",
-        "llm_responses_endpoint",
-        "llm_responses_api_version",
-        "llm_responses_send_temperature",
-        "llm_base_url",
-        "llm_model",
-        "llm_temperature",
-        "llm_max_tokens",
-        "llm_timeout_ms",
-        "llm_max_retries",
-        "llm_structured_output_mode",
-        "embedding_model",
-        "embedding_base_url",
-        "jev_endpoint",
-        "jev_model",
-        "sag_language",
-    }
-    engine_changed = any(before.get(key) != config.get(key) for key in engine_fields)
-    # The public alias only exposes schema dimensions; a legacy split request
-    # policy can change while that alias stays equal (or the reverse on clear).
-    engine_changed = engine_changed or before_embedding_dimensions != (
-        settings.effective_embedding_schema_dimensions,
-        settings.effective_embedding_request_dimensions,
-    )
-    engine_changed = engine_changed or bool(patch.get("llm_api_key") or patch.get("embedding_api_key"))
-    engine_changed = engine_changed or bool(patch.get("jev_api_key"))
-    await request.app.state.knowledge_runtime.apply_settings(
-        settings,
-        reset_engines=engine_changed,
-    )
+    config = await settings_service.save_model_config(session, patch, runtime=request.app.state.knowledge_runtime)
     return {"config": config, "capabilities": _capabilities(current=True)}
 
 

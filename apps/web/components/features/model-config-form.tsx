@@ -34,6 +34,7 @@ import type {
   ModelConfigPatch,
   ModelProviderId,
   ModelProviderSpec,
+  VectorSchemaStatus,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -89,6 +90,8 @@ function BaseModelConfigForm() {
   const [testResult, setTestResult] = React.useState<{ ok: boolean; message: string; completion?: { ok: boolean }; structured?: { ok: boolean; mode: string } } | null>(null);
   const [testingEmbedding, setTestingEmbedding] = React.useState(false);
   const [resettingEmbedding, setResettingEmbedding] = React.useState(false);
+  const [schema, setSchema] = React.useState<VectorSchemaStatus | null>(null);
+  const [schemaRevision, refreshSchema] = React.useReducer((revision: number) => revision + 1, 0);
   const [embeddingTestResult, setEmbeddingTestResult] = React.useState<{ ok: boolean; message: string } | null>(null);
 
   const [llmProvider, setLlmProvider] = React.useState<ModelProviderId>("openai");
@@ -187,6 +190,45 @@ function BaseModelConfigForm() {
     void load();
   }, [load]);
 
+  const configLoaded = cfg !== null;
+  React.useEffect(() => {
+    if (!configLoaded) return;
+    const controller = new AbortController();
+    setSchema(null);
+    void api.getVectorSchema(controller.signal).then(result => {
+      if (!controller.signal.aborted) setSchema(result);
+    }).catch(error => {
+      if (!controller.signal.aborted) setSchema({
+        status: error instanceof ApiError && error.status === 404 ? "unsupported" : "unknown",
+        expected_dimensions: 0, index_dimensions: [],
+      });
+    });
+    return () => controller.abort();
+  }, [configLoaded, schemaRevision]);
+
+  async function repairIndex() {
+    if (pending.current.embedding || resettingEmbedding || testingEmbedding) return;
+    pending.current.embedding = true;
+    setSaving(current => ({ ...current, embedding: true }));
+    setSaveResults(current => ({ ...current, embedding: undefined }));
+    try {
+      const result = await api.reinitializeVectorSchema();
+      setSchema(result);
+      if (result.status !== "compatible") throw new Error(t("indexRepairFailed"));
+      const message = t("indexRepaired", { expected: result.expected_dimensions });
+      setSaveResults(current => ({ ...current, embedding: { ok: true, message } }));
+      window.dispatchEvent(new Event("sag:stock-model-saved"));
+    } catch (error) {
+      setSaveResults(current => ({ ...current, embedding: {
+        ok: false, message: error instanceof ApiError ? error.message : t("indexRepairFailed"),
+      } }));
+      refreshSchema();
+    } finally {
+      pending.current.embedding = false;
+      setSaving(current => ({ ...current, embedding: false }));
+    }
+  }
+
   function currentPatch(): ModelConfigPatch {
     const patch: ModelConfigPatch = {
       llm_provider: llmProvider,
@@ -257,6 +299,7 @@ function BaseModelConfigForm() {
       setTimeoutMs(config.llm_timeout_ms ?? 60000); setMaxRetries(config.llm_max_retries ?? 2);
       setCtxWindow(config.llm_context_window ?? 128000); setLlmKey("");
     } else if (target === "embedding") {
+      refreshSchema();
       setEmbModel(config.embedding_model); setEmbBaseUrl(config.embedding_base_url ?? "");
       setEmbDims(config.embedding_dimensions == null ? "" : String(config.embedding_dimensions)); setEmbKey("");
     } else {
@@ -495,6 +538,11 @@ function BaseModelConfigForm() {
     (cfg.embedding_api_key_set && is302Api(cfg.embedding_base_url));
   const embeddingUrl = embBaseUrl.trim();
   const resetDraft = changedPatch("embedding");
+  const schemaHint = schema && ({
+    repairable: "indexRepairable", rebuild_required: "indexRebuild", busy: "indexBusy",
+    protected: "indexProtected", unknown: "indexUnknown", compatible: null, missing: null, unsupported: null,
+  } as const)[schema.status];
+  const schemaBusy = saving.embedding || testingEmbedding || resettingEmbedding;
   const resetIdentityChanged = embModel.trim() !== cfg.embedding_model ||
     embeddingIndexDimensions(embDims) !== (cfg.embedding_dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS);
   const resetNeedsSave = !resetIdentityChanged && Object.keys(resetDraft).length > 0;
@@ -793,6 +841,26 @@ function BaseModelConfigForm() {
                 </span>}
               </div>
               {saveFeedback("embedding")}
+            {schema && schemaHint && (
+              <Alert className="space-y-2">
+                {schema.index_dimensions.length > 0 && (
+                  <AlertTitle>{t("indexMismatch", {
+                    actual: schema.index_dimensions.join(" / "), expected: schema.expected_dimensions,
+                  })}</AlertTitle>
+                )}
+                <AlertDescription>{t(schemaHint)}</AlertDescription>
+                {schema.status === "repairable" ? (
+                  Object.keys(resetDraft).length ? <p className="text-sm">{t("resetSaveHint")}</p> :
+                  <Button type="button" size="sm" onClick={repairIndex} disabled={schemaBusy}>
+                    {saving.embedding && <Spinner />}{t("indexRepair")}
+                  </Button>
+                ) : (
+                  <Button type="button" variant="outline" size="sm" onClick={refreshSchema} disabled={schemaBusy}>
+                    {t("indexRefresh")}
+                  </Button>
+                )}
+              </Alert>
+            )}
             </div>
             <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" onClick={testEmbedding} variant="outline" disabled={testingEmbedding || saving.embedding || resettingEmbedding}>
@@ -802,9 +870,10 @@ function BaseModelConfigForm() {
             {saveControls("embedding")}
           </div>
           <EmbeddingResetControl
-            disabled={testingEmbedding || saving.embedding || Boolean(resetBlocked)}
+            disabled={testingEmbedding || saving.embedding || Boolean(resetBlocked) || !schema ||
+              Boolean(schemaHint && schema.status !== "rebuild_required")}
             enableHint={resetBlocked ?? (resetIdentityChanged ? t("resetFullHint") : undefined)}
-            allowImagesOnly={imageEmbeddingEnabled && !resetIdentityChanged && !resetNeedsSave}
+            allowImagesOnly={imageEmbeddingEnabled && !schemaHint && !resetIdentityChanged && !resetNeedsSave}
             draft={resetDraft}
             onBusy={setResettingEmbedding}
             onPublished={embeddingResetPublished}

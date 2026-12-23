@@ -384,6 +384,12 @@ export interface EmbeddingResetJob extends EmbeddingResetInventory {
   image_indexed: number;
 }
 
+export interface VectorSchemaStatus {
+  status: "unsupported" | "missing" | "compatible" | "repairable" | "rebuild_required" | "busy" | "protected" | "unknown";
+  expected_dimensions: number;
+  index_dimensions: number[];
+}
+
 export interface ModelConfig {
   llm_provider: ModelProviderId;
   llm_responses_provider?: ResponsesProviderId;

@@ -37,6 +37,13 @@ _RESTORE = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _fresh_setup_storage(tmp_path, monkeypatch):
+    # First-run setup must not inherit vector tables provisioned by earlier app lifespans.
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path / "engine"))
+    monkeypatch.setattr(settings, "_active_data_dir", None)
+
+
 async def _register(client: httpx.AsyncClient, email: str = "quick-setup@t.com") -> dict[str, str]:
     response = await client.post(
         "/api/v1/auth/register",

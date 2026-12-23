@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from sag_api.api.v1 import system
 from sag_api.core.config import Settings
-from sag_api.db.models import Document, Setting
+from sag_api.db.base import Base
 from sag_api.sag.config_builder import build_engine_config
 from sag_api.sag.engine_manager import EngineManager, _Slot
 from sag_api.schemas.system import ModelConfigUpdate
@@ -53,10 +53,11 @@ from sag_api.services import settings_service
     ],
 )
 async def test_dimension_save_resets_only_when_effective_engine_policy_changes(
-    monkeypatch, initial, patch, expected_dimensions, expected_reset,
+    monkeypatch, tmp_path, initial, patch, expected_dimensions, expected_reset,
 ):
     configured = Settings(
         _env_file=None,
+        data_dir=str(tmp_path / "engine"),
         **{
             "embedding_model": "BAAI/bge-m3",
             "embedding_base_url": "https://api.siliconflow.cn/v1",
@@ -89,8 +90,7 @@ async def test_dimension_save_resets_only_when_effective_engine_policy_changes(
     database = create_async_engine("sqlite+aiosqlite:///:memory:")
     try:
         async with database.begin() as connection:
-            await connection.run_sync(lambda connection: Setting.__table__.create(connection))
-            await connection.run_sync(lambda connection: Document.__table__.create(connection))
+            await connection.run_sync(Base.metadata.create_all)
         async with async_sessionmaker(database, expire_on_commit=False)() as session:
             await system.update_model_config(ModelConfigUpdate.model_validate(patch), request, object(), session)
 

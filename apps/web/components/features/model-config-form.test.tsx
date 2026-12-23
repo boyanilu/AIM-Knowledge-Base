@@ -11,6 +11,7 @@ import { ModelConfigForm } from "./model-config-form";
 const mocks = vi.hoisted(() => ({ translate: (key: string) => key === "testGeneration" ? "Test generation model" : key === "testEmbedding" ? "Test embedding model" : key === "testing" ? "Testing…" : key,
   getModelConfig: vi.fn(), getModelProviders: vi.fn(), saveModelConfig: vi.fn(), testModelConfig: vi.fn(), testEmbeddingModelConfig: vi.fn(),
   getEmbeddingReset: vi.fn(), previewEmbeddingReset: vi.fn(), startEmbeddingReset: vi.fn(),
+  getVectorSchema: vi.fn(), reinitializeVectorSchema: vi.fn(),
   getChatbotConfig: vi.fn(), saveChatbotConfig: vi.fn(), testChatbotConfig: vi.fn(),
   refreshCapabilities: vi.fn(), success: vi.fn(), order: [] as string[] }));
 const chatbotTranslate = (key: string, values?: Record<string, string>) => {
@@ -20,7 +21,7 @@ const chatbotTranslate = (key: string, values?: Record<string, string>) => {
 };
 let modelMessages: Record<string, unknown> = english.ModelConfig;
 const modelTranslate = (key: string, values?: Record<string, string | number>) => {
-  const message = key.startsWith("reset") || key.startsWith("embeddingAddress") || key.startsWith("embeddingKey") ||
+  const message = key.startsWith("index") || key.startsWith("reset") || key.startsWith("embeddingAddress") || key.startsWith("embeddingKey") ||
     key.startsWith("responses") || ["saveCard", "cardSaved", "cardSaveFailed", "modelRequired", "dimensionsInvalid", "refreshFailed"].includes(key) || key === "separateEmbeddingAddress" || key === "embeddingInheritedAddressIndependentKey"
     ? modelMessages[key] : mocks.translate(key);
   let text = typeof message === "string" ? message : key;
@@ -64,6 +65,7 @@ beforeEach(() => {
   mocks.testModelConfig.mockResolvedValue({ ok: true, message: "Draft connected" });
   mocks.testEmbeddingModelConfig.mockResolvedValue({ ok: true, message: "Embedding connected" });
   mocks.getEmbeddingReset.mockResolvedValue(null);
+  mocks.getVectorSchema.mockResolvedValue({ status: "missing", expected_dimensions: 3, index_dimensions: [] });
   fetcher = vi.fn(async (_url: string, request: { method: string; body?: string }) => {
     if (request.method === "PUT") {
       mocks.order.push("chatbot");
@@ -535,6 +537,36 @@ describe("rebuilding knowledge base vectors", () => {
     container.querySelector<HTMLInputElement>(`input[name="embedding-reset-scope"][value="${value}"]`);
   const resetButton = () => [...container.querySelectorAll("button")]
     .find(button => button.textContent === english.ModelConfig.resetAll)!;
+
+  it("can repair saved dimensions without saving a draft or asking the provider to rebuild", async () => {
+    mocks.getModelConfig.mockResolvedValue({ ...multimodal, embedding_dimensions: 2560 });
+    mocks.getVectorSchema.mockResolvedValue({ status: "repairable", expected_dimensions: 2560, index_dimensions: [1024] });
+    mocks.reinitializeVectorSchema.mockResolvedValue({ status: "compatible", expected_dimensions: 2560, index_dimensions: [2560] });
+    await mount();
+    expect(saveButton("embeddingTitle").disabled).toBe(true);
+    expect(scope("images_only")).toBeNull();
+    expect(container.textContent).toContain("The index uses 1024 dimensions");
+    const repair = () => [...container.querySelectorAll("button")].find(b => b.textContent === english.ModelConfig.indexRepair);
+    await edit("#emb-dims", "128");
+    expect(repair()).toBeUndefined();
+    await edit("#emb-dims", "2560");
+    await act(async () => repair()!.click());
+    expect(mocks.reinitializeVectorSchema).toHaveBeenCalledExactlyOnceWith();
+    expect(mocks.saveModelConfig).not.toHaveBeenCalled();
+    expect(mocks.previewEmbeddingReset).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("The empty index is ready with 2560 dimensions");
+    expect(scope("images_only")).not.toBeNull();
+  });
+
+  it("only offers a full rebuild for published data with the wrong schema", async () => {
+    mocks.getModelConfig.mockResolvedValue(multimodal);
+    mocks.getVectorSchema.mockResolvedValue({ status: "rebuild_required", expected_dimensions: 3, index_dimensions: [2] });
+    mocks.previewEmbeddingReset.mockResolvedValue(preview);
+    await mount();
+    expect(scope("images_only")).toBeNull();
+    await act(async () => resetButton().click());
+    expect(mocks.previewEmbeddingReset).toHaveBeenCalledExactlyOnceWith({}, "all");
+  });
 
   it("allows a full rebuild of a saved text model and requires saving connection-only edits", async () => {
     mocks.getModelConfig.mockResolvedValue({ ...original, embedding_dimensions: null });
