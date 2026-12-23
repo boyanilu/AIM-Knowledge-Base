@@ -74,7 +74,7 @@ Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that
 
 ## Upgrade and recovery
 
-Keep the new archive’s versioned filename. Replacing an older archive at the same path can leave the old plugin installed. Run the [`add` command](#install-the-local-archive) in the existing profile with the same `DSH_HOME` to reuse saved credentials. Restart DSH and run `doctor` to check the connection. If it cannot connect, check that KG is running and repeat `setup`.
+AIM 0.0.5 and 0.0.6 both ship `aim-lab-dsh-kg-0.0.5.tgz`. Save the new archive in a different directory and keep its filename. Overwriting the old path can leave the previous code installed. From the new directory, repeat the [`add` command](#install-the-local-archive) for each active profile with the same `DSH_HOME` to reuse saved credentials. Restart DSH and run `doctor` to check the connection. If it cannot connect, check that KG is running and repeat `setup`.
 
 If a plugin prevents Web startup, remove it first:
 

@@ -1,7 +1,7 @@
 # Optional chatbot connections
 
 SAG normally shares its LLM and embedding connections between document processing
-and interactive queries. Settings → Models offers two independent switches:
+and interactive queries. **Settings → Model** offers two independent switches.
 
 - **Chatbot LLM** selects a separate provider, model, endpoint, and optional API key
   for answer generation, tool turns, history compression, and query-side LLM work.
@@ -16,7 +16,8 @@ The switches themselves do not change stored vectors.
 
 ## Configuration
 
-Use the existing Models page or set these variables in `.env` and restart the API.
+Use **Settings → Model** or set these variables in `apps/api/.env` and restart the API.
+For Docker Compose, edit the root `.env` and recreate the API container.
 The normal `compose.yaml` passes them through; no alternate launcher is needed.
 
 | Variable | Default / meaning |
@@ -80,7 +81,7 @@ options are inherited only when the original and chatbot protocols match.
 
 ## Rebuilding vectors
 
-Open **Settings → Models → Embedding**, select a scope and choose **Rebuild
+Open **Settings → Model → Embedding model**, select a scope and choose **Rebuild
 knowledge base vectors**. Both scopes use published documents and preserve the
 existing chunks, events, entities, relationships and citations. Neither runs OCR
 or document parsing. Provider calls after confirmation can incur charges.

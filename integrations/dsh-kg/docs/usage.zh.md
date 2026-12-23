@@ -20,7 +20,7 @@
 npm install --global @deepseek-ai/dsh@0.3.0-rc.4
 ```
 
-在安装包所在目录执行以下命令。
+在安装包所在目录执行以下命令。AIM 0.0.5 和 0.0.6 的 KG 包同名。升级时请将新包保存在新目录，在该目录为各个使用中的 profile 重新执行 `add`。
 
 ```sh
 dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
