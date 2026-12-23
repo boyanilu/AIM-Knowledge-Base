@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import zipfile
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -410,7 +411,7 @@ async def test_fresh_workspace_repairs_the_same_target_after_interrupted_initial
         await original_start(engine)
         if starts == 1:
             target = next(tmp_path.glob("engine-0.8.2-fresh-*"))
-            with sqlite3.connect(target / "sag.db") as database:
+            with closing(sqlite3.connect(target / "sag.db")) as database:
                 database.execute("DROP TABLE sag_schema_meta")
             raise RuntimeError("interrupted after partial target initialization")
 

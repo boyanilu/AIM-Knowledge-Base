@@ -12,6 +12,7 @@ import pyarrow as pa
 from zleap.sag.core.storage.lancedb_store import LanceDBStore
 
 from sag_api.core.config import Settings
+from sag_api.core.paths import sqlite_file_uri
 from sag_api.sag.config_builder import build_engine_config
 from sag_api.sag.image_index_store import IMAGE_TABLE_NAME, _lancedb_dir, image_table_dimensions
 from sag_api.sag.octx_vector_protocol import ROLE_STORAGE
@@ -89,7 +90,7 @@ def has_relational_content(data_dirs: tuple[str, ...]) -> bool:
         path = Path(data_dir) / "sag.db"
         if not _exists(path):
             continue
-        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as db:
             for table in _CONTENT_TABLES:
                 if db.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone():
                     return True

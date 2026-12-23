@@ -14,6 +14,7 @@ from sag_api.api.v1 import system
 from sag_api.core.chatbot_config import EmbeddingModelDraft
 from sag_api.core.config import Settings
 from sag_api.core.errors import ConflictError, ValidationError
+from sag_api.core.paths import long_path
 from sag_api.db.base import Base, new_id
 from sag_api.db.models import Document, Job, OctxOperationLease, OctxTransfer, Setting, Source, SourceSnapshot
 from sag_api.enums import JobStatus, JobType, OctxTransferDirection, OctxTransferStatus
@@ -170,6 +171,7 @@ def mismatched(monkeypatch):
 ])
 async def test_blockers_prevent_empty_index_repair(profile, monkeypatch, blocker, status):
     import sqlite3
+    from contextlib import closing
     from datetime import UTC, datetime, timedelta
 
     mismatched(monkeypatch)
@@ -192,8 +194,9 @@ async def test_blockers_prevent_empty_index_repair(profile, monkeypatch, blocker
                                    checkpoint={"restore_state": {"0": {"restoring_structure": {"completed": 1}}}}))
     elif blocker == "shadow":
         p.root.mkdir()
-        with sqlite3.connect(p.root / "sag.db") as db:
+        with closing(sqlite3.connect(p.root / "sag.db")) as db:
             db.executescript("CREATE TABLE source_chunk(id TEXT); INSERT INTO source_chunk VALUES ('shadow');")
+        assert vector_schema.has_relational_content((str(long_path(p.root)),))
     await p.session.commit()
     assert (await system.get_vector_schema(object(), p.session)).status == status
     with pytest.raises(ConflictError):

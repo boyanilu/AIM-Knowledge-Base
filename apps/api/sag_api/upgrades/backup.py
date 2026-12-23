@@ -6,10 +6,12 @@ import os
 import shutil
 import sqlite3
 import tempfile
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sag_api.core.paths import sqlite_file_uri
 from sag_api.upgrades.octx_files import copy_durable_octx
 from sag_api.upgrades.types import StorageLayout, StorageUpgradeError
 
@@ -78,10 +80,12 @@ def _preflight_space(layout: StorageLayout) -> None:
 
 def create_sqlite_backup(source_path: Path, destination_path: Path) -> None:
     """Copy a SQLite database through its online backup API."""
-    source_uri = f"file:{source_path}?mode=ro"
-    with sqlite3.connect(source_uri, uri=True) as source:
-        with sqlite3.connect(destination_path) as destination:
-            source.backup(destination)
+    source_uri = sqlite_file_uri(source_path) + "?mode=ro"
+    with (
+        closing(sqlite3.connect(source_uri, uri=True)) as source,
+        closing(sqlite3.connect(destination_path)) as destination,
+    ):
+        source.backup(destination)
 
 
 def _load_manifest(path: Path) -> BackupManifest:
@@ -175,12 +179,11 @@ def create_backup(layout: StorageLayout, migration_id: str, *, source_version: s
             "created_at": created_at,
         }
         draft_manifest = temporary / "manifest.json"
-        draft_manifest.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        with draft_manifest.open("rb") as source:
-            os.fsync(source.fileno())
+        with draft_manifest.open("w", encoding="utf-8") as output:
+            json.dump(payload, output, ensure_ascii=False, indent=2, sort_keys=True)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
         os.replace(temporary, destination)
         return _load_manifest(manifest_path)
     except Exception:
