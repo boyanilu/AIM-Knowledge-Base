@@ -170,27 +170,32 @@ async def seed(manager, source_id, embedding, args):
 async def publish(source_id, articles, chunks):
     from sag_api.core.config import settings
     from sag_api.core.db import SessionLocal
+    from sag_api.core.paths import long_path, storage_id
     from sag_api.db.base import new_id
     from sag_api.db.models import Document, Job, Source
     from sag_api.enums import DocumentStatus, JobStatus, JobType
+    from sag_api.parsing.document_paths import original_name, parser_cache_path
     from sag_api.sag.document_vector_identity import refresh_source_vector_identity
     from sag_api.sag.octx_vector_protocol import configured_embedding_identity
     from sag_api.services.source_operation_service import touch_source_revision
+    from sag_api.services.source_version_files import source_upload_dir
 
-    directory = Path(settings.upload_dir) / source_id
-    directory.mkdir(parents=True, exist_ok=True)
+    source_dir = source_upload_dir(source_id)
     async with SessionLocal() as session:
         source = await session.get(Source, source_id)
         jobs = []
         for article in articles:
             doc_id, operation = new_id(), new_id()
-            original = directory / f"{doc_id}_{article.filename}"
-            parsed = Path(f"{original}.parsed.local.md")
-            original.write_bytes(article.text.encode())
-            parsed.write_bytes(original.read_bytes())
+            directory = source_dir / storage_id(doc_id)
+            long_path(directory).mkdir(parents=True)
+            original = directory / original_name(article.filename)
+            parsed = parser_cache_path(str(original), "local")
+            content = article.text.encode("utf-8")
+            long_path(original).write_bytes(content)
+            long_path(parsed).write_bytes(content)
             session.add(Document(
                 id=doc_id, source_id=source_id, filename=article.filename, storage_path=str(original),
-                size_bytes=original.stat().st_size, content_type="text/markdown", status=DocumentStatus.READY,
+                size_bytes=len(content), content_type="text/markdown", status=DocumentStatus.READY,
                 chunk_count=chunks, event_count=chunks, progress=100, processing_stage="ready",
                 sag_source_id=article.input_id, published_operation_id=operation, parser_provider="markitdown",
                 extraction_model={"model": "offline-fixture"}, vector_identity=configured_embedding_identity(settings),
@@ -201,7 +206,7 @@ async def publish(source_id, articles, chunks):
                     "process_request": {
                         "context": {
                             "operation_id": operation, "idempotency_key": operation,
-                            "request_digest": hashlib.sha256(article.text.encode()).hexdigest(),
+                            "request_digest": hashlib.sha256(content).hexdigest(),
                             "fence_scope": source.sag_source_config_id, "fence_token": 1,
                             "owner_id": "offline-benchmark", "isolation": "input",
                         },
@@ -213,7 +218,7 @@ async def publish(source_id, articles, chunks):
                             },
                         },
                     },
-                    "parsed_artifact": {"path": str(parsed)}, "artifact_paths": [str(original), str(parsed)],
+                    "parsed_artifact": {"path": parsed}, "artifact_paths": [str(original), parsed],
                 },
             ))
         source.document_count += len(articles)
@@ -424,6 +429,8 @@ def main():
             asyncio.run(serve(sock, args))
         finally:
             os.chdir(cwd)
+            # Windows cannot remove the temporary directory while errors.jsonl is open.
+            logging.shutdown()
 
 
 if __name__ == "__main__":
