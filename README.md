@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.5-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.6-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -126,7 +126,7 @@ No API key, Python runtime, Node runtime, or external database is required to bo
 On first launch:
 
 1. Enter your name to create or restore the local identity.
-2. Choose 302.AI or DeepSeek quick setup, or open **Settings → Models** to configure your model connections.
+2. Choose 302.AI or DeepSeek quick setup, or open **Settings → Model** to configure your model connections.
 3. Create a source, upload documents, and wait until their status is **Ready**.
 4. Search, open the original source, or start a cited conversation.
 
@@ -140,13 +140,15 @@ The UI and services still start without model credentials. Embeddings are requir
 
 Quick setup suggests `qwen3.8-flash` for generation. Deployments without an explicit generation model retain `qwen3.6-flash`. Docker Compose defaults to DashScope's `qwen3-vl-embedding` with 2560 dimensions for text and images. Set `SAG_EMBEDDING_API_KEY` in the root `.env` to your DashScope key or configure the [embedding connection](docs/chatbot-connections.md#configuration) in Settings. Quick setup applies the selected provider's embedding preset.
 
-**Before upgrading an existing knowledge base**, retain its embedding model, endpoint, API key and dimensions. If you relied on the previous Compose defaults, first set `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`, `SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` and `SAG_EMBEDDING_DIMENSIONS=1024` in the root `.env`. To switch models or dimensions, test the new connection in **Settings → Models → Embedding** and select **Rebuild knowledge base vectors**.
+**When upgrading from 0.0.5**, keep your embedding model, endpoint, API key and dimensions. Both releases default to `qwen3-vl-embedding` with 2560 dimensions in Compose. Keep `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`, `SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` and `SAG_EMBEDDING_DIMENSIONS=1024` in the root `.env` only if your index uses those earlier defaults. To switch models or dimensions, test the new connection in **Settings → Model → Embedding model**, select **All vectors** and choose **Rebuild knowledge base vectors**.
 
 With `qwen3-vl-embedding` already configured, select **Missing image vectors only** to [repair the image index](docs/chatbot-connections.md#rebuilding-vectors) from saved parser output. Previewing this scope makes no model calls.
 
+Compose defaults to pixel verification and a single retrieval pass. In the root `.env`, set `SAG_CHAT_IMAGE_VERIFICATION=graded` to try experimental matching of crops and near duplicates. Set `SAG_CHAT_IMAGE_DUAL_RECALL=true` to add an image-only lookup for questions with one image and text. This can incur an extra embedding charge. Recreate the API container after changing either option.
+
 To make the deployment configuration mandatory, set `SAG_LOCK_LLM_CONFIG=true`. SAG then shows the generation fields as locked in Settings and continues to use the `SAG_LLM_*` values. Change Docker Compose or `.env` and recreate the API container to update a locked configuration. API keys remain deployment-managed and are never returned by the Settings API.
 
-For separate chat and query endpoints, enable **Chatbot LLM** or **Query embedding** in the same Models page. Both are optional and leave document extraction/indexing on the original connections. Query embeddings share the original model and vector dimensions. See [optional chatbot connections](docs/chatbot-connections.md) for deployment settings, credential storage, and recovery.
+For separate chat and query endpoints, enable **Chatbot LLM** or **Query embedding** on the same page. Both are optional and leave document extraction/indexing on the original connections. Query embeddings share the original model and vector dimensions. See [optional chatbot connections](docs/chatbot-connections.md) for deployment settings, credential storage, and recovery.
 
 Select **OpenAI-compatible**, then choose the **Responses API** format for original generation or the optional chatbot LLM to use OpenAI-compatible, Azure, or Bedrock Responses endpoints. See [Responses API setup](docs/responses-api.md) for endpoint configuration, reasoning controls, authentication, and verification.
 
@@ -156,9 +158,11 @@ Use **Test** to check an unsaved original or optional model connection before sa
 
 Create a source and add Markdown, text, PDF, Office, or other supported documents. SAG normalizes documents to Markdown, then runs chunking, embedding, event extraction, and entity extraction in the background.
 
-File uploads show actual transfer progress. The document list and details show the current processing stage and available chunk counts (for example, “Processed 810 / 2,033 chunks”), without an overall processing percentage. A document is ready to search when its status becomes **Ready**.
+The document list and details show upload, extraction and image indexing progress. Published text is searchable while image indexing continues. After a failure, **Reprocess** resumes from the saved checkpoint. If only image indexing failed, it retries just that step. To parse the original file again, confirm **Restart the entire document**. The published version stays searchable until its replacement is ready.
 
 Open **Snapshots** on a source's detail page to save its ready documents, graph and index. Review the document changes before switching versions. Save any current changes you want to keep first. See the [source snapshots guide (Chinese)](docs/source-versions.md).
+
+To move a library between installations, select **Include original files** and **Include vector index data** in **Export Knowledge Bundle**. **Export vector indexes** shows its own progress. The import preview counts reusable image vectors and those needing a rebuild for each source. Rebuilding can incur charges. Image search requires the parsed images in the ZIP. See [transferring image indexes (Chinese)](docs/multimodal-qa.md#用知识包迁移图片索引).
 
 When you use **Import bundle** to restore a source ZIP, the dialog shows overall progress and the segments saved in the current stage. Each source has 1 to 10 segments per stage for the import plan, knowledge graph, and vector index, based on record count. The original sources remain available during an update. The new data goes live once all sources pass validation.
 
@@ -181,6 +185,8 @@ Search across sources or restrict the query to selected sources. Without an expl
 ### Ask with citations
 
 The Agent searches the knowledge sources in the current scope, streams the answer, and attaches clickable citations. The same conversation path is also available through an OpenAI-compatible endpoint.
+
+With image embeddings configured, search by image or attach up to four images to a chat message. Send images alone for an explanation or select **Ask about this image** on an earlier upload. Open a figure citation to check its passage or preview the parsed image. Similar figures can come from different documents. See [multimodal search and figure citations (Chinese)](docs/multimodal-qa.md).
 
 Select sources with `@` to narrow a question's knowledge scope. Each question keeps its selected-source badges in conversation history, and Retry reuses that saved scope. The badges show the selected search scope; the answer's citations show the evidence actually used. See [source scope in chat history](docs/chat-source-scope.md).
 
@@ -206,7 +212,7 @@ To connect directly to the backend, open **Settings → Integrations → Knowled
 
 Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aim-lab/dsh-kg`. The plugin has its own version. Plugin **0.0.5** was tested with **DeepSeek Harness 0.3.0-rc.4**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
 
-Start KG. Download the plugin from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it locally](integrations/dsh-kg/docs/releasing.md). Keep the versioned filename and run these commands from the download directory.
+Start KG. Download the plugin from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it locally](integrations/dsh-kg/docs/releasing.md). **Upgrading from AIM 0.0.5? Save this release's KG archive in a new directory.** Both releases use the same filename. Keep the filename, run the commands below from the new directory and restart DSH. Repeat for each active profile to enable the new connection settings and image search.
 
 ```sh
 dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
@@ -237,6 +243,8 @@ SAG can connect to Dify's **Connect to an External Knowledge Base** feature thro
 
 ### Operate and update
 
+Pause writes and back up the database, uploads and engine data together. Keep the existing `.env`, Compose project name and volumes. These commands assume the default deployment. Keep your original `-f` options if you use PostgreSQL or Dify.
+
 ```bash
 docker compose ps                  # api and web should be healthy
 docker compose logs -f api web     # follow logs
@@ -245,7 +253,11 @@ docker compose down                # stop and keep all data
 
 git pull --ff-only                 # update the source checkout
 docker compose up -d --build       # rebuild without deleting volumes
+curl -fsS http://localhost:8000/api/v1/system/ready
+curl -fsS http://localhost:8000/
 ```
+
+Adjust the API port if needed. Wait for `ready`, verify the version at the root URL, open an existing document and run a known search. Review failures under **Settings → Diagnostics → Recent errors**. The account that asked a question can select **Export diagnostics for this turn** below the answer. [Check the file before sharing it](docs/startup.md#查看错误日志) because it contains the question, answer and prompt preview.
 
 Default persistence:
 

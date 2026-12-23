@@ -2,6 +2,15 @@
 
 ## @aim-lab/dsh-kg 0.0.5
 
+### Bundled with AIM 0.0.6
+
+- Download this release's `aim-lab-dsh-kg-0.0.5.tgz` to a new directory. The package version and filename match the previous release. Run the [installation commands](README.md#install-the-local-archive) from the new directory in each active profile and restart DSH.
+- Configure the backend in DSH Desktop or Web. Detect a local server, set its address and port, or import a connection file. Saving checks REST and MCP and preserves the previous connection on failure (#60).
+- On Windows, discover the local API through `%APPDATA%\AIM-KB\connection.json`, shared with the personal CLI (#61).
+- In local mode, pass `image_index` to `kg_search` to search with one image from the current message and the original question when the backend advertises `knowledge.search.image` (#66).
+
+### Bundled with AIM 0.0.5
+
 - Verified the upgrade from 0.0.4 and all 12 KG tools on DeepSeek Harness `0.3.0-rc.3` and `0.3.0-rc.4`. Development and CI still use `0.3.0-rc.2`.
 - Open cited passages in the DSH sidebar and inspect the original PDF or Markdown when the connected server supports citation previews (#55).
 - Show selected illustrations with linked captions and check for missing evidence across split lists and tables (#52, #55).

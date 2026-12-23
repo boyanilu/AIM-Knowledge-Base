@@ -40,9 +40,22 @@ def test_compose_defaults(compose, tmp_path, monkeypatch, use_template):
     assert settings.embedding_model == "qwen3-vl-embedding"
     assert settings.effective_embedding_base_url == "https://dashscope.aliyuncs.com/compatible-mode/v1"
     assert settings.effective_embedding_schema_dimensions == settings.effective_embedding_request_dimensions == 2560
+    assert settings.embedding_max_tokens == (8192 if use_template else 512)
+    assert settings.chat_image_dual_recall is False
+    assert settings.chat_image_verification == "legacy"
     assert settings.llm_extra_body is None
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
         assert api["environment"][name] == ""
+
+
+def test_compose_forwards_image_search_settings(compose, tmp_path, monkeypatch):
+    env_file = tmp_path / "images.env"
+    env_file.write_text("SAG_CHAT_IMAGE_DUAL_RECALL=true\nSAG_CHAT_IMAGE_VERIFICATION=graded\n")
+    api, settings = _render(compose, env_file, monkeypatch)
+    assert api["environment"]["SAG_CHAT_IMAGE_DUAL_RECALL"] == "true"
+    assert api["environment"]["SAG_CHAT_IMAGE_VERIFICATION"] == "graded"
+    assert settings.chat_image_dual_recall is True
+    assert settings.chat_image_verification == "graded"
 
 
 def test_compose_explicit_proxy_and_overrides(compose, tmp_path, monkeypatch):

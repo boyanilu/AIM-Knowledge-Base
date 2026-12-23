@@ -8,10 +8,45 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+## [0.0.6] - 2026-12-23
+
+### Upgrade notes
+
+- Back up the database, uploads and engine data together. The API adds document, job and message columns at startup. For Docker Compose, keep the volumes and rebuild the API and Web images (#63, #65).
+- Image search requires `qwen3-vl-embedding`. To repair an existing image index, select **Missing image vectors only** under **Settings → Model → Embedding model**. The preview makes no model calls. After confirmation, AIM reuses saved parser output and preserves text and graph vectors. Embedding charges may apply. Changing the model or dimensions requires **All vectors** (#63, #66).
+- To enable the new DeepSeek Harness (DSH) features, download `aim-lab-dsh-kg-0.0.5.tgz` **from this release** into a new directory. AIM 0.0.5 used the same filename. Run `dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz` there, repeat for each active profile and restart DSH (#60, #61, #66).
+- When migrating a knowledge base, select both **Include original files** and **Include vector index data** in the ZIP export. Import previews show which image vectors can be reused. Confirming an import with missing or incompatible vectors can send images and their associated text to the embedding service and incur charges. An export without the original files cannot restore image search (#68).
+- On Windows, DSH and the personal CLI now discover the local API through `%APPDATA%\AIM-KB\connection.json`. For a custom location, set `SAG_DSH_CONNECTION_FILE` to the same absolute path for all three. Keep the file private because it contains the plugin token. The CLI signs in separately (#56, #61).
+- For personal knowledge queries and document operations, update SAG CLI scripts to call `aimkb`. The new schema identifiers are `aimkb.cli.v1` for JSON and `aimkb.skill.ndjson.v1` for NDJSON. On first use, `aimkb` can move a saved keychain login. The old CLI may then require a new sign-in (#56).
+
+### Added
+
+- Search with up to four images in one chat message. Upload images alone for an explanation or select **Ask about this image** on an earlier upload. In DSH local mode, `kg_search` accepts one image from the current message per call via `image_index` (#66).
+- Image verification defaults to comparing pixels. Set `SAG_CHAT_IMAGE_VERIFICATION=graded` to try experimental near-duplicate and partial matches. For chat questions with one image and text, `SAG_CHAT_IMAGE_DUAL_RECALL=true` adds an image-only lookup that may incur an extra embedding charge. Compose reads both settings from the root `.env` when the API container is created (#66).
+- Use `aimkb` and its bundled skill with Codex or Claude Code to search selected knowledge bases, check cited passages, retrieve images and manage documents (#56).
+- In DSH Desktop and Web, open **Knowledge base connection** to detect a local server, enter an address and port or import `agent-connection.json`. DSH keeps the previous connection if REST or MCP verification fails (#60).
+- Filter API, browser, streaming and background errors under **Settings → Diagnostics → Recent errors**. The history excludes message text. Only the account that asked a question can export that turn’s diagnostics. Review the question, answer and prompt preview before sharing the JSON (#65).
+
+### Changed
+
+- Track extraction and image indexing progress. **Reprocess** resumes from the last checkpoint. If only image indexing failed, it retries that step. **Restart the entire document** requires confirmation and keeps the published version searchable until its replacement is ready (#63).
+- Knowledge bundle ZIPs can carry per-source image vectors in `image-vectors.arrow`. Imports reuse compatible vectors by default and verify progress again when resuming. **Reset vectors** rebuilds text, graph and eligible image vectors (#68).
+- **Export vector indexes** now shows progress separately from text and graph extraction. The export dialog identifies the current vector type and shows when AIM is waiting for images or exporting their vectors (#69).
+- Both example environment files now use `SAG_EMBEDDING_MAX_TOKENS=8192`. Leaving it unset still uses 512. Keep your existing setting when upgrading.
+- Windows Desktop preserves data, configuration and logs across updates and uninstalls. Reinstall in the same folder to reuse your library. New workspaces default to Bailian’s `qwen3-vl-embedding` with 2560 dimensions. Existing settings stay intact. Press `Ctrl+Shift+W` to locate your data or authorize a local MinerU port (#62).
+
+### Fixed
+
+- AIM indexes previously missed images referenced in Markdown and HTML. Published text stays searchable during image indexing. Knowledge bundle exports stop if a selected document has an incomplete image index (#63).
+- Image lookup can recover published image links split across adjacent text chunks (#68).
+- Chat uses the uploaded images and your original wording for image retrieval. Chat and search check similarity and source location separately, so a similar figure can link to its own passage in the correct document version without displacing ranked text results (#66).
+- Retrying a valid vector rebuild confirmation returns the original job and its status even after the new index takes effect (#64).
+- Workers can no longer overwrite progress after another worker takes over a job. AIM also prevents duplicate maintenance runs for the same source (#65).
+
 ### Distribution
 
-- Stable AIM releases include an installable `@aim-lab/aimkb-cli` archive with its agent skill alongside the three DSH packages. The release notes include the CLI installation command.
-- Desktop builds and in-app updates now target Windows x64 only. Maintainers can publish the unsigned installer separately after the stable GitHub Release is available.
+- Stable GitHub Releases now include the personal `@aim-lab/aimkb-cli` archive and installation command alongside the three DSH packages. The CLI has its own version, starting at 0.11.0 (#67).
+- Desktop builds and in-app updates now target Windows x64 only. Maintainers can publish the unsigned installer separately after the stable GitHub Release is available (#67).
 
 ## [0.0.5] - 2026-12-18
 
