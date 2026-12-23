@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from sag_api.core.config import Settings
+from sag_api.core.error_taxonomy import ErrorCode
 from sag_api.core.errors import ConflictError, ValidationError
 from sag_api.octx.storage import FileSignature
 from sag_api.parsing.mineru_artifacts import assets_dir_for
@@ -24,7 +25,7 @@ _BATCH = store.IMAGE_BATCH_SIZE
 
 
 def _invalid() -> ValidationError:
-    return ValidationError("知识包图片向量文件或解析图片无效", code="knowledge_bundle_invalid")
+    return ValidationError("知识包图片向量文件或解析图片无效", code=ErrorCode.KNOWLEDGE_BUNDLE_INVALID)
 
 
 def _schema(dimensions: int):

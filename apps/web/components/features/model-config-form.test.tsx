@@ -542,7 +542,8 @@ describe("rebuilding knowledge base vectors", () => {
     mocks.getModelConfig.mockResolvedValue({ ...multimodal, embedding_dimensions: 2560 });
     mocks.getVectorSchema.mockResolvedValue({ status: "repairable", expected_dimensions: 2560, index_dimensions: [1024] });
     mocks.reinitializeVectorSchema.mockResolvedValue({ status: "compatible", expected_dimensions: 2560, index_dimensions: [2560] });
-    await mount();
+    await act(async () => root.render(<ModelConfigForm focusEmbedding />));
+    expect(document.activeElement?.id).toBe("emb-model");
     expect(saveButton("embeddingTitle").disabled).toBe(true);
     expect(scope("images_only")).toBeNull();
     expect(container.textContent).toContain("The index uses 1024 dimensions");

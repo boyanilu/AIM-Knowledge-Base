@@ -3,6 +3,7 @@
 import * as React from "react";
 import { CheckCircle2, CircleX, Database, FileArchive, PackageOpen, TriangleAlert, Upload } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
+import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -25,6 +26,7 @@ import {
   knowledgeBundleProgressPercent,
   normalizedKnowledgeBundleStatus,
 } from "@/lib/knowledge-bundle";
+import { settingsTabHref } from "@/lib/settings-config";
 import type {
   KnowledgeBundleImportDecision,
   KnowledgeBundleImageIndex,
@@ -48,13 +50,85 @@ function sourceIncludesOriginals(source: KnowledgeBundleSource, transfer: Knowle
   return source.originals_included ?? transfer.include_originals;
 }
 
+function importStageKey(phase?: string) {
+  switch (phase) {
+    case "building_plan": return "planStage";
+    case "restoring_structure": return "graphStage";
+    case "restoring_vectors": return "vectorStage";
+    case "restoring_images": return "imageStage";
+    case "activating": return "failure.activation";
+    default: return "failure.import";
+  }
+}
+
+function reuploadMessage(code?: string) {
+  switch (code) {
+    case "knowledge_bundle_reupload_required": return "reuploadRequired";
+    case "knowledge_bundle_restore_config_changed": return "failure.changed";
+    case "knowledge_bundle_target_changed": return "failure.target";
+    case "knowledge_bundle_invalid": return "failure.invalid";
+    case "knowledge_bundle_unsupported": return "failure.unsupported";
+    case "knowledge_bundle_integrity": return "failure.integrity";
+  }
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function ImportFailure({ transfer }: { transfer: KnowledgeBundleTransfer }) {
+  const t = useTranslations("KnowledgeBundle");
+  const { error, progress_detail: progress } = transfer;
+  const code = error?.code;
+  const stage = error?.stage === "octx_validate" || (!progress?.phase && transfer.progress === 0.02)
+    ? t("failure.preflight") : t(importStageKey(progress?.phase));
+  const restart = reuploadMessage(code);
+  const schema = code === "vector_schema_dimension_mismatch" || code === "vector_schema_incompatible";
+  const changed = progress?.restore_config_changed === true;
+
+  // Older servers can return raw filesystem, SQL or upstream exception messages.
+  function reason() {
+    if (restart) return t(restart);
+    const { index_dimensions: actual, expected_dimensions: expected, missing_files, invalid_paths } = error?.details ?? {};
+    switch (code) {
+      case "vector_schema_dimension_mismatch":
+        return isCount(actual) && isCount(expected) && actual > 0 && expected > 0 && actual !== expected
+          ? t("failure.dimensions", { actual, expected }) : t("failure.mismatch");
+      case "vector_schema_incompatible": return t("failure.schema");
+      case "knowledge_bundle_images_incomplete":
+        return isCount(missing_files) && isCount(invalid_paths) && missing_files + invalid_paths > 0
+          ? t("failure.imageCounts", { missing: missing_files, invalid: invalid_paths }) : t("failure.images");
+      case "knowledge_bundle_path_too_long": return t("failure.path");
+      case "configuration_error": return t("failure.configuration");
+      case "service_unavailable": return t("failure.unavailable");
+      case "upstream_error": return t("failure.upstream");
+      case "conflict": return t("failure.conflict");
+      default: return t("failure.unknown", { id: transfer.id });
+    }
+  }
+
+  return (
+    <div className="mt-2 space-y-1 text-sm leading-5" aria-live="polite">
+      <p className="break-words">{t("failure.atStage", { stage })} {reason()}</p>
+      {code === "knowledge_bundle_images_incomplete" && <p className="text-xs">{t("failure.checkImages")}</p>}
+      {schema && (
+        <Link className="font-medium underline underline-offset-2" href={settingsTabHref("model", "embedding")} prefetch={false}>
+          {t("failure.openSettings")}
+        </Link>
+      )}
+      {!restart && changed && <p className="text-xs">{t("failure.changed")}</p>}
+      {!restart && !schema && !changed && progress?.can_resume === true && (
+        <p className="text-xs text-muted-foreground">{t("retrySameZip")}</p>
+      )}
+    </div>
+  );
+}
+
 function SavedSegments({ detail }: { detail: KnowledgeBundleSegment }) {
   const t = useTranslations("KnowledgeBundle");
   const { phase, completed_records, total_records, completed_segments, total_segments } = detail;
   if (!total_segments || completed_segments == null || !total_records || completed_records == null) return null;
-  const stage = phase === "building_plan" ? t("planStage")
-    : phase === "restoring_structure" ? t("graphStage")
-      : phase === "restoring_images" ? t("imageStage") : t("vectorStage");
+  const stage = t(importStageKey(phase));
   return (
     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
       <span>
@@ -233,10 +307,11 @@ export function KnowledgeBundleImportDialog({
   }, [open]);
 
   const reportImportError = React.useCallback((reason: unknown | null) => {
-    if (reason instanceof ApiError && reason.code === "knowledge_bundle_reupload_required") {
+    const restart = reason instanceof ApiError ? reuploadMessage(reason.code) : undefined;
+    if (restart) {
       setTransfer(null);
       setFile(null);
-      setError(new Error(t("reuploadRequired")));
+      setError(new Error(t(restart)));
       return;
     }
     setError(reason);
@@ -476,11 +551,7 @@ export function KnowledgeBundleImportDialog({
                 aria-label={t("importProgress")}
               />
               {detail && <SavedSegments detail={detail} />}
-              {failed && detail?.can_resume && (
-                <p className="mt-2 text-xs leading-5 text-muted-foreground">
-                  {t("retrySameZip")}
-                </p>
-              )}
+              {failed && transfer && <ImportFailure transfer={transfer} />}
               {ready && <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-400">{t("importComplete")}</p>}
             </section>
           )}

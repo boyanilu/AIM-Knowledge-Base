@@ -10,9 +10,11 @@ import {
   KnowledgeBundleImportDialog,
   KnowledgeBundleImportSummary,
 } from "@/components/features/knowledge-bundle-import-dialog";
+import { KNOWLEDGE_BUNDLE_POLL_INTERVAL_MS } from "@/components/features/knowledge-bundle-transfer";
 import { api, ApiError } from "@/lib/api";
 import { knowledgeBundleArtifactFilename } from "@/lib/knowledge-bundle";
 import type { KnowledgeBundleTransfer } from "@/lib/types";
+import en from "@/messages/en-US.json";
 import zh from "@/messages/zh-CN.json";
 
 function transferFixture(overrides: Partial<KnowledgeBundleTransfer> = {}): KnowledgeBundleTransfer {
@@ -242,14 +244,16 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     vi.unstubAllGlobals();
   });
 
-  async function mountDialog(options: { transfer: KnowledgeBundleTransfer }) {
+  async function mountDialog(options: { transfer: KnowledgeBundleTransfer; english?: boolean }) {
     uploadMock.mockResolvedValue(options.transfer);
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
       root.render(
-        <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={zh}>
+        <NextIntlClientProvider
+          locale={options.english ? "en-US" : "zh-CN"} timeZone="Asia/Shanghai" messages={options.english ? en : zh}
+        >
           <KnowledgeBundleImportDialog
             open
             onOpenChange={() => {}}
@@ -410,6 +414,80 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     expect(document.body.textContent).toContain("总进度 57%");
     expect(document.body.textContent).toContain("向量索引 · 已保存 3/9 段");
     expect(document.body.textContent).toContain("重新上传同一份 ZIP");
+  });
+
+  it("clears transient polling errors and reports the final validation failure at 2%", async () => {
+    const validating = transferFixture({
+      status: "VALIDATING", progress: 0.02, error: { code: "service_unavailable", retryable: true },
+    });
+    getTransferMock.mockRejectedValueOnce(new Error("poll interrupted")).mockResolvedValueOnce({
+      ...validating, status: "FAILED",
+      error: { stage: "octx_validate", code: "knowledge_bundle_integrity", message: "private response" },
+    });
+    vi.useFakeTimers();
+    try {
+      await mountDialog({ transfer: validating });
+      await chooseFile();
+      expect(document.body.textContent).not.toContain("处理失败");
+      expect(document.body.textContent).not.toContain(zh.KnowledgeBundle.failure.unavailable);
+      await act(async () => { await vi.advanceTimersByTimeAsync(KNOWLEDGE_BUNDLE_POLL_INTERVAL_MS); });
+      expect(document.body.textContent).toContain("poll interrupted");
+      await act(async () => { await vi.advanceTimersByTimeAsync(KNOWLEDGE_BUNDLE_POLL_INTERVAL_MS * 2); });
+      expect(document.body.textContent).not.toContain("poll interrupted");
+      expect(document.body.textContent).toContain("总进度 2%");
+      expect(document.body.textContent).toContain("数据包预检");
+      expect(document.body.textContent).toContain(zh.KnowledgeBundle.failure.integrity);
+      expect(document.body.textContent).not.toContain("private response");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("distinguishes incomplete images from a confirmed path limit and preserves progress at 80%", async () => {
+    await mountDialog({ transfer: transferFixture({
+      status: "FAILED", progress: 0.8,
+      progress_detail: {
+        phase: "restoring_images", completed_records: 0, total_records: 536,
+        completed_segments: 0, total_segments: 1, can_resume: true,
+      },
+      error: {
+        code: "knowledge_bundle_images_incomplete",
+        details: { missing_files: 3, invalid_paths: 1 }, message: "private path",
+      },
+    }) });
+    await chooseFile();
+    expect(document.body.textContent).toContain("图片向量 · 已保存 0/1 段");
+    expect(document.body.textContent).toContain("总进度 80%");
+    expect(document.body.textContent).toContain("缺失或无法读取的图片有 3 张，无效路径有 1 条");
+    expect(document.body.textContent).toContain(zh.KnowledgeBundle.failure.checkImages);
+    expect(document.body.textContent).not.toContain(zh.KnowledgeBundle.failure.path);
+    expect(document.body.textContent).not.toContain("private path");
+    expect(document.body.textContent).toContain("重新上传同一份 ZIP");
+  });
+
+  it("links a dimension mismatch to embedding settings without suggesting a stale resume", async () => {
+    await mountDialog({ english: true, transfer: transferFixture({
+      status: "FAILED", progress: 0.57, progress_detail: { ...saved, can_resume: true },
+      error: { code: "vector_schema_dimension_mismatch", details: { index_dimensions: 1024, expected_dimensions: 2560 } },
+    }) });
+    await chooseFile();
+    expect(document.body.textContent).toContain("The index has 1024 dimensions");
+    expect(document.body.textContent).toContain("requires 2560");
+    expect(document.body.textContent).not.toContain(en.KnowledgeBundle.retrySameZip);
+    expect(document.querySelector('a[href="/settings?tab=model&section=embedding"]')?.textContent)
+      .toBe(en.KnowledgeBundle.failure.openSettings);
+  });
+
+  it("redacts unrecognized historic errors and explains a stale checkpoint", async () => {
+    await mountDialog({ transfer: transferFixture({
+      status: "FAILED", progress: saved.progress, error: { code: "unsafe", message: "SELECT private" },
+      progress_detail: { ...saved, restore_config_changed: true, can_resume: true },
+    }) });
+    await chooseFile();
+    expect(document.body.textContent).not.toContain("SELECT private");
+    expect(document.body.textContent).toContain("任务编号 import-1");
+    expect(document.body.textContent).toContain(zh.KnowledgeBundle.failure.changed);
+    expect(document.body.textContent).not.toContain("重新上传同一份 ZIP");
   });
 
   it("submits a single overwrite decision for the whole bundle", async () => {

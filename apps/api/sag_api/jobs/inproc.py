@@ -19,7 +19,7 @@ from sag_api.core.config import settings
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
 from sag_api.core.errors import DocumentRestartRequiredError, ServiceUnavailableError, UpstreamError
 from sag_api.core.logging import get_logger
-from sag_api.db.models import Document, Source
+from sag_api.db.models import Document, OctxTransfer, Source
 from sag_api.db.models.job import job_payload_matches
 from sag_api.enums import DocumentStatus, JobStatus, JobType, SourceStatus
 from sag_api.jobs.control import JobDeleted, JobPaused, JobYielded
@@ -1242,7 +1242,17 @@ class InProcessAsyncQueue(JobQueue):
                     log.info("任务已被并发暂停，忽略 handler 失败 job=%s", job_id)
                     await session.commit()
                     return
-                msg = getattr(e, "message", None) or str(e)
+                safe_failure = None
+                if job.type in {JobType.OCTX_PREFLIGHT, JobType.OCTX_IMPORT}:
+                    from sag_api.services.knowledge_bundle_errors import public_import_error
+                    from sag_api.services.knowledge_bundle_export import is_knowledge_bundle_transfer
+
+                    transfer_id = (job.payload or {}).get("transfer_id")
+                    transfer = await session.get(OctxTransfer, transfer_id) if transfer_id else None
+                    if transfer and is_knowledge_bundle_transfer(transfer):
+                        # The original exception can contain sensitive details even for ApiError.
+                        safe_failure = public_import_error(transfer.error)
+                msg = safe_failure["message"] if safe_failure else getattr(e, "message", None) or str(e)
                 attempts = job.attempts
                 image_failure = job.image_checkpoint is not None
                 if image_failure:
@@ -1294,7 +1304,7 @@ class InProcessAsyncQueue(JobQueue):
                             settings.job_max_attempts,
                             delay,
                             msg,
-                            extra={"error_code": "job_retry", "job_id": job_id, "failure": e},
+                            extra={"error_code": "job_retry", "job_id": job_id, "failure": safe_failure or e},
                         )
                     else:
                         failure_values = {"status": JobStatus.FAILED, "error": msg, "finished_at": _now()}
@@ -1329,7 +1339,7 @@ class InProcessAsyncQueue(JobQueue):
                                 job_id,
                                 attempts,
                                 msg,
-                                extra={"error_code": "job_failed", "job_id": job_id, "failure": e},
+                                extra={"error_code": "job_failed", "job_id": job_id, "failure": safe_failure or e},
                             )
             if claimed_type in _MAINTENANCE_JOB_TYPES and claimed_source_id:
                 # Cleanup may already have committed its terminal state with

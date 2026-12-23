@@ -232,3 +232,26 @@ async def test_failed_or_racing_cutover_preserves_model_and_releases_its_lease(p
     async with p.sessions() as current:
         assert await current.scalar(select(Setting.value)) == ({"search_top_k": 42} if failure == "config" else None)
         assert not await settings_service.embedding_reset_pending(current)
+
+
+async def test_engine_reports_only_verified_physical_dimensions(profile):
+    from sag_api.core.errors import VectorSchemaConflict
+
+    manager = profile.manager
+    await manager.provision(new_id())
+    changed = manager.settings.model_copy(update={"embedding_dimensions": 2560})
+    await manager.apply_settings(changed, reset_engines=True)
+    with pytest.raises(VectorSchemaConflict) as failure:
+        await manager.provision(new_id())
+    error = failure.value.to_envelope()["error"]
+    assert error["code"] == "vector_schema_dimension_mismatch"
+    assert error["details"] == {"index_dimensions": 1024, "expected_dimensions": 2560}
+    assert str(profile.root) not in str(error)
+
+    # A structural change cannot be diagnosed by extracting numbers from SAG's diffs.
+    db = lancedb.connect(str(profile.root / "lancedb"))
+    db.open_table("source_chunks").drop_columns(["heading_vector"])
+    with pytest.raises(VectorSchemaConflict) as failure:
+        await manager.provision(new_id())
+    error = failure.value.to_envelope()["error"]
+    assert error["code"] == "vector_schema_incompatible" and "details" not in error

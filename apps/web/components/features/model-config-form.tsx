@@ -77,7 +77,7 @@ function validEmbeddingDimensions(value: string) {
   return Number.isInteger(dimensions) && dimensions >= 1 && dimensions <= 8192;
 }
 
-function BaseModelConfigForm() {
+function BaseModelConfigForm({ focusEmbedding }: { focusEmbedding: boolean }) {
   const t = useTranslations("ModelConfig");
   const { capabilities, refreshCapabilities } = useApp();
   const [cfg, setCfg] = React.useState<ModelConfig | null>(null);
@@ -191,6 +191,13 @@ function BaseModelConfigForm() {
   }, [load]);
 
   const configLoaded = cfg !== null;
+  React.useEffect(() => {
+    if (!focusEmbedding || !configLoaded) return;
+    const field = document.getElementById("emb-model");
+    field?.closest("section")?.scrollIntoView?.({ block: "start" });
+    field?.focus({ preventScroll: true });
+  }, [configLoaded, focusEmbedding]);
+
   React.useEffect(() => {
     if (!configLoaded) return;
     const controller = new AbortController();
@@ -1118,9 +1125,9 @@ function BaseModelConfigForm() {
   );
 }
 
-export function ModelConfigForm() {
+export function ModelConfigForm({ focusEmbedding = false }: { focusEmbedding?: boolean }) {
   return <div className="flex flex-col gap-8">
-    <BaseModelConfigForm />
+    <BaseModelConfigForm focusEmbedding={focusEmbedding} />
     <ChatbotConfigSections />
   </div>;
 }

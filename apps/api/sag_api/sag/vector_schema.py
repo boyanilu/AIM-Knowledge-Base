@@ -13,7 +13,7 @@ from zleap.sag.core.storage.lancedb_store import LanceDBStore
 
 from sag_api.core.config import Settings
 from sag_api.sag.config_builder import build_engine_config
-from sag_api.sag.image_index_store import IMAGE_TABLE_NAME, _lancedb_dir, image_table_schema
+from sag_api.sag.image_index_store import IMAGE_TABLE_NAME, _lancedb_dir, image_table_dimensions
 from sag_api.sag.octx_vector_protocol import ROLE_STORAGE
 
 _MAIN_TABLES = {table for table, _ in ROLE_STORAGE.values()}
@@ -36,28 +36,27 @@ def _exists(path: Path) -> bool:
 
 
 def _table_dimensions(name: str, schema: pa.Schema, store: LanceDBStore) -> int:
-    fields = ["vector"] if name == IMAGE_TABLE_NAME else [col for table, col in ROLE_STORAGE.values() if table == name]
-    widths = {schema.field(field).type.list_size for field in fields}
-    if len(widths) != 1:
-        raise ValueError("Inconsistent vector column widths")
-    width = widths.pop()
+    if name == IMAGE_TABLE_NAME:
+        width = image_table_dimensions(schema)
+    else:
+        widths = {schema.field(col).type.list_size for table, col in ROLE_STORAGE.values() if table == name}
+        if len(widths) != 1:
+            raise ValueError("Inconsistent vector column widths")
+        width = widths.pop()
     if width <= 0 or width > 8192:
         raise ValueError("Unsupported vector column width")
-    # Compare with the contract at the *stored* width. A missing column or a
-    # different element type must not be treated as an empty dimension change.
-    if name == IMAGE_TABLE_NAME:
-        expected = image_table_schema(width)
-        # Legacy tables acquire this column lazily on the first merge.
-        if "input_fingerprint" not in schema.names:
-            expected = expected.remove(expected.get_field_index("input_fingerprint"))
-    else:
+    if name != IMAGE_TABLE_NAME:
+        # Compare at the stored width so a missing column or wrong element
+        # type is never mistaken for a simple dimension change.
         expected = store._declared_schema(name, width)
-    if any(schema.field(field.name).type != field.type for field in expected):
-        raise ValueError("Incompatible vector table schema")
+        if any(schema.field(field.name).type != field.type for field in expected):
+            raise ValueError("Incompatible vector table schema")
     return width
 
 
-def inspect_lancedb(data_dirs: tuple[str, ...], generation: str | None) -> VectorSchema:
+def inspect_lancedb(
+    data_dirs: tuple[str, ...], generation: str | None, *, main_only: bool = False,
+) -> VectorSchema:
     """Only open existing namespaces. LanceDB creates __manifest even for list_tables()."""
     widths: set[int] = set()
     populated = False
@@ -76,6 +75,8 @@ def inspect_lancedb(data_dirs: tuple[str, ...], generation: str | None) -> Vecto
         db = lancedb.connect(str(root))
         declared = LanceDBStore(str(root))
         for name in tables:
+            if main_only and name == IMAGE_TABLE_NAME:
+                continue
             table = db.open_table(name)
             widths.add(_table_dimensions(name, table.schema, declared))
             populated = populated or table.count_rows() > 0

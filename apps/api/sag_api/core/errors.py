@@ -73,6 +73,30 @@ class ConflictError(ApiError):
     code = ErrorCode.CONFLICT
 
 
+class VectorSchemaConflict(ConflictError):
+    """The engine schema is incompatible. Only verified column widths are public."""
+
+    def __init__(self, index_dimensions: int | None = None, expected_dimensions: int | None = None):
+        self.details = {}
+        code = ErrorCode.VECTOR_SCHEMA_INCOMPATIBLE
+        message = "索引结构与当前配置不兼容，请检查知识库存储。"
+        if (
+            type(index_dimensions) is int and index_dimensions > 0
+            and type(expected_dimensions) is int and expected_dimensions > 0
+            and index_dimensions != expected_dimensions
+        ):
+            code = ErrorCode.VECTOR_SCHEMA_DIMENSION_MISMATCH
+            self.details = {"index_dimensions": index_dimensions, "expected_dimensions": expected_dimensions}
+            message = f"索引为 {index_dimensions} 维，当前配置为 {expected_dimensions} 维，请检查向量模型设置。"
+        super().__init__(message, code=code, layer=ErrorLayer.STORE, stage=ErrorStage.PERSIST)
+
+    def to_envelope(self, *, request_id: str | None = None) -> dict:
+        envelope = super().to_envelope(request_id=request_id)
+        if self.details:
+            envelope["error"]["details"] = self.details
+        return envelope
+
+
 class DocumentRestartRequiredError(ConflictError):
     """文档需要确认重新处理，原任务保持不变。"""
 
@@ -121,6 +145,25 @@ class ValidationError(ApiError):
 
     status_code = 422
     code = ErrorCode.VALIDATION_ERROR
+
+
+class BundleImagesIncomplete(ValidationError):
+    """An incomplete image scan has counts but no reliable OS-level failure cause."""
+
+    def __init__(self, missing_files: int | None = None, invalid_paths: int | None = None):
+        self.details = {}
+        if type(missing_files) is int and missing_files >= 0 and type(invalid_paths) is int and invalid_paths >= 0:
+            self.details = {"missing_files": missing_files, "invalid_paths": invalid_paths}
+        super().__init__(
+            "导入的解析图片不完整，无法恢复图片索引。", code=ErrorCode.KNOWLEDGE_BUNDLE_IMAGES_INCOMPLETE,
+            layer=ErrorLayer.STORE, stage=ErrorStage.OCTX_INDEX,
+        )
+
+    def to_envelope(self, *, request_id: str | None = None) -> dict:
+        envelope = super().to_envelope(request_id=request_id)
+        if self.details:
+            envelope["error"]["details"] = self.details
+        return envelope
 
 
 class PayloadTooLargeError(ApiError):

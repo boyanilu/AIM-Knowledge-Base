@@ -1148,10 +1148,23 @@ export interface KnowledgeBundleTransfer {
     resume?: KnowledgeBundleResume;
     resumed?: boolean;
     can_resume?: boolean;
+    restore_config_changed?: boolean;
   };
   validation_report?: Record<string, unknown> | null;
   warnings?: KnowledgeBundleWarning[];
-  error?: { code?: string; message?: string } | null;
+  error?: {
+    code?: string;
+    message?: string;
+    stage?: string;
+    layer?: string;
+    retryable?: boolean;
+    details?: {
+      index_dimensions?: number;
+      expected_dimensions?: number;
+      missing_files?: number;
+      invalid_paths?: number;
+    };
+  } | null;
   created_at?: string;
   updated_at?: string;
 }

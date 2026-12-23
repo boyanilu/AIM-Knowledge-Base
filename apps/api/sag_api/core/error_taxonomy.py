@@ -120,6 +120,33 @@ class ErrorCode(StrEnum):
     VECTOR_SCHEMA_INCOMPATIBLE = "vector_schema_incompatible"
     """无法安全确认向量存储结构或初始化新索引。"""
 
+    VECTOR_SCHEMA_DIMENSION_MISMATCH = "vector_schema_dimension_mismatch"
+    """已确认索引列宽与目标向量维度不同。"""
+
+    KNOWLEDGE_BUNDLE_INVALID = "knowledge_bundle_invalid"
+    """知识包内容无效或无法安全解压。"""
+
+    KNOWLEDGE_BUNDLE_UNSUPPORTED = "knowledge_bundle_unsupported"
+    """知识包格式或版本不受支持。"""
+
+    KNOWLEDGE_BUNDLE_INTEGRITY = "knowledge_bundle_integrity"
+    """知识包文件与清单不一致。"""
+
+    KNOWLEDGE_BUNDLE_IMAGES_INCOMPLETE = "knowledge_bundle_images_incomplete"
+    """无法完整读取还原后的解析图片。"""
+
+    KNOWLEDGE_BUNDLE_PATH_TOO_LONG = "knowledge_bundle_path_too_long"
+    """文件系统明确报告路径或文件名过长。"""
+
+    KNOWLEDGE_BUNDLE_RESTORE_CONFIG_CHANGED = "knowledge_bundle_restore_config_changed"
+    """导入目标配置或活动索引代已变化。"""
+
+    KNOWLEDGE_BUNDLE_REUPLOAD_REQUIRED = "knowledge_bundle_reupload_required"
+    """旧任务缺少可确认的上传账号。"""
+
+    KNOWLEDGE_BUNDLE_TARGET_CHANGED = "knowledge_bundle_target_changed"
+    """确认后目标信源已变化，需重新检查冲突。"""
+
     IMAGE_INDEX_INCOMPLETE = "image_index_incomplete"
     """已发布文档尚未完成图片索引，暂时不能保存快照或导出知识包。"""
 
