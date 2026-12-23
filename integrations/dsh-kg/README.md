@@ -73,6 +73,8 @@ dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
 
 ## 开发验证
 
+日常开发按改动范围选用下列检查。提交 PR 前按[贡献指南](../../CONTRIBUTING.md#checks)执行。
+
 ```sh
 pnpm run lint
 pnpm run typecheck
@@ -82,9 +84,11 @@ pnpm run test:release
 pnpm run check:pack
 ```
 
-`check:pack` 使用 `DSH_BIN` 指定的宿主（默认 PATH 中的 dsh），验证干净 profile 的实际安装、CLI、Web 起停、错误配置拒绝和 Cordis 共享。Python 测试验证已安装的 0.15.0 引擎及 stdio 生命周期。
+`check:pack` 会自行构建、打包并在干净的 profile 中安装验证，日常验证无需另跑 `pack`。需要在 `artifacts/` 生成独立安装包或检查打包命令本身时，用 `pnpm run pack`。
 
-在完整仓库中，先执行 `npm --prefix ../dsh-brand run pack`，再执行 `pnpm run check:pack --with-web-integrations`，可同时验证品牌插件和无联网搜索预设。详见[打包说明](docs/releasing.md)。
+默认宿主是 PATH 中的 dsh，可用 `DSH_BIN` 指定。检查覆盖 CLI、Web 起停、错误配置拒绝和 Cordis 共享。Python 测试验证已安装的 0.15.0 引擎及 stdio 生命周期。
+
+在完整仓库中，若要同时验证品牌插件和无联网搜索预设，先执行 `npm --prefix ../dsh-brand run pack`，再用 `pnpm run check:pack --with-web-integrations` 代替上面的单插件检查。详见[打包说明](docs/releasing.md#verify-and-pack)。
 
 在完整仓库的 integrations 目录下使用本工程时，可运行真实后端验收。单独存放时用 AIM_API_ROOT 指定 apps/api 的绝对路径。
 
