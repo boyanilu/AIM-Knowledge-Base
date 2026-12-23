@@ -13,7 +13,7 @@ from sqlalchemy.orm import load_only
 
 from sag_api.core.config import Settings, settings
 from sag_api.core.errors import ConflictError, NotFoundError
-from sag_api.core.paths import long_path, resolved_path, storage_id
+from sag_api.core.paths import long_path, resolved_path, source_location, storage_id
 from sag_api.db.models import Document, Job, OctxInstallation, OctxTransfer, Source
 from sag_api.db.models.octx import transition_installation
 from sag_api.enums import JobStatus, JobType, OctxInstallationStatus, OctxTransferDirection, OctxTransferStatus
@@ -119,9 +119,11 @@ async def delete_source_partition(
 def _controlled_document_path(
     raw_path: str, *, upload_root: Path, source_id: str
 ) -> Path | None:
-    root = resolved_path(upload_root) / storage_id(source_id)
-    path = resolved_path(raw_path)
-    if path == root or root not in path.parents:
+    try:
+        root, path = source_location(upload_root, source_id, raw_path)
+    except ValueError:
+        return None
+    if path == root or path.is_relative_to(root / ".versions") or resolved_path(path) != path:
         return None
     return path
 

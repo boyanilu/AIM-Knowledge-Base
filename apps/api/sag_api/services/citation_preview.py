@@ -275,7 +275,11 @@ def _original(doc: Document) -> Path | None:
         uploaded = path.parent == root and path.name == f"{doc.id}_{doc.filename}"
         managed = path == root / storage_id(doc.id) / original_name(doc.filename)
         names = {doc.filename, original_name(doc.filename)}
-        if path.parent.name == "version" and doc.snapshot_origin_id:
+        markdown = path.suffix.lower() in {".md", ".markdown"}
+        if markdown:
+            # Reprocessing preserves a legacy Markdown basename for its relative image references.
+            names.add(f"{doc.id}_{doc.filename}")
+        if doc.snapshot_origin_id and (path.parent.name == "version" or markdown):
             # A restored upload keeps the original document's UUID prefix.
             names.add(f"{doc.snapshot_origin_id}_{doc.filename}")
         snapshot = is_publication_directory(path.parent, root, doc.id) and path.name in names

@@ -22,6 +22,12 @@ def storage_id(value: str) -> str:
     return b32encode(raw).decode("ascii").rstrip("=").lower()
 
 
+def source_directory_names(source_id: str) -> tuple[str, ...]:
+    """The current source directory and, for UUIDs, its pre-Base32 name."""
+    current = storage_id(source_id)
+    return (current,) if current == source_id else (current, source_id)
+
+
 def long_path(path: str | Path) -> Path:
     """Use the extended path namespace for filesystem calls, including UNC shares."""
     if os.name != "nt":
@@ -76,7 +82,7 @@ def source_location(upload_dir: str | Path, source_id: str, recorded: str | Path
         relative = reference.relative_to(prefix)
         if not relative.parts or ".." in relative.parts:
             continue
-        if relative.parts[0] in (storage_id(source_id), source_id):
+        if relative.parts[0] in source_directory_names(source_id):
             return root / relative.parts[0], root / relative
     raise ValueError("文档文件不在当前信源目录内")
 

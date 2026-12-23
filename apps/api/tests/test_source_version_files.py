@@ -213,20 +213,23 @@ def test_markdown_never_collects_another_publication_or_unreferenced_files(root)
 
 
 def test_reprocessing_shared_uuid_markdown_keeps_only_its_own_sidecar(root):
-    source_id = uuid4().hex
-    raw = Path(settings.upload_dir) / source_id / "chapter.md"
+    source_id, doc_id = uuid4().hex, uuid4().hex
+    raw = Path(settings.upload_dir) / source_id / f"{doc_id}_chapter.md"
     own = raw.with_suffix(".assets") / "images" / "figure.png"
     own.parent.mkdir(parents=True)
     own.write_bytes(b"own")
     (raw.parent / "other.png").write_bytes(b"unrelated")
-    raw.write_text("![](chapter.assets/images/figure.png)\n![](other.png)")
-    doc = _doc(raw, uuid4().hex)
+    raw.write_text(f"![]({raw.stem}.assets/images/figure.png)\n![](other.png)")
+    doc = _doc(raw, doc_id)
     doc.source_id = source_id
+    doc.filename = "chapter.md"
 
     copy = Path(_snapshot_document_input(doc, uuid4().hex)["path"])
     assert copy.parent.parent.parent.name == storage_id(source_id)
     assert (copy.parent / own.relative_to(raw.parent)).read_bytes() == b"own"
     assert not (copy.parent / "other.png").exists()
+    doc.storage_path = str(copy)
+    assert citation_preview._original(doc) == copy
 
 
 def test_markdown_rejects_linked_images_before_copying(root):
