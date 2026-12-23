@@ -402,6 +402,7 @@ export interface ModelConfig {
   embedding_model: string;
   embedding_base_url: string | null;
   embedding_dimensions: number | null;
+  embedding_max_tokens?: number;
   embedding_api_key_set: boolean;
   document_parser: DocumentParser;
   mineru_provider: MinerUProvider;

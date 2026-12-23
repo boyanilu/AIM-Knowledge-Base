@@ -1158,6 +1158,8 @@
     "embeddingKeyRequired": "No embedding key is configured. Configure a separate key.",
     "embeddingInheritedAddressIndependentKey": "The generation model URL will be used with the separate embedding key. If your embedding model uses another service, enter that service’s URL.",
     "dimensions": "Vector dimensions (optional)",
+    "embeddingTokenLimit": "Embedding input token limit",
+    "embeddingTokenLimitHint": "Set by the environment or deployment defaults. Check the supported input length when switching models.",
     "modelDefault": "Use model default",
     "optionalBaseUrl": "Base URL (optional)",
     "reuseGeneration": "Reuse generation model",

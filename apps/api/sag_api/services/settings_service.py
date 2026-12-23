@@ -469,6 +469,7 @@ def effective_model_config() -> dict:
         "llm_api_key_set": bool(_settings.llm_api_key),
         "embedding_model": _settings.embedding_model,
         "embedding_base_url": _settings.embedding_base_url,
+        "embedding_max_tokens": _settings.embedding_max_tokens,
         "embedding_dimensions": (
             _settings.effective_embedding_schema_dimensions
             if _settings.embedding_schema_dimensions is not None

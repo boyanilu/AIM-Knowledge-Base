@@ -1158,6 +1158,8 @@
     "embeddingKeyRequired": "尚未配置向量密钥，请填写独立密钥。",
     "embeddingInheritedAddressIndependentKey": "将使用生成模型地址，仍使用独立向量密钥。如向量模型使用其他服务，请填写对应的服务地址。",
     "dimensions": "向量维度（可选）",
+    "embeddingTokenLimit": "向量输入 Token 上限",
+    "embeddingTokenLimitHint": "由环境配置或部署默认值决定。切换模型后，请核对模型支持的输入长度。",
     "modelDefault": "使用模型默认值",
     "optionalBaseUrl": "Base URL（可选）",
     "reuseGeneration": "复用生成模型",

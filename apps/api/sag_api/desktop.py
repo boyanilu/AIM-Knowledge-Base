@@ -24,6 +24,7 @@ def _initialize_windows_profile(directory: Path) -> None:
     # A partial custom connection must never be combined with another provider's endpoint.
     if not any(name.startswith("SAG_EMBEDDING_") for name in os.environ):
         defaults.update(QUICK_SETUP_EMBEDDINGS["bailian_vl"])
+        defaults["embedding_max_tokens"] = 8192
     with path.open("x", encoding="utf-8") as profile:
         for key, value in defaults.items():
             profile.write(f"SAG_{key.upper()}={value}\n")

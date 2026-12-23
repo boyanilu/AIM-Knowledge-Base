@@ -233,10 +233,20 @@ describe("embedding connection hints", () => {
     mocks.saveModelConfig.mockImplementation(async patch => ({ config: { ...embeddingConfig, ...patch } }));
   });
 
+  it("shows the effective token limit without sending it back with a model edit", async () => {
+    mocks.getModelConfig.mockResolvedValue({ ...embeddingConfig, embedding_max_tokens: 8192 });
+    await mount();
+    expect(container.querySelector('output[aria-label="embeddingTokenLimit"]')?.textContent).toBe("8192");
+    await edit("#emb-model", "other-model");
+    await save("embeddingTitle");
+    expect(mocks.saveModelConfig).toHaveBeenCalledWith({ embedding_model: "other-model" });
+  });
+
   it("keeps a cleared address inherited and its saved independent key after save and reload", async () => {
     const persisted = { ...embeddingConfig, embedding_base_url: null };
     mocks.saveModelConfig.mockResolvedValue({ config: persisted });
     await mount();
+    expect(container.querySelector('output[aria-label="embeddingTokenLimit"]')).toBeNull();
     expect(fieldDescription("#emb-url")).toContain("Currently used: https://original.invalid/v1 (separate embedding URL)");
     await edit("#emb-url", "");
     expect(container.querySelector<HTMLInputElement>("#emb-url")!.value).toBe("");

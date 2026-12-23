@@ -888,6 +888,13 @@ function BaseModelConfigForm() {
             </Field>
           </div>
         </SettingsRow>
+        {cfg.embedding_max_tokens != null && (
+          <SettingsRow layout="inline" title={t("embeddingTokenLimit")} description={t("embeddingTokenLimitHint")}>
+            <output aria-label={t("embeddingTokenLimit")} className="text-sm font-medium tabular-nums">
+              {cfg.embedding_max_tokens}
+            </output>
+          </SettingsRow>
+        )}
         </fieldset>
       </SettingsSection>
 
