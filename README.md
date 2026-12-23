@@ -355,7 +355,7 @@ cd apps/web && npm run build
 
 ### Desktop client
 
-Desktop releases support Windows x64 only. The installer bundles the Next.js workbench and local FastAPI backend. Choose a [GitHub Release](https://github.com/boyanilu/AIM-Knowledge-Base/releases) with an `AIM-Knowledge-Base-Setup-*-win-x64.exe` attachment. The [desktop guide](apps/desktop/README.md) covers installation, updates, data locations and manual publication.
+Stable releases build the Windows x64 installer after publishing the CLI and DSH packages. Download `AIM-Knowledge-Base-Setup-*-win-x64.exe` from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases). It bundles the Next.js workbench and local FastAPI backend. The [desktop guide](apps/desktop/README.md) covers installation, updates, data locations and release recovery.
 
 ### Use `zleap-sag` directly
 

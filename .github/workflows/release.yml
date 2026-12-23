@@ -127,3 +127,13 @@ jobs:
           gh release create "$GITHUB_REF_NAME" "${packages[@]}" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --target "$GITHUB_SHA" --latest \
             --title "AIM Knowledge Base $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+
+  desktop:
+    name: Windows Desktop
+    needs: publish
+    uses: ./.github/workflows/desktop-release.yml
+    with:
+      publish_tag: ${{ github.ref_name }}
+    # The called workflow restricts write access to its final publish job.
+    permissions:
+      contents: write

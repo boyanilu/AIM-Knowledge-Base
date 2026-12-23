@@ -25,6 +25,13 @@ function windowsFiles(tag) {
   return [installer, `${installer}.blockmap`, channelFile];
 }
 
+function verifyMetadata(text, version, installer, hash) {
+  const lines = text.split(/\r?\n/);
+  for (const field of [`version: ${version}`, `path: ${installer}`, `sha512: ${hash}`]) {
+    if (!lines.includes(field)) throw new Error(`Windows update metadata does not match ${installer}`);
+  }
+}
+
 export async function prepareWindowsRelease({ assetsDir, repository, tag }) {
   if (!repositoryPattern.test(repository) || repository.endsWith('/..')) throw new Error('Invalid GitHub repository');
   const files = windowsFiles(tag);
@@ -48,10 +55,7 @@ export async function prepareWindowsRelease({ assetsDir, repository, tag }) {
 
   // Compare the builder's top-level fields with the executable before exposing an update.
   const hash = sha512.digest('base64');
-  const lines = (await readFile(path.join(assetsDir, channelFile), 'utf8')).split(/\r?\n/);
-  for (const field of [`version: ${version}`, `path: ${installer}`, `sha512: ${hash}`]) {
-    if (!lines.includes(field)) throw new Error(`Windows update metadata does not match ${installer}`);
-  }
+  verifyMetadata(await readFile(path.join(assetsDir, channelFile), 'utf8'), version, installer, hash);
   const url = `https://github.com/${repository}/releases/download/${tag}/${installer}`;
   // JSON is valid YAML. Use an absolute URL because the channel has its own tag.
   const feed = JSON.stringify({
@@ -82,7 +86,7 @@ async function checkRelease(repository, tag, run) {
     throw new Error('Incomplete release asset found; verify the upload before updating the channel');
   }
 
-  const existing = new Set(release.assets.map((asset) => asset.name));
+  const existing = new Map(release.assets.map(asset => [asset.name, asset]));
   for (const name of packageNames) {
     if (!existing.has(name)) throw new Error(`Missing DSH or CLI release package: ${name}`);
   }
@@ -94,6 +98,48 @@ async function checkRelease(repository, tag, run) {
     throw new Error('Existing desktop assets have no checksum manifest');
   }
   return existing;
+}
+
+async function readChannel(repository, run) {
+  const data = await run(['api', `repos/${repository}/releases/tags/${MANUAL_CHANNEL}`]);
+  if (data === null) return null;
+  const channel = JSON.parse(data);
+  if (channel?.prerelease !== true || channel?.draft !== false) {
+    throw new Error('Manual channel must be a published prerelease');
+  }
+  return channel;
+}
+
+// A new build cannot safely replace artifacts from a previous attempt.
+export async function desktopReleaseState(tag, run = gh) {
+  const assets = await checkRelease(publicRepository, tag, run);
+  const channel = await readChannel(publicRepository, run);
+  if (!assets.has(manifest)) return 'build';
+
+  const files = windowsFiles(tag);
+  if (!files.every(name => assets.has(name)) || !channel) {
+    throw new Error('Incomplete Windows release. Retry the original publish job with its build artifacts.');
+  }
+  const download = (ref, name) => run(['release', 'download', ref, '--repo', publicRepository,
+    '--pattern', name, '--output', '-']);
+  const checksums = await download(tag, manifest);
+  const expected = files.map(name => {
+    const digest = assets.get(name).digest;
+    if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw new Error(`Missing SHA-256 for ${name}`);
+    return `${digest.slice(7)}  ${name}\n`;
+  }).join('');
+  if (checksums !== expected) throw new Error('Windows release assets differ from SHA256SUMS.txt');
+
+  const [installer] = files;
+  const url = `https://github.com/${publicRepository}/releases/download/${tag}/${installer}`;
+  const feed = JSON.parse(await download(MANUAL_CHANNEL, channelFile));
+  const file = feed?.files?.[0];
+  if (feed?.version !== tag.slice(1) || feed.path !== url || feed.files?.length !== 1 ||
+      file?.url !== url || file.size !== assets.get(installer).size || !feed.sha512 || file.sha512 !== feed.sha512) {
+    throw new Error('Windows update channel mismatch. Retry the original publish job.');
+  }
+  verifyMetadata(await download(tag, channelFile), feed.version, installer, feed.sha512);
+  return 'published';
 }
 
 async function attachDesktopAssets({ repository, tag, assetsDir, temporary, run }, { files, checksums }) {
@@ -118,11 +164,7 @@ export async function publishDesktopRelease({ repository, tag, assetsDir, commit
     throw new Error(`Desktop releases must target ${publicRepository}`);
   }
   const payload = await prepareWindowsRelease({ assetsDir, repository, tag });
-  const channelJson = await run(['api', `repos/${repository}/releases/tags/${MANUAL_CHANNEL}`]);
-  const channel = channelJson === null ? null : JSON.parse(channelJson);
-  if (channelJson !== null && (channel?.prerelease !== true || channel?.draft !== false)) {
-    throw new Error('Manual channel must be a published prerelease');
-  }
+  const channel = await readChannel(repository, run);
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'aim-publish-feed-'));
   try {
     await attachDesktopAssets({ repository, tag, assetsDir, temporary, run }, payload);
@@ -167,7 +209,7 @@ export async function publishDesktopRelease({ repository, tag, assetsDir, commit
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [mode, tag, assetsDir] = process.argv.slice(2);
   if (mode === '--check-release') {
-    await checkRelease(publicRepository, tag, gh);
+    console.log(await desktopReleaseState(tag));
   } else if (mode === '--verify' && assetsDir) {
     const { checksums } = await prepareWindowsRelease({ repository: publicRepository, tag, assetsDir });
     process.stdout.write(checksums);
