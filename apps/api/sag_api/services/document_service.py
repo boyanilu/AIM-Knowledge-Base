@@ -18,7 +18,7 @@ from zleap.sag.operations import OperationResult, ProcessSourceRequest
 from zleap.sag.pipeline import ChunkSetRef, EventSetRef
 
 from sag_api.core.errors import ConflictError, DocumentRestartRequiredError, NotFoundError, ValidationError
-from sag_api.core.paths import long_path, resolved_path, storage_id
+from sag_api.core.paths import absolute_path, long_path, resolved_path, storage_id
 from sag_api.db.base import new_id
 from sag_api.db.models import Document, Job, Source
 from sag_api.db.models.job import job_payload_matches
@@ -127,7 +127,7 @@ async def create_document_from_upload(
         raise ConflictError("信源正在删除或已不存在，无法上传")
     doc_id = new_id()
     safe_name = os.path.basename(filename) or "upload"
-    dest_dir = Path(upload_dir) / storage_id(source.id) / storage_id(doc_id)
+    dest_dir = absolute_path(upload_dir) / storage_id(source.id) / storage_id(doc_id)
     long_path(dest_dir).mkdir(parents=True)
     storage_path = str(dest_dir / original_name(safe_name))
     with long_path(storage_path).open("xb") as f:
@@ -211,7 +211,8 @@ def _document_upload_root(document: Document) -> Path:
 
 def _snapshot_document_input(document: Document, job_id: str, *, input_path: str | None = None) -> dict:
     """Keep a new attempt's raw bytes outside every prior parser cache."""
-    directory = _document_upload_root(document) / storage_id(document.id) / storage_id(job_id)
+    source_root = _document_upload_root(document)
+    directory = source_root / storage_id(document.id) / storage_id(job_id)
     original_path = input_path or document.storage_path
     original = Path(original_path)
     markdown_input = original.suffix.lower() in {".md", ".markdown"}
@@ -231,7 +232,8 @@ def _snapshot_document_input(document: Document, job_id: str, *, input_path: str
             os.fsync(candidate.fileno())
         if markdown_input:
             raw = resolved_path(original)
-            copy_markdown_images(raw, directory, shared=raw.parent == resolved_path(_document_upload_root(document)))
+            # Both legacy UUID and Base32 source directories are shared by unrelated documents.
+            copy_markdown_images(raw, directory, shared=raw.parent.parent == resolved_path(source_root.parent))
         return {"path": str(target), "directory": str(directory), "sha256": digest.hexdigest(), "size_bytes": size}
     except BaseException:
         shutil.rmtree(long_path(directory))

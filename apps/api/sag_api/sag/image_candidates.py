@@ -10,9 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
 
-from sag_api.core.paths import long_path
+from sag_api.core.paths import checked_image_stat, long_path
 from sag_api.parsing.mineru_artifacts import (
-    checked_image_stat,
     iter_asset_image_references,
     legacy_asset_name,
     source_asset_image_path,

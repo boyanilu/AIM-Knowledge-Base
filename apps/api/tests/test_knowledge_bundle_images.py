@@ -417,6 +417,7 @@ async def test_endpoint_change_is_allowed_between_machines_but_not_after_preview
         "action": "new", "decision_token": preview["decision_token"],
     })
     assert response.status_code == 409 and not calls
+    assert response.json()["error"]["code"] == "knowledge_bundle_restore_config_changed"
 
 
 async def test_confirmed_reuse_cannot_fall_back_to_provider_when_cache_load_is_incomplete(library, monkeypatch):
@@ -547,6 +548,7 @@ async def test_failed_image_restore_diagnostics_preserve_live_publication(librar
     assert transfer.status is OctxTransferStatus.FAILED
     result = (await client.get(f"/api/v1/knowledge-bundle/transfers/{transfer.id}")).json()
     assert result["progress_detail"]["phase"] == "restoring_images"
+    assert not result["progress_detail"].get("restore_config_changed")
     assert result["error"] == transfer.error
     assert "private storage path" not in str(transfer.error)
     assert result["error"]["details"] == failure.value.to_envelope()["error"]["details"]

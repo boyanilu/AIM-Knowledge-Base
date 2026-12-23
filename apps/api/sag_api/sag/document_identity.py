@@ -20,9 +20,9 @@ from zleap.sag.modules.extract.schema import extraction_response_schema
 
 from sag_api.core.config import Settings
 from sag_api.core.errors import ServiceUnavailableError
-from sag_api.core.paths import long_path, resolved_path
+from sag_api.core.paths import checked_image_stat, long_path, resolved_path
 from sag_api.core.responses import Config as ResponsesConfig
-from sag_api.parsing.mineru_artifacts import checked_image_stat, markdown_image_paths
+from sag_api.parsing.mineru_artifacts import markdown_image_paths
 from sag_api.parsing.service import document_parser_identity
 from sag_api.sag.incremental_processor import document_extraction_options
 

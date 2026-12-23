@@ -18,7 +18,6 @@ import os
 import posixpath
 import re
 import shutil
-import stat
 import string
 import tempfile
 import uuid
@@ -31,7 +30,7 @@ from typing import Any
 from urllib.parse import quote, unquote, unquote_plus
 
 from sag_api.core.errors import UpstreamError
-from sag_api.core.paths import long_path, resolved_path, storage_id
+from sag_api.core.paths import checked_image_stat, long_path, resolved_path, source_location, storage_id
 from sag_api.parsing.document_paths import is_storage_id
 
 ASSETS_SUFFIX = ".assets"
@@ -496,20 +495,6 @@ def shorten_image_links(markdown: str, links: dict[str, str]) -> str:
     return _rewrite_images(markdown, resolve)
 
 
-def checked_image_stat(path: Path) -> os.stat_result:
-    """Revalidate an already confined absolute path before opening the file."""
-    io_path = long_path(path)
-    try:
-        if not path.is_absolute() or ".." in path.parts or io_path.resolve() != io_path:
-            raise OSError("图片路径已重定向")
-    except RuntimeError as exc:
-        raise OSError("图片路径存在循环链接") from exc
-    info = io_path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise OSError("图片不是独立的普通文件")
-    return info
-
-
 def source_asset_image_path(
     upload_dir: str, source_id: str, assets_dir: str, image_path: str,
     *, published_parent: os.PathLike[str] | None = None,
@@ -524,13 +509,12 @@ def source_asset_image_path(
         return None
     # The configured upload root itself can be a link. Its descendants must not
     # redirect even to a sibling publication in the same source.
-    directory = storage_id(source_id)
-    raw_root = Path(os.path.abspath(upload_dir)) / directory
-    source_root = resolved_path(upload_dir) / directory
-    parent = Path(os.path.abspath(published_parent)) if published_parent is not None else source_root
-    if parent.is_relative_to(raw_root):
-        parent = source_root / parent.relative_to(raw_root)
-    elif not parent.is_relative_to(source_root):
+    try:
+        if published_parent is None:
+            parent = resolved_path(upload_dir) / storage_id(source_id)
+        else:
+            _, parent = source_location(upload_dir, source_id, Path(published_parent))
+    except (OSError, ValueError):
         return None
     candidate = parent / assets_dir / "images" / normalized
     try:

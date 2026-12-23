@@ -269,7 +269,8 @@ def test_copy_originals_uses_bounded_paths_and_preserves_restore_names(tmp_path)
     from sag_api.parsing.mineru_artifacts import assets_dir_for
     from sag_api.services.knowledge_bundle_export import _copy_originals
 
-    source_root = tmp_path / "uploads"
+    source_id = uuid.uuid4().hex
+    source_root = tmp_path / source_id  # A library exported before the Base32 layout.
     source_root.mkdir()
     raw = source_root / ("n" * 80 + ".pdf")
     raw.write_bytes(b"PDF")
@@ -296,7 +297,8 @@ def test_copy_originals_uses_bounded_paths_and_preserves_restore_names(tmp_path)
     originals, warnings = _copy_originals(
         [document],
         [job],
-        source_root=source_root,
+        upload_root=tmp_path,
+        source_id=source_id,
         destination=tmp_path / "bundle",
     )
 
@@ -330,7 +332,9 @@ def test_copy_originals_rejects_sibling_document_directory(tmp_path):
         "parsed_artifact": {"path": str(sibling)},
     })
 
-    originals, _ = _copy_originals([doc], [job], source_root=root, destination=tmp_path / "bundle")
+    originals, _ = _copy_originals(
+        [doc], [job], upload_root=tmp_path, source_id="uploads", destination=tmp_path / "bundle",
+    )
     assert "parser_artifact" not in originals[doc.id]
 
 
@@ -348,7 +352,7 @@ def test_bundle_private_images_must_belong_to_the_original_even_without_a_parser
     doc.storage_path = str(raw)
     for name in ("cover%20A.png", "cover A.png", "other.png"):
         (raw.parent / name).write_bytes(name.encode())
-    originals, warnings = _copy_originals([doc], [], source_root=root, destination=bundle)
+    originals, warnings = _copy_originals([doc], [], upload_root=tmp_path, source_id=root.name, destination=bundle)
     assert not warnings
     document = {"id": doc.id, "filename": doc.filename, "original": originals[doc.id]}
     _validate_document_files(bundle, document)

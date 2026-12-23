@@ -11,11 +11,14 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from sag_api.core.config import settings
 from sag_api.core.errors import ValidationError
-from sag_api.core.paths import storage_id
+from sag_api.core.paths import long_path, storage_id
 from sag_api.db.base import Base
 from sag_api.db.models import Document, Job, Source
 from sag_api.enums import DocumentStatus, JobStatus, JobType
+from sag_api.parsing.mineru_artifacts import resolve_source_asset_image
 from sag_api.sag.document_identity import _input_identity
+from sag_api.sag.image_vectors import restored_image_inputs
+from sag_api.services import citation_preview, source_version_cleanup
 from sag_api.services import source_version_files as versions
 from sag_api.services.document_service import _snapshot_document_input, published_asset_image
 
@@ -209,6 +212,23 @@ def test_markdown_never_collects_another_publication_or_unreferenced_files(root)
         versions.restore_files(root, "source", files, {doc_id: "new", "old": "copy"})
 
 
+def test_reprocessing_shared_uuid_markdown_keeps_only_its_own_sidecar(root):
+    source_id = uuid4().hex
+    raw = Path(settings.upload_dir) / source_id / "chapter.md"
+    own = raw.with_suffix(".assets") / "images" / "figure.png"
+    own.parent.mkdir(parents=True)
+    own.write_bytes(b"own")
+    (raw.parent / "other.png").write_bytes(b"unrelated")
+    raw.write_text("![](chapter.assets/images/figure.png)\n![](other.png)")
+    doc = _doc(raw, uuid4().hex)
+    doc.source_id = source_id
+
+    copy = Path(_snapshot_document_input(doc, uuid4().hex)["path"])
+    assert copy.parent.parent.parent.name == storage_id(source_id)
+    assert (copy.parent / own.relative_to(raw.parent)).read_bytes() == b"own"
+    assert not (copy.parent / "other.png").exists()
+
+
 def test_markdown_rejects_linked_images_before_copying(root):
     doc_id = uuid4().hex
     raw = root.parent.parent / storage_id(doc_id) / "original.md"
@@ -223,6 +243,98 @@ def test_markdown_rejects_linked_images_before_copying(root):
     with pytest.raises(ValidationError, match="链接"):
         versions.capture_files(root, "source", [_doc(raw, doc_id)], [_job(raw, doc_id)])
     assert not (root / "documents" / storage_id(doc_id) / "cover.png").exists()
+
+
+def test_mixed_library_binds_each_publication_to_its_recorded_directory(tmp_path, monkeypatch):
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.chdir(config)
+    uploads = tmp_path / "data" / "uploads"
+    monkeypatch.setattr(settings, "upload_dir", str(uploads))
+    source, old, new = uuid4().hex, uuid4().hex, uuid4().hex
+    legacy = Path("../data/uploads") / source
+    raw = legacy / f"{old}_手册.pdf"
+    parsed = legacy / old / "book.parsed.md"
+    image = parsed.with_suffix(".assets") / "images" / "page.png"
+    long_path(image.parent).mkdir(parents=True)
+    long_path(image).write_bytes(b"old")
+    long_path(parsed).write_text("![](book.parsed.assets/images/page.png)")
+    long_path(raw).write_bytes(b"%PDF-old")
+    current = uploads / storage_id(source) / storage_id(new) / "original.pdf"
+    long_path(current.parent).mkdir(parents=True)
+    long_path(current).write_bytes(b"%PDF-new")
+    docs, jobs = [_doc(raw, old), _doc(current, new)], [_job(parsed, old)]
+    for item in [*docs, *jobs]:
+        item.source_id = source
+
+    root = versions.snapshot_dir(source, uuid4().hex)
+    long_path(root).mkdir(parents=True)
+    files = versions.capture_files(root, source, docs, jobs)
+    cached = versions.verify_cached_files(source, files, {old: old, new: new}, docs, jobs)
+    assert cached == {old: str(uploads / source / old / parsed.name)}
+    assert [citation_preview._original(d) for d in docs] == [uploads / source / raw.name, current]
+    inputs = restored_image_inputs(settings, source, old, "pub", parsed, object())
+    path = resolve_source_asset_image(
+        settings.upload_dir, source, inputs["expected_assets_dir"], "page.png",
+        published_parent=inputs["published_parent"],
+    )
+    assert path and long_path(path).read_bytes() == b"old"
+    for wrong in (
+        legacy / old / ".." / old / parsed.name,
+        uploads / storage_id(source) / old / parsed.name,
+        uploads / uuid4().hex / old / parsed.name,
+    ):
+        with pytest.raises(ValidationError):
+            versions.publication_file_paths(settings.upload_dir, source, old, str(raw), str(wrong), None)
+
+
+def test_restore_pre_base32_archive_without_renaming_or_resealing_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "upload_dir", str(tmp_path))
+    source, snapshot, old, new = (uuid4().hex for _ in range(4))
+    archive = tmp_path / source / ".versions" / snapshot
+    original = archive / "documents" / old / f"{old}_手册.pdf"
+    long_path(original.parent).mkdir(parents=True)
+    payload = b"%PDF-book"
+    long_path(original).write_bytes(payload)
+    files = {old: {
+        "name": original.name, "parsed": None, "size_bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }}
+    assert versions.snapshot_dir(source, snapshot) == archive
+    _, digest = versions.seal(archive)
+    restored = versions.restore_files(archive, source, files, {old: new})[old]
+    destination = tmp_path / storage_id(source) / storage_id(new) / "version" / original.name
+    assert Path(restored["storage_path"]) == destination
+    assert long_path(destination).read_bytes() == payload
+    document = _doc(destination, new)
+    document.source_id = source
+    document.snapshot_origin_id = old
+    assert citation_preview._original(document) == destination
+    document.snapshot_origin_id = uuid4().hex
+    assert citation_preview._original(document) is None
+    versions.verify(archive, digest)
+
+
+def test_retiring_legacy_files_does_not_cross_into_a_snapshot_or_another_source(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "upload_dir", str(tmp_path))
+    source = uuid4().hex
+    legacy = tmp_path / source
+    raw = legacy / "doc_book.pdf"
+    archive = legacy / ".versions" / uuid4().hex / "snapshot.db"
+    sibling = tmp_path / uuid4().hex / raw.name
+    for path in (raw, archive, sibling):
+        long_path(path.parent).mkdir(parents=True, exist_ok=True)
+        long_path(path).write_bytes(b"data")
+
+    def retire(path):
+        source_version_cleanup._remove_files(source, [], [{"artifact_paths": [str(path)], "candidate_directories": []}])
+
+    for protected in (legacy, archive, sibling):
+        with pytest.raises(ValueError):
+            retire(protected)
+    retire(raw)
+    assert not long_path(raw).exists()
+    assert long_path(archive).read_bytes() == long_path(sibling).read_bytes() == b"data"
 
 
 def test_original_markdown_and_octx_body_are_preserved_without_fake_originals(root):

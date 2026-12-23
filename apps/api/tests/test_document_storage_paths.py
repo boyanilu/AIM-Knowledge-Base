@@ -14,6 +14,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from sag_api.core.attachments import attachment_file_path, attachment_path
 from sag_api.core.config import Settings, settings
 from sag_api.core.paths import long_path, storage_id
 from sag_api.db.base import Base
@@ -26,6 +27,23 @@ from sag_api.sag.image_vectors import prepare_image_index, restored_image_inputs
 from sag_api.services import document_service, source_version_files
 from sag_api.services.deletion_cleanup import remove_document_upload_prefix_files
 from tests.test_image_vectors import _make_png
+
+
+def test_attachment_ids_cannot_escape_the_directory_or_read_a_hard_link(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "upload_dir", str(tmp_path))
+    image_id = uuid4().hex + ".png"
+    external = tmp_path / image_id
+    external.write_bytes(b"private")
+    assert attachment_path("../" + image_id) is None
+    assert not (tmp_path / "attachments").exists()
+    with pytest.raises(ValueError):
+        attachment_file_path("../" + image_id)
+    linked = Path(attachment_file_path(image_id))
+    try:
+        linked.hardlink_to(external)
+    except PermissionError:
+        pytest.skip("The filesystem does not permit hard-link creation")
+    assert attachment_path(image_id) is None
 
 
 def test_base32_storage_id_keeps_all_uuid_bits_and_has_only_one_spelling():

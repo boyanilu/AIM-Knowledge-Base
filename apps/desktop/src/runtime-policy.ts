@@ -70,7 +70,7 @@ export function windowsProfileEnvironment(
       : path.join(userData, "dsh-connection.json"),
     SAG_DATABASE_URL: `sqlite+aiosqlite:///${storage.relative}/sag.db`,
     SAG_DATA_DIR: `${storage.relative}/engine`,
-    SAG_UPLOAD_DIR: `${storage.relative}/uploads`,
+    SAG_UPLOAD_DIR: path.resolve(storage.data, "uploads"),
   };
 }
 
