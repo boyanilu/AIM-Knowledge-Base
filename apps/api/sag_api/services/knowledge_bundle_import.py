@@ -488,7 +488,7 @@ async def preflight_import(
         if isinstance(item, dict)
     }
     local_identity = configured_embedding_identity(settings)
-    profile_digest = restore_profile(settings)
+    profile_digest = restore_profile(settings, manifest["sources"])
     metadata_by_id = {str(item["id"]): item for item in metadata["sources"]}
     for source in manifest["sources"]:
         path = bundle_root.joinpath(*PurePosixPath(source["knowledge_path"]).parts)
@@ -516,7 +516,7 @@ async def preflight_import(
             else VectorRoleCompatibility(frozenset(), frozenset())
         )
         source_id = str(source["source_id"])
-        image_index, image_digests = await asyncio.to_thread(
+        image_index, image_digests, image_reuse_digests = await asyncio.to_thread(
             bundle_image_vectors.preview_images, path.parent, source_id, metadata_by_id[source_id]["documents"],
             inspected["image_caches"][source_id], settings,
             originals=bool(manifest.get("include_originals", True) and source.get("originals_included", True)),
@@ -526,6 +526,7 @@ async def preflight_import(
                 **source,
                 "image_index": image_index,
                 "image_digests": image_digests,
+                "image_reuse_digests": image_reuse_digests,
                 "vector_valid": vector_valid,
                 **_vector_reuse_summary(
                     vector_valid=vector_valid,
@@ -625,7 +626,7 @@ async def submit_import_decision(
         raise ConflictError("knowledge bundle has no conflicting sources to update")
     if action == "update" and revisions != claims.source_revisions:
         raise ConflictError("a target source changed after conflict analysis; upload the bundle again")
-    profile = restore_profile(settings)
+    profile = restore_profile(settings, transfer.checkpoint.get("bundle_sources"))
     if transfer.checkpoint.get("preview_profile", profile) != profile or (
         "preview_profile" not in transfer.checkpoint and image_vectors.is_image_embedding_enabled(settings)
         and any(
@@ -813,17 +814,15 @@ async def _restore_images(
         return preview
     transfer = progress.transfer
     checkpoint = transfer.checkpoint
-    if (
-        checkpoint.get("reset_vectors") or not settings.octx_arrow_vector_reuse_enabled
-        or (cache and cache.dimensions != settings.effective_embedding_schema_dimensions)
-    ):
+    reset = checkpoint.get("reset_vectors")
+    if reset:
         cache = None
     total = preview["total"]
     completed = reused = 0
 
     async def guard() -> None:
         await _ensure_transfer_active(progress.session, transfer, stage="restoring_images")
-        if checkpoint["restore_profile"] != restore_profile(settings):
+        if checkpoint["restore_profile"] != restore_profile(settings, checkpoint["bundle_sources"]):
             raise ConflictError("图片向量配置已变化，请重新上传知识包。")
         await progress.session.commit()
 
@@ -847,14 +846,27 @@ async def _restore_images(
                 image_vectors.restored_image_inputs, settings, item["target"]["target_source_id"],
                 files["document_id"], files["publication_id"], Path(files["parsed_path"]), adapter,
             )
-            plan = await asyncio.to_thread(image_vectors.prepare_image_index, **inputs)
+            portable = {}
+            plan = await asyncio.to_thread(
+                image_vectors.prepare_image_index, **inputs, portable=portable if cache and cache.profile else None,
+            )
             if not plan.scan.complete:
                 raise _validation("导入的解析图片不完整，无法恢复图片索引。")
             if image_vectors.image_manifest_digest(plan.fingerprints) != source["image_digests"][snapshot_id]:
                 raise _validation("图片或图注在预检后发生变化，请重新上传知识包。")
-            fingerprints = cache.fingerprints.get(snapshot_id, {}) if cache else {}
-            matched = sum(fingerprints.get(key) == value for key, value in plan.fingerprints.items())
-            vectors = await asyncio.to_thread(cache.load, snapshot_id) if cache and matched and plan.pending else {}
+            # Count the whole document on retries, including rows already persisted in the target.
+            fingerprints, _ = bundle_image_vectors.match_images(
+                cache, snapshot_id, adapter, plan.fingerprints, portable,
+                reuse_enabled=settings.octx_arrow_vector_reuse_enabled,
+            )
+            if not reset and ("image_reuse_digests" in source or (cache and cache.profile)):
+                expected = source.get("image_reuse_digests", {}).get(snapshot_id)
+                if image_vectors.image_manifest_digest(fingerprints) != expected:
+                    raise _validation("可复用的图片向量在预检后发生变化，请重新上传知识包。")
+            matched = len(fingerprints)
+            vectors = {}
+            if cache and matched:
+                vectors = await asyncio.to_thread(cache.verified_vectors, snapshot_id, plan, fingerprints)
             count = await image_vectors.index_document_images(
                 **inputs, plan=plan, batch_size=image_index_store.IMAGE_BATCH_SIZE,
                 cached_vectors=vectors, cached_fingerprints=fingerprints,
@@ -865,10 +877,13 @@ async def _restore_images(
             }
             completed += count
             reused += matched
-        if completed != total or reused != (0 if checkpoint.get("reset_vectors") else preview["reused"]):
+        if completed != total or reused != (0 if reset else preview["reused"]):
             raise _validation("图片索引恢复结果与预检不一致。")
         await progress.save("restoring_images", completed, total)
-        return {**preview, "reused": reused, "rebuilt": completed - reused}
+        result = {**preview, "reused": reused, "rebuilt": completed - reused}
+        if reset and completed:
+            result["rebuild_reasons"] = {"reset_requested": completed}
+        return result
     finally:
         await adapter.close()
 
@@ -932,7 +947,9 @@ async def execute_import(
     targets = list(checkpoint.get("restore_targets") or [])
     if not metadata or not targets:
         raise ValidationError("knowledge bundle import has no confirmed restore plan")
-    if checkpoint.get("restore_profile") and checkpoint["restore_profile"] != restore_profile(settings):
+    if checkpoint.get("restore_profile") and checkpoint["restore_profile"] != restore_profile(
+        settings, checkpoint.get("bundle_sources"),
+    ):
         raise ConflictError("Embedding or vector storage configuration changed. Upload the bundle again.")
     if transfer.selected_action is OctxImportAction.UPDATE:
         _conflicts, _targets, current_revisions = await _analyze_conflicts(session, metadata)
@@ -1058,7 +1075,9 @@ async def execute_import(
     merge_checkpoint(transfer, progress_detail={"phase": "activating"})
     await session.commit()
     await _ensure_transfer_active(session, transfer, stage="before_publish")
-    if checkpoint.get("restore_profile") and checkpoint["restore_profile"] != restore_profile(settings):
+    if checkpoint.get("restore_profile") and checkpoint["restore_profile"] != restore_profile(
+        settings, checkpoint.get("bundle_sources"),
+    ):
         raise ConflictError("Embedding or vector storage configuration changed during import.")
     if transfer.selected_action is OctxImportAction.UPDATE:
         _, current_targets, revisions = await _analyze_conflicts(session, metadata)

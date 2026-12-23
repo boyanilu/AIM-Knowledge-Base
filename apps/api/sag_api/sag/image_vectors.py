@@ -32,6 +32,7 @@ from sag_api.core.logging import get_logger
 from sag_api.parsing.mineru_artifacts import assets_dir_for, parse_source_asset_url, source_asset_url
 from sag_api.sag import image_index_store as store
 from sag_api.sag.image_candidates import (
+    IMAGE_MIME_TYPES,
     DocumentImageCandidate,
     ImageScan,
     read_image_bytes,
@@ -45,6 +46,7 @@ from sag_api.sag.image_candidates import (
 )
 from sag_api.sag.image_index_store import IMAGE_TABLE_NAME as IMAGE_TABLE_NAME
 from sag_api.sag.image_index_store import _open_image_table, _sql_literal
+from sag_api.sag.image_vector_compatibility import portable_image_fingerprint
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
 
 log = get_logger("sag.image_vectors")
@@ -101,9 +103,14 @@ def vector_target(settings: Settings) -> dict:
     }
 
 
-def _image_uri(file_path: str, data: bytes) -> str:
+def _image_mime(file_path: str) -> str:
     suffix = Path(file_path).suffix.lower()
-    mime = mimetypes.types_map.get(suffix) or ("image/webp" if suffix == ".webp" else "image/jpeg")
+    # Indexed images must not depend on OS MIME overrides. Keep the fallback for other query files.
+    return IMAGE_MIME_TYPES.get(suffix) or mimetypes.types_map.get(suffix) or "image/jpeg"
+
+
+def _image_uri(file_path: str, data: bytes) -> str:
+    mime = _image_mime(file_path)
     return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
 
 
@@ -391,19 +398,25 @@ def _hint(heading: str | None, caption: str | None) -> str:
     return " ".join(part for part in (heading, caption) if part).strip()
 
 
+def _local_fingerprint(prepared: dict | str, digest: str) -> str:
+    recipe = json.dumps(["image.v1", prepared, digest], sort_keys=True)
+    return hashlib.sha256(recipe.encode()).hexdigest()
+
+
 def _input_fingerprint(text: str, digest: str, adapter: Any) -> str:
     # Use the provider's own truncation and credential-free model identity.
     prepared = asdict(adapter.prepare_input(text)) if hasattr(adapter, "prepare_input") else text
-    recipe = json.dumps(["image.v1", prepared, digest], sort_keys=True)
-    return hashlib.sha256(recipe.encode()).hexdigest()
+    return _local_fingerprint(prepared, digest)
 
 
 def _fingerprint(item: DocumentImageCandidate, data: bytes, adapter: Any) -> str:
     return _input_fingerprint(_hint(item.heading, item.caption), hashlib.sha256(data).hexdigest(), adapter)
 
 
-def image_fingerprints(scan: ImageScan, adapter: Any) -> dict[AssetKey, str]:
-    """Bind image bytes and nearby text to the exact provider input, without embedding."""
+def image_fingerprints(
+    scan: ImageScan, adapter: Any, *, portable: dict[AssetKey, bytes] | None = None,
+) -> dict[AssetKey, str]:
+    """Derive local and optional bundle identities from a single read of each image."""
     fingerprints = {}
     for item in scan.candidates:
         try:
@@ -413,7 +426,17 @@ def image_fingerprints(scan: ImageScan, adapter: Any) -> dict[AssetKey, str]:
         except OSError:
             scan.missing_files += 1
             continue
-        fingerprints[_key(item)] = _fingerprint(item, data, adapter)
+        key = _key(item)
+        if portable is None:
+            fingerprints[key] = _fingerprint(item, data, adapter)
+        else:
+            hint = _hint(item.heading, item.caption)
+            prepared = adapter.prepare_input(hint)
+            digest = hashlib.sha256(data).hexdigest()
+            fingerprints[key] = _local_fingerprint(asdict(prepared), digest)
+            portable[key] = portable_image_fingerprint(
+                digest, _image_mime(item.file_path), prepared.wire_text if hint else None,
+            )
     return fingerprints
 
 
@@ -449,6 +472,7 @@ def prepare_image_index(
     adapter: Any,
     published_parent: os.PathLike[str] | None = None,
     expected_assets_dir: str | None = None,
+    portable: dict[AssetKey, bytes] | None = None,
 ) -> ImageIndexPlan:
     """Read-only preflight. Neither the adapter nor the index is written during a scan."""
     scan = scan_document_images(
@@ -464,7 +488,7 @@ def prepare_image_index(
         existing = store.reusable_fingerprints(
             *target, dimensions, expected_urls=scan.referenced_urls,
         )
-    fingerprints = image_fingerprints(scan, adapter)
+    fingerprints = image_fingerprints(scan, adapter, portable=portable)
     pending = [
         item for item in scan.candidates
         if _key(item) in fingerprints and existing.get(_key(item)) != fingerprints[_key(item)]
