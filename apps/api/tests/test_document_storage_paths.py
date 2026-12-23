@@ -166,7 +166,8 @@ def test_restored_image_scan_does_not_require_system_long_path_opt_in(tmp_path, 
 
 
 async def test_deep_snapshot_sqlite_paths_keep_graph_and_vector_cache_read_only(tmp_path):
-    root = tmp_path / ("深" * 60) / ("层" * 60) / ("目录" * 30) / ("快照" * 30) / "100% #1"
+    # Cross MAX_PATH without exceeding SQLite's byte limit on Unix.
+    root = tmp_path / ("a" * 120) / ("b" * 120) / "快照 100% #1"
     engine = root / "engine"
     long_path(engine).mkdir(parents=True)
     for path in (engine / "graph.sqlite3", root / "image-vectors.sqlite3"):
