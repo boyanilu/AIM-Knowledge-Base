@@ -133,8 +133,10 @@ def test_native_markdown_images_survive_reprocessing_and_snapshot_switches(root)
     for name in images:
         assert (copy.parent / name).read_bytes() == name.encode()
     assert not (copy.parent / "images/unrelated.png").exists()
+    # Earlier builds stored the hash inline. Their parked files must still match it.
+    inline, legacy = versions.read_file_manifest({"files": files})
     with pytest.raises(ValidationError):
-        versions.verify_cached_files("source", files, {doc_id: doc_id}, [doc], jobs)
+        versions.verify_cached_files("source", inline, {doc_id: doc_id}, [doc], jobs, legacy=legacy)
     docs, jobs = [_doc(copy, restored_id)], [_job(copy, restored_id)]
     versions.verify_cached_files("source", files, mapping, docs, jobs)
     (copy.parent / "images/two.png").unlink()

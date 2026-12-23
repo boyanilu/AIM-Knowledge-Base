@@ -337,6 +337,32 @@ def capture_files(root: Path, source_id: str, documents: list[Document], jobs: l
     return result
 
 
+def file_manifest(inventory: dict[str, dict]) -> dict:
+    """Older readers compare every file-record key. Keep attachment hashes alongside those records."""
+    files = {doc_id: record.copy() for doc_id, record in inventory.items()}
+    images = {}
+    for doc_id, record in files.items():
+        if digest := record.pop("markdown_images_sha256", None):
+            images[doc_id] = digest
+    # Even an empty mapping distinguishes a checked inventory from a pre-attachment snapshot.
+    return {"files": files, "markdown_images_sha256": images}
+
+
+def read_file_manifest(manifest: dict) -> tuple[dict[str, dict], bool]:
+    """Rebuild the comparison records without mutating the stored manifest."""
+    records = manifest["files"]
+    if "markdown_images_sha256" not in manifest:
+        # Pre-release snapshots may already have inline hashes. Retain those checks.
+        return records, True
+    images = manifest["markdown_images_sha256"]
+    if not isinstance(images, dict) or not images.keys() <= records.keys():
+        raise ValidationError("快照中的 Markdown 图片清单无效")
+    inventory = records.copy()
+    for doc_id, digest in images.items():
+        inventory[doc_id] = {**records[doc_id], "markdown_images_sha256": digest}
+    return inventory, False
+
+
 def _validate_mapping(files: dict[str, dict], document_ids: dict[str, str]) -> None:
     if files.keys() != document_ids.keys() or len(set(document_ids.values())) != len(files):
         raise ValidationError("快照文档映射不完整")
@@ -353,6 +379,8 @@ def verify_cached_files(
     document_ids: dict[str, str],
     documents: list[Document],
     jobs: list[Job],
+    *,
+    legacy: bool = False,
 ) -> dict[str, str]:
     _validate_mapping(files, document_ids)
     source, paths = _publication_paths(source_id, documents, jobs)
@@ -360,7 +388,11 @@ def verify_cached_files(
         raise ValidationError("缓存文档与快照不匹配")
 
     def check(old_id: str) -> None:
-        _check_files(files[old_id], _artifacts(source, *paths[document_ids[old_id]]))
+        actual = _artifacts(source, *paths[document_ids[old_id]])
+        if legacy and "markdown_images_sha256" not in files[old_id]:
+            # A parked original may still own safe attachments that the old archive omitted.
+            actual.pop("markdown_images_sha256", None)
+        _check_files(files[old_id], actual)
 
     _map_io(check, files)
     return {doc_id: str(parsed) for doc_id, (_, parsed) in paths.items() if parsed is not None}
