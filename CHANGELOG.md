@@ -8,9 +8,32 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-12-23
+
+### Upgrade notes
+
+- Back up the database, uploads and engine data together. Upgrading from 0.0.6 requires no file moves or index rebuild. Keep the original document and snapshot directory names. For Docker Compose, keep the volumes and rebuild the API and Web images (#73, #75).
+- To transfer an image index, keep the original embedding settings on the source computer and export a new ZIP with **Include original files** and **Include vector index data**. Image vectors from 0.0.6 ZIPs still require matching local fingerprints. If you cannot confirm both endpoints serve the same model weights, select **Reset vectors**. This rebuilds text, graph and eligible image vectors and may incur charges (#74).
+- Use 0.0.7 or later to restore snapshots with local Markdown images. Older versions can omit those images during restore. For images missing from earlier snapshots or ZIPs, recover the files from the original library (#77).
+- New Windows Desktop workspaces without custom embedding settings use an 8,192-token input limit for `qwen3-vl-embedding`. Existing settings stay intact. Check **Embedding input token limit** under **Settings → Model → Embedding model** before switching models (#73).
+
+### Changed
+
+- Knowledge bundles can reuse image vectors across endpoints when the model, dimensions, processing rules and inputs match. The preview shows how many images need new vectors and why. AIM checks each batch again before writing it (#74).
+- Reprocessing, snapshots and ZIP exports with originals preserve images that a Markdown document references in its own directory, including HTML image links. Uploading a Markdown file alone does not upload linked files. Only published parser assets enter the image index (#77).
+- Import errors identify the failed stage and suggest a recovery step. To resume saved progress, upload the same ZIP with the same account and options. AIM checks the target and embedding configuration before offering to resume (#73).
+
+### Fixed
+
+- AIM uses shorter Base32 directory names for new documents and snapshots and supports long Windows paths during import, image access and restore. Existing UUID directories remain readable and downloads keep the original filenames (#75).
+- Windows Desktop resolves the upload directory consistently for new images, earlier chat attachments and legacy document previews. Backup, recovery and index checks now handle Windows SQLite paths correctly (#73).
+- For a dimension mismatch in an empty local LanceDB index, **Reinitialize empty index** applies the saved settings without calling the model. AIM protects pending data, snapshots and unfinished imports. Libraries with published documents require **All vectors** to change dimensions (#73).
+
 ### Maintenance
 
-- Stable version tags now publish the Windows x64 Desktop installer and in-app update feed after the CLI and DSH packages. The manual workflow remains available for testing and recovery.
+- Stable version tags now publish the Windows x64 Desktop installer and in-app update feed after the CLI and DSH packages. The manual workflow remains available for testing and recovery (#72).
+- The contributor guides clarify the SAG adapter and DSH package checks (#76). You can keep the KG plugin bundled with AIM 0.0.6.
+- The API and Compose environment examples cover request timeouts, self-hosted MinerU and document processing. The API example now leaves `SAG_LLM_EXTRA_BODY` commented out (#78).
 
 ## [0.0.6] - 2026-12-23
 
