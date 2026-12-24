@@ -8,6 +8,7 @@ transaction chooses when to expose that partition.
 
 from __future__ import annotations
 
+import re
 import struct
 from datetime import datetime
 from decimal import Decimal
@@ -17,7 +18,7 @@ from uuid import uuid4
 
 import aiosqlite
 import orjson
-from sqlalchemy import DateTime, Numeric, String, and_, bindparam, func, insert, inspect, or_, select, update
+from sqlalchemy import DateTime, Numeric, String, and_, bindparam, delete, func, insert, inspect, or_, select, update
 from sqlalchemy.orm import aliased, selectinload
 from zleap.sag.core.storage.repositories.bundle import build_repository_bundle
 from zleap.sag.db.models import (
@@ -432,8 +433,13 @@ async def _sweep_orphans(vector, partition: str) -> None:
     from zleap.sag.core.adapters.models import Filter, VectorQuery
 
     names = await vector.schema_object_names()
+    collections = sorted({collection for collection, _ in ROLE_STORAGE.values()} & names)
+    # A failed Elasticsearch bulk write can leave unrefreshed rows that
+    # would otherwise appear only after the sweep has returned.
+    if collections:
+        await vector.publish(collections)
     request = VectorQuery(filters=Filter.eq("data_source_id", partition), limit=512)
-    for collection in {collection for collection, _ in ROLE_STORAGE.values()} & names:
+    for collection in collections:
         previous = None
         while hits := await vector.query(collection, request):
             ids = tuple(hit.id for hit in hits)
@@ -457,6 +463,32 @@ async def _has_partition(relational, config, partition: str) -> bool:
         if existing is not None and existing != partition:
             raise ValueError("Ambiguous source version partition")
         return existing is not None
+
+
+async def drop_import_partition(manager: EngineManager, partition_id: str) -> None:
+    """Remove only a claimed unpublished ZIP partition from the existing stores."""
+    from zleap.sag.core.resources import build_storage
+    from zleap.sag.db.models import KBDocument
+
+    if not re.fullmatch(r"kb_[0-9a-f]{24}", partition_id):
+        raise ValueError("Invalid bundle partition")
+    # An interrupted first import can leave only some indexes, or the operator
+    # may have changed dimensions. Opening an engine would provision new tables.
+    await manager.release(partition_id)
+    config = manager._config_for(None)
+    storage = build_storage(config)
+    try:
+        if config.vector.provider != "lancedb" or Path(config.vector.path).is_dir():
+            await _sweep_orphans(storage.vector, partition_id)
+        if await _has_partition(storage.relational, config.relational, partition_id):
+            async with storage.relational.session_factory().begin() as session:
+                # Events and entities restrict deletion of their parents.
+                # KBDocument has no FK. The other imported rows cascade.
+                for model in (SourceEvent, Entity, KBDocument):
+                    await session.execute(delete(model).where(model.data_source_id == partition_id))
+                await session.execute(delete(DataSource).where(DataSource.id == partition_id))
+    finally:
+        await storage.aclose()
 
 
 async def drop_partition(manager: EngineManager, source: Source, partition_id: str) -> None:

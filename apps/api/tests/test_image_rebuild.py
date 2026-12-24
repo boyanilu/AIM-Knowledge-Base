@@ -248,11 +248,26 @@ async def test_batch_rejection_merges_only_good_images_and_retries_remaining(wor
     assert table.count_rows() == 2
 
 
+async def test_old_paused_image_checkpoint_still_blocks_schema_repair(workspace):
+    from sag_api.services import vector_schema
+
+    ws = workspace
+    await _unfinished_publication(ws, paused=True)
+    async with ws.sessions() as session:
+        doc = await session.get(Document, "doc")
+        doc.control_revision += 1
+        await session.commit()
+        assert await vector_schema._writer_active(session, None)
+
+
 @pytest.mark.parametrize("fail", [False, True])
 async def test_same_model_full_rebuild_checks_images_before_publication(workspace, fail):
     ws = workspace
     job_id = await _unfinished_publication(ws, paused=True)
     previous = ws.settings.active_vector_generation
+    # An old image table can have the wrong width even with this model selected.
+    db = image_index_store._open_lancedb(ws.settings.effective_data_dir, previous)
+    db.create_table("document_images", schema=image_index_store.image_table_schema(8))
     if fail:
         ws.encode.side_effect = RuntimeError("private-key")
     result = await _run(ws, {"target": {}})

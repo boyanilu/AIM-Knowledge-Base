@@ -66,6 +66,8 @@ def _read_batch(reader, index: int, profile: dict | None) -> tuple[Any, bytes | 
         raise _invalid()
     if profile is None:
         # Legacy archives have no portable metadata. Bind their rows in memory only.
+        if metadata is not None and (metadata.get_all(_INPUTS) or metadata.get_all(_BINDING)):
+            raise _invalid()
         return batch, None, _batch_binding(None, batch, b"")
     if metadata is None:
         raise _invalid()
@@ -80,6 +82,27 @@ def _read_batch(reader, index: int, profile: dict | None) -> tuple[Any, bytes | 
 
 def _parser(document: dict) -> dict:
     return (document.get("original") or {}).get("parser_artifact") or {}
+
+
+def legacy_markdown_name(root: Path, document: dict) -> str | None:
+    """A restored native snapshot can still own its UUID-prefixed Markdown and sidecar."""
+    parser = _parser(document)
+    filename = parser.get("filename") or ""
+    if (
+        document.get("parser_provider") != "original" or not parser.get("assets_path")
+        or not re.fullmatch(r"[0-9a-f]{32}_[^/\\]+\.(?:md|markdown)", filename, re.I)
+        or filename[33:] != document.get("filename")
+    ):
+        return None
+    # Only the same input can use the native attachment rules. Both paths have
+    # already been bound to this document by the exporter or archive validator.
+    with (
+        long_path(root / document["original"]["path"]).open("rb") as raw,
+        long_path(root / parser["path"]).open("rb") as parsed,
+    ):
+        if hashlib.file_digest(raw, "sha256").digest() == hashlib.file_digest(parsed, "sha256").digest():
+            return filename
+    return None
 
 
 def _scan(root: Path, source_id: str, document: dict, stop: threading.Event | None = None) -> ImageScan:
@@ -98,7 +121,9 @@ def _scan(root: Path, source_id: str, document: dict, stop: threading.Event | No
     directory = Path(assets_dir_for(filename)).name
     assets = root / parser["assets_path"] if parser.get("assets_path") else None
     # Import restores these identical names to one file and checks their bytes match.
-    native = filename == original_name(str(document.get("filename") or "document"))
+    native = Path(filename) == Path(original_name(str(document.get("filename") or "document"))) or bool(
+        legacy_markdown_name(root, document)
+    )
 
     def resolve(name: str, path: str) -> str | None:
         if stop and stop.is_set():

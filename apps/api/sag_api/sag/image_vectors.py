@@ -57,6 +57,9 @@ _EMBED_BATCH_SIZE = 4
 _DELETE_BATCH_SIZE = 256
 _MAX_FINGERPRINT_ROWS = 4096
 _MAX_FINGERPRINT_HITS = 2
+# Force the system MIME database to load once. Later requests can update
+# mimetypes.types_map, but must not change the identity of an indexed image.
+_LEGACY_IMAGE_MIMES = {suffix: mimetypes.guess_type(f"image{suffix}")[0] for suffix in IMAGE_MIME_TYPES}
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,20 +284,21 @@ def _fingerprint_hits(
     if adapter is None:
         return []
     digest = hashlib.sha256(read_image_bytes(os.path.abspath(image_path))).hexdigest()
-    cache: dict[str, str] = {}
+    cache: dict[tuple[str, str], str] = {}
 
     def matches(row: dict) -> bool:
         if not row.get("input_fingerprint"):
             return False
         hint = _hint(row.get("heading"), row.get("caption"))
-        if hint not in cache:
-            cache[hint] = _input_fingerprint(hint, digest, adapter)
-        return cache[hint] == row["input_fingerprint"]
+        key = hint, Path(row["image_path"]).suffix.lower()
+        if key not in cache:
+            cache[key] = _input_fingerprint(hint, digest, adapter, row["image_path"])
+        return cache[key] == row["input_fingerprint"]
 
     if any(matches(row) for row in rows):
         return []
     # Never decode the corpus or fetch vectors to scan it. Skip oversized scopes entirely.
-    columns = ["id", "heading", "caption", "input_fingerprint"]
+    columns = ["id", "heading", "caption", "image_path", "input_fingerprint"]
     candidates = table.search().where(scope).select(columns).limit(_MAX_FINGERPRINT_ROWS + 1).to_list()
     if len(candidates) > _MAX_FINGERPRINT_ROWS:
         return []
@@ -399,19 +403,27 @@ def _hint(heading: str | None, caption: str | None) -> str:
     return " ".join(part for part in (heading, caption) if part).strip()
 
 
-def _local_fingerprint(prepared: dict | str, digest: str) -> str:
-    recipe = json.dumps(["image.v1", prepared, digest], sort_keys=True)
+def _local_fingerprint(prepared: dict | str, digest: str, file_path: str) -> str:
+    # v0.0.6 chose MIME from the OS and did not record it. Preserve its local
+    # identity only where that rule agrees with the actual data URI we send.
+    suffix = Path(file_path).suffix.lower()
+    legacy = _LEGACY_IMAGE_MIMES.get(suffix) or ("image/webp" if suffix == ".webp" else "image/jpeg")
+    mime = _image_mime(file_path)
+    inputs = ["image.v1", prepared, digest] if legacy == mime else ["image.v2", prepared, digest, mime]
+    recipe = json.dumps(inputs, sort_keys=True)
     return hashlib.sha256(recipe.encode()).hexdigest()
 
 
-def _input_fingerprint(text: str, digest: str, adapter: Any) -> str:
+def _input_fingerprint(text: str, digest: str, adapter: Any, file_path: str) -> str:
     # Use the provider's own truncation and credential-free model identity.
     prepared = asdict(adapter.prepare_input(text)) if hasattr(adapter, "prepare_input") else text
-    return _local_fingerprint(prepared, digest)
+    return _local_fingerprint(prepared, digest, file_path)
 
 
 def _fingerprint(item: DocumentImageCandidate, data: bytes, adapter: Any) -> str:
-    return _input_fingerprint(_hint(item.heading, item.caption), hashlib.sha256(data).hexdigest(), adapter)
+    return _input_fingerprint(
+        _hint(item.heading, item.caption), hashlib.sha256(data).hexdigest(), adapter, item.file_path,
+    )
 
 
 def image_fingerprints(
@@ -434,7 +446,7 @@ def image_fingerprints(
             hint = _hint(item.heading, item.caption)
             prepared = adapter.prepare_input(hint)
             digest = hashlib.sha256(data).hexdigest()
-            fingerprints[key] = _local_fingerprint(asdict(prepared), digest)
+            fingerprints[key] = _local_fingerprint(asdict(prepared), digest, item.file_path)
             portable[key] = portable_image_fingerprint(
                 digest, _image_mime(item.file_path), prepared.wire_text if hint else None,
             )

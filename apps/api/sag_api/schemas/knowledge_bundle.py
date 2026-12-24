@@ -38,6 +38,12 @@ class KnowledgeBundleExportCreate(BaseModel):
         return self
 
 
+class FailedImportOut(BaseModel):
+    id: str
+    created_at: datetime
+    source_name: str | None
+
+
 class KnowledgeBundleImportDecision(BaseModel):
     action: Literal["new", "update", "cancel"]
     decision_token: str = Field(min_length=1)
@@ -77,7 +83,7 @@ class KnowledgeBundleTransferOut(BaseModel):
         error = transfer.error
         if transfer.direction == OctxTransferDirection.IMPORT:
             if error is not None:
-                error = public_import_error(error)
+                error = public_import_error(error, phase=progress_detail.get("phase"))
             progress_detail.pop("can_resume", None)
             progress_detail.pop("restore_config_changed", None)
             if transfer.status == OctxTransferStatus.FAILED and checkpoint.get("restore_state"):

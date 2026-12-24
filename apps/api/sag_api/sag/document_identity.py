@@ -60,8 +60,8 @@ def _input_identity(path: str, upload_dir: str) -> dict:
         try:
             checked_image_stat(image)
         except FileNotFoundError:
-            # A standalone upload may contain HTML links without accompanying files.
-            if path.html:
+            # A standalone upload may reference optional table or HTML images.
+            if not path.required:
                 continue
             raise
         images[path.reference] = _file_digest(image)

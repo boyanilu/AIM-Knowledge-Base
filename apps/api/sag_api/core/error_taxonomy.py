@@ -205,6 +205,8 @@ class ErrorCode(StrEnum):
     """数据库登记的 OCTX 制品已不存在。"""
 
     OCTX_TRANSFER_CANCELLED = "octx_transfer_cancelled"
+    OCTX_RECOVERY_ATTEMPTS_EXHAUSTED = "octx_recovery_attempts_exhausted"
+    OCTX_RECOVERY_JOB_MISSING = "octx_recovery_job_missing"
     """OCTX 传输已由用户取消，Worker 必须停止后续副作用。"""
 
 

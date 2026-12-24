@@ -262,6 +262,52 @@ def test_bundle_slug_limits_user_controlled_component():
     assert _slug("A" * 100, "source-id", set()) == "a" * 32
 
 
+def test_legacy_relative_root_preserves_the_source_boundary(tmp_path, monkeypatch):
+    from sag_api.core.paths import source_location
+    from sag_api.services.knowledge_bundle_export import _safe_source_file
+
+    source = uuid.uuid4().hex
+    uploads = tmp_path / "app" / "uploads"
+    (uploads / source).mkdir(parents=True)
+    raw = uploads / source / "old.pdf"
+    raw.write_bytes(b"legacy")
+    monkeypatch.chdir(uploads.parent)
+    root = Path("../app/uploads")
+    assert _safe_source_file(str(root / source / raw.name), uploads, source) == (raw.parent, raw)
+    for prefix in (root / "another" / "..", root / source / ".."):
+        with pytest.raises(ValueError):
+            source_location(uploads, source, prefix / source / raw.name)
+
+
+@pytest.mark.parametrize("redirected", [False, True])
+async def test_replaced_legacy_candidate_directory_is_removed(tmp_path, monkeypatch, redirected):
+    from sag_api.core.config import settings
+    from sag_api.db.models import Document
+    from sag_api.services import deletion_cleanup
+    from sag_api.services.document_service import document_cleanup_targets
+    from sag_api.services.knowledge_bundle_import import _collect_replaced_sources
+
+    monkeypatch.setattr(settings, "upload_dir", str(tmp_path))
+    source, doc_id = uuid.uuid4().hex, uuid.uuid4().hex
+    candidates = tmp_path / source / ".document-candidates"
+    raw = candidates / doc_id / "version" / "old_guide.md"
+    image = raw.with_suffix(".assets") / "images" / "page.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"retired")
+    raw.write_bytes(b"old")
+    (candidates / "other").mkdir()
+    if redirected:
+        # The same guard covers symlinks and Windows junctions.
+        check = deletion_cleanup._is_reparse_or_symlink
+        monkeypatch.setattr(
+            deletion_cleanup, "_is_reparse_or_symlink", lambda path: path.name == candidates.name or check(path),
+        )
+    doc = Document(id=doc_id, source_id=source, storage_path=str(tmp_path / source / "manual.pdf"))
+    targets = {"source_id": source, "document_id": doc_id, **document_cleanup_targets(doc, [])}
+    await _collect_replaced_sources([], [targets], retained_partition_ids=[], engine_manager=None)
+    assert raw.exists() is redirected and image.exists() is redirected and (candidates / "other").is_dir()
+
+
 def test_copy_originals_uses_bounded_paths_and_preserves_restore_names(tmp_path):
     from datetime import UTC, datetime
     from types import SimpleNamespace
@@ -2759,6 +2805,7 @@ async def test_import_preflight_retries_then_fails_without_persisting_private_er
     bundle_sessions, monkeypatch, caplog,
 ):
     from sag_api.core.config import settings
+    from sag_api.core.error_log import ErrorLog
     from sag_api.core.errors import ServiceUnavailableError
     from sag_api.db.models import Job, OctxTransfer
     from sag_api.enums import JobStatus, JobType, OctxTransferDirection, OctxTransferStatus
@@ -2797,10 +2844,19 @@ async def test_import_preflight_retries_then_fails_without_persisting_private_er
                 assert current.status == (OctxTransferStatus.VALIDATING if retrying else OctxTransferStatus.FAILED)
                 assert current.error["retryable"] is retrying and current.progress == 0.02
                 assert current.error["code"] == "service_unavailable" and current.error["stage"] == "octx_validate"
+                assert current.error["job_id"] == job.id != transfer.id
                 assert "details" not in current.error and current.error["message"] in worker.error
                 assert private not in str((worker.error, current.error, current.checkpoint))
                 assert KnowledgeBundleTransferOut.from_transfer(current).error == current.error
         assert scheduled == [job.id] and private not in caplog.text
+        events = [
+            json.loads(ErrorLog.format(None, record))
+            for record in caplog.records if getattr(record, "job_id", None) == job.id
+            and getattr(record, "error_code", None) in {"job_retry", "job_failed"}
+        ]
+        assert [event["code"] for event in events] == ["job_retry", "job_failed"]
+        assert all(e["cause"] == "service_unavailable" and e["stage"] == "octx_validate" for e in events)
+        assert private not in str(events)
     finally:
         await queue.stop()
 
@@ -2816,7 +2872,8 @@ def test_public_import_error_filters_history_and_requires_system_evidence_for_pa
 
     private = "C:/private/secret-token"
     raw = {
-        "code": "vector_schema_dimension_mismatch", "message": private, "stage": private, "layer": private,
+        "code": "vector_schema_dimension_mismatch", "message": private, "stage": private,
+        "layer": private, "job_id": private,
         "details": {"index_dimensions": "1024", "expected_dimensions": 2560, "path": private},
     }
     row = OctxTransfer(
@@ -2827,6 +2884,11 @@ def test_public_import_error_filters_history_and_requires_system_evidence_for_pa
     output = KnowledgeBundleTransferOut.from_transfer(row)
     assert private not in output.model_dump_json() and "details" not in output.error
     assert not output.progress_detail.get("can_resume")
+    for code in (
+        "octx_invalid_package", "octx_resource_limit", "octx_recovery_attempts_exhausted", "octx_recovery_job_missing",
+    ):
+        safe = public_import_error({"code": code, "message": private})
+        assert safe["code"] == code and private not in str(safe)
     row.direction = OctxTransferDirection.EXPORT
     assert KnowledgeBundleTransferOut.from_transfer(row).error == raw
     for value in ({"code": private, "message": private}, {"code": [private]}, private):

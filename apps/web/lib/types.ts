@@ -1128,6 +1128,12 @@ export interface KnowledgeBundleResume extends KnowledgeBundleSegment {
   progress: number;
 }
 
+export interface FailedBundleImport {
+  id: string;
+  created_at: string;
+  source_name: string | null;
+}
+
 export interface KnowledgeBundleTransfer {
   id: string;
   direction: KnowledgeBundleTransferDirection;
@@ -1154,6 +1160,7 @@ export interface KnowledgeBundleTransfer {
   validation_report?: Record<string, unknown> | null;
   warnings?: KnowledgeBundleWarning[];
   error?: {
+    job_id?: string;
     code?: string;
     message?: string;
     stage?: string;

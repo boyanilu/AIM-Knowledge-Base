@@ -473,7 +473,7 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
         completed_segments: 0, total_segments: 1, can_resume: true,
       },
       error: {
-        code: "knowledge_bundle_images_incomplete",
+        code: "knowledge_bundle_images_incomplete", job_id: "a".repeat(32),
         details: { missing_files: 3, invalid_paths: 1 }, message: "private path",
       },
     }) });
@@ -482,6 +482,7 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     expect(document.body.textContent).toContain("总进度 80%");
     expect(document.body.textContent).toContain("缺失或无法读取的图片有 3 张，无效路径有 1 条");
     expect(document.body.textContent).toContain(zh.KnowledgeBundle.failure.checkImages);
+    expect(document.body.textContent).toContain(`任务编号 ${"a".repeat(32)}`);
     expect(document.body.textContent).not.toContain(zh.KnowledgeBundle.failure.path);
     expect(document.body.textContent).not.toContain("private path");
     expect(document.body.textContent).toContain("重新上传同一份 ZIP");
@@ -507,9 +508,33 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     }) });
     await chooseFile();
     expect(document.body.textContent).not.toContain("SELECT private");
-    expect(document.body.textContent).toContain("任务编号 import-1");
+    expect(document.body.textContent).not.toContain("任务编号 import-1");
+    expect(document.body.textContent).toContain(zh.KnowledgeBundle.failure.unknown);
     expect(document.body.textContent).toContain(zh.KnowledgeBundle.failure.changed);
+    expect(document.body.textContent).toContain(zh.KnowledgeBundle.failure.openSettings);
     expect(document.body.textContent).not.toContain("重新上传同一份 ZIP");
+  });
+
+  it("loads failed imports on demand and confirms cleanup of one saved attempt", async () => {
+    const t = zh.KnowledgeBundle.discard;
+    const item = { id: "failed-1", source_name: "Manual", created_at: "2026-05-01T10:00:00Z" };
+    const list = vi.spyOn(api, "listFailedBundleImports").mockRejectedValueOnce(new Error("private"));
+    const discard = vi.spyOn(api, "discardFailedBundleImport").mockResolvedValue(undefined);
+    await mountDialog({ transfer: decisionTransfer() });
+    await act(async () => buttonByText(t.manage)!.click());
+    expect(document.body.textContent).toContain(t.error);
+    expect(document.body.textContent).not.toContain("private");
+    let resolveList!: (items: typeof item[]) => void;
+    list.mockImplementationOnce(() => new Promise(resolve => { resolveList = resolve; }));
+    await act(async () => buttonByText(t.manage)!.click());
+    expect(buttonByText(t.manage)!.disabled).toBe(true);
+    await act(async () => resolveList([item]));
+    await act(async () => buttonByText(t.action)!.click());
+    expect(discard).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("Manual");
+    await act(async () => buttonByText(t.delete)!.click());
+    expect(discard).toHaveBeenCalledWith(item.id);
+    expect(document.body.textContent).toContain(t.empty);
   });
 
   it("submits a single overwrite decision for the whole bundle", async () => {

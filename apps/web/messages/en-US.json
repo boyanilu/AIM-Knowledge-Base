@@ -685,6 +685,15 @@
     "resumeOverwrite": "Resume overwrite",
     "resumed": "Resumed from saved progress",
     "retrySameZip": "Progress saved. Upload the same ZIP and choose the same import options to try resuming.",
+    "discard": {
+      "manage": "Manage failed imports",
+      "empty": "No failed imports need cleanup.",
+      "action": "Discard import",
+      "confirm": "Discard this import?",
+      "warning": "This removes unpublished data and saved progress for “{name}”. You cannot resume this import afterward. Published sources will remain available.",
+      "delete": "Delete saved progress",
+      "error": "Could not load or discard this import. Check that the job has stopped, then refresh the list and try again."
+    },
     "failure": {
       "atStage": "Failed during {stage}.",
       "preflight": "bundle validation",
@@ -693,7 +702,7 @@
       "invalid": "The bundle is invalid or cannot be extracted safely. Export and upload it again.",
       "unsupported": "This bundle format is unsupported. Check the app versions on both computers.",
       "integrity": "Files are missing, have changed, or failed validation. Export a new ZIP and upload the entire file.",
-      "changed": "The embedding configuration or target index has changed. Upload the ZIP again to start a new import.",
+      "changed": "The embedding configuration or target index has changed. Check the embedding endpoint and index settings, then upload the ZIP again.",
       "target": "The target source has changed. Upload the ZIP again and review the conflicts.",
       "dimensions": "The index has {actual} dimensions. The current configuration requires {expected}. Check the index in embedding settings.",
       "mismatch": "The index and the current embedding configuration have different dimensions. Check embedding settings.",
@@ -707,7 +716,11 @@
       "unavailable": "The service is temporarily unavailable. Try again later.",
       "upstream": "The knowledge engine or an upstream service failed. Check service availability and model settings.",
       "conflict": "The target source is busy or has changed. Check related tasks before retrying.",
-      "unknown": "The cause is unknown. Use task ID {id} to find the diagnostic logs."
+      "limit": "This bundle exceeds the import resource limit. Export smaller bundles and try again.",
+      "exhausted": "Automatic recovery reached its retry limit. Upload the original file again.",
+      "missingJob": "The import job is missing. Upload the original file again.",
+      "unknown": "The cause is unknown. Check the diagnostic logs.",
+      "job": "Use job ID {id} to find the diagnostic logs."
     },
     "importComplete": "Import complete. The source list has been refreshed.",
     "parsedSources": "Bundle contents",

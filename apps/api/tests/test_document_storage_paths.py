@@ -20,7 +20,7 @@ from sag_api.core.paths import long_path, storage_id
 from sag_api.db.base import Base
 from sag_api.db.models import Source
 from sag_api.parsing import service
-from sag_api.parsing.document_paths import parser_cache_path
+from sag_api.parsing.document_paths import original_name, parser_cache_path
 from sag_api.parsing.mineru_artifacts import MinerUResult, resolve_source_asset_image
 from sag_api.sag import source_version, source_version_images
 from sag_api.sag.image_vectors import prepare_image_index, restored_image_inputs
@@ -44,6 +44,17 @@ def test_attachment_ids_cannot_escape_the_directory_or_read_a_hard_link(tmp_path
     except PermissionError:
         pytest.skip("The filesystem does not permit hard-link creation")
     assert attachment_path(image_id) is None
+
+
+@pytest.mark.parametrize(("name", "provider"), [(".pdf", "mineru"), (".md", "original")])
+def test_extension_only_upload_keeps_its_parser(name, provider):
+    from sag_api.api.v1.documents import _check_extension, _upload_filename
+
+    config = Settings(
+        _env_file=None, document_parser="mineru", mineru_provider="self_hosted", mineru_base_url="https://example.invalid",
+    )
+    _check_extension(_upload_filename(name))
+    assert service.document_parser_identity(original_name(name), config)["provider"] == provider
 
 
 def test_base32_storage_id_keeps_all_uuid_bits_and_has_only_one_spelling():

@@ -108,6 +108,13 @@ def test_runtime_factory_applies_agent_tool_timeout_seconds():
     assert runtime.config.tool_timeout_seconds == 300.0
 
 
+def test_model_config_saves_the_validated_endpoint():
+    from sag_api.schemas.system import ModelConfigUpdate
+
+    patch = ModelConfigUpdate(embedding_base_url=" http://localhost:8080 ", llm_base_url="   ")
+    assert patch.embedding_base_url == "http://localhost:8080" and patch.llm_base_url == ""
+
+
 def test_timezone_defaults_to_beijing_and_rejects_invalid(monkeypatch):
     monkeypatch.delenv("SAG_TIMEZONE", raising=False)
     assert Settings(_env_file=None).timezone == "Asia/Shanghai"
@@ -908,6 +915,8 @@ async def test_model_config_crud_masking_and_test(monkeypatch: pytest.MonkeyPatc
                     )
                 ).status_code == 422
                 for invalid in (
+                    {"embedding_base_url": "http://localhost:abc/v1"},
+                    {"llm_base_url": "https://localhost:65536/v1"},
                     {"llm_timeout_ms": 999},
                     {"llm_timeout_ms": None},
                     {"llm_max_retries": 11},

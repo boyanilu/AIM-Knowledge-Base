@@ -127,7 +127,7 @@ test('desktop builds start once and a verified release can be rerun without anot
 
 async function publication(t, {
   target = repository, channel = updateChannel, published = packageRelease,
-  remoteChecksums = checksums, uploadFailures = 0, failInstallers = false,
+  remoteChecksums = checksums, previous = 'previous metadata', uploadFailures = 0, failInstallers = false,
 } = {}) {
   const { publishDesktopRelease } = await import(script);
   const assetsDir = await fixture(t);
@@ -137,14 +137,14 @@ async function publication(t, {
   const run = async (args) => {
     calls.push(args);
     if (args[0] === 'api') {
-      if (args[1] === `repos/${target}/releases/tags/desktop-manual-updates`) return channel && JSON.stringify(channel);
-      if (args[1] === `repos/${target}/releases/tags/v0.0.4`) return published && JSON.stringify(published);
+      if (args[1] === `repos/${repository}/releases/tags/desktop-manual-updates`) return channel && JSON.stringify(channel);
+      if (args[1] === `repos/${repository}/releases/tags/v0.0.4`) return published && JSON.stringify(published);
       throw new Error(`Unexpected API call ${args}`);
     }
     if (args[1] === 'download') {
       const dir = args[args.indexOf('--dir') + 1];
       const filename = args[args.indexOf('--pattern') + 1];
-      await writeFile(path.join(dir, filename), filename === 'SHA256SUMS.txt' ? remoteChecksums : 'previous metadata');
+      await writeFile(path.join(dir, filename), filename === 'SHA256SUMS.txt' ? remoteChecksums : previous);
     }
     if (args[1] === 'upload' && args[2] === 'v0.0.4' && args[3].endsWith('SHA256SUMS.txt')) {
       assert.equal(await readFile(args[3], 'utf8'), checksums);
@@ -207,6 +207,21 @@ test('invalid channel or existing release status blocks publication', async (t) 
     assert.match(error.message, options.channel ? /published prerelease/ : /published stable release/);
     assert.equal(calls.some((args) => ['create', 'upload', 'edit'].includes(args[1])), false);
   }
+});
+
+test('a verification retry keeps the canonical channel from the first publication', async (t) => {
+  const first = await publication(t, { target: repository.toLowerCase() });
+  assert.ifError(first.error);
+  const feed = JSON.parse(first.uploaded[0]);
+  assert.equal(feed.path, `https://github.com/${repository}/releases/download/v0.0.4/${installer}`);
+  feed.releaseDate = '2026-01-01T00:00:00.000Z';
+  const retry = await publication(t, { published: desktopRelease, previous: JSON.stringify(feed) });
+  assert.ifError(retry.error);
+  assert.ok(!retry.calls.some(args => ['upload', 'create'].includes(args[1])));
+  feed.files[0].size++;
+  const repair = await publication(t, { published: desktopRelease, previous: JSON.stringify(feed) });
+  assert.ifError(repair.error);
+  assert.equal(repair.uploaded.length, 1);
 });
 
 test('publication retry resumes feed upload without overwriting a verified version release', async (t) => {
