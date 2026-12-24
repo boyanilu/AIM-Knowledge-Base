@@ -32,8 +32,10 @@ def restore_profile(settings: Settings, sources: list[dict] | None = None) -> st
     ]
     # Older clients can read the same Arrow columns but make a different reuse decision.
     # Only invalidate those checkpoints, leaving legacy ZIPs resumable.
-    if any("portable" in (source.get("image_vectors") or {}) for source in sources or ()):
-        profile.append("portable-images.v1")
+    portable = [(source.get("image_vectors") or {}).get("portable") for source in sources or ()]
+    if any(portable):
+        versioned = any(isinstance(item, dict) and ":" in str(item.get("model")) for item in portable)
+        profile.append("portable-images.v2" if versioned else "portable-images.v1")
     return hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
 
 
@@ -44,6 +46,11 @@ def has_saved_progress(transfer: OctxTransfer) -> bool:
         and transfer.selected_action and transfer.upload_sha256 and saved.get("requested_by_user_id")
         and saved.get("restore_targets") and has_import_progress(saved, staged=bool(transfer.staging_key))
     )
+
+
+def requires_restart(transfer: OctxTransfer) -> bool:
+    phase = (transfer.checkpoint.get("progress_detail") or {}).get("phase")
+    return public_import_error(transfer.error, phase=phase)["code"] in RESTART_REQUIRED
 
 
 async def resume_candidate(
@@ -70,7 +77,7 @@ async def resume_candidate(
     )
     if previous is None or not has_saved_progress(previous):
         return None
-    if public_import_error(previous.error)["code"] in RESTART_REQUIRED:
+    if requires_restart(previous):
         return None
     saved = previous.checkpoint
     plans = saved["restore_targets"]
@@ -138,7 +145,7 @@ async def discard_saved_imports(session: AsyncSession, transfer: OctxTransfer) -
             OctxTransfer.status == OctxTransferStatus.FAILED,
             OctxTransfer.checkpoint["transfer_kind"].as_string() == TRANSFER_KIND,
             OctxTransfer.checkpoint["requested_by_user_id"].as_string() == owner,
-            OctxTransfer.checkpoint["files_staged"].as_boolean().is_(True),
+            OctxTransfer.checkpoint["restore_targets"][0]["source_config_id"].as_string().is_not(None),
             OctxTransfer.checkpoint["resumed_by"].as_string().is_(None),
         ).values(cancellation_requested=True).execution_options(synchronize_session=False)
     )

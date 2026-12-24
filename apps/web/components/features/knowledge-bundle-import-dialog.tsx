@@ -7,6 +7,7 @@ import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -28,6 +29,7 @@ import {
 } from "@/lib/knowledge-bundle";
 import { settingsTabHref } from "@/lib/settings-config";
 import type {
+  FailedBundleImport,
   KnowledgeBundleImportDecision,
   KnowledgeBundleImageIndex,
   KnowledgeBundleModel,
@@ -66,7 +68,9 @@ function reuploadMessage(code?: string) {
     case "knowledge_bundle_reupload_required": return "reuploadRequired";
     case "knowledge_bundle_restore_config_changed": return "failure.changed";
     case "knowledge_bundle_target_changed": return "failure.target";
+    case "octx_invalid_package":
     case "knowledge_bundle_invalid": return "failure.invalid";
+    case "octx_resource_limit": return "failure.limit";
     case "knowledge_bundle_unsupported": return "failure.unsupported";
     case "knowledge_bundle_integrity": return "failure.integrity";
   }
@@ -103,15 +107,20 @@ function ImportFailure({ transfer }: { transfer: KnowledgeBundleTransfer }) {
       case "service_unavailable": return t("failure.unavailable");
       case "upstream_error": return t("failure.upstream");
       case "conflict": return t("failure.conflict");
-      default: return t("failure.unknown", { id: transfer.id });
+      case "octx_recovery_attempts_exhausted": return t("failure.exhausted");
+      case "octx_recovery_job_missing": return t("failure.missingJob");
+      default: return t("failure.unknown");
     }
   }
 
   return (
     <div className="mt-2 space-y-1 text-sm leading-5" aria-live="polite">
       <p className="break-words">{t("failure.atStage", { stage })} {reason()}</p>
+      {error?.job_id && /^[a-f0-9]{32}$/.test(error.job_id) && (
+        <p className="break-all text-xs">{t("failure.job", { id: error.job_id })}</p>
+      )}
       {code === "knowledge_bundle_images_incomplete" && <p className="text-xs">{t("failure.checkImages")}</p>}
-      {schema && (
+      {(schema || changed || code === "configuration_error") && (
         <Link className="font-medium underline underline-offset-2" href={settingsTabHref("model", "embedding")} prefetch={false}>
           {t("failure.openSettings")}
         </Link>
@@ -120,6 +129,68 @@ function ImportFailure({ transfer }: { transfer: KnowledgeBundleTransfer }) {
       {!restart && !schema && !changed && progress?.can_resume === true && (
         <p className="text-xs text-muted-foreground">{t("retrySameZip")}</p>
       )}
+    </div>
+  );
+}
+
+function FailedImports({ onDiscard }: { onDiscard: (id: string) => void }) {
+  const t = useTranslations("KnowledgeBundle.discard");
+  const locale = useLocale();
+  const [items, setItems] = React.useState<FailedBundleImport[]>();
+  const [selected, setSelected] = React.useState<FailedBundleImport>();
+  const [loading, setLoading] = React.useState(false);
+  const [error, setError] = React.useState(false);
+
+  async function load() {
+    setLoading(true);
+    setError(false);
+    try {
+      setItems(await api.listFailedBundleImports());
+    } catch {
+      setError(true);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function discard() {
+    if (!selected) return;
+    setError(false);
+    try {
+      await api.discardFailedBundleImport(selected.id);
+      setItems(items?.filter(item => item.id !== selected.id));
+      onDiscard(selected.id);
+    } catch {
+      setError(true);
+    }
+  }
+
+  const label = (item: FailedBundleImport) =>
+    `${item.source_name || item.id} · ${new Date(item.created_at).toLocaleString(locale)}`;
+
+  return (
+    <div className="space-y-2 text-sm">
+      <Button variant="link" size="sm" className="h-auto p-0" disabled={loading} onClick={load}>
+        {loading && <Spinner />}{t("manage")}
+      </Button>
+      {error && <p role="alert" className="text-destructive">{t("error")}</p>}
+      {items?.length === 0 && !error && <p role="status">{t("empty")}</p>}
+      {items?.map(item => (
+        <div key={item.id} className="flex items-center gap-2">
+          <span className="min-w-0 flex-1 break-words">{label(item)}</span>
+          <Button size="sm" variant="outline" disabled={loading} onClick={() => setSelected(item)}>
+            {t("action")}
+          </Button>
+        </div>
+      ))}
+      <ConfirmDialog
+        open={!!selected}
+        onOpenChange={open => { if (!open) setSelected(undefined); }}
+        title={t("confirm")}
+        description={selected && t("warning", { name: label(selected) })}
+        confirmLabel={t("delete")}
+        onConfirm={discard}
+      />
     </div>
   );
 }
@@ -685,6 +756,9 @@ export function KnowledgeBundleImportDialog({
             </fieldset>
           )}
 
+          {(failed || (!file && !transfer && !uploading)) && (
+            <FailedImports onDiscard={id => { if (id === transfer?.id) chooseAnother(); }} />
+          )}
           {error !== null && (
             <p role="alert" className="rounded-md bg-destructive/8 px-3 py-2 text-sm text-destructive">
               {errorMessage(error, pending ? t("pollingFailed") : t("importFailed"))}

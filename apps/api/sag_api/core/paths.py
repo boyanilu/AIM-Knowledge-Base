@@ -68,14 +68,13 @@ def source_location(upload_dir: str | Path, source_id: str, recorded: str | Path
     configured = absolute_path(upload_dir)
     root = resolved_path(upload_dir)
     reference = _ordinary_path(Path(recorded)).absolute()
-    prefixes = {configured, root}
+    prefixes = (configured, root)
     if ".." in reference.parts:
-        # Older installations stored the upload root relative to the API cwd,
-        # e.g. ../data/uploads. Accept that spelling only up to the root.
-        cwd = Path.cwd()
-        for base in (configured, root):
-            if base.anchor.casefold() == cwd.anchor.casefold():
-                prefixes.add(cwd / os.path.relpath(base, cwd))
+        # Legacy relative roots need not be the shortest spelling of the
+        # configured directory. Stop normalizing at the first root boundary.
+        prefixes = tuple(
+            parent for parent in reversed(reference.parents) if absolute_path(parent) in (configured, root)
+        )[:1]
     for prefix in prefixes:
         if not reference.is_relative_to(prefix):
             continue

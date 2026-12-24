@@ -110,6 +110,12 @@ async function readChannel(repository, run) {
   return channel;
 }
 
+function matchesChannel(feed, version, url, size, hash) {
+  const file = feed?.files?.[0];
+  return feed?.version === version && feed.path === url && Array.isArray(feed.files) && feed.files.length === 1 &&
+    file?.url === url && file.size === size && !!hash && feed.sha512 === hash && file.sha512 === hash;
+}
+
 // A new build cannot safely replace artifacts from a previous attempt.
 export async function desktopReleaseState(tag, run = gh) {
   const assets = await checkRelease(publicRepository, tag, run);
@@ -133,9 +139,7 @@ export async function desktopReleaseState(tag, run = gh) {
   const [installer] = files;
   const url = `https://github.com/${publicRepository}/releases/download/${tag}/${installer}`;
   const feed = JSON.parse(await download(MANUAL_CHANNEL, channelFile));
-  const file = feed?.files?.[0];
-  if (feed?.version !== tag.slice(1) || feed.path !== url || feed.files?.length !== 1 ||
-      file?.url !== url || file.size !== assets.get(installer).size || !feed.sha512 || file.sha512 !== feed.sha512) {
+  if (!matchesChannel(feed, tag.slice(1), url, assets.get(installer).size, feed?.sha512)) {
     throw new Error('Windows update channel mismatch. Retry the original publish job.');
   }
   verifyMetadata(await download(tag, channelFile), feed.version, installer, feed.sha512);
@@ -159,10 +163,11 @@ async function attachDesktopAssets({ repository, tag, assetsDir, temporary, run 
   if (missing.length) await run(['release', 'upload', tag, ...missing, '--repo', repository]);
 }
 
-export async function publishDesktopRelease({ repository, tag, assetsDir, commit = tag, run = gh }) {
-  if (typeof repository !== 'string' || repository.toLowerCase() !== publicRepository.toLowerCase()) {
+export async function publishDesktopRelease({ repository: target, tag, assetsDir, commit = tag, run = gh }) {
+  if (typeof target !== 'string' || target.toLowerCase() !== publicRepository.toLowerCase()) {
     throw new Error(`Desktop releases must target ${publicRepository}`);
   }
+  const repository = publicRepository;
   const payload = await prepareWindowsRelease({ assetsDir, repository, tag });
   const channel = await readChannel(repository, run);
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'aim-publish-feed-'));
@@ -181,6 +186,18 @@ export async function publishDesktopRelease({ repository, tag, assetsDir, commit
       if (hasPrevious) {
         await mkdir(backupDir);
         await run(['release', 'download', MANUAL_CHANNEL, '--repo', repository, '--pattern', channelFile, '--dir', backupDir]);
+        // A retry after a failed post-upload check must preserve an already
+        // correct feed, including its original release date.
+        const previous = await readFile(path.join(backupDir, channelFile), 'utf8');
+        const expected = JSON.parse(payload.feed);
+        try {
+          if (matchesChannel(JSON.parse(previous), expected.version, expected.path, expected.files[0].size, expected.sha512)) {
+            return;
+          }
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          // A legacy YAML feed can still be backed up and replaced below.
+        }
       }
       const upload = async (file) => {
         let failure;

@@ -32,6 +32,7 @@ import type {
   ModelProviderSpec,
   ModelSetupStatus,
   KnowledgeMcpDescriptor,
+  FailedBundleImport,
   KnowledgeBundleExportRequest,
   KnowledgeBundleImportDecision,
   KnowledgeBundleTransfer,
@@ -1424,6 +1425,12 @@ export const api = {
     });
   },
   decideKnowledgeBundleImport,
+  listFailedBundleImports: () =>
+    request<FailedBundleImport[]>("/api/v1/knowledge-bundle/imports/failed"),
+  discardFailedBundleImport: (id: string) =>
+    request<void>(`/api/v1/knowledge-bundle/imports/${encodeURIComponent(id)}`, {
+      method: "DELETE", timeoutMs: null,
+    }),
 
   // OCTX 数据包导入/导出
   startOctxExport,

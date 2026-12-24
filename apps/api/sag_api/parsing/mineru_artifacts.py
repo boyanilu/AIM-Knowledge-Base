@@ -25,6 +25,7 @@ import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from html import unescape
+from itertools import chain
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import quote, unquote, unquote_plus
@@ -43,12 +44,16 @@ _MARKDOWN_NAMES = {"full.md", "full.markdown", "markdown.md"}
 _IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg")
 _TITLE_BLOCK_TYPES = {"title", "doc_title", "paragraph_title"}
 # Skip examples before looking for Markdown images and HTML table images.
-_IMAGE_START = re.compile(
+_IMAGE_EXAMPLE = re.compile(
     r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[ \t\r]*$|\Z)"
-    r"|(?P<ticks>`+)[^`\n]*?(?P=ticks)|<!--.*?-->|<(?P<code>pre|code|script|style)\b[^>]*>.*?</(?P=code)>"
-    r"|(?<!\\)!(?P<gap>\s*)\[(?P<alt>(?:[^\[\]\\\n]|\\[^\n]|\[[^\[\]\n]*\])*)\](?P<split>\s*)\((?P<leading>\s*)"
-    r"""|(?P<html><img\b(?:[^'">]|"[^"]*"|'[^']*')*>)""",
+    r"|(?P<ticks>`+)[^`\n]*?(?P=ticks)|<!--.*?-->|<(?P<code>pre|code|script|style)\b[^>]*>.*?</(?P=code)>",
     re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+_IMAGE_START = re.compile(
+    _IMAGE_EXAMPLE.pattern
+    + r"|(?<!\\)!(?P<gap>\s*)\[(?P<alt>(?:[^\[\]\\\n]|\\[^\n]|\[[^\[\]\n]*\])*)\](?P<split>\s*)\((?P<leading>\s*)"
+    r"""|(?P<html><img\b(?:[^'">]|"[^"]*"|'[^']*')*>)""",
+    _IMAGE_EXAMPLE.flags,
 )
 _IMAGE_ATTRIBUTE = re.compile(r"""\s(src|alt)\s*=\s*(?:(["'])(.*?)\2|([^\s"'=<>]+))""", re.IGNORECASE | re.DOTALL)
 _EXTERNAL_IMAGE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|/api/v1/)", re.IGNORECASE)
@@ -396,7 +401,7 @@ def _normalize_image_rel_path(image_path: str) -> str | None:
 class MarkdownImagePath:
     reference: str
     relative: Path
-    html: bool
+    required: bool
 
 
 def _markdown_image_path(target: str, delimiter: str) -> MarkdownImagePath | None:
@@ -407,8 +412,11 @@ def _markdown_image_path(target: str, delimiter: str) -> MarkdownImagePath | Non
             reference = unquote(unescape(target).partition("#")[0].partition("?")[0], errors="strict")
         except UnicodeDecodeError:
             return None
+    elif delimiter == "sag":
+        # The engine has already unescaped Markdown punctuation.
+        reference = target
     else:
-        # SAG unescapes Markdown punctuation and opens literal filenames, including %20 and #.
+        # SAG opens literal filenames, including %20 and #.
         reference = _MARKDOWN_ESCAPE.sub(r"\1", target)
     name = reference.replace("\\", "/")
     if _EXTERNAL_IMAGE.match(name) or not name.lower().endswith(_IMAGE_EXTENSIONS):
@@ -424,16 +432,19 @@ def _markdown_image_path(target: str, delimiter: str) -> MarkdownImagePath | Non
     first = parts[0].lower()
     if first in {"version", ".versions", ".document-candidates"} or is_storage_id(first):
         return None
-    return MarkdownImagePath(reference, Path(*parts), html)
+    return MarkdownImagePath(reference, Path(*parts), delimiter == "sag")
 
 
 def markdown_image_paths(markdown: str, raw: Path, *, shared: bool = False) -> Iterator[MarkdownImagePath]:
     """Yield only image paths owned by this Markdown document."""
-    for token in _image_targets(markdown):
-        if not token.complete:
-            continue
-        target = markdown[token.start:token.end]
-        image = _markdown_image_path(target, token.delimiter)
+    from sag_api.sag.markdown_images import required_image_references
+
+    required = ((target, "sag") for target in required_image_references(markdown, examples=_IMAGE_EXAMPLE))
+    optional = ((markdown[t.start:t.end], t.delimiter) for t in _image_targets(markdown) if t.complete)
+    # Windows paths compare case-insensitively. Retain the scanner's first
+    # spelling in existing snapshot digests, then add SAG-only references.
+    for target, delimiter in chain(optional, required):
+        image = _markdown_image_path(target, delimiter)
         if image is None:
             continue
         folder = raw.parent / image.relative.parts[0]

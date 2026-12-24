@@ -37,7 +37,7 @@ async def _record_transfer_error(
     exhausted: bool = False,
 ) -> None:
     await session.rollback()
-    transfer = await session.get(OctxTransfer, transfer_id)
+    transfer = await session.get(OctxTransfer, transfer_id, populate_existing=True)
     if transfer is None:
         return
     cancelled = transfer.cancellation_requested or transfer.status is OctxTransferStatus.CANCELLED
@@ -45,6 +45,12 @@ async def _record_transfer_error(
     if bundle_import:
         from sag_api.jobs.inproc import _is_retryable
 
+        # Publication and preflight commit before refresh, cleanup and lease release.
+        # A late exception must never rewind an already committed stage.
+        if transfer.status == OctxTransferStatus.READY or (
+            retry_status == OctxTransferStatus.VALIDATING and transfer.status != OctxTransferStatus.VALIDATING
+        ):
+            return
         retryable = not cancelled and not exhausted and _is_retryable(error)
     else:
         retryable = not cancelled and not exhausted and bool(getattr(error, "retryable", False))
@@ -61,7 +67,7 @@ async def _record_transfer_error(
         transition_transfer(transfer, OctxTransferStatus.FAILED)
     if bundle_import:
         error_payload = import_failure(
-            error, validating=retry_status == OctxTransferStatus.VALIDATING, retryable=retryable,
+            error, validating=retry_status == OctxTransferStatus.VALIDATING, retryable=retryable, job_id=job_id,
         )
         stage = error_payload.get("stage")
     else:
@@ -120,6 +126,8 @@ async def _preflight_knowledge_bundle(session: AsyncSession, job: Job, transfer:
             job_id=job_id,
             exhausted=attempt >= settings.job_max_attempts,
         )
+        if transfer.status in {OctxTransferStatus.DECISION_REQUIRED, OctxTransferStatus.READY}:
+            return
         log.error("knowledge bundle preflight failed transfer=%s job=%s", transfer_id, job_id)
         raise
     job.progress = 1.0
@@ -171,6 +179,8 @@ async def _import_knowledge_bundle(session: AsyncSession, job: Job, transfer: Oc
     from sag_api.services.knowledge_bundle_export import default_knowledge_bundle_storage
     from sag_api.services.knowledge_bundle_import import execute_import
 
+    if transfer.status == OctxTransferStatus.READY:
+        return
     transfer_id, job_id, attempt = transfer.id, job.id, max(1, job.attempts)
     target_ids = [str(item["target_source_id"]) for item in (transfer.checkpoint or {}).get("restore_targets") or []]
     try:
@@ -196,6 +206,10 @@ async def _import_knowledge_bundle(session: AsyncSession, job: Job, transfer: Oc
             job_id=job_id,
             exhausted=attempt >= settings.job_max_attempts,
         )
+        if transfer.status == OctxTransferStatus.READY:
+            log.warning("knowledge bundle post-publication error transfer=%s job=%s type=%s",
+                        transfer_id, job_id, type(error).__name__)
+            return
         log.error("knowledge bundle import failed transfer=%s job=%s", transfer_id, job_id)
         raise
     job.progress = 1.0

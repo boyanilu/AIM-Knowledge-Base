@@ -24,8 +24,8 @@ def is_publication_directory(directory: Path, source: Path, document_id: str) ->
 
 def original_name(filename: str) -> str:
     """Keep the format for parser selection. The display name belongs to Document.filename."""
-    suffix = Path(filename).suffix.lower()
-    return "original" + (suffix if re.fullmatch(r"\.[a-z0-9]{1,16}", suffix) else "")
+    _, dot, suffix = filename.lower().rpartition(".")
+    return "original" + (dot + suffix if dot and re.fullmatch(r"[a-z0-9]{1,16}", suffix) else "")
 
 
 def is_managed_original(path: Path) -> bool:

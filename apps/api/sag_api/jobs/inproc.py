@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sag_api.core.config import settings
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
-from sag_api.core.errors import DocumentRestartRequiredError, ServiceUnavailableError, UpstreamError
+from sag_api.core.errors import ApiError, DocumentRestartRequiredError, ServiceUnavailableError, UpstreamError
 from sag_api.core.logging import get_logger
 from sag_api.db.models import Document, OctxTransfer, Source
 from sag_api.db.models.job import job_payload_matches
@@ -1251,8 +1251,12 @@ class InProcessAsyncQueue(JobQueue):
                     transfer = await session.get(OctxTransfer, transfer_id) if transfer_id else None
                     if transfer and is_knowledge_bundle_transfer(transfer):
                         # The original exception can contain sensitive details even for ApiError.
-                        safe_failure = public_import_error(transfer.error)
-                msg = safe_failure["message"] if safe_failure else getattr(e, "message", None) or str(e)
+                        safe = public_import_error(transfer.error)
+                        safe_failure = ApiError(
+                            safe["message"], code=safe["code"], layer=ErrorLayer(safe.get("layer", ErrorLayer.API)),
+                            stage=ErrorStage(safe.get("stage", ErrorStage.UNKNOWN)), retryable=safe["retryable"],
+                        )
+                msg = safe_failure.message if safe_failure else getattr(e, "message", None) or str(e)
                 attempts = job.attempts
                 image_failure = job.image_checkpoint is not None
                 if image_failure:

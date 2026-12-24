@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -123,6 +124,19 @@ class ModelConfigUpdate(BaseModel):
     search_strategy: SearchStrategy | None = None
     search_top_k: int | None = Field(default=None, ge=1, le=50)
     sag_language: Literal["zh", "en"] | None = None
+
+    @field_validator("llm_base_url", "embedding_base_url")
+    @classmethod
+    def validate_model_url(cls, value: str | None) -> str | None:
+        # The embedding client can inherit the LLM endpoint. Accessing .port
+        # also rejects malformed or out-of-range ports before saving a draft.
+        if value is not None:
+            value = value.strip()
+        if value:
+            url = urlsplit(value)
+            if url.scheme not in {"http", "https"} or not url.hostname or url.port == 0 or " " in url.hostname:
+                raise ValueError("Invalid model endpoint")
+        return value
 
     @field_validator("llm_model", "embedding_model")
     @classmethod

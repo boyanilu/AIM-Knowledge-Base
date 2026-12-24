@@ -166,8 +166,12 @@ def bundle_files(root: Path) -> list[tuple[Path, str]]:
     ]
 
 
-def _manifest_files(root: Path, stop: threading.Event) -> tuple[list[tuple[Path, str]], list[dict[str, Any]]]:
-    paths = bundle_files(root)
+def _manifest_files(
+    root: Path, stop: threading.Event, attachment_names: dict[Path, str],
+) -> tuple[list[tuple[Path, str]], list[dict[str, Any]]]:
+    # A case-insensitive staging directory can merge Figures/ and figures/.
+    # Preserve each reference in both the manifest and the ZIP for Linux readers.
+    paths = [(path, attachment_names.get(path, name)) for path, name in bundle_files(root)]
     files = [
         {"path": relative, "sha256": file_sha256(path, stop=stop), "size_bytes": path.stat().st_size}
         for path, relative in paths if path.name != "bundle-manifest.json"
@@ -553,6 +557,7 @@ def _copy_originals(
     upload_root: Path,
     source_id: str,
     destination: Path,
+    attachment_names: dict[Path, str] | None = None,
     stop: threading.Event | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     def copy_asset(src, dst):
@@ -591,6 +596,9 @@ def _copy_originals(
                 attachment = destination / "attachments" / document.id / relative
                 long_path(attachment.parent).mkdir(parents=True, exist_ok=True)
                 _copy_bundle_file(image, attachment, stop=stop)
+                if attachment_names is not None:
+                    member = attachment.relative_to(destination.parent.parent).as_posix()
+                    attachment_names[long_path(attachment)] = member
         candidates = sorted(jobs_by_document.get(document.id, []), key=lambda job: job.created_at, reverse=True)
         for job in candidates:
             payload = job.payload or {}
@@ -761,6 +769,7 @@ async def _build_export(
     bundle_root = attempt_dir / "bundle"
     bundle_root.mkdir(mode=0o700)
     metadata_sources: list[dict[str, Any]] = []
+    attachment_names: dict[Path, str] = {}
     profile_sources: list[dict[str, Any]] = []
     manifest_sources: list[dict[str, Any]] = []
     warnings = list(transfer.warnings or [])
@@ -851,6 +860,7 @@ async def _build_export(
                 upload_root=upload_root,
                 source_id=source.id,
                 destination=bundle_root / "sources" / selection["slug"],
+                attachment_names=attachment_names,
                 stop=stop,
             )
             originals, original_warnings = await run_bundle_step(
@@ -926,7 +936,8 @@ async def _build_export(
     _write_json(bundle_root / "model-profiles.json", {"version": BUNDLE_VERSION, "sources": profile_sources})
     stop = threading.Event()
     all_files, files = await run_bundle_step(
-        session, transfer, "manifest", asyncio.to_thread(_manifest_files, bundle_root, stop), stop=stop,
+        session, transfer, "manifest",
+        asyncio.to_thread(_manifest_files, bundle_root, stop, attachment_names), stop=stop,
     )
     checksums = {file["path"]: file["sha256"] for file in files}
     for item in manifest_sources:

@@ -7,12 +7,13 @@ from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.db import get_session
-from sag_api.core.deps import get_current_user, get_job_queue
+from sag_api.core.deps import get_current_user, get_engine_manager, get_job_queue
 from sag_api.core.errors import ConflictError, NotFoundError
 from sag_api.db.models import OctxTransfer, User
 from sag_api.enums import OctxTransferDirection, OctxTransferStatus
 from sag_api.jobs import JobQueue
 from sag_api.schemas.knowledge_bundle import (
+    FailedImportOut,
     KnowledgeBundleExportCreate,
     KnowledgeBundleImportDecision,
     KnowledgeBundleTransferOut,
@@ -28,6 +29,7 @@ from sag_api.services.knowledge_bundle_import import (
     require_import_owner,
     submit_import_decision,
 )
+from sag_api.services.octx_gc_service import discard_failed_import, failed_imports
 
 router = APIRouter(prefix="/knowledge-bundle", tags=["knowledge-bundle"])
 
@@ -127,6 +129,26 @@ async def create_import(
         requested_by_user_id=user.id,
     )
     return KnowledgeBundleTransferOut.from_transfer(transfer)
+
+
+@router.get("/imports/failed", response_model=list[FailedImportOut])
+async def list_failed_imports(
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> list[dict]:
+    return await failed_imports(session, user.id)
+
+
+@router.delete("/imports/{transfer_id}", status_code=204)
+async def discard_import(
+    transfer_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    engine_manager=Depends(get_engine_manager),
+) -> None:
+    transfer = await _transfer(session, transfer_id)
+    require_import_owner(transfer, user.id)
+    await discard_failed_import(session, transfer, user.id, engine_manager, default_knowledge_bundle_storage())
 
 
 @router.post("/imports/{transfer_id}/decision", response_model=KnowledgeBundleTransferOut)

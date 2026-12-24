@@ -36,9 +36,14 @@ def test_same_input_across_gateways_and_token_limits(tmp_path, monkeypatch):
         assert local == images.image_fingerprints(scan, adapter)
         return local, build_image_vector_profile(adapter), portable
 
+    monkeypatch.setitem(images._LEGACY_IMAGE_MIMES, ".jpg", "image/jpeg")
     local, profile, inputs = identify(source)
     monkeypatch.setitem(mimetypes.types_map, ".jpg", "image/pjpeg")
     assert images.image_file_to_data_uri(str(file)).startswith("data:image/jpeg;base64,")
+    assert identify(source)[0] == local
+    monkeypatch.setitem(images._LEGACY_IMAGE_MIMES, ".jpg", "image/pjpeg")
+    corrected, _, corrected_inputs = identify(source)
+    assert corrected != local and corrected_inputs == inputs
     other, target_profile, other_inputs = identify(target)
     assert other != local and other_inputs == inputs and target_profile == profile
     assert valid_profile(profile, 2560) and profile_mismatch(profile, target_profile) is None
@@ -46,6 +51,15 @@ def test_same_input_across_gateways_and_token_limits(tmp_path, monkeypatch):
     assert not valid_profile({**profile, "request_dimensions": False}, 2560)
     assert profile_mismatch(profile, {**profile, "model": "different"}) == "model_mismatch"
     assert profile_mismatch(profile, {**profile, "formatter_version": "next"}) == "recipe_mismatch"
+    versions = [
+        identify(source.model_copy(update={"embedding_model": f"qwen3-vl-embedding:{version}"}))[1]
+        for version in ("Prod", "prod")
+    ]
+    assert all(valid_profile(item, 2560) for item in versions)
+    assert profile_mismatch(*versions) == "model_version_mismatch"
+    assert versions[1]["version"] == 2 and profile_mismatch(versions[1], versions[1]) is None
+    old = {**versions[1], "version": 1}
+    assert valid_profile(old, 2560) and profile_mismatch(old, versions[1]) == "model_version_mismatch"
     file.write_bytes(b"second")
     assert identify(target)[2] != inputs
 

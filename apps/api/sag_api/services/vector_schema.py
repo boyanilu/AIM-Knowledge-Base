@@ -49,15 +49,24 @@ async def repair_pending(session: AsyncSession) -> bool:
 
 
 async def _writer_active(session: AsyncSession, owner: str | None) -> bool:
+    from sag_api.services.document_images import owns_image_phase
     from sag_api.services.embedding_reset import pending_target
     from sag_api.services.settings_service import EMBEDDING_WRITER_JOBS
 
     if await pending_target(session) is not None:
         return True
+    writers = Job.type.in_(EMBEDDING_WRITER_JOBS | {JobType.RESET_EMBEDDINGS})
     if await session.scalar(select(Job.id).where(
-        Job.type.in_(EMBEDDING_WRITER_JOBS | {JobType.RESET_EMBEDDINGS}),
-        Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.PAUSED)),
+        writers, Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
     ).limit(1)):
+        return True
+    # Match the same publication and control revision checked by full rebuild
+    # at cutover. A stale checkpoint or a different paused writer still blocks.
+    paused = await session.execute(
+        select(Job, Document).outerjoin(Document, Document.id == Job.document_id)
+        .where(writers, Job.status == JobStatus.PAUSED).execution_options(populate_existing=True)
+    )
+    if any(doc is None or not owns_image_phase(doc, job) for job, doc in paused):
         return True
     active = select(OctxOperationLease.owner_token).where(
         OctxOperationLease.expires_at > datetime.now(UTC),

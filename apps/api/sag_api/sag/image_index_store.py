@@ -195,6 +195,19 @@ def _existing_image_table(data_dir: str, generation: str | None):
     return _open_image_table(data_dir, generation)
 
 
+def check_image_schema(data_dir: str, generation: str | None, dimensions: int) -> None:
+    """Check an existing destination before staging any part of a bundle."""
+    root = _lancedb_dir(data_dir, generation)
+    try:
+        (root / f"{IMAGE_TABLE_NAME}.lance").stat()
+    except FileNotFoundError:
+        return
+    table = _existing_image_table(data_dir, generation)
+    if table is None:
+        raise ImageIndexSchemaMismatch("无法打开图片索引")
+    _check_dimensions(table.schema, dimensions)
+
+
 def reusable_fingerprints(
     data_dir: str,
     generation: str | None,

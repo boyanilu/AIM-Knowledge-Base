@@ -225,6 +225,21 @@ async def test_missing_vectors_require_rebuild_and_incomplete_graph_is_rejected(
     await verify_partition(manager, source, target, {mapping["new"]: (1, 2), mapping["legacy"]: (1, 0)})
 
 
+async def test_sweep_finds_partial_bulk_writes_after_refresh():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from sag_api.sag.source_version import _sweep_orphans
+
+    vector = AsyncMock()
+    vector.schema_object_names.return_value = {"source_chunks"}
+    hit = SimpleNamespace(id="partial", payload={"data_source_id": "failed"})
+    vector.query.side_effect = lambda *_: [hit] if vector.publish.await_count and not vector.delete.await_count else []
+    vector.delete.return_value = SimpleNamespace(success_count=1, failure_count=0)
+    await _sweep_orphans(vector, "failed")
+    vector.delete.assert_awaited_once_with("source_chunks", ("partial",))
+
+
 async def test_orphan_vector_cleanup_never_provisions_a_retired_partition(manager):
     source, _, sessions, vector = await _graph(manager)
     retired = uuid4().hex

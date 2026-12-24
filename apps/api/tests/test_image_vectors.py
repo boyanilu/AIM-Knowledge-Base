@@ -844,7 +844,7 @@ async def test_image_fingerprint_recovers_only_missing_visible_copies_at_real_sc
 
     def row(name, vector, *, publication="live", original=True):
         path = f"{name}.png"
-        item = SimpleNamespace(heading="Chapter", caption=f"Figure {name}")
+        item = SimpleNamespace(heading="Chapter", caption=f"Figure {name}", file_path=path)
         fingerprint = image_vectors._fingerprint(item, image.read_bytes() if original else other, adapter)
         return {
             "id": f"doc:{path}", "source_id": "src", "document_id": "doc", "assets_dir": "book.assets",

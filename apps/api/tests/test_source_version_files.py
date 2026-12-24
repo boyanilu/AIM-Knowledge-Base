@@ -172,11 +172,55 @@ def test_markdown_keeps_literal_filenames_distinct_from_html_urls(root):
         assert all((copy.parent / name).read_bytes() == name.encode() for name in names)
 
 
-def test_missing_html_image_does_not_block_input_verification(root):
+@pytest.mark.parametrize(("syntax", "name"), [
+    ("![figure [part [a]]](images/part.png)", "part.png"),
+    ("![figure](images/part(a b).png)", "part(a b).png"),
+    ("![figure](<images/fig`!`.png>)", "fig`!`.png"),
+    (r'![part](images/part.png "valve \"A\"")', "part.png"),
+])
+def test_engine_image_inputs_affect_identity_and_get_copied(root, syntax, name):
+    raw = root.parent.parent / "doc" / "original.md"
+    picture = raw.parent / "images" / name
+    picture.parent.mkdir(parents=True)
+    raw.write_text(syntax)
+    with pytest.raises(FileNotFoundError):
+        _input_identity(str(raw), settings.upload_dir)
+    picture.write_bytes(b"before")
+    before = _input_identity(str(raw), settings.upload_dir)
+    picture.write_bytes(b"after")
+    assert _input_identity(str(raw), settings.upload_dir) != before
+    copied = Path(_snapshot_document_input(_doc(raw), uuid4().hex)["path"])
+    assert (copied.parent / "images" / name).read_bytes() == b"after"
+
+
+def test_missing_optional_images_do_not_block_input_verification(root):
     raw = root.parent.parent / "doc" / "original.md"
     raw.parent.mkdir()
-    raw.write_text('<img src="figures/nonexistent.png">')
+    raw.write_text('<img src="figures/nonexistent.png">\n\n| Name | Icon |\n| --- | --- |\n| A | ![icon](logo.png) |\n')
     assert _input_identity(str(raw), settings.upload_dir)["images"] == {}
+    (raw.parent / "logo.png").write_bytes(b"icon")
+    assert "logo.png" in _input_identity(str(raw), settings.upload_dir)["images"]
+
+
+def test_markdown_digest_keeps_first_reference_spelling(root):
+    raw = root.parent.parent / "doc" / "original.md"
+    logo = raw.parent / "Figures/logo.png"
+    logo.parent.mkdir(parents=True)
+    logo.write_bytes(b"logo")
+    raw.write_text('<img src="Figures/logo.png">\n\n![logo](figures/logo.png)\n')
+    checksum = hashlib.sha256(b"logo").digest()
+    expected = hashlib.sha256(b"Figures/logo.png\0" + checksum).hexdigest()
+    assert versions.copy_markdown_images(raw, None) == expected
+
+
+def test_markdown_image_examples_are_not_inputs(root):
+    raw = root.parent.parent / "doc" / "original.md"
+    raw.parent.mkdir()
+    raw.write_text("`![inline](demo.png)`\n<!-- ![hidden](private.png) -->\n<code>![code](sample.png)</code>\n")
+    assert _input_identity(str(raw), settings.upload_dir)["images"] == {}
+    (raw.parent / "private.png").write_bytes(b"private")
+    assert _input_identity(str(raw), settings.upload_dir)["images"] == {}
+    assert not (Path(_snapshot_document_input(_doc(raw), uuid4().hex)["path"]).parent / "private.png").exists()
 
 
 def test_markdown_never_collects_another_publication_or_unreferenced_files(root):
