@@ -57,9 +57,22 @@ _EMBED_BATCH_SIZE = 4
 _DELETE_BATCH_SIZE = 256
 _MAX_FINGERPRINT_ROWS = 4096
 _MAX_FINGERPRINT_HITS = 2
-# Force the system MIME database to load once. Later requests can update
-# mimetypes.types_map, but must not change the identity of an indexed image.
-_LEGACY_IMAGE_MIMES = {suffix: mimetypes.guess_type(f"image{suffix}")[0] for suffix in IMAGE_MIME_TYPES}
+
+
+def _legacy_image_mimes() -> dict[str, str]:
+    # Snapshot the v0.0.6 rule before requests can change mimetypes.types_map.
+    legacy = {}
+    try:
+        for suffix in IMAGE_MIME_TYPES:
+            fallback = "image/webp" if suffix == ".webp" else "image/jpeg"
+            legacy[suffix] = mimetypes.guess_type(f"image{suffix}")[0] or fallback
+    except OSError:
+        # An unreadable Windows registry cannot establish any v1 matches.
+        return {}
+    return legacy
+
+
+_LEGACY_IMAGE_MIMES = _legacy_image_mimes()
 
 
 @dataclass(frozen=True, slots=True)
@@ -407,7 +420,7 @@ def _local_fingerprint(prepared: dict | str, digest: str, file_path: str) -> str
     # v0.0.6 chose MIME from the OS and did not record it. Preserve its local
     # identity only where that rule agrees with the actual data URI we send.
     suffix = Path(file_path).suffix.lower()
-    legacy = _LEGACY_IMAGE_MIMES.get(suffix) or ("image/webp" if suffix == ".webp" else "image/jpeg")
+    legacy = _LEGACY_IMAGE_MIMES.get(suffix)
     mime = _image_mime(file_path)
     inputs = ["image.v1", prepared, digest] if legacy == mime else ["image.v2", prepared, digest, mime]
     recipe = json.dumps(inputs, sort_keys=True)

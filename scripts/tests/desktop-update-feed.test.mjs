@@ -87,24 +87,24 @@ test('invalid targets, incomplete Windows files and mismatched metadata fail bef
 });
 
 const stableRelease = { draft: false, prerelease: false, assets: [] };
-const uploadedAsset = name => ({ name, state: 'uploaded', size: 100 });
+const uploadedAsset = name => ({
+  name, state: 'uploaded', size: contents[name] ? Buffer.byteLength(contents[name]) : 100,
+  digest: contents[name] && 'sha256:' + createHash('sha256').update(contents[name]).digest('hex'),
+});
 const packageRelease = {
   ...stableRelease, assets: [...dshPackages, cliPackage].map(({ filename }) => uploadedAsset(filename)),
 };
 const desktopRelease = {
   ...stableRelease, assets: [...packageRelease.assets, ...['SHA256SUMS.txt', ...files].map(uploadedAsset)],
 };
+const partialRelease = { ...desktopRelease, assets: desktopRelease.assets.slice(0, -1) };
 const updateChannel = { draft: false, prerelease: true, assets: [{ name: 'latest.yml' }, { name: 'latest-mac.yml' }] };
 
 test('desktop builds start once and a verified release can be rerun without another build', async (t) => {
   const { desktopReleaseState, prepareWindowsRelease } = await import(script);
   const tag = 'v0.0.4';
   const { feed } = await prepareWindowsRelease({ assetsDir: await fixture(t), repository, tag });
-  const assets = desktopRelease.assets.map(asset => contents[asset.name] ? {
-    ...asset, size: Buffer.byteLength(contents[asset.name]),
-    digest: 'sha256:' + createHash('sha256').update(contents[asset.name]).digest('hex'),
-  } : asset);
-  const state = ({ release = { ...stableRelease, assets }, channel = updateChannel, metadata = feed,
+  const state = ({ release = desktopRelease, channel = updateChannel, metadata = feed,
     sums = checksums, builder = contents['latest.yml'] } = {}) => desktopReleaseState(tag, args => {
     if (args[0] === 'api') {
       if (args[1].endsWith('/' + tag)) return JSON.stringify(release);
@@ -118,7 +118,7 @@ test('desktop builds start once and a verified release can be rerun without anot
   assert.equal(await state({ release: packageRelease, channel: null }), 'build');
   assert.equal(await state({ release: packageRelease }), 'build');
   assert.equal(await state(), 'published');
-  await assert.rejects(state({ release: { ...stableRelease, assets: assets.slice(0, -1) } }), /original publish job/);
+  await assert.rejects(state({ release: partialRelease }), /original publish job/);
   await assert.rejects(state({ channel: null }), /original publish job/);
   await assert.rejects(state({ sums: 'wrong' }), /SHA256SUMS/);
   await assert.rejects(state({ metadata: feed.replaceAll('v0.0.4/', 'v0.0.3/') }), /channel mismatch/);
@@ -126,7 +126,7 @@ test('desktop builds start once and a verified release can be rerun without anot
 });
 
 async function publication(t, {
-  target = repository, channel = updateChannel, published = packageRelease,
+  target = repository, channel = updateChannel, published = packageRelease, afterUpload = desktopRelease,
   remoteChecksums = checksums, previous = 'previous metadata', uploadFailures = 0, failInstallers = false,
 } = {}) {
   const { publishDesktopRelease } = await import(script);
@@ -142,15 +142,21 @@ async function publication(t, {
       throw new Error(`Unexpected API call ${args}`);
     }
     if (args[1] === 'download') {
-      const dir = args[args.indexOf('--dir') + 1];
       const filename = args[args.indexOf('--pattern') + 1];
-      await writeFile(path.join(dir, filename), filename === 'SHA256SUMS.txt' ? remoteChecksums : previous);
+      if (filename === 'SHA256SUMS.txt') {
+        assert.deepEqual(args.slice(-2), ['--output', '-']);
+        return remoteChecksums;
+      }
+      const dir = args[args.indexOf('--dir') + 1];
+      await writeFile(path.join(dir, filename), previous);
     }
-    if (args[1] === 'upload' && args[2] === 'v0.0.4' && args[3].endsWith('SHA256SUMS.txt')) {
-      assert.equal(await readFile(args[3], 'utf8'), checksums);
-    }
-    if (args[1] === 'upload' && args[2] === 'v0.0.4' && failInstallers && !args[3].endsWith('SHA256SUMS.txt')) {
-      throw new Error('interrupted installer upload');
+    if (args[1] === 'upload' && args[2] === 'v0.0.4') {
+      if (args[3].endsWith('SHA256SUMS.txt')) {
+        assert.equal(await readFile(args[3], 'utf8'), checksums);
+      } else {
+        if (failInstallers) throw new Error('interrupted installer upload');
+        published = afterUpload;
+      }
     }
     if (args[1] === 'upload' && args[2] === 'desktop-manual-updates') {
       uploaded.push(await readFile(args[3], 'utf8'));
@@ -173,7 +179,7 @@ test('publication rejects another repository before calling GitHub', async (t) =
 test('first publication preserves all four packages and creates a Windows-only update channel', async (t) => {
   const { calls, error } = await publication(t, { target: repository.toLowerCase(), channel: null, published: packageRelease });
   assert.equal(error, undefined);
-  const writes = calls.filter((args) => args[0] === 'release');
+  const writes = calls.filter((args) => args[0] === 'release' && args[1] !== 'download');
   assert.deepEqual(writes.map((args) => args.slice(1, 3)), [
     ['upload', 'v0.0.4'], ['upload', 'v0.0.4'], ['create', 'desktop-manual-updates'],
   ]);
@@ -190,12 +196,35 @@ test('a failed installer upload leaves the channel untouched and a retry only ad
   const failed = await publication(t, { failInstallers: true });
   assert.match(failed.error.message, /interrupted installer/);
   assert.equal(failed.calls.some((args) => args[2] === 'desktop-manual-updates'), false);
-  const partial = { ...desktopRelease, assets: desktopRelease.assets.slice(0, -1) };
-  const retry = await publication(t, { published: partial });
+  const retry = await publication(t, { published: partialRelease });
   assert.equal(retry.error, undefined);
   const upload = retry.calls.find((args) => args[1] === 'upload' && args[2] === 'v0.0.4');
   assert.deepEqual(upload.slice(3, upload.indexOf('--repo')).map((file) => path.basename(file)), [files.at(-1)]);
   assert.equal(upload.includes('--clobber'), false);
+});
+
+test('a retry verifies existing Windows files before filling gaps or touching the feed', async (t) => {
+  for (const digest of [undefined, 'sha256:' + '0'.repeat(64)]) {
+    const assets = partialRelease.assets.map(asset =>
+      asset.name === installer ? { ...asset, digest } : asset);
+    const { calls, error } = await publication(t, { published: { ...stableRelease, assets } });
+    assert.match(error?.message, /SHA-256|SHA256SUMS/);
+    assert.ok(!calls.some(args => ['create', 'upload'].includes(args[1])));
+  }
+});
+
+test('incomplete or mismatched uploads block channel creation and replacement', async (t) => {
+  const assets = desktopRelease.assets.map(asset =>
+    asset.name === installer + '.blockmap' ? { ...asset, digest: 'sha256:' + '0'.repeat(64) } : asset);
+  for (const [channel, afterUpload, reason] of [
+    [null, partialRelease, /Missing SHA-256/],
+    [updateChannel, { ...stableRelease, assets }, /SHA256SUMS/],
+  ]) {
+    const { calls, error } = await publication(t, { channel, afterUpload });
+    assert.match(error?.message, reason);
+    assert.ok(calls.some(args => args[1] === 'upload' && args[2] === 'v0.0.4'));
+    assert.ok(!calls.some(args => args[2] === 'desktop-manual-updates'));
+  }
 });
 
 test('invalid channel or existing release status blocks publication', async (t) => {

@@ -1,7 +1,10 @@
 """Portable identities use wire input, while the local identity still binds the endpoint."""
 
+import hashlib
+import json
 import mimetypes
 import os
+import runpy
 
 import pyarrow as pa
 import pytest
@@ -12,6 +15,25 @@ from sag_api.sag import bundle_image_vectors as bundle
 from sag_api.sag import image_vectors as images
 from sag_api.sag.image_candidates import DocumentImageCandidate, ImageScan
 from sag_api.sag.image_vector_compatibility import build_image_vector_profile, profile_mismatch, valid_profile
+
+
+def test_unregistered_extensions_keep_legacy_mime_fallbacks(monkeypatch):
+    monkeypatch.setattr(mimetypes, "guess_type", lambda name: (None, None))
+    legacy = images._legacy_image_mimes()
+    assert legacy[".webp"] == "image/webp"
+    assert legacy[".png"] == legacy[".jpg"] == "image/jpeg"
+
+
+def test_denied_mime_registry_allows_startup_without_assuming_legacy_types(monkeypatch):
+    def denied(name):
+        raise PermissionError("Windows MIME registry is unavailable")
+
+    monkeypatch.setattr(mimetypes, "guess_type", denied)
+    # Execute the import-time snapshot without replacing the process-wide module.
+    fingerprint = runpy.run_path(images.__file__)["_local_fingerprint"]
+    for suffix, mime in images.IMAGE_MIME_TYPES.items():
+        recipe = json.dumps(["image.v2", "caption", "digest", mime])
+        assert fingerprint("caption", "digest", "file" + suffix) == hashlib.sha256(recipe.encode()).hexdigest()
 
 
 def test_same_input_across_gateways_and_token_limits(tmp_path, monkeypatch):
