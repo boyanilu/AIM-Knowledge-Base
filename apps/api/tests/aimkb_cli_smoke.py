@@ -1,11 +1,14 @@
 """Run explicitly after building integrations/aimkb-cli. Uses the offline pytest database."""
 
 import asyncio
+import base64
 import json
+import mimetypes
 import os
 import socket
 import subprocess
 from pathlib import Path
+from uuid import uuid4
 
 import uvicorn
 
@@ -14,6 +17,7 @@ from sag_api.core.db import SessionLocal, engine
 from sag_api.db.models import Document
 from sag_api.enums import DocumentStatus
 from sag_api.main import create_app
+from sag_api.parsing.mineru_artifacts import source_asset_url
 
 CLI = Path(__file__).resolve().parents[3] / "integrations" / "aimkb-cli"
 
@@ -84,18 +88,32 @@ async def test_personal_cli_contract(tmp_path, monkeypatch):
 
                 # Publication survives a failed image stage. Exercise the real
                 # DocumentOut response without invoking a parser or model.
+                document_id = uuid4().hex
+                raw = Path(settings.upload_dir) / source / f"{document_id}_sample.md"
                 async with SessionLocal() as session:
                     doc = Document(
-                        source_id=source, filename="sample.md", storage_path=str(tmp_path / "sample.md"),
+                        id=document_id, source_id=source, filename="sample.md", storage_path=str(raw),
                         status=DocumentStatus.FAILED, processing_stage="image_indexing", sag_source_id="published",
                     )
                     session.add(doc)
                     await session.commit()
-                    document_id = doc.id
                 result = await run("document", "status", document_id, "--source", source)
                 assert result["searchable"] and result["document"]["status"] == "failed"
                 summary = await run("source", "status", source)
                 assert summary["documents"]["searchable"] and summary["documents"]["failed"] == 1
+
+                # Windows may have no registered WebP type. The CLI verifies both the header and the bytes.
+                parsed = raw.with_name(raw.name + ".parsed.v1.md")
+                assets = parsed.with_suffix(".assets")
+                image = assets / "images" / "sample.webp"
+                image.parent.mkdir(parents=True)
+                image.write_bytes(base64.b64decode("UklGRh4AAABXRUJQVlA4TBEAAAAvAkAAAAfQq050s/+BiOh/AAA="))
+                parsed.write_text(f"![sample]({assets.name}/images/{image.name})", encoding="utf-8")
+                monkeypatch.delitem(mimetypes.types_map, ".webp", raising=False)
+                url = source_asset_url(source, "published", assets.name, image.name)
+                dest = tmp_path / image.name
+                result = await run("read-image", "--url", url, "--dest", dest)
+                assert result["media_type"] == "image/webp" and dest.read_bytes() == image.read_bytes()
             finally:
                 server.should_exit = True
                 await task

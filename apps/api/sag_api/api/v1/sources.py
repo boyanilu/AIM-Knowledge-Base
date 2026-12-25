@@ -23,6 +23,7 @@ from sag_api.jobs import JobQueue
 from sag_api.mcp.server import MCP_TOOL_DETAILS, MCP_TOOL_NAMES
 from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
 from sag_api.sag import EngineManager
+from sag_api.sag.image_candidates import IMAGE_MIME_TYPES
 from sag_api.schemas.chunk import CitationPreview
 from sag_api.schemas.job import JobOut
 from sag_api.schemas.source import ConnectorOut, SourceCreate, SourceEmbeddingOut, SourceOut, SourceUpdate
@@ -36,6 +37,7 @@ from sag_api.services.source_service import (
 )
 
 router = APIRouter(prefix="/sources", tags=["sources"])
+_ASSET_MIME_TYPES = {**IMAGE_MIME_TYPES, ".svg": "image/svg+xml"}
 
 
 async def _source_outputs(session: AsyncSession, source_id: str | None = None) -> list[SourceOut]:
@@ -238,10 +240,6 @@ async def get_source_asset_image(
     engine_manager: EngineManager = Depends(get_engine_manager),
 ):
     """读取文档解析缓存目录（*.assets/images/*）中的图片资源。"""
-    import mimetypes
-
-    from fastapi.responses import FileResponse
-
     from sag_api.core.config import settings
     from sag_api.services.document_service import published_asset_image
 
@@ -252,7 +250,7 @@ async def get_source_asset_image(
     )
     if path is None:
         raise NotFoundError("图片资源不存在")
-    media_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    media_type = _ASSET_MIME_TYPES.get(Path(path).suffix.lower(), "application/octet-stream")
     return FileResponse(
         long_path(path),
         media_type=media_type,

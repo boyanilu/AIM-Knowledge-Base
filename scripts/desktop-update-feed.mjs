@@ -116,6 +116,19 @@ function matchesChannel(feed, version, url, size, hash) {
     file?.url === url && file.size === size && !!hash && feed.sha512 === hash && file.sha512 === hash;
 }
 
+function verifyWindowsAssets(assets, files, checksums, { partial = false } = {}) {
+  const lines = checksums.split('\n');
+  if (lines.length !== files.length + 1 || lines.at(-1) !== '') throw new Error('Invalid SHA256SUMS.txt');
+  for (const [index, name] of files.entries()) {
+    if (partial && !assets.has(name)) continue;
+    const digest = assets.get(name)?.digest;
+    if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw new Error(`Missing SHA-256 for ${name}`);
+    if (lines[index] !== `${digest.slice(7)}  ${name}`) {
+      throw new Error(`Windows release assets differ from SHA256SUMS.txt: ${name}`);
+    }
+  }
+}
+
 // A new build cannot safely replace artifacts from a previous attempt.
 export async function desktopReleaseState(tag, run = gh) {
   const assets = await checkRelease(publicRepository, tag, run);
@@ -128,13 +141,7 @@ export async function desktopReleaseState(tag, run = gh) {
   }
   const download = (ref, name) => run(['release', 'download', ref, '--repo', publicRepository,
     '--pattern', name, '--output', '-']);
-  const checksums = await download(tag, manifest);
-  const expected = files.map(name => {
-    const digest = assets.get(name).digest;
-    if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw new Error(`Missing SHA-256 for ${name}`);
-    return `${digest.slice(7)}  ${name}\n`;
-  }).join('');
-  if (checksums !== expected) throw new Error('Windows release assets differ from SHA256SUMS.txt');
+  verifyWindowsAssets(assets, files, await download(tag, manifest));
 
   const [installer] = files;
   const url = `https://github.com/${publicRepository}/releases/download/${tag}/${installer}`;
@@ -148,19 +155,26 @@ export async function desktopReleaseState(tag, run = gh) {
 
 async function attachDesktopAssets({ repository, tag, assetsDir, temporary, run }, { files, checksums }) {
   const existing = await checkRelease(repository, tag, run);
+  const verify = async (assets, options) => {
+    const remote = await run(['release', 'download', tag, '--repo', repository, '--pattern', manifest, '--output', '-']);
+    if (remote !== checksums) throw new Error('Published release checksums differ; version assets must not be overwritten');
+    verifyWindowsAssets(assets, files, checksums, options);
+  };
   // The four packages are independent of the desktop checksum manifest.
   // A retry may only fill gaps from the original Windows build.
   if (existing.has(manifest)) {
-    await run(['release', 'download', tag, '--repo', repository, '--pattern', manifest, '--dir', temporary]);
-    const remote = await readFile(path.join(temporary, manifest), 'utf8');
-    if (remote !== checksums) throw new Error('Published release checksums differ; version assets must not be overwritten');
+    await verify(existing, { partial: true });
   } else {
     const file = path.join(temporary, manifest);
     await writeFile(file, checksums);
     await run(['release', 'upload', tag, file, '--repo', repository]);
   }
   const missing = files.filter(name => !existing.has(name)).map(name => path.join(assetsDir, name));
-  if (missing.length) await run(['release', 'upload', tag, ...missing, '--repo', repository]);
+  if (missing.length) {
+    await run(['release', 'upload', tag, ...missing, '--repo', repository]);
+    // Only expose the update after GitHub confirms the original build's bytes.
+    await verify(await checkRelease(repository, tag, run));
+  }
 }
 
 export async function publishDesktopRelease({ repository: target, tag, assetsDir, commit = tag, run = gh }) {
