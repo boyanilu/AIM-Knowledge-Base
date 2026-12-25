@@ -83,9 +83,11 @@ window.__ModuleLoader__.load({
       const { path, filename, location, hasOriginalMarkdown, hasPdf } = result
       const address = AIMPreview.fileAddressFor(sessionId, undefined, path)
       const markdown = view === 'markdown'
-      const line = view === 'pdf' ? undefined : location?.startLine
+      // DSH loads text pages through params.line before calling revealLine.
+      // Wait for the entire excerpt in Markdown. Source tabs jump to its start.
+      const line = (markdown && location?.endLine) || location?.startLine
       const params = {}
-      if (Number.isSafeInteger(line) && line > 0) params.line = line
+      if (view !== 'pdf' && Number.isSafeInteger(line) && line > 0) params.line = line
       // Keep the file address stable across citations. The navigation payload
       // belongs to this opening only, and carries the whole range for markup.
       if (markdown) params.aimCitation = { ref, filename, location, hasOriginalMarkdown, hasPdf }
@@ -123,10 +125,15 @@ window.__ModuleLoader__.load({
 
     // Split only between top-level blocks. Tables, lists, fenced code and math
     // can span many source lines, including the boundary between text pages.
-    function excerpt(text, line, endLine) {
-      if (!line) return { before: text }
+    function excerpt({ text, joins }, startLine, endLine = startLine) {
+      if (!startLine) return { before: text }
+      // A joined source line becomes a closing fence, a blank and an opening
+      // fence. At a range boundary select the fence on the inside of the hit.
+      const single = startLine === endLine
+      const line = startLine + 2 * joins.filter(n => single ? n < startLine : n <= startLine).length
+      const lastLine = endLine + 2 * joins.filter(n => single ? n <= endLine : n < endLine).length
       const { children } = AIMPreview.fromMarkdown(text)
-      const selected = children.filter(node => node.position.end.line >= line && node.position.start.line <= (endLine || line))
+      const selected = children.filter(node => node.position.end.line >= line && node.position.start.line <= lastLine)
       if (!selected.length) return { before: text }
       const first = selected[0]
       const start = text.lastIndexOf('\n', first.position.start.offset - 1) + 1
@@ -283,13 +290,16 @@ window.__ModuleLoader__.load({
       const text = content.kind === 'text' ? content.text : ''
       const last = content.kind === 'text' ? content.pages.at(-1) : undefined
       const waiting = last && params?.line >= last.offset + last.lines && !content.eof
+      const startLine = citation?.location.startLine ?? params?.line
+      const endLine = citation?.location.endLine
+      const preview = React.useMemo(() => waiting ? null : AIMPreview.previewMath(text), [text, waiting])
       const sections = React.useMemo(() => {
-        const split = waiting ? { before: text } : excerpt(text, params?.line, citation?.location.endLine)
+        const split = preview ? excerpt(preview, startLine, endLine) : { before: text }
         for (const part of ['before', 'selected', 'after']) {
           if (split[part]) split[part] = safeImages(split[part] + (split.definitions ?? ''))
         }
         return split
-      }, [text, params, waiting])
+      }, [text, preview, startLine, endLine])
       const pathImages = React.useMemo(() => citationImages(resourceAddress), [resourceAddress])
       const labels = React.useMemo(() => ({
         code: { copyLabel: t('copy'), copiedLabel: t('copied') }, footnotes: t('footnotes'),
