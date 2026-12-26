@@ -15,7 +15,7 @@ if (!app || (!windows && process.platform !== "darwin")) {
 }
 const web = windows ? path.join(app, "resources", "web") : path.join(app, "Contents", "Resources", "web");
 const executable = windows ? path.join(app, "AIM Knowledge Base.exe") : path.join(app, "Contents", "MacOS", "SAG");
-const iconName = windows ? "aim-kb.png" : "shanghuo-emblem.png";
+const iconName = "shanghuo-emblem.png";
 function verifySignature() {
   if (windows) return;
   const result = spawnSync("codesign", ["--verify", "--deep", "--strict", app], { encoding: "utf8" });
@@ -68,15 +68,14 @@ try {
     await delay(100);
   }
   assert.equal(ready, true, output);
-  if (windows) {
-    const html = await (await fetch(`${origin}/login`)).text();
-    assert.match(html, /<title>AIM Knowledge Base<\/title>/);
-    // The initial response contains the icon link while the login form hydrates.
-    assert.match(html, /<link rel="icon" href="\/aim-kb\.png"/);
-    assert.doesNotMatch(html, /火箭设计智能体|shanghuo-emblem|beihang-emblem/);
-    for (const legacy of ["shanghuo-emblem.png", "beihang-emblem.png", "sag-icon.png"]) {
-      assert.equal((await fetch(`${origin}/${legacy}`)).status, 404);
-    }
+  for (const locale of ["zh-CN", "en-US"]) {
+    const html = await (await fetch(`${origin}/login`, { headers: { "Accept-Language": locale } })).text();
+    assert.match(html, /<title>火箭设计智能体<\/title>/);
+    assert.match(html, /<link rel="icon" href="\/shanghuo-emblem\.png"/);
+    assert.doesNotMatch(html, /AIM Knowledge Base|aim-kb\.png|beihang-emblem|sag-icon/);
+  }
+  for (const unused of ["aim-kb.png", "beihang-emblem.png", "sag-icon.png"]) {
+    assert.equal((await fetch(`${origin}/${unused}`)).status, 404);
   }
   const optimized = await fetch(`${origin}/_next/image?url=%2F${iconName}&w=64&q=75`, {
     headers: { Accept: "image/webp" },

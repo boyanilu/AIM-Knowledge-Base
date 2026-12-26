@@ -29,13 +29,13 @@ for (const scenario of ["fresh", "unset", "nas"] as const) test(`${scenario} sta
     }
   }
   const handlers = new Map<string, unknown>(); const scheduled: Array<() => void> = [];
-  const windows: Array<{ file: string; url: string; options: { webPreferences?: { additionalArguments?: string[]; preload?: string } } }> = []; let checks = 0; let localStarts = 0;
+  const windows: Window[] = []; let checks = 0; let localStarts = 0;
   let menu: Array<{ label?: string; submenu?: Array<{ label?: string; click?: () => void }> }> = [];
   class Window extends EventEmitter {
     file = "";
     url = "";
     webContents = { on() {}, setWindowOpenHandler() {}, send() {} };
-    readonly options: { webPreferences?: { additionalArguments?: string[]; preload?: string } };
+    readonly options: { title?: string; icon?: string; webPreferences?: { additionalArguments?: string[]; preload?: string } };
     constructor(options: typeof this.options = {}) { super(); this.options = options; windows.push(this); }
     async loadFile(file: string) { this.file = file; }
     async loadURL(url: string) { this.url = url; }
@@ -79,7 +79,14 @@ for (const scenario of ["fresh", "unset", "nas"] as const) test(`${scenario} sta
   assert.equal(windows.find(window => window.url)?.url, scenario === "nas"
     ? "https://nas.example/app/sag/chat" : "http://127.0.0.1:3000");
   assert.equal(localStarts, scenario === "nas" ? 0 : 1);
-  const preferences = windows.find(window => window.url)?.options.webPreferences;
+  const main = windows.find(window => window.url);
+  if (scenario === "fresh") {
+    const splash = windows.find(window => window.file.endsWith("splash.html"));
+    assert.equal(splash?.options.title, "火箭设计智能体");
+    assert.equal(main?.options.title, splash.options.title);
+    assert.equal(main.options.icon, path.join(directory, "assets", "shanghuo.png"));
+  }
+  const preferences = main?.options.webPreferences;
   assert.deepEqual(Array.from(preferences?.additionalArguments ?? []), scenario === "nas" ? [] : ["--sag-api-port=49152"]);
   if (scenario === "nas") assert.equal(preferences?.preload, undefined);
   assert.equal(scheduled.length, 1, "normal startup retains updater discovery");
