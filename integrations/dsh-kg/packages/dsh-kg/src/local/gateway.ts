@@ -2,6 +2,7 @@ import {
   decodeLocalEvidenceRef,
   encodeLocalEvidenceRef,
   type CreateSourceRequest,
+  type FormulaRequest,
   type KgApiClient,
   type KgChunk,
   type KgCitation,
@@ -51,6 +52,7 @@ export interface KgGateway {
   search(request: KgSearchRequest, signal: AbortSignal): Promise<KgGatewaySearchResult>
   read(request: { readonly evidenceRef: string }, signal: AbortSignal): Promise<KgChunk>
   readImage(request: { readonly imageUrl: string; readonly maxBytes: number }, signal: AbortSignal): Promise<KgDownloadedImage>
+  readFormula(request: FormulaRequest, signal: AbortSignal): Promise<KgDownloadedImage>
   listDocuments(sourceId: string, signal: AbortSignal): Promise<readonly KgDocument[]>
   getDocument(sourceId: string, documentId: string, signal: AbortSignal): Promise<KgDocument>
   uploadFile(request: KgFileUpload, signal: AbortSignal): Promise<KgDocument>
@@ -76,7 +78,10 @@ export function createKgGateway(api: KgApiClient): KgGateway {
         images: result.images,
         evidences: result.sections.map(section => ({
           ...section,
-          evidenceRef: encodeLocalEvidenceRef({ v: 1, sourceId: section.sourceId, chunkId: section.chunkId }),
+          evidenceRef: encodeLocalEvidenceRef({
+            v: 1, sourceId: section.sourceId, chunkId: section.chunkId,
+            ...(section.content.includes('$$') && section.citation ? { revision: section.citation.revision } : {}),
+          }),
         })),
       }
     },
@@ -85,6 +90,7 @@ export function createKgGateway(api: KgApiClient): KgGateway {
       return api.readChunk(ref.sourceId, ref.chunkId, signal)
     },
     readImage: (request, signal) => api.downloadImage(request.imageUrl, signal, request.maxBytes),
+    readFormula: (request, signal) => api.downloadFormula(request, signal),
     listDocuments: (sourceId, signal) => api.listDocuments(sourceId, signal),
     getDocument: (sourceId, documentId, signal) => api.getDocument(sourceId, documentId, signal),
     uploadFile: (request, signal) => api.uploadFile(request, signal),

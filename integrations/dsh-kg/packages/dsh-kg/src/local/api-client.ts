@@ -156,6 +156,15 @@ export interface LocalEvidenceRef {
   readonly v: 1
   readonly sourceId: string
   readonly chunkId: string
+  readonly revision?: string
+}
+
+export interface FormulaRequest {
+  readonly sourceId: string
+  readonly chunkId: string
+  readonly index: number
+  readonly revision?: string
+  readonly maxBytes: number
 }
 
 interface KgErrorPayload {
@@ -320,7 +329,7 @@ function encodePath(value: string): string {
 
 /** Encode a canonical local KG evidence reference. */
 export function encodeLocalEvidenceRef(ref: LocalEvidenceRef): string {
-  return Buffer.from(JSON.stringify({ v: 1, sourceId: ref.sourceId, chunkId: ref.chunkId }), 'utf8').toString('base64url')
+  return Buffer.from(JSON.stringify({ v: 1, sourceId: ref.sourceId, chunkId: ref.chunkId, revision: ref.revision }), 'utf8').toString('base64url')
 }
 
 /** Decode and strictly validate a canonical local KG evidence reference. */
@@ -330,9 +339,13 @@ export function decodeLocalEvidenceRef(encoded: string): LocalEvidenceRef {
     if (!encoded || !/^[A-Za-z0-9_-]+$/.test(encoded)) throw new Error('invalid alphabet')
     const decoded = Buffer.from(encoded, 'base64url').toString('utf8')
     const value = object(JSON.parse(decoded), 'evidence reference')
-    if (Object.keys(value).sort().join(',') !== 'chunkId,sourceId,v') throw new Error('unexpected fields')
+    const revision = value.revision
+    if (revision !== undefined && (typeof revision !== 'string' || !/^[a-f0-9]{64}$/u.test(revision))) throw new Error('invalid revision')
     if (value.v !== 1) throw new Error('unsupported version')
-    const ref = { v: 1 as const, sourceId: string(value.sourceId, 'evidence reference sourceId'), chunkId: string(value.chunkId, 'evidence reference chunkId') }
+    const ref = {
+      v: 1 as const, sourceId: string(value.sourceId, 'evidence reference sourceId'), chunkId: string(value.chunkId, 'evidence reference chunkId'),
+      ...(revision === undefined ? {} : { revision }),
+    }
     if (encodeLocalEvidenceRef(ref) !== encoded) throw new Error('non-canonical encoding')
     return ref
   } catch (error) {
@@ -539,7 +552,22 @@ export class KgApiClient {
   }
 
   async downloadImage(imageUrl: string, signal: AbortSignal, maxBytes: number): Promise<KgDownloadedImage> {
-    const target = imageAssetTarget(this.descriptor.apiUrl, imageUrl)
+    return this.fetchImage(imageAssetTarget(this.descriptor.apiUrl, imageUrl), signal, maxBytes)
+  }
+
+  async downloadFormula(request: FormulaRequest, signal: AbortSignal): Promise<KgDownloadedImage> {
+    const { sourceId, chunkId, index, revision, maxBytes } = request
+    if (!Number.isSafeInteger(index) || index < 1
+      || [sourceId, chunkId].some(id => !id || id === '.' || id === '..' || /[\\/]/u.test(id))) invalidImageUrl()
+    const url = new URL(`${this.descriptor.apiUrl}/sources/${encodePath(sourceId)}/chunks/${encodePath(chunkId)}/formula-image`)
+    url.searchParams.set('index', String(index))
+    if (revision) url.searchParams.set('revision', revision)
+    const image = await this.fetchImage({ url, sourceId, name: 'formula' }, signal, maxBytes)
+    const ext = image.mediaType === 'image/jpeg' ? 'jpg' : image.mediaType.slice(6)
+    return { ...image, name: `formula-${index}.${ext}` }
+  }
+
+  private async fetchImage(target: ReturnType<typeof imageAssetTarget>, signal: AbortSignal, maxBytes: number): Promise<KgDownloadedImage> {
     let response: Response
     try {
       response = await this.fetch(target.url.href, {

@@ -47,7 +47,8 @@ export const KG_LOCAL_SYSTEM_PROMPT = [
   'Local keyword hits may be excerpts. kg_read can recover omitted text or links within the same chunk.',
   'For each cited passage with citation_href, use the same number and exact path every time. Link every inline citation as [[1]](citation_href) and the entire entry in any source list as [[1] Title and location](citation_href). Replace citation_href with the returned path in both places. Link adjacent citations separately. Use filename for the document title. Never link evidence_ref.',
   'Use kg_status for diagnostics and kg_list_sources to resolve knowledge base IDs or list available sources.',
-  'Transform supplied text directly. When a returned illustration helps explain the answer, copy its figure_markdown where it fits. Use the results already in hand for illustrations. Reserve kg_read_image for inspecting an image the user asks about.',
+  'Transform supplied text directly. When a returned illustration helps explain the answer, copy its figure_markdown where it fits. Use the results already in hand for illustrations. Reserve kg_read_image for requested image inspection or verifying a specific suspected formula OCR error.',
+  'For a requested or necessary formula check, use kg_read_image with evidence_ref and formula_index (1-based display equation order in the full chunk). Compare the crop to the text, report discrepancies and cite that passage. Never claim verification without seeing the crop.',
   'Only manage sources and documents on request. Document deletion requires user approval.',
 ].join(' ')
 

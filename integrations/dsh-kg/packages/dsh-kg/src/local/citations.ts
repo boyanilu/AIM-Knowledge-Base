@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import type { KgConnectionManager } from '../connection/manager.js'
 import type { KgConnectionDescriptor } from '../connection/types.js'
 import { connectLocal, type ConnectionManager, type LocalConnection } from '../tools/local.js'
-import type { KgCitation } from './api-client.js'
+import { KgApiError, type KgCitation } from './api-client.js'
 import { AnswerFigures, type FigureHit } from './answer-figures.js'
 import { linkCitations } from './citation-links.js'
 import { materializePreview, PreviewFailure, prunePreviews } from './preview.js'
@@ -77,7 +77,7 @@ export class CitationPreviews {
     const sessionId = query.get('sessionId')
     const view = query.get('view') ?? 'markdown'
     if (!ref || !/^c_[\w-]{22}$/u.test(ref) || !sessionId || sessionId.length > 256
-      || (view !== 'markdown' && view !== 'source' && view !== 'original' && view !== 'pdf')) {
+      || (view !== 'markdown' && view !== 'source' && view !== 'original' && view !== 'pdf' && view !== 'formula')) {
       return reply(400, { message: '引用地址无效。' })
     }
     try {
@@ -89,6 +89,18 @@ export class CitationPreviews {
         return reply(403, { message: '此引用不属于当前会话或知识库连接。' })
       }
       const target = JSON.parse(record) as CitationTarget
+      if (view === 'formula') {
+        const index = Number(query.get('index'))
+        if (!target.chunkId || !Number.isSafeInteger(index) || index < 1) return reply(400, { message: '公式序号无效。' })
+        if (!connection.capabilities.capabilities.includes('knowledge.read')) return reply(403, { message: '暂无读取权限。' })
+        if (!connection.capabilities.capabilities.includes('knowledge.read.formula')) return reply(404, { message: '请升级知识库以查看公式原图。' })
+        const image = await connection.gateway.readFormula({
+          sourceId: target.sourceId, chunkId: target.chunkId, revision: target.revision, index, maxBytes: 10 * 1024 * 1024,
+        }, AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]))
+        return new Response(new Uint8Array(image.data), { headers: {
+          'Content-Type': image.mediaType, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+        } })
+      }
       const key = `${ref}/${view}`
       let flight = this.pending.get(key)
       if (!flight) {
@@ -103,6 +115,7 @@ export class CitationPreviews {
       }
       return reply(200, await flight)
     } catch (error) {
+      if (error instanceof KgApiError && view === 'formula') return reply(error.status, { message: '公式原图不可用。' })
       if (error instanceof PreviewFailure) return reply(error.status, { message: error.message })
       return reply(502, { message: '无法加载原文，请检查知识库连接并重试。' })
     }

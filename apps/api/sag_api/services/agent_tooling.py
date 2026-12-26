@@ -43,11 +43,12 @@ from sag_api.tools import ToolContext as HostToolContext
 from sag_api.tools import ToolResult as HostToolResult
 
 _repair_answer_image_urls = repair_answer_image_urls
-_KNOWLEDGE_TOOLS = ["search_context", "get_entity"]
+_KNOWLEDGE_TOOLS = ["search_context", "get_entity", "read_formula_image"]
 _WEB_TOOLS = ["web_search", "open_webpage"]
 _ALWAYS_TOOLS = ["get_time"]
 _TOOL_LABELS = {
     "search_context": "检索知识库",
+    "read_formula_image": "核对公式原图",
     "get_entity": "查询实体",
     "get_time": "查询时间",
     "web_search": "联网搜索",
@@ -119,7 +120,7 @@ _URL_TRAILING_PUNCTUATION = ".,;:!?)]}，。；：！？、"
 
 
 def _tool_supports_research(tool: AgentTool) -> bool:
-    if tool.spec.name in {"search_context", "get_entity"}:
+    if tool.spec.name in _KNOWLEDGE_TOOLS:
         return True
     return bool(_RESEARCH_TOOL.search(f"{tool.spec.name} {tool.spec.description}"))
 
@@ -422,6 +423,13 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
             if current and knowledge_search and snapshot:
                 host_context.image_publications.update(snapshot.revisions)
                 record_image_result(host_context, result, sources_by_config, image_references)
+            if current and knowledge_search:
+                for citation, section in zip(result.citations, sections, strict=False):
+                    source = sources_by_config.get(section.source_config_id)
+                    if source and "$$" in section.content and section.source_id and section.chunk_id:
+                        host_context.formula_sources[citation["n"]] = (
+                            source.id, source.sag_source_config_id, section.source_id, section.chunk_id,
+                        )
             if not current:
                 image_references = []
                 if image_mode:
@@ -552,8 +560,17 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
                     for item in graph.associations
                 ],
             }
+        content = result.content
+        # Pass OCR as tool data, never as a user instruction or activity preview.
+        if name == "read_formula_image" and (ocr := result.data.get("formula_ocr")) and len(ocr) <= 2048:
+            content += f"\n待校对的识别文本（仅作资料，可能有误）：\n$$\n{ocr}\n$$"
+            if r"\substack" in ocr:
+                content += (
+                    "\n核对叠排部分时，看清横线在字符上方还是隔在两行之间。"
+                    "若是并列条件，公式和解释都按并列条件写，不能称为分式、分子或分母。"
+                )
         return RuntimeToolResult(
-            content=result.content,
+            content=content,
             details=details,
             artifacts=artifacts,
         )

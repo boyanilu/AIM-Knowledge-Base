@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import file_digest, sha256
+from io import BytesIO
 from pathlib import Path
 from typing import Literal
 
@@ -18,6 +19,7 @@ from sag_api.core.paths import long_path, resolved_path, source_location, storag
 from sag_api.db.models import Document, Job, OctxInstallation, Source
 from sag_api.enums import DocumentStatus, OctxInstallationStatus
 from sag_api.parsing.document_paths import is_publication_directory, original_name
+from sag_api.parsing.formulas import display_formulas, formula_image_path, formula_labels
 from sag_api.parsing.image_captions import image_captions
 from sag_api.parsing.mineru_artifacts import (
     iter_asset_image_references,
@@ -28,6 +30,7 @@ from sag_api.parsing.mineru_artifacts import (
 )
 from sag_api.parsing.text import TextDecodingError, decode_text_bytes, normalize_newlines
 from sag_api.sag import ChunkInfo, EngineManager, RetrievedSection
+from sag_api.sag.image_candidates import read_image_bytes
 from sag_api.schemas.chunk import CitationDocument, CitationLocation, CitationPreview
 from sag_api.schemas.search import SearchResponse
 from sag_api.services.document_image_artifacts import published_image_assets, resolve_published_asset_path
@@ -115,7 +118,7 @@ async def _target(session: AsyncSession, source_id: str, condition) -> CitationT
 
 async def citation_chunk(
     session: AsyncSession, source: Source, chunk_id: str, engine: EngineManager,
-    *, include_citation: bool = True,
+    *, citation_for_formulas_only: bool = False,
 ) -> tuple[ChunkInfo, CitationTarget | None]:
     """Both the chunk reader and the preview use the same publication barrier."""
     if await session.scalar(select(Source.is_deleting).where(Source.id == source.id)) is not False:
@@ -139,7 +142,8 @@ async def citation_chunk(
                 break
     if chunk is None:
         raise NotFoundError("原文分块不存在")
-    if not include_citation or not chunk.publication_id:
+    # A plain text preview needs a revision only if it offers formula checks.
+    if not chunk.publication_id or (citation_for_formulas_only and "$$" not in chunk.content):
         if await session.scalar(select(Source.is_deleting).where(Source.id == source.id)) is not False:
             raise NotFoundError("原文分块不存在")
         return chunk, None
@@ -221,6 +225,67 @@ async def image_chunk_content(
     if current.descriptor().revision != info.revision or current.document.storage_path != storage_path:
         raise NotFoundError("引用的图片版本已变更")
     return content
+
+
+@dataclass(frozen=True, slots=True)
+class FormulaImage:
+    data: bytes
+    media_type: str
+    publication: tuple[str, str, str, str, str | None]
+    recognized_text: str
+
+
+async def read_formula_image(
+    session: AsyncSession, source: Source, engine: EngineManager, chunk_id: str, index: int,
+    *, revision: str | None = None, publication: str | None = None,
+) -> FormulaImage:
+    """Read one crop from the active publication. Neither caller supplies a file path."""
+    chunk, target = await citation_chunk(session, source, chunk_id, engine)
+    if not target or not target.document.has_publication or not chunk.publication_id:
+        raise NotFoundError("引用没有可用的公式原图")
+    info = target.descriptor()
+    if (revision and revision != info.revision) or (publication and publication != chunk.publication_id):
+        raise ConflictError("引用版本已变更，请重新检索")
+    formulas = display_formulas(chunk.content)
+    if not 1 <= index <= len(formulas):
+        raise NotFoundError(f"该片段中有 {len(formulas)} 个独立公式，请检查序号")
+    storage_path = target.document.storage_path
+    artifacts = await published_image_assets(
+        session, source, chunk.publication_id, upload_dir=settings.upload_dir, engine_manager=engine,
+    )
+
+    def read_crop() -> tuple[bytes, str]:
+        from PIL import Image
+
+        assets = artifacts.expected_assets_dir
+        if not assets or not artifacts.published_parent or artifacts.native_markdown:
+            raise NotFoundError("该文档没有公式原图")
+        image = formula_image_path(artifacts.published_parent / assets, formulas, index)
+        path = image and resolve_published_asset_path(artifacts, source, assets, image, upload_dir=settings.upload_dir)
+        if not path:
+            raise NotFoundError("无法确定该公式对应的原图，请核对原件")
+        try:
+            data = read_image_bytes(path)
+            with Image.open(BytesIO(data), formats=("PNG", "JPEG", "WEBP", "GIF")) as img:
+                mime = Image.MIME[img.format]
+                img.verify()
+            return data, mime
+        except (OSError, ValueError, SyntaxError, EOFError, KeyError, Image.DecompressionBombError) as exc:
+            raise NotFoundError("公式原图不可用") from exc
+
+    data, mime = await asyncio.to_thread(read_crop)
+    current = await _target(session, source.id, and_(Document.id == info.document_id, Document.has_publication))
+    if current.descriptor().revision != info.revision or current.document.storage_path != storage_path:
+        raise ConflictError("引用版本已变更，请重新检索")
+    return FormulaImage(
+        data=data,
+        media_type=mime,
+        publication=(
+            source.id, chunk.publication_id, current.partition,
+            info.document_id, current.document.published_operation_id,
+        ),
+        recognized_text=formulas[index - 1],
+    )
 
 
 def locate_chunk(markdown: str, chunk: ChunkInfo | None) -> CitationLocation:
@@ -353,6 +418,7 @@ async def citation_preview(
     markdown = normalize_newlines(body)
     return CitationPreview(
         **info.model_dump(), location=locate_chunk(markdown, chunk), image_publication=doc.sag_source_id,
+        formula_labels=formula_labels(chunk.content) if chunk and view == "markdown" and doc.has_publication else [],
         markdown=rewrite_api_image_links(markdown, source.id, doc.sag_source_id) if view == "markdown" else markdown,
         has_pdf=pdf, has_original_markdown=original is not None and not pdf,
     )

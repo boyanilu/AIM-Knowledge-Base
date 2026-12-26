@@ -108,6 +108,12 @@ Headless 命令行只接收文本任务，也没有图形预览。以图检索�
 
 需要显示图片时，将图片命中的原始 `imageUrl` 原样传给 `kg_read_image`；如果正文中有图注明确的 KG 资产图片链接，也可以使用该完整链接。插件只接受当前 KG 源下的图片资产地址，按 DSH 附件大小限制下载，并通过附件服务保存图片。浏览器视图使用会话级授权加载附件，不会暴露 Connector Token，也不要求公开图片 URL。
 
+### 核对公式原图
+
+在本地模式中打开一条引用，在原文顶部选择公式并点击「查看公式原图」。选项按该片段内独立公式的顺序排列。切换选项只加载选中的一张，收起后停止加载。打开引用、检索和读取正文时不会下载这些公式截图。
+
+需要模型复核时，可以直接说「请对照原图检查式（2-3）的上下标，说明与识别文本有什么差异」。支持 `knowledge.read.formula` 的服务允许 `kg_read_image` 使用 `{"evidence_ref":"<检索命中的引用>","formula_index":2}` 获取原图。序号 2 指完整分块中的第二个独立公式。核验需要能接收图片的对话模型。行内公式、缺少 MinerU 截图或无法唯一匹配的公式，请查阅原始文件。
+
 ## 问答 skill
 
 配套的 [kg-knowledge-qa](../../../skills/kg-knowledge-qa/SKILL.md) 根据问题和证据决定检索深度。用户指定的范围、次数和深度优先。没有指定时，skill 不设固定轮数或调用次数。证据充分时可以直接作答，关键依据仍有缺口时继续沿线索核实。
@@ -156,7 +162,7 @@ Headless 命令行只接收文本任务，也没有图形预览。以图检索�
 | `kg_list_documents` | 无 | `source_id` 为一个 `sources[].id` 字符串。只在目标是默认库或唯一库时省略。 |
 | `kg_get_document` | `document_id` 为该库的 `documents[].id` 字符串 | `source_id` 同上。清单已给出所需状态时无需再查。 |
 | `kg_read` | `evidence_ref` 为单条命中的原始引用字符串 | `offset` 为从 0 开始的 Unicode 字符偏移量。正整数 `max_chars` 省略时取配置上限 `maxReadChars`，默认 40,000。仅嵌入模式可用布尔值 `include_events` 附带相关事件摘要，默认 `false`。 |
-| `kg_read_image` | `image_url` 为命中的完整 `imageUrl` 字符串，保留查询参数 | `caption` 为图注字符串，默认使用文件名。 |
+| `kg_read_image` | 插图传完整的 `image_url`，保留查询参数。公式传 `evidence_ref` 和从 1 起算的 `formula_index`。 | `caption` 为图注字符串，默认使用文件名。 |
 
 `kg_search` 的 `source_ids` 按知识库限定范围。书名和文件名是 `query` 中的检索词，搜索仍可能返回同库其他文档。只允许使用指定文件时，逐条核对标题和出处，只引用该文件，忽略其他命中。无法确认归属时说明缺项。
 
@@ -174,6 +180,7 @@ Headless 命令行只接收文本任务，也没有图形预览。以图检索�
 | 同轮查另一项独立依据 | `kg_search` | `{"query":"圆轴 扭转角","source_ids":["src-demo"],"strategy":"vector","limit":8}` |
 | 读取指定命中的前 500 个字符 | `kg_read` | `{"evidence_ref":"<evidence_ref>","offset":0,"max_chars":500}` |
 | 展示图片并自定图注 | `kg_read_image` | `{"image_url":"<imageUrl>","caption":"轴向变形示意图"}` |
+| 核对片段中的第二个独立公式 | `kg_read_image` | `{"evidence_ref":"<evidence_ref>","formula_index":2}` |
 | 查看库中文档 | `kg_list_documents` | `{"source_id":"src-demo"}` |
 | 查询某份文档的处理状态 | `kg_get_document` | `{"source_id":"src-demo","document_id":"doc-7"}` |
 | 仅嵌入模式，查已配置的命名空间 | `kg_search` | `{"query":"图纸比例","namespaces":["manual"],"mode":"fast","limit":8}` |
