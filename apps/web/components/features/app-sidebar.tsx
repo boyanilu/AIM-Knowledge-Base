@@ -17,7 +17,7 @@ import {
 import { toast } from "sonner";
 
 import { api, ApiError } from "@/lib/api";
-import { AIM_DESKTOP, PRODUCT_ICON } from "@/lib/branding";
+import { PRODUCT_ICON } from "@/lib/branding";
 import { relativeTime } from "@/lib/format";
 import {
   WORKSPACE_SECTIONS,
@@ -66,20 +66,14 @@ function Brand() {
               height={32}
               priority
               aria-hidden="true"
-              className={AIM_DESKTOP ? "size-8 shrink-0" : "size-8 shrink-0 rounded-full bg-white object-contain"}
+              className="size-8 shrink-0 rounded-full bg-white object-contain"
             />
             <div className="grid flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
               <span className="flex min-w-0 items-center gap-1.5">
-                <span className={AIM_DESKTOP ? "truncate text-sm font-semibold" : "truncate text-base font-semibold"}>
-                  {productName}
-                </span>
-                {!AIM_DESKTOP && <AppVersionBadge />}
+                <span className="truncate text-base font-semibold">{productName}</span>
+                <AppVersionBadge />
               </span>
-              {AIM_DESKTOP ? (
-                <span className="mt-1 flex"><AppVersionBadge /></span>
-              ) : (
-                <span className="truncate text-xs text-muted-foreground">{t("brandTagline")}</span>
-              )}
+              <span className="truncate text-xs text-muted-foreground">{t("brandTagline")}</span>
             </div>
           </Link>
         </SidebarMenuButton>

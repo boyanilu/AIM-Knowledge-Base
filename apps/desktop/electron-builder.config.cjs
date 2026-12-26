@@ -1,6 +1,10 @@
 // Native releases are built on the target OS. Keep the existing Mac signing identity.
 const windows = process.platform === "win32";
+// Keep the package name, executable and Electron userData directory stable.
 const windowsProduct = "AIM Knowledge Base";
+const portalName = require("../web/messages/zh-CN.json").Metadata.productName;
+// electron-builder converts this PNG for the app and the NSIS installer/uninstaller.
+const icon = "assets/shanghuo.png";
 const updateBaseUrl = process.env.SAG_UPDATE_BASE_URL?.replace(/\/+$/, "");
 const updateGitHubRepository = process.env.SAG_UPDATE_GITHUB_REPOSITORY?.trim();
 const shouldNotarize = process.env.SAG_NOTARIZE === "true";
@@ -35,7 +39,7 @@ module.exports = {
     extraMetadata: {
       name: "aim-knowledge-base-desktop",
       productName: windowsProduct,
-      description: "AIM Knowledge Base for Windows",
+      description: portalName,
       author: { name: "AIM Knowledge Base contributors" },
     },
   }),
@@ -50,10 +54,10 @@ module.exports = {
   },
   files: [
     "dist/**/*",
-    windows ? "assets/aim-splash.html" : "assets/splash.html",
+    "assets/splash.html",
     "assets/workspaces.html",
     "assets/workspaces.js",
-    windows ? "assets/aim.png" : "assets/icon-master.png",
+    icon,
     "package.json"
   ],
   extraResources: [
@@ -71,7 +75,7 @@ module.exports = {
     }
   ],
   mac: {
-    icon: "assets/icon.icns",
+    icon,
     category: "public.app-category.productivity",
     target: [
       {
@@ -92,7 +96,7 @@ module.exports = {
     sign: false
   },
   win: {
-    icon: "assets/aim.ico",
+    icon,
     target: [
       {
         target: "nsis",
@@ -109,10 +113,7 @@ module.exports = {
     include: "assets/installer.nsh",
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
-    shortcutName: windowsProduct,
-    installerIcon: "assets/aim.ico",
-    uninstallerIcon: "assets/aim.ico",
-    installerHeaderIcon: "assets/aim.ico",
+    shortcutName: portalName,
     differentialPackage: true,
     deleteAppDataOnUninstall: false
   },
