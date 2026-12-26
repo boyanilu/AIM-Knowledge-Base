@@ -932,7 +932,75 @@ async def test_connector_citation_preview_is_bound_to_the_published_document(mon
 
 
 @pytest.mark.asyncio
-async def test_connector_token_cannot_call_sag_control_plane_apis():
+async def test_formula_image_is_read_only_on_request_and_bound_to_the_citation(monkeypatch):
+    from base64 import b64decode
+
+    from sag_api.enums import JobType
+    from sag_api.sag.dto import ChunkInfo
+    from sag_api.services import citation_preview
+
+    async with _connector_api_resource() as (client, app, jwt, headers, sid, _ids):
+        doc_id, operation = uuid4().hex, uuid4().hex
+        base = Path(settings.upload_dir) / storage_id(sid) / storage_id(doc_id)
+        assets = base / "parsed.book.assets"
+        (assets / "images").mkdir(parents=True)
+        png = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        (assets / "images" / "selected.png").write_bytes(png)
+        (base / "outside.png").write_bytes(png)
+        (assets / "structured_content.json").write_text(json.dumps({"pages": [{"blocks": [
+            {"type": "equation", "content": "x", "image_source": "images/../../outside.png"},
+            {"type": "equation", "content": "y", "image_source": "images/selected.png"},
+        ]}]}))
+        async with SessionLocal() as session:
+            session.add(Document(
+                id=doc_id, source_id=sid, filename="book.pdf", storage_path=str(base / "original.pdf"),
+                status=DocumentStatus.READY, sag_source_id="equations", published_operation_id=operation,
+            ))
+            await session.flush()
+            session.add(Job(
+                source_id=sid, document_id=doc_id, status=JobStatus.SUCCEEDED, type=JobType.PROCESS_DOCUMENT,
+                payload={"process_request": {"context": {"operation_id": operation}},
+                         "parsed_artifact": {"path": str(base / "parsed.book.md")}},
+            ))
+            await session.commit()
+
+        text = "$$\nx\n$$$$\ny\n$$"
+
+        async def chunk(_partition, key, **kwargs):
+            return ChunkInfo(chunk_id=key, publication_id="equations", content=text)
+
+        async def markdown(*args, **kwargs):
+            return text
+
+        monkeypatch.setattr(app.state.engine_manager, "get_chunk", chunk)
+        monkeypatch.setattr(app.state.engine_manager, "get_document_markdown", markdown)
+        url = f"/api/v1/sources/{sid}/chunks/ch"
+        with monkeypatch.context() as patch:
+            patch.setattr(citation_preview, "formula_image_path", lambda *_: pytest.fail("eager formula lookup"))
+            web = (await client.get(url, headers=jwt)).json()
+            record = (await client.get(url, headers=headers)).json()
+            revision = record["citation"]["revision"]
+            assert web["formulas"] == {"labels": ["x", "y"], "revision": revision}
+            preview = await client.get(f"{url}/preview", headers=headers, params={"revision": revision})
+            assert preview.json()["formula_labels"] == ["x", "y"]
+            assert "selected.png" not in preview.text and "data:image" not in preview.text
+        image = f"{url}/formula-image"
+        assert (await client.get(image, params={"index": 2})).status_code == 401
+        for auth in (jwt, headers):
+            result = await client.get(image, params={"index": 2, "revision": revision}, headers=auth)
+            assert result.content == png and result.headers["content-type"] == "image/png"
+            assert "no-store" in result.headers["cache-control"]
+        assert (await client.get(image, params={"index": 1}, headers=headers)).status_code == 404
+        assert (await client.get(image, params={"index": 3}, headers=headers)).status_code == 404
+        for auth in (jwt, headers):
+            stale = await client.get(image, params={"index": 2, "revision": "0" * 64}, headers=auth)
+            assert stale.status_code == 409 and "image/" not in stale.headers["content-type"]
+        (assets / "images" / "selected.png").unlink()
+        assert (await client.get(image, params={"index": 2}, headers=jwt)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_connector_token_cannot_call_sag_control_plane_apis(monkeypatch):
     async with _connector_api_resource() as (
         client,
         _app,
@@ -956,6 +1024,8 @@ async def test_connector_token_cannot_call_sag_control_plane_apis():
         delete_target_id = delete_target.json()["id"]
         source_ids.append(delete_target_id)
 
+        # Formula reads are available even without the optional image search capability.
+        monkeypatch.setattr(settings, "embedding_model", "Qwen/Qwen3-Embedding-4B")
         connector_model = await client.get("/api/v1/system/model-config", headers=connector_headers)
         connector_capabilities = await client.get("/api/v1/system/dsh", headers=connector_headers)
         connector_agents = await client.get("/api/v1/agents", headers=connector_headers)
@@ -977,6 +1047,7 @@ async def test_connector_token_cannot_call_sag_control_plane_apis():
                 "sources.create",
                 "knowledge.search",
                 "knowledge.read",
+                "knowledge.read.formula",
                 "knowledge.citation_preview",
                 "documents.list",
                 "documents.get",

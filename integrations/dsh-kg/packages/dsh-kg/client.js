@@ -51,11 +51,15 @@ window.__ModuleLoader__.load({
     const MARKDOWN = '@aim-lab/dsh-kg/markdown'
     const messages = {
       zh: {
+        formula: '查看公式原图', hideFormula: '收起公式原图', selectFormula: '选择本片段中的公式',
+        formulaAlt: '本片段第 {index} 个公式的原图', formulaLoading: '正在读取公式原图…', formulaFailed: '无法获取该公式的原图，请核对原件。',
         title: '知识库原文', readOnly: '只读', loading: '正在读取原文…', failed: '原文暂时无法打开，请检查知识库连接。', retry: '重试',
         source: '源码', pdf: '原始 PDF', original: '原始 Markdown', section: '章节', document: '全文',
         line: '第 {range} 行', lines: '第 {range} 行', locate: '回到引用', copy: '复制', copied: '已复制', footnotes: '脚注',
       },
       en: {
+        formula: 'View original formula', hideFormula: 'Hide original formula', selectFormula: 'Select a formula in this passage',
+        formulaAlt: 'Original image of formula {index} in this passage', formulaLoading: 'Loading formula image…', formulaFailed: 'This formula image is unavailable. Check the original document.',
         title: 'Knowledge base', readOnly: 'Read-only', loading: 'Opening document…', failed: 'Could not open the document. Check the knowledge base connection.', retry: 'Retry',
         source: 'Source', pdf: 'Original PDF', original: 'Original Markdown', section: 'Section', document: 'Full text',
         line: 'Line {range}', lines: 'Lines {range}', locate: 'Go to citation', copy: 'Copy', copied: 'Copied', footnotes: 'Footnotes',
@@ -80,7 +84,7 @@ window.__ModuleLoader__.load({
       if (signal.aborted || tab.signal.aborted) return
       if (!response?.ok || !result?.path) throw new Error(result?.message || t('failed'))
 
-      const { path, filename, location, hasOriginalMarkdown, hasPdf } = result
+      const { path, filename, location, hasOriginalMarkdown, hasPdf, formulaLabels } = result
       const address = AIMPreview.fileAddressFor(sessionId, undefined, path)
       const markdown = view === 'markdown'
       // DSH loads text pages through params.line before calling revealLine.
@@ -90,7 +94,7 @@ window.__ModuleLoader__.load({
       if (view !== 'pdf' && Number.isSafeInteger(line) && line > 0) params.line = line
       // Keep the file address stable across citations. The navigation payload
       // belongs to this opening only, and carries the whole range for markup.
-      if (markdown) params.aimCitation = { ref, filename, location, hasOriginalMarkdown, hasPdf }
+      if (markdown) params.aimCitation = { ref, filename, location, hasOriginalMarkdown, hasPdf, ...(formulaLabels ? { formulaLabels } : {}) }
       tab.actions.openResource(address, { replaceTab: markdown, params })
       // A reveal reuses the document tab without replacing the interim tab.
       if (markdown && !tab.signal.aborted) tab.actions.close()
@@ -225,6 +229,13 @@ window.__ModuleLoader__.load({
       }
       .aim-kg-header button:enabled:hover {background:var(--dsw-alias-bg-layer-2)}
       .aim-kg-header button:disabled {opacity:.65; cursor:wait}
+      .aim-kg-formulas {display:flex; flex:1 0 100%; min-width:0; align-items:center; flex-wrap:wrap; gap:6px}
+      .aim-kg-formulas select {
+        flex:1; min-width:80px; max-width:100%; padding:4px; font:inherit; color:inherit;
+        background:var(--dsw-alias-bg-layer-2); border:1px solid var(--dsw-alias-border-l3); border-radius:6px;
+      }
+      .aim-kg-crop {flex:1 0 100%; overflow:auto; max-height:25vh; border-radius:6px}
+      .aim-kg-crop img {display:block; margin:auto; max-width:none; background:white}
       .aim-kg-text {
         flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; overflow-anchor:none;
         padding:16px 22px; overflow-wrap:anywhere;
@@ -237,6 +248,34 @@ window.__ModuleLoader__.load({
       .aim-kg-match > div > :first-child,.aim-kg-text > :first-child > div > :first-child {margin-top:0}
       .aim-kg-match > div > :last-child {margin-bottom:0}
     `
+
+    function FormulaCrop({ sessionId, citationRef, index, t }) {
+      const [status, setStatus] = React.useState('loading')
+      const url = new URL('api/aim-kg/citation', document.baseURI)
+      url.search = new URLSearchParams({ sessionId, ref: citationRef, view: 'formula', index: String(index) }).toString()
+      if (status === 'failed') return h('div', { role: 'alert', className: 'aim-kg-crop' },
+        t('formulaFailed'), h('button', { type: 'button', onClick: () => setStatus('loading') }, t('retry')))
+      return h('div', { className: 'aim-kg-crop' },
+        status === 'loading' && h('span', { role: 'status' }, t('formulaLoading')),
+        h('img', {
+          src: url.href, alt: t('formulaAlt', { index }),
+          onLoad: () => setStatus('loaded'), onError: () => setStatus('failed'),
+        }),
+      )
+    }
+
+    function FormulaImages({ sessionId, citation, t }) {
+      const [index, setIndex] = React.useState(1)
+      const [open, setOpen] = React.useState(false)
+      const labels = citation.formulaLabels
+      return h('div', { className: 'aim-kg-formulas' },
+        h('button', { type: 'button', 'aria-expanded': open, onClick: () => setOpen(!open) }, t(open ? 'hideFormula' : 'formula')),
+        labels.length > 1 && h('select', {
+          'aria-label': t('selectFormula'), value: index, onChange: e => setIndex(Number(e.target.value)),
+        }, labels.map((label, i) => h('option', { key: i, value: i + 1 }, (i + 1) + ' · ' + label))),
+        open && h(FormulaCrop, { key: index, sessionId, citationRef: citation.ref, index, t }),
+      )
+    }
 
     function CitationHeader({ citation, tab, sessionId, locate, t }) {
       const { IconQuoteOutlineRegular, IconCodeOutlineRegular, FileTypeIcon, PermissionIconReadOnlyRegular } =
@@ -278,6 +317,7 @@ window.__ModuleLoader__.load({
         action('source', h(IconCodeOutlineRegular, { size: 15 })),
         hasOriginalMarkdown && action('original', h(FileTypeIcon, { kind: 'markdown', size: 15 })),
         hasPdf && action('pdf', h(FileTypeIcon, { kind: 'pdf', size: 15 })),
+        citation.formulaLabels?.length > 0 && h(FormulaImages, { sessionId, citation, t }),
         error && h('div', { role: 'alert' }, error),
       )
     }

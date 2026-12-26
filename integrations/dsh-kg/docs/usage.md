@@ -112,6 +112,12 @@ The plugin resolves selected images from this turn's results through the existin
 
 To inspect a particular image, call `kg_read_image` with the exact `imageUrl` from an image hit or a KG asset link verified beside its caption in source text. The plugin accepts only image asset addresses on the connected KG origin and enforces the DSH attachment size limit. The browser loads the attachment without exposing the connector token or requiring a public image URL.
 
+### Check a formula against its original image
+
+In local mode, open a citation, select the formula in the header and click **View original formula**. Search, text reads and opening the citation do not download formula images. Switching formulas while the image is visible loads only the selected crop.
+
+For a model check, ask a vision-capable model to compare the printed symbols with the recognized text. If the server advertises `knowledge.read.formula`, call `kg_read_image` with the hit's `evidence_ref` and a `formula_index`. Count display equations from 1 in the full chunk, regardless of the printed equation numbers. Use `kg_read` first if the excerpt omits part of the chunk. For inline math, missing MinerU crops or ambiguous matches, consult the original document.
+
 ## Question-answering skill
 
 The [kg-knowledge-qa skill](../../../skills/kg-knowledge-qa/SKILL.md) adapts retrieval to the question and the available evidence. It respects the user's scope, depth and call limits. Otherwise the skill sets no fixed number of rounds or calls. It can answer from sufficient evidence or follow promising leads to resolve gaps.
@@ -162,7 +168,7 @@ For an explicitly requested figure, the model can embed the image path supplied 
 | `kg_list_documents` | None | `source_id` is one string from `sources[].id`. Omit it only for the intended default or sole KB. |
 | `kg_get_document` | `document_id` is a string from that KB's `documents[].id`. | Same `source_id` rule. Skip this call if the list already shows the requested status. |
 | `kg_read` | `evidence_ref` is the exact reference string from one hit. | `offset` counts Unicode characters from zero. The positive integer `max_chars` defaults to the configured `maxReadChars` cap (normally 40,000). Embedded mode also accepts the boolean `include_events` for related event summaries, default `false`. |
-| `kg_read_image` | `image_url` is the complete `imageUrl` string from a hit, including query parameters. | The optional `caption` string defaults to the filename. |
+| `kg_read_image` | For an illustration, pass the complete `image_url` including query parameters. For a formula, pass `evidence_ref` and a one-based `formula_index`. | The optional `caption` string defaults to the filename. |
 
 The `source_ids` array in `kg_search` restricts searches to knowledge bases. Book titles and filenames in `query` are search terms. Other documents in the same KB may still match. For a single-document request, check the title and provenance of each hit. Use only the requested document, ignore other hits and flag any gap you cannot verify.
 
@@ -180,6 +186,7 @@ Each row shows a separate call. Replace `src-demo` with a `sources[].id` from `k
 | Search for the independent relation in the same turn | `kg_search` | `{"query":"circular shaft angle of twist","source_ids":["src-demo"],"strategy":"vector","limit":8}` |
 | Read the first 500 characters of a requested hit | `kg_read` | `{"evidence_ref":"<evidence_ref>","offset":0,"max_chars":500}` |
 | Display an image with a custom caption | `kg_read_image` | `{"image_url":"<imageUrl>","caption":"Axial deformation"}` |
+| Verify the second display equation in a passage | `kg_read_image` | `{"evidence_ref":"<evidence_ref>","formula_index":2}` |
 | List documents in one KB | `kg_list_documents` | `{"source_id":"src-demo"}` |
 | Check the processing status of a document | `kg_get_document` | `{"source_id":"src-demo","document_id":"doc-7"}` |
 | Search a configured namespace in embedded mode | `kg_search` | `{"query":"drawing scale","namespaces":["manual"],"mode":"fast","limit":8}` |

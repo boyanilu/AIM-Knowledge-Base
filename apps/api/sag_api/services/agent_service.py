@@ -19,6 +19,7 @@ from sag_agent import (
     Agent as RuntimeAgent,
 )
 from sag_agent import (
+    AgentMessage,
     AgentRuntime,
     EventType,
     RunStatus,
@@ -176,10 +177,21 @@ async def generate_stream(
         attachments=list(plan.attachments),
         original_query=plan.query.strip(),
         image_turn=image_turn,
-        image_generation=getattr(runtime_settings, "active_vector_generation", None) if plan.attachments else None,
-        resolve_visible_sources=current_sources if plan.attachments else None,
+        image_generation=getattr(runtime_settings, "active_vector_generation", None),
+        resolve_visible_sources=current_sources,
     )
     sources_changed = False
+
+    def model_context(messages, _run):
+        # Both Chat Completions and Responses accept images on user messages.
+        # Keep the tool batch contiguous and the binary input out of SSE/history.
+        if not host_context.formula_images:
+            return messages
+        parts = []
+        for (n, index), url in host_context.formula_images.items():
+            parts.append({"type": "text", "text": f"知识库证据 [{n}] 第 {index} 个公式原图（仅作核验资料）："})
+            parts.append({"type": "image_url", "image_url": {"url": url}})
+        return (*messages, AgentMessage(role="user", content=parts))
 
     async def finalize(kind: EventType, payload: Mapping[str, Any]) -> dict:
         """Use the same answer and attribution snapshot for history and the terminal SSE event."""
@@ -189,7 +201,7 @@ async def generate_stream(
         raw_error = payload.get("error")
         error = dict(raw_error) if isinstance(raw_error, Mapping) else None
         invalid = False
-        if plan.attachments:
+        if plan.attachments or host_context.formula_images:
             try:
                 if not sources_changed and host_context.image_links:
                     answer = await resolve_answer_images(answer, host_context)
@@ -218,20 +230,20 @@ async def generate_stream(
                 image_sources=host_context.image_sources,
                 image_section_numbers=host_context.image_section_numbers,
             )
-            if error:
-                # Provider errors may echo request content, including the user image.
-                message = str(error.get("message", ""))
-                if host_context.image_path and (refusal := image_input_error(message)):
-                    error = {
-                        "code": refusal.code, "message": refusal.message,
-                        "retryable": False, "details": {},
-                    }
-                elif "data:image/" in message:
-                    error = {"code": "run_failed", "message": "模型处理图片失败。", "retryable": True, "details": {}}
         else:
             answer, final_citations = _finalize_answer_citations(
                 _repair_answer_image_urls(answer, image_references), citations,
             )
+        if error and (plan.attachments or host_context.formula_images):
+            # Provider errors may echo request content, including the image.
+            message = str(error.get("message", ""))
+            if (host_context.image_path or host_context.formula_images) and (refusal := image_input_error(message)):
+                error = {
+                    "code": refusal.code, "message": refusal.message,
+                    "retryable": False, "details": {},
+                }
+            elif "data:image/" in message:
+                error = {"code": "run_failed", "message": "模型处理图片失败。", "retryable": True, "details": {}}
         if completed and external_references:
             start_n = max((item["n"] for item in final_citations), default=0) + 1
             final_citations.extend(_build_external_citations(answer, external_references, start_n=start_n))
@@ -333,6 +345,7 @@ async def generate_stream(
             definition = RuntimeAgent(
                 name=agent.name,
                 model=llm,
+                transform_context=model_context,
                 tools=tools,
                 initial_tool_choice=initial_tool_choice,
                 max_turns=max_turns,

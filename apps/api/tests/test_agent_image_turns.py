@@ -188,6 +188,56 @@ async def test_model_sees_only_readable_uploads_and_no_guessed_search(chat):
     assert (await chat.session.get(Message, payload["message_id"])).error == payload["error"]
 
 
+async def test_formula_verification_sends_only_requested_crop_to_model(chat, publication_source, monkeypatch):
+    from sag_api.sag import RetrievedSection
+    from sag_api.services.citation_preview import FormulaImage
+
+    source = await publication_source("公式", uuid4().hex, "book")
+    doc = await chat.session.scalar(select(Document).where(Document.source_id == source.id))
+    await agent_domain.add_binding(chat.session, chat.agent, target_type=BindingTargetType.SOURCE, target_id=source.id)
+    plan = await _ask(chat, query="核对第二个公式")
+    calls = []
+
+    async def lookup(self, args, ctx):
+        section = RetrievedSection(
+            chunk_id="ch", source_id="book", source_config_id=source.sag_source_config_id, content="$$x$$$$y$$",
+        )
+        return ToolResult(content="[1] " + section.content, citations=[{
+            "n": 1, "chunk_id": "ch", "source_id": source.id, "snippet": section.content,
+        }], data={"sections": [section]})
+
+    async def read(session, visible, manager, chunk_id, index, *, publication):
+        calls.append((visible.id, chunk_id, index, publication))
+        return FormulaImage(_PNG, "image/png", (source.id, "book", source.sag_source_config_id, doc.id, None))
+
+    monkeypatch.setattr(SearchContextTool, "invoke", lookup)
+    monkeypatch.setattr("sag_api.services.citation_preview.read_formula_image", read)
+
+    class Model:
+        async def stream_turn(self, request, cancellation):
+            if request.turn == 1:
+                yield ModelChunk(tool_calls=(ToolCall(id="s", name="search_context", arguments={"query": "公式"}),))
+            elif request.turn == 2:
+                assert not calls and "data:image" not in str(request.messages)
+                yield ModelChunk(tool_calls=(
+                    ToolCall(id="bad", name="read_formula_image", arguments={"citation": 99, "formula_index": 1}),
+                    ToolCall(id="ok", name="read_formula_image", arguments={"citation": 1, "formula_index": 2}),
+                ))
+            else:
+                assert [m.role for m in request.messages[-3:]] == ["tool", "tool", "user"]
+                assert request.messages[-1].content[1]["image_url"]["url"] == (
+                    "data:image/png;base64," + base64.b64encode(_PNG).decode()
+                )
+                yield ModelChunk(text_delta="核对结果 [1]")
+
+    events = [event async for event in _stream(chat, plan, Model())]
+    assert calls == [(source.id, "ch", 2, "book")]
+    payload = events[-1].data["payload"]
+    assert payload["output"] == "核对结果 [1]" and payload["citations"][0]["chunk_id"] == "ch"
+    saved = await chat.session.get(Message, payload["message_id"])
+    assert "data:image" not in str(events) + str(saved.steps) + str(saved.prompt_preview)
+
+
 @pytest.mark.parametrize("separate", [False, True])
 async def test_model_refusal_survives_provider_sanitization(chat, monkeypatch, caplog, separate):
     from sag_api.core.chatbot_config import Environment

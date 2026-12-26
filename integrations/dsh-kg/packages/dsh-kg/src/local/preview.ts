@@ -201,5 +201,10 @@ export async function materializePreview(
     : data.markdown
   await cacheFile(path, Buffer.from(markdown))
   await utimes(directory, new Date(), new Date())
-  return { ...metadata, location: previewLocation(data.location), hasPdf: data.has_pdf === true, hasOriginalMarkdown: data.has_original_markdown === true }
+  const labels = data.formula_labels
+  return {
+    ...metadata, location: previewLocation(data.location), hasPdf: data.has_pdf === true, hasOriginalMarkdown: data.has_original_markdown === true,
+    ...(chunkId && view === 'markdown' && Array.isArray(labels) && labels.length && labels.every(label => typeof label === 'string')
+      ? { formulaLabels: labels as string[] } : {}),
+  }
 }

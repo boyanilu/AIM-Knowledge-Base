@@ -21,13 +21,20 @@ from sag_api.db.models import Document, Job, Source, SourceSnapshot, User
 from sag_api.enums import JobStatus, JobType
 from sag_api.jobs import JobQueue
 from sag_api.mcp.server import MCP_TOOL_DETAILS, MCP_TOOL_NAMES
+from sag_api.parsing.formulas import formula_labels
 from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
 from sag_api.sag import EngineManager
 from sag_api.sag.image_candidates import IMAGE_MIME_TYPES
 from sag_api.schemas.chunk import CitationPreview
 from sag_api.schemas.job import JobOut
 from sag_api.schemas.source import ConnectorOut, SourceCreate, SourceEmbeddingOut, SourceOut, SourceUpdate
-from sag_api.services.citation_preview import PreviewView, citation_chunk, citation_preview, image_chunk_content
+from sag_api.services.citation_preview import (
+    PreviewView,
+    citation_chunk,
+    citation_preview,
+    image_chunk_content,
+    read_formula_image,
+)
 from sag_api.services.source_service import (
     create_source,
     delete_source,
@@ -164,7 +171,7 @@ async def get_chunk(
     source = await get_source(session, source_id)
     connector = request is not None and request.state.auth_kind == "connector"
     chunk, target = await citation_chunk(
-        session, source, chunk_id, engine_manager, include_citation=connector or image_url is not None,
+        session, source, chunk_id, engine_manager, citation_for_formulas_only=not connector and image_url is None,
     )
     payload = chunk.model_dump()
     if connector and target:
@@ -173,7 +180,26 @@ async def get_chunk(
         payload["content"] = await image_chunk_content(session, source, engine_manager, chunk, target, image_url)
     else:
         payload["content"] = rewrite_api_image_links(chunk.content, source.id, chunk.publication_id)
+        if not connector and target and target.document.has_publication and (labels := formula_labels(chunk.content)):
+            payload["formulas"] = {"labels": labels, "revision": target.descriptor().revision}
     return {**payload, "source_id": source.id, "source_name": source.name}
+
+
+@router.get("/{source_id}/chunks/{chunk_id}/formula-image", response_class=Response)
+async def get_formula_image(
+    source_id: str, chunk_id: str, index: int = Query(ge=1),
+    revision: str | None = Query(default=None, pattern=r"^[a-f0-9]{64}$"),
+    _user: User = Depends(get_current_user_or_connector),
+    session: AsyncSession = Depends(get_session),
+    engine_manager: EngineManager = Depends(get_engine_manager),
+):
+    """按原文分块内的独立公式序号（从 1 开始）读取一张 MinerU 截图。"""
+    image = await read_formula_image(
+        session, await get_source(session, source_id), engine_manager, chunk_id, index, revision=revision,
+    )
+    return Response(image.data, media_type=image.media_type, headers={
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+    })
 
 
 async def _connector_only(request: Request, _user: User = Depends(get_current_user_or_connector)) -> None:

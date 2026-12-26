@@ -12,6 +12,7 @@ import pytest
 
 from sag_api.core.config import Settings
 from sag_api.parsing import service
+from sag_api.parsing.formulas import display_formulas, formula_image_path, formula_labels
 from sag_api.parsing.mineru import _markdown_from_zip
 from sag_api.parsing.mineru_artifacts import (
     MinerUResult,
@@ -22,6 +23,31 @@ from sag_api.parsing.mineru_artifacts import (
 )
 
 PNG = b"\x89PNG\r\n\x1a\nfake-image"
+
+
+def test_formula_crops_follow_the_cited_sequence_not_the_first_ocr_match(tmp_path):
+    text = "Inline $x$ `$$code$$`\n$$\na\n$$$$\nb\\tag{2}\n$$"
+    formulas = display_formulas(text)
+    assert formulas == ["a", r"b\tag{2}"] and formula_labels(text) == ["a", "2"]
+    blocks = [
+        {"type": "equation", "content": value, "image_path": f"images/{i}.jpg"}
+        for i, value in enumerate(["a", "c", *formulas])
+    ]
+    (tmp_path / "middle.json").write_text(json.dumps({"pages": [{"blocks": blocks}]}))
+    assert formula_image_path(tmp_path, formulas, 1) == "2.jpg"
+    assert formula_image_path(tmp_path, ["a"], 1) is None
+    assert formula_image_path(tmp_path, ["unrelated"], 1) is None
+    (tmp_path / "middle.json").write_text("{broken")
+    (tmp_path / "content_list.json").write_text(json.dumps([
+        {"type": "equation", "text": "$$\na\n$$", "img_path": "images/hash.jpg"},
+    ]))
+    assert formula_image_path(tmp_path, formulas, 1) == "hash.jpg"
+    span = {"type": "interline_equation", "content": "z", "image_path": "nested.png"}
+    nested = {"type": "interline_equation", "lines": [{"spans": [span]}]}
+    (tmp_path / "middle.json").write_text(json.dumps({"pdf_info": [{"para_blocks": [nested]}]}))
+    assert formula_image_path(tmp_path, ["z"], 1) == "nested.png"
+    (tmp_path / "structured_content.json").write_text(json.dumps({"pages": [{"blocks": blocks}]}))
+    assert formula_image_path(tmp_path, ["a"], 1) is None  # Avoid a partial content_list fallback.
 
 
 def _zip(entries: dict[str, bytes | str]) -> bytes:

@@ -58,6 +58,10 @@ class ToolContext:
     image_sources: list[dict] = field(default_factory=list, repr=False)
     image_section_numbers: dict[tuple[str, str, str], list[int]] = field(default_factory=dict, repr=False)
     image_links: dict[str, str] = field(default_factory=dict, repr=False)
+    # Only search results from this run can authorize a formula read. Image
+    # data is private to model requests and never part of a tool result.
+    formula_sources: dict[int, tuple[str, str, str, str]] = field(default_factory=dict, repr=False)
+    formula_images: dict[tuple[int, int], str] = field(default_factory=dict, repr=False)
     # Shared by the adapters of this run only. Include passages beyond the six
     # trace previews, even when no candidate image survives the display filter.
     image_publications: set[tuple[str, str, str, str, str | None]] = field(default_factory=set, repr=False)

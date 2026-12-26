@@ -34,6 +34,17 @@ export interface AgentActivityTimelineProps {
   className?: string;
 }
 
+function toolLabelKey(name: MessageStep["name"]) {
+  switch (name) {
+    case "search_context": return "tools.searchContext";
+    case "read_formula_image": return "tools.readFormulaImage";
+    case "get_entity": return "tools.getEntity";
+    case "get_time": return "tools.getTime";
+    case "web_search": return "tools.webSearch";
+    case "open_webpage": return "tools.openWebPage";
+  }
+}
+
 function formatDuration(value: number) {
   const milliseconds = Number.isFinite(value) ? Math.max(0, value) : 0;
   return milliseconds >= 1000
@@ -341,17 +352,8 @@ export function AgentActivityTimeline({
                 Boolean(step.details?.sources?.length) ||
                 Boolean(step.details?.output_preview));
             const expanded = expandedTools.has(key);
-            const toolLabel = step.name === "search_context"
-              ? t("tools.searchContext")
-              : step.name === "get_entity"
-                ? t("tools.getEntity")
-                : step.name === "get_time"
-                  ? t("tools.getTime")
-                  : step.name === "web_search"
-                    ? t("tools.webSearch")
-                    : step.name === "open_webpage"
-                      ? t("tools.openWebPage")
-                  : step.label || step.name || t("tool");
+            const labelKey = toolLabelKey(step.name);
+            const toolLabel = labelKey ? t(labelKey) : step.label || step.name || t("tool");
 
             return (
               <div key={key}>

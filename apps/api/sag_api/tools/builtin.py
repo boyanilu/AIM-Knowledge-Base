@@ -1,12 +1,13 @@
 """内置工具 —— 把引擎能力包成 Agent 可调用的工具。
 
-`search_context`（检索）与 `get_entity` 会随本轮可见信源自动挂载，再由模型按需调用。
+知识库检索、实体查询和公式原图工具随本轮可见信源挂载，由模型按需调用。
 Agent 循环对它们与远端 MCP 工具使用同一契约。
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import socket
 from datetime import UTC, datetime
 from ipaddress import ip_address
@@ -534,6 +535,54 @@ class SearchContextTool(Tool):
                 "_graph": graph,
             },
         )
+
+
+class ReadFormulaImageTool(Tool):
+    meta = ToolMeta(
+        name="read_formula_image",
+        description=(
+            "按需读取 search_context 本轮引用 [n] 中一个独立公式的原图。仅在用户要求核对或 OCR 符号"
+            "存疑且影响答案时调用，不要逐式读取。对照原图重新识别，说明差异并引用原 [n]。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "citation": {"type": "integer", "minimum": 1, "description": "本轮检索结果 [n] 中的 n"},
+                "formula_index": {
+                    "type": "integer", "minimum": 1,
+                    "description": "此片段中 $$...$$ 独立公式的顺序，从 1 开始，不是公式编号，不计行内公式。",
+                },
+            },
+            "required": ["citation", "formula_index"],
+            "additionalProperties": False,
+        },
+    )
+
+    async def invoke(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from sag_api.core.db import SessionLocal
+        from sag_api.core.errors import ConflictError, NotFoundError
+        from sag_api.services.citation_preview import read_formula_image
+
+        n, index = args.get("citation"), args.get("formula_index")
+        if type(n) is not int or type(index) is not int or index < 1 or n not in ctx.formula_sources:
+            return ToolResult("请先用 search_context 找到含独立公式的原文，再指定本轮引用和公式序号。")
+        source_id, config, publication, chunk_id = ctx.formula_sources[n]
+        visible = await ctx.resolve_visible_sources() if ctx.resolve_visible_sources else ctx.sources
+        source = next((s for s in visible if s.id == source_id and s.sag_source_config_id == config), None)
+        if source is None:
+            return ToolResult("该引用已不在当前范围内，请重新检索。")
+        if (n, index) not in ctx.formula_images:
+            try:
+                async with SessionLocal() as session:
+                    image = await read_formula_image(
+                        session, source, ctx.engine_manager, chunk_id, index, publication=publication,
+                    )
+            except (ConflictError, NotFoundError) as exc:
+                return ToolResult(f"未读取原图：{exc.message}。请说明未能核验，勿猜测原图。")
+            ctx.image_publications.add(image.publication)
+            encoded = base64.b64encode(image.data).decode("ascii")
+            ctx.formula_images[n, index] = f"data:{image.media_type};base64,{encoded}"
+        return ToolResult(f"已读取 [{n}] 中第 {index} 个独立公式的原图，请对照原文核验。")
 
 
 class GetEntityTool(Tool):
