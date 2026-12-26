@@ -25,7 +25,9 @@ dsh plugin --profile web exec node node_modules/@aim-lab/dsh-kg/scripts/setup-ru
 
 ## 配置
 
-准备 KG Engine 环境文件，例如 `/etc/dsh-kg/kg.env`。SQLite 和 LanceDB 默认存储在侧车工作目录的 `./.zleap/`；建议显式设置 `DATA_DIR`，重启与升级均使用相同路径。`STORAGE_MODE` 必须是 `normal` 或 `lite`；`fast` 使用 chunk 向量检索，因此需要 `normal`。
+准备 KG Engine 环境文件，例如 `/etc/dsh-kg/kg.env`。SQLite 和 LanceDB 默认存储在侧车工作目录的 `./.zleap/`。建议显式设置 `DATA_DIR`，重启与升级均使用相同路径。
+
+请沿用建库时的 `STORAGE_MODE` 和向量维度。`normal` 库的快速检索使用片段向量。`lite` 库写入时需要至少 128 维，快速检索使用事件向量找回原文片段。没有关联事件的片段不会被事件检索命中。
 
 ```dotenv
 STORAGE_MODE=normal
@@ -67,7 +69,7 @@ PGVECTOR_PASSWORD=your-password
 PGVECTOR_DATABASE=your-engine-database
 ```
 
-目标数据库须已启用 `vector` 扩展，并由 AIM 或引擎的 `init_schema()` 初始化。侧车不负责建库或迁移现有数据。纯 pgvector 不支持 BM25 词法检索，`precise` 会和 `fast` 一样执行向量检索。LanceDB 等支持 BM25 的后端仍为 `precise` 执行图谱扩展。
+目标数据库须已启用 `vector` 扩展，并由 AIM 或引擎的 `init_schema()` 初始化。侧车不负责建库或迁移现有数据。纯 pgvector 不支持 BM25 词法检索，`precise` 和 `fast` 均按原库存储模式执行向量检索，只调用嵌入模型。LanceDB 等支持 BM25 的后端仍为 `precise` 执行图谱扩展。
 
 ### 连接侧车
 

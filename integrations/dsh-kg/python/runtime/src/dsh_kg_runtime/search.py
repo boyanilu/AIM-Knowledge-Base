@@ -5,12 +5,47 @@ from __future__ import annotations
 from typing import Any
 
 from aimlab.sag.core.adapters import Capability, has_capability
-from aimlab.sag.pipeline import SearchOptions, SearchRequest, SearchScope
+from aimlab.sag.pipeline import (
+    EntityRecallOptions,
+    EventRecallOptions,
+    GraphSearchOptions,
+    QueryProcessingOptions,
+    RankingOptions,
+    RecallOptions,
+    SearchOptions,
+    SearchRequest,
+    SearchScope,
+)
 
 from .evidence import EvidenceRefCodec
 from .protocol import SearchParams
 
 MODE_STRATEGY = {"fast": "vector", "precise": "full_expand"}
+
+
+def _search_options(engine: Any, mode: str, limit: int) -> SearchOptions:
+    strategy = MODE_STRATEGY[mode]
+    # Full expansion requires BM25 for entity fallback. Bare pgvector lacks it.
+    if strategy == "full_expand" and not has_capability(engine.resources.vector, Capability.LEXICAL_SEARCH):
+        strategy = "vector"
+    if strategy == "vector" and engine.storage_mode == "lite":
+        # Lite stores retain event vectors but omit chunk embeddings. Use the
+        # configurable event search profile and hydrate its source chunks.
+        # Disable both LLM stages so vector searches only call the embedder.
+        return SearchOptions(
+            strategy="pruned_expand_llm",
+            query=QueryProcessingOptions(entity_extraction="disabled"),
+            recall=RecallOptions(
+                entity=EntityRecallOptions(enabled=False),
+                event=EventRecallOptions(vector_top_k=max(20, limit)),
+                candidate_pool_size=0,
+            ),
+            graph=GraphSearchOptions(enabled=False, max_hops=0),
+            ranking=RankingOptions(method="vector"),
+            top_k=limit,
+            return_type="chunk",
+        )
+    return SearchOptions(strategy=strategy, top_k=limit, return_type="chunk")
 
 
 class SearchAdapter:
@@ -36,18 +71,10 @@ class SearchAdapter:
             raise ValueError("search namespace is not configured")
         limit = min(params.limit, self._max_results)
         engine = await self._pool.search_engine()
-        strategy = MODE_STRATEGY[params.mode]
-        # Full expansion requires BM25 for entity fallback. Bare pgvector lacks it.
-        if strategy == "full_expand" and not has_capability(engine.resources.vector, Capability.LEXICAL_SEARCH):
-            strategy = "vector"
         request = SearchRequest(
             query=params.query,
             scope=SearchScope(data_source_ids=params.namespaces),
-            options=SearchOptions(
-                strategy=strategy,
-                top_k=limit,
-                return_type="chunk",
-            ),
+            options=_search_options(engine, params.mode, limit),
         )
         result = await engine.search(request)
         chunk_hits = bool(result.chunks)

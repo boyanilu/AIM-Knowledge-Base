@@ -11,6 +11,8 @@ from dsh_kg_runtime.search import SearchAdapter
 
 
 class FakeEngine:
+    storage_mode = "normal"
+
     def __init__(self, result: SearchResult, *, provider: str = "lancedb") -> None:
         self.result = result
         self.resources = SimpleNamespace(vector=registry.create_vector_store(provider))
@@ -78,14 +80,23 @@ async def test_search_precise_mode_caps_deduplicates_and_truncates() -> None:
 
 
 @pytest.mark.asyncio
-async def test_precise_on_pgvector_selects_vector_before_search() -> None:
+@pytest.mark.parametrize("storage_mode", ["normal", "lite"])
+async def test_precise_on_pgvector_selects_vector_before_search(storage_mode: str) -> None:
     engine = FakeEngine(result(), provider="pgvector")
+    engine.storage_mode = storage_mode
     adapter = SearchAdapter(FakePool(engine), EvidenceRefCodec({"a", "b"}), {"a", "b"}, max_results=5, max_excerpt_chars=200)
 
     await adapter.search(SearchParams(query="q", namespaces=("b",), mode="precise", limit=3))
 
     [request] = engine.requests
-    assert request.options.strategy == "vector"
+    if storage_mode == "normal":
+        assert request.options.strategy == "vector"
+    else:
+        assert request.options.strategy == "pruned_expand_llm"
+        assert request.options.query.entity_extraction == "disabled"
+        assert not request.options.recall.entity.enabled
+        assert not request.options.graph.enabled
+        assert request.options.ranking.method == "vector"
     assert request.scope.data_source_ids == ("b",)
     assert request.options.top_k == 3
 

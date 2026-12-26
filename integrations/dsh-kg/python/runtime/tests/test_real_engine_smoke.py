@@ -18,7 +18,7 @@ CONTENT = "# 上传说明\n\nDW-2412P30 单文件上传上限为 100 MiB。"
 
 def vector(text: str) -> list[float]:
     digest = hashlib.sha256(text.encode()).digest()
-    return [0.1 + digest[index] / 283.0 for index in range(32)]
+    return [0.1 + byte / 283.0 for byte in digest] * 4  # Lite needs at least 128 dimensions.
 
 
 class FakeEmbedding:
@@ -30,13 +30,17 @@ class FakeEmbedding:
 
 
 @pytest.mark.asyncio
-async def test_real_storage_search_read_and_shutdown(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("storage_mode", ["normal", "lite"])
+async def test_real_storage_search_read_and_shutdown(monkeypatch, tmp_path, storage_mode: str) -> None:
     assert importlib.metadata.version("aimlab-sag") == "0.0.1"
+    chat_calls = 0
 
     async def get_embedding(_self):
         return FakeEmbedding()
 
     async def extract(_self, _messages, response_schema=None, **_kwargs):
+        nonlocal chat_calls
+        chat_calls += 1
         del response_schema
         return {
             "type": "response",
@@ -56,10 +60,10 @@ async def test_real_storage_search_read_and_shutdown(monkeypatch, tmp_path) -> N
     namespace = "product-docs"
     source = "manual"
     config = EngineConfig(
-        storage_mode="normal",
+        storage_mode=storage_mode,
         data_dir=str(tmp_path / "storage"),
         llm=LLMConfig(api_key="stub", model="stub"),
-        embedding=EmbeddingConfig(model="stub", schema_dimensions=32),
+        embedding=EmbeddingConfig(model="stub", schema_dimensions=128),
     )
     request = ProcessSourceRequest(
         context=OperationContext(
@@ -85,7 +89,9 @@ async def test_real_storage_search_read_and_shutdown(monkeypatch, tmp_path) -> N
     search = SearchAdapter(pool, codec, {namespace}, max_results=5, max_excerpt_chars=200)
     read = ReadAdapter(pool, codec, max_read_chars=200, max_events=5)
     try:
+        before = chat_calls
         found = await search.search(SearchParams(query="DW-2412P30 上传限制", namespaces=(namespace,), mode="fast", limit=5))
+        assert chat_calls == before
         assert found["evidences"]
         page = await read.read(ReadParams(
             evidenceRef=found["evidences"][0]["evidenceRef"], offset=0, maxChars=200, includeEvents=True,

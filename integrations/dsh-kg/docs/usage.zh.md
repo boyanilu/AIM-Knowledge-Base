@@ -131,7 +131,7 @@ Headless 命令行只接收文本任务，也没有图形预览。以图检索�
 | `source_ids`（本地） | 把已选知识库 ID 放进同一非空数组，最多 256 个。仅知道库名时先用 `kg_list_sources` 解析 ID。书名放进 `query`。未限定知识库范围才省略。 |
 | `strategy`（本地） | 日常语义检索优先 `vector`。需要词法实体匹配和多跳事项时可选 `multi_es_fast`，它跳过 LLM 精排。需要关系扩展和 LLM 精排时可选 `multi`。已配置 JEV 评分服务时可选 `multi_jev`。后端须支持词法检索才能用 `multi_es_fast` 或 `multi_jev`。 |
 | `namespaces`（嵌入） | 只传已配置的命名空间 ID 数组。省略时检索全部已配置空间。 |
-| `mode`（嵌入） | 省略时使用 `defaultMode`，默认 `fast` 做向量检索。LanceDB 等支持 BM25 的后端在 `precise` 模式下执行完整扩展。纯 pgvector 在两种模式下均执行向量检索。 |
+| `mode`（嵌入） | 省略时使用 `defaultMode`，默认 `fast` 做向量检索。LanceDB 等支持 BM25 的后端在 `precise` 模式下执行完整扩展。纯 pgvector 在两种模式下均执行向量检索。请沿用原库存储模式。`normal` 使用片段向量，`lite` 返回匹配事件关联的原文片段。 |
 | `limit` | 每次返回的证据条数上限。本地可传 1 至 50 的整数，省略时使用知识库的 `top_k`。嵌入模式使用正整数，省略或超过 `maxResults` 时取该上限，默认为 20。 |
 
 清单、比较或跨分块的问题可从一开始就调大 `limit`。如果命中重复、偏题或遗漏关键内容，可调整查询、结果条数或检索策略。下方示例中的数字仅用于演示。
