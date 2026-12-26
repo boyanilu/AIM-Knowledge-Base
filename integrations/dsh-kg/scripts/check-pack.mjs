@@ -248,6 +248,9 @@ try {
 } finally { await rename(originalManifestPath, installedManifestPath) }
 
 const webArgs = ['--profile', 'web', '--no-open', '--port', '0']
+// A cold Windows host loads the installed profile before announcing its port.
+// Keep the port probe and shutdown deadlines independent of startup.
+const webStartupTimeoutMs = windows ? 90_000 : 30_000
 
 function withTimeout(promise, milliseconds, message) {
   let timer
@@ -308,7 +311,9 @@ async function checkWebProfile(expectInvalidMode) {
 
   try {
     const waitingFor = expectInvalidMode ? 'readiness and the inactive-plugin diagnostic' : 'readiness'
-    const first = await withTimeout(Promise.race([ready.promise, closed]), 30_000, 'timed out waiting for ' + waitingFor)
+    const first = await withTimeout(
+      Promise.race([ready.promise, closed]), webStartupTimeoutMs, 'timed out waiting for ' + waitingFor,
+    )
     if ('code' in first) {
       // Some hosts reject the invalid configuration before starting the Web server.
       if (expectInvalidMode && invalidEntry && !port && first.code > 0 && first.signal === null) return

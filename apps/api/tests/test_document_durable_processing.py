@@ -15,6 +15,9 @@ from tests.document_requests import UncommittedDocumentManager, controller_proce
 # Cold Windows workers initialize storage before reaching the local model.
 # Lease and cancellation deadlines start after this synchronization point.
 _FIRST_MODEL_CALL_TIMEOUT = 60
+# A real wheel indexes the input before extraction, then persists each chunk.
+# This bounds the whole operation, including cold storage and model startup.
+_WHEEL_PROCESS_TIMEOUT = 120
 
 
 class PublicEngine:
@@ -860,7 +863,9 @@ async def test_installed_wheel_resumes_successful_and_zero_event_chunks_after_pr
                 if completed >= 10:
                     pause = True
 
-            first = await asyncio.wait_for(processor.process(a, should_pause=pause_check, on_progress=progress), 30)
+            first = await asyncio.wait_for(
+                processor.process(a, should_pause=pause_check, on_progress=progress), _WHEEL_PROCESS_TIMEOUT
+            )
             assert first.failure_code == "cancelled"
             successes = set(first.extraction_progress["succeeded_chunk_ids"])
             assert 0 < len(successes) < first.extraction_progress["chunk_total"]
@@ -885,7 +890,9 @@ async def test_installed_wheel_resumes_successful_and_zero_event_chunks_after_pr
             assert completed_b.status == "succeeded"
             before_resume = len(models.calls)
             replay = ProcessSourceRequest.model_validate(a.model_dump(mode="json"))
-            resumed = await asyncio.wait_for(processor.process(replay, should_pause=never_pause), 30)
+            resumed = await asyncio.wait_for(
+                processor.process(replay, should_pause=never_pause), _WHEEL_PROCESS_TIMEOUT
+            )
             assert resumed.status == "succeeded"
             assert set(resumed.extraction_progress["succeeded_chunk_ids"]) >= successes
             assert len(models.calls) - before_resume == resumed.extraction_progress["chunk_total"] - len(successes)
