@@ -6,11 +6,18 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from zleap.sag.operations import OperationContext, OperationResult, ProcessSourceRequest
-from zleap.sag.pipeline import StageEvent, StageEventType, StageName
+from aimlab.sag.operations import OperationContext, OperationResult, ProcessSourceRequest
+from aimlab.sag.pipeline import StageEvent, StageEventType, StageName
 
 from sag_api.sag.incremental_processor import IncrementalDocumentProcessor
 from tests.document_requests import UncommittedDocumentManager, controller_processing_identity, processing_parameters
+
+# Cold Windows workers initialize storage before reaching the local model.
+# Lease and cancellation deadlines start after this synchronization point.
+_FIRST_MODEL_CALL_TIMEOUT = 60
+# A real wheel indexes the input before extraction, then persists each chunk.
+# This bounds the whole operation, including cold storage and model startup.
+_WHEEL_PROCESS_TIMEOUT = 120
 
 
 class PublicEngine:
@@ -213,7 +220,7 @@ async def test_job_persists_raw_identity_with_bound_request_before_first_model_c
     models.block_at = 1
     running = asyncio.create_task(tasks.process_document(session, job, engine_manager=manager))
     try:
-        assert await asyncio.to_thread(models.blocked.wait, 10), "first model call never started"
+        assert await asyncio.to_thread(models.blocked.wait, _FIRST_MODEL_CALL_TIMEOUT), "first model call never started"
         async with SessionLocal() as read:
             saved = await read.get(Job, job.id)
             assert saved.payload.get("processing_identity") == expected
@@ -229,8 +236,8 @@ async def test_real_worker_lease_loss_cancels_dispatch_and_waits_for_manual_resu
     monkeypatch,
     loss,
 ):
+    from aimlab.sag import DataEngine
     from sqlalchemy import delete, select, update
-    from zleap.sag import DataEngine
 
     from sag_api.core.db import SessionLocal
     from sag_api.db.models import OctxOperationLease
@@ -251,7 +258,7 @@ async def test_real_worker_lease_loss_cancels_dispatch_and_waits_for_manual_resu
     async def fast_heartbeat(factory, keys, owner, ttl, _interval, stop):
         try:
             if loss == "heartbeat_error" and any(":processor:" in key for key in keys):
-                assert await asyncio.to_thread(models.blocked.wait, 10)
+                assert await asyncio.to_thread(models.blocked.wait, _FIRST_MODEL_CALL_TIMEOUT)
                 raise RuntimeError("lease renewal unavailable")
             await original_heartbeat(factory, keys, owner, ttl, 0.02, stop)
         finally:
@@ -272,7 +279,7 @@ async def test_real_worker_lease_loss_cancels_dispatch_and_waits_for_manual_resu
     running = asyncio.create_task(queue._run_job(job.id))
     replacement_key = f"source:{source.id}:processor:serial"
     try:
-        assert await asyncio.to_thread(models.blocked.wait, 10), "first model call never started"
+        assert await asyncio.to_thread(models.blocked.wait, _FIRST_MODEL_CALL_TIMEOUT), "first model call never started"
         if loss == "takeover":
             async with SessionLocal() as control:
                 await control.execute(
@@ -319,8 +326,8 @@ async def test_real_worker_lease_loss_cancels_dispatch_and_waits_for_manual_resu
 
 
 async def test_actual_ready_publication_survives_lease_loss_at_exit(admitted_document_task, monkeypatch):
+    from aimlab.sag import DataEngine
     from sqlalchemy import delete, select, update
-    from zleap.sag import DataEngine
 
     from sag_api.core.db import SessionLocal
     from sag_api.db.models import OctxOperationLease
@@ -466,7 +473,7 @@ async def test_non_markdown_resume_uses_bound_body_after_parser_cache_disappears
     models.block_at = 1
     running = asyncio.create_task(tasks.process_document(session, job, engine_manager=manager))
     try:
-        assert await asyncio.to_thread(models.blocked.wait, 10)
+        assert await asyncio.to_thread(models.blocked.wait, _FIRST_MODEL_CALL_TIMEOUT), "first model call never started"
         async with SessionLocal() as control:
             await pause_document(control, await control.get(type(source), source.id), document.id)
         models.release.set()
@@ -807,12 +814,17 @@ async def test_legacy_unfinished_checkpoint_does_not_silently_start_a_new_operat
             await session.commit()
 
 
-async def test_installed_wheel_resumes_successful_and_zero_event_chunks_after_processing_b(tmp_path):
+async def test_installed_wheel_resumes_successful_and_zero_event_chunks_after_processing_b(tmp_path, monkeypatch):
+    from aimlab.sag import DataEngine, EngineConfig
+    from aimlab.sag.config import EmbeddingConfig, LLMConfig
+    from aimlab.sag.pipeline import SearchOptions, SearchRequest, SearchScope
     from document_models import local_models
-    from zleap.sag import DataEngine, EngineConfig
-    from zleap.sag.config import EmbeddingConfig, LLMConfig
-    from zleap.sag.pipeline import SearchOptions, SearchRequest, SearchScope
 
+    from sag_api.sag import incremental_processor
+
+    # Pause in the engine's awaited progress callback. The independent
+    # display poll can report the same count while a later request is in flight.
+    monkeypatch.setattr(incremental_processor, "EXTRACTION_PROGRESS_POLL_SECONDS", _WHEEL_PROCESS_TIMEOUT)
     data_source_id = uuid4().hex
     markdown = tmp_path / "a.md"
     markdown.write_text(
@@ -846,20 +858,28 @@ async def test_installed_wheel_resumes_successful_and_zero_event_chunks_after_pr
                     )
                 }
             )
-            pause = False
+            pause_requested = asyncio.Event()
+            pause_observed = asyncio.Event()
 
             async def pause_check():
-                return pause
+                if not pause_requested.is_set():
+                    return False
+                pause_observed.set()
+                return True
 
             async def progress(completed, total):
-                nonlocal pause
                 if completed >= 10:
-                    pause = True
+                    # Hold the single extraction slot until the real pause
+                    # poller has seen the request, before chunk 11 can start.
+                    pause_requested.set()
+                    await pause_observed.wait()
 
-            first = await asyncio.wait_for(processor.process(a, should_pause=pause_check, on_progress=progress), 30)
+            first = await asyncio.wait_for(
+                processor.process(a, should_pause=pause_check, on_progress=progress), _WHEEL_PROCESS_TIMEOUT
+            )
             assert first.failure_code == "cancelled"
             successes = set(first.extraction_progress["succeeded_chunk_ids"])
-            assert 0 < len(successes) < first.extraction_progress["chunk_total"]
+            assert len(successes) == 10 < first.extraction_progress["chunk_total"]
             assert first.extraction_progress["chunk_failed"] == 0
             assert len(models.zero_calls) == 1
             a_calls = list(models.calls)
@@ -881,7 +901,9 @@ async def test_installed_wheel_resumes_successful_and_zero_event_chunks_after_pr
             assert completed_b.status == "succeeded"
             before_resume = len(models.calls)
             replay = ProcessSourceRequest.model_validate(a.model_dump(mode="json"))
-            resumed = await asyncio.wait_for(processor.process(replay, should_pause=never_pause), 30)
+            resumed = await asyncio.wait_for(
+                processor.process(replay, should_pause=never_pause), _WHEEL_PROCESS_TIMEOUT
+            )
             assert resumed.status == "succeeded"
             assert set(resumed.extraction_progress["succeeded_chunk_ids"]) >= successes
             assert len(models.calls) - before_resume == resumed.extraction_progress["chunk_total"] - len(successes)

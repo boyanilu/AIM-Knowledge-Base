@@ -8,11 +8,11 @@ import importlib.metadata
 import sys
 from typing import BinaryIO, TextIO
 
-from zleap.sag import EngineConfig
+from aimlab.sag import EngineConfig
 
 from .engines import EnginePool
 from .evidence import EvidenceRefCodec
-from .protocol import REQUIRED_ENGINE_VERSION, decode_request, encode_response
+from .protocol import REQUIRED_ENGINE_DISTRIBUTION, REQUIRED_ENGINE_VERSION, decode_request, encode_response
 from .read import ReadAdapter
 from .search import SearchAdapter
 from .server import RuntimeServer
@@ -59,9 +59,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 async def async_main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    engine_version = importlib.metadata.version("zleap-sag")
+    engine_version = importlib.metadata.version(REQUIRED_ENGINE_DISTRIBUTION)
     if engine_version != REQUIRED_ENGINE_VERSION:
-        raise RuntimeError(f"KG engine {REQUIRED_ENGINE_VERSION} is required")
+        raise RuntimeError(f"{REQUIRED_ENGINE_DISTRIBUTION}=={REQUIRED_ENGINE_VERSION} is required")
     namespaces = tuple(dict.fromkeys(args.namespace))
     config = EngineConfig.from_env(args.env_file)
     if sys.platform == "win32":

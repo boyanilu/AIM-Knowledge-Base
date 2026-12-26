@@ -68,7 +68,9 @@ export function RetrievalTestDialog({
 
   const [query, setQuery] = React.useState("");
   const [topK, setTopK] = React.useState(8);
-  const [compare, setCompare] = React.useState(false);
+  const [compareRequested, setCompare] = React.useState(false);
+  const canCompare = enabledStrategies.length > 1;
+  const compare = canCompare && compareRequested;
   const [strategyA, setStrategyA] = React.useState<SearchStrategy>(fallbackA);
   const [strategyB, setStrategyB] = React.useState<SearchStrategy>(fallbackB);
   const [judge, setJudge] = React.useState(true);
@@ -84,12 +86,13 @@ export function RetrievalTestDialog({
     setResultStats({});
     setCompareResults(null);
     setQuery("");
-    // Keep the current mode toggle so re-opening isn't jarring, but re-seed
-    // strategy choices in case capabilities changed between opens.
+  }, [open]);
+
+  React.useEffect(() => {
+    if (!open) return;
     setStrategyA(fallbackA);
     setStrategyB(fallbackB);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, fallbackA, fallbackB]);
 
   async function run(e?: React.FormEvent) {
     e?.preventDefault();
@@ -144,10 +147,11 @@ export function RetrievalTestDialog({
             className="flex items-center gap-2 text-xs text-muted-foreground"
           >
             <GitCompareArrows className="size-3.5" />
-            {t("compareMode")}
+            {t(canCompare ? "compareMode" : "compareUnavailable")}
           </label>
           <Switch
             id="rt-compare"
+            disabled={!canCompare}
             checked={compare}
             onCheckedChange={setCompare}
           />

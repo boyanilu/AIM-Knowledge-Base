@@ -322,8 +322,8 @@ async def test_original_embedding_validation_identifies_only_safe_fields(client,
     ],
 )
 async def test_original_embedding_failure_categories_never_echo_provider_data(client, monkeypatch, failure, code):
-    from zleap.sag.core.adapters.defaults import OpenAIEmbeddingAdapter
-    from zleap.sag.exceptions import AIAuthError, AIError, AIInvalidRequestError, AITransientError
+    from aimlab.sag.core.adapters.defaults import OpenAIEmbeddingAdapter
+    from aimlab.sag.exceptions import AIAuthError, AIError, AIInvalidRequestError, AITransientError
 
     app, http = client
     app.dependency_overrides[get_current_user] = lambda: object()
@@ -377,7 +377,7 @@ async def test_original_embedding_classifies_real_sdk_http_failures(client, monk
 
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_original_embedding_provider_failure_and_cancellation_close_client(client, monkeypatch, cancel):
-    from zleap.sag.core.adapters.defaults import OpenAIEmbeddingAdapter
+    from aimlab.sag.core.adapters.defaults import OpenAIEmbeddingAdapter
 
     app, client = client
     app.dependency_overrides[get_current_user] = lambda: object()

@@ -3,8 +3,8 @@
 import asyncio
 from types import SimpleNamespace
 
+from aimlab.sag.pipeline.events import StageEvent, StageEventType, StageName
 from document_requests import document_receipt, document_request
-from zleap.sag.pipeline.events import StageEvent, StageEventType, StageName
 
 from sag_api.sag import incremental_processor
 from sag_api.sag.incremental_processor import IncrementalDocumentProcessor

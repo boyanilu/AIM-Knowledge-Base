@@ -113,7 +113,7 @@ def test_build_engine_config_zero_infra():
 def test_engine_config_preserves_embedding_dimensions(configured_dimensions, expected_dimensions):
     configured = Settings(_env_file=None, embedding_dimensions=configured_dimensions)
 
-    # zleap-sag 0.13.0 把单一 dimensions 拆成 schema/request 两项；旧字段作为
+    # 上游 SAG 0.13.0 把单一 dimensions 拆成 schema/request 两项；旧字段作为
     # 兼容别名同时喂给两者，故两者都应等于原值（未配置时沿用 1024）。
     embedding = build_engine_config(configured).embedding
     assert embedding.schema_dimensions == expected_dimensions
@@ -176,7 +176,7 @@ async def test_embedding_request_respects_configured_dimensions(
     expected_request_dimensions,
     monkeypatch,
 ):
-    from zleap.sag.core.ai.embedding import EmbeddingClient
+    from aimlab.sag.core.ai.embedding import EmbeddingClient
 
     settings = Settings(
         _env_file=None,
@@ -184,7 +184,7 @@ async def test_embedding_request_respects_configured_dimensions(
         embedding_model=model,
         embedding_dimensions=configured_dimensions,
     )
-    # zleap-sag 0.13.0 把「建库维度」与「请求参数」拆成两项，SAG 在配置期直接
+    # 上游 SAG 0.13.0 把「建库维度」与「请求参数」拆成两项，SAG 在配置期直接
     # 表达（见 Settings.effective_embedding_*）：未配置时请求维度跟随 schema，
     # 已知拒绝该参数的服务商/模型组合则省略。旧版是引擎初始化后改写私有属性，
     # 在 0.13.0 上既不可用也不需要。
@@ -219,7 +219,7 @@ async def test_embedding_request_respects_configured_dimensions(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["lancedb", "es", "pgvector", "oceanbase"])
 async def test_unconfigured_embedding_prebuilds_vector_schema_with_legacy_default(provider):
-    from zleap.sag.core.storage.schema import prepare_vector_schema
+    from aimlab.sag.core.storage.schema import prepare_vector_schema
 
     class VectorAdapter:
         def __init__(self) -> None:
@@ -253,7 +253,7 @@ async def test_unconfigured_embedding_prebuilds_vector_schema_with_legacy_defaul
 
 
 def test_engine_config_presets_structured_output_mode_by_model():
-    from zleap.sag.core.ai.structured import StructuredOutputMode
+    from aimlab.sag.core.ai.structured import StructuredOutputMode
 
     deepseek = Settings(_env_file=None, llm_provider="openai", llm_model="deepseek-v4-flash", llm_api_key="k")
     assert build_engine_config(deepseek).llm.structured_output_mode == StructuredOutputMode.JSON_SCHEMA

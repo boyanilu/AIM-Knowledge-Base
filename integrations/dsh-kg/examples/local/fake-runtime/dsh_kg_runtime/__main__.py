@@ -25,7 +25,8 @@ async def main():
             if method == "initialize":
                 await respond(request_id, {
                     "protocolVersion": "1.0",
-                    "engineVersion": "0.15.0",
+                    "engineDistribution": "aimlab-sag",
+                    "engineVersion": "0.0.1",
                     "health": "available",
                     "evidenceRead": True,
                     "namespaces": ["product-docs"],

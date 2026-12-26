@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 
 import { api, ApiError } from "@/lib/api";
 import { isSourceDeleting } from "@/lib/source-activity";
-import type { SearchStrategy } from "@/lib/retrieval-config";
+import { getEffectiveSearchStrategy, type SearchStrategy } from "@/lib/retrieval-config";
 import type { ActivityItem, SearchResponse, Source } from "@/lib/types";
 import {
   activationFromSearch,
@@ -168,7 +168,7 @@ function rememberSearch(query: string, current: string[]): string[] {
 }
 
 export function SearchProvider({
-  defaultStrategy,
+  defaultStrategy: savedStrategy,
   disabledMap,
   children,
 }: {
@@ -183,6 +183,7 @@ export function SearchProvider({
   children: React.ReactNode;
 }) {
   const t = useTranslations("Search");
+  const defaultStrategy = getEffectiveSearchStrategy(savedStrategy, disabledMap);
   const [state, setState] = React.useState<SearchWorkspaceState>({
     query: "",
     imageAttachment: null,

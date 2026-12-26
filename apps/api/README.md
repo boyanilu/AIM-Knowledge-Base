@@ -1,12 +1,12 @@
 # sag-api
 
-sag 的后端服务：FastAPI + `zleap-sag`。
+sag 的后端服务：FastAPI + `aimlab-sag`。
 
 ## 分层
 
 | 层 | 目录 | 职责 |
 |---|---|---|
-| 适配层 | `sag_api/sag/` | 按信源管理 `zleap-sag` 引擎实例，提供查询接口 |
+| 适配层 | `sag_api/sag/` | 按信源管理 `aimlab-sag` 引擎实例，提供查询接口 |
 | 连接器 | `sag_api/connectors/` | 采集抽象 + 注册表（文件上传 → 动态同步） |
 | 文档解析 | `sag_api/parsing/` | Markdown 直通；PDF 优先 MinerU、失败自动回退；`anydoc` 模式本机转换 DOCX/PPTX/EPUB/PDF/CSV（`parsing/anydoc.py`）；Excel 与其余格式由 MarkItDown 转换 |
 | 任务队列 | `sag_api/jobs/` | 后台处理编排（ingest → extract 状态机） |

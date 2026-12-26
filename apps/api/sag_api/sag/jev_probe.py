@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 
+from aimlab.sag.core.ai.jev import JevClient
+from aimlab.sag.exceptions import AIAuthError, AIInvalidRequestError, AITransientError, LLMContextLengthError
 from pydantic import BaseModel
-from zleap.sag.core.ai.jev import JevClient
-from zleap.sag.exceptions import AIAuthError, AIInvalidRequestError, AITransientError, LLMContextLengthError
 
 from sag_api.core.config import Settings
 

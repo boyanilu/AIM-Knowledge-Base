@@ -3,9 +3,9 @@
 from types import SimpleNamespace
 
 import pytest
+from aimlab.sag.exceptions import AIAuthError, AIInvalidRequestError, AITransientError, LLMContextLengthError
+from aimlab.sag.pipeline.errors import SearchStageError
 from mcp.shared.memory import create_connected_server_and_client_session as connect
-from zleap.sag.exceptions import AIAuthError, AIInvalidRequestError, AITransientError, LLMContextLengthError
-from zleap.sag.pipeline.errors import SearchStageError
 
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
 from sag_api.core.errors import ConfigurationError, ServiceUnavailableError, ValidationError

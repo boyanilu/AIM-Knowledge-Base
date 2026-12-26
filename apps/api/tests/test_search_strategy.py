@@ -419,13 +419,13 @@ async def test_search_source_candidates_use_database_limit_and_explicit_order(mo
 
 
 @pytest.mark.asyncio
-async def test_multi_es_fast_uses_zleap_082_typed_search_contract(monkeypatch):
+async def test_multi_es_fast_uses_typed_engine_search_contract(monkeypatch):
     """门面 multi_es_fast → 0.8.2 pruned_expand_rff typed SearchRequest。
 
     这是 vector vs multi_es_fast 评测能真的分出差异的前提:如果翻译层错把 multi_es_fast
     折成 vector,eval-compare 会给出两列相同结果。
     """
-    from zleap.sag.pipeline import SearchHit, SearchRequest, SearchResult
+    from aimlab.sag.pipeline import SearchHit, SearchRequest, SearchResult
 
     from sag_api.core.config import settings
     from sag_api.sag.engine_manager import EngineManager
@@ -523,8 +523,8 @@ async def test_search_many_aggregates_ranked_candidates_with_source_provenance(m
     ]
 
 
-@pytest.mark.asyncio
-async def test_multi_es_fast_gated_by_lexical_capability(monkeypatch):
+@pytest.mark.parametrize("strategy", ["multi", "multi_es_fast", "atomic"])
+def test_mixed_search_gated_by_lexical_capability(monkeypatch, strategy):
     """provider 不支持 lexical_search 时,门面策略必须回退到 settings.search_strategy(通常是 vector)。
 
     Web 端灰置只是提示,后端必须自己拦住,否则会打到不支持 BM25 的向量库。
@@ -533,14 +533,14 @@ async def test_multi_es_fast_gated_by_lexical_capability(monkeypatch):
     from sag_api.sag.engine_manager import EngineManager
 
     monkeypatch.setattr(settings, "sag_vector_provider", "pgvector")
-    monkeypatch.setattr(settings, "search_strategy", "vector")
+    monkeypatch.setattr(settings, "search_strategy", "multi")
     manager = EngineManager(settings)
 
-    effective = manager._effective_search_strategy("multi_es_fast")
-    assert effective == "vector"
+    assert manager._effective_search_strategy(strategy) == "vector"
+    assert manager._effective_search_strategy(None) == "vector"
 
 
-def test_strategies_capability_report_marks_multi_es_disabled_on_pgvector(monkeypatch):
+def test_strategies_capability_report_marks_mixed_search_disabled_on_pgvector(monkeypatch):
     """capabilities API 直接透传的形状。UI 灰置 + tooltip 靠这里返回的 disabled map。"""
     from sag_api.core.config import settings
     from sag_api.sag.engine_manager import EngineManager
@@ -548,11 +548,11 @@ def test_strategies_capability_report_marks_multi_es_disabled_on_pgvector(monkey
     monkeypatch.setattr(settings, "sag_vector_provider", "pgvector")
     report = EngineManager.strategies_capability_report(settings)
 
-    assert set(report["enabled"]) == {"vector", "multi"}
-    assert "multi_es_fast" in report["disabled"]
-    disabled_entry = report["disabled"]["multi_es_fast"]
-    assert disabled_entry["reason"] == "vector_provider_lacks_lexical"
-    assert "pgvector" in disabled_entry["message"]
+    assert report["enabled"] == ["vector"]
+    for strategy in ("multi", "multi_es_fast", "multi_jev"):
+        disabled_entry = report["disabled"][strategy]
+        assert disabled_entry["reason"] == "vector_provider_lacks_lexical"
+        assert "pgvector" in disabled_entry["message"]
 
     monkeypatch.setattr(settings, "sag_vector_provider", "lancedb")
     ok_report = EngineManager.strategies_capability_report(settings)
@@ -575,7 +575,8 @@ async def test_capabilities_endpoint_exposes_disabled_strategies(monkeypatch):
 
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert "multi_es_fast" not in payload["search_strategies"]
+    assert payload["search_strategies"] == ["vector"]
+    assert payload["search_strategies_disabled"]["multi"]["reason"] == "vector_provider_lacks_lexical"
     assert "multi_es_fast" in payload["search_strategies_disabled"]
     assert (
         payload["search_strategies_disabled"]["multi_es_fast"]["reason"]
@@ -615,7 +616,7 @@ async def test_eval_compare_returns_two_strategies_and_skips_judge(monkeypatch, 
             source_config_id = targets[0][0] if targets else "cfg-0"
             assert source_ids_by_config == {source_config_id: ("eval-document",)}
             # Vector vs multi_es_fast: 用不同 heading 让两列可视化上真的不一样,
-            # 从而证明翻译层能触达 zleap 引擎、而不是折成同一个 pipeline。
+            # 从而证明翻译层能触达 SAG 引擎、而不是折成同一个 pipeline。
             heading = (
                 "vector-hit" if strategy == "vector" else "multi_es-hit"
             )
@@ -787,7 +788,7 @@ async def test_vector_search_binds_published_inputs_to_their_ranges_before_top_k
 
 @pytest.mark.asyncio
 async def test_grep_scopes_published_document_before_limit():
-    from zleap.sag.db.models import SourceChunk
+    from aimlab.sag.db.models import SourceChunk
 
     from sag_api.core.config import settings
     from sag_api.sag.engine_manager import EngineManager

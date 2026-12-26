@@ -79,8 +79,8 @@ class EngineAccess:
     def effective_search_strategy(self, requested: str | None) -> str:
         return self._manager._effective_search_strategy(requested)
 
-    def zleap_engine_strategy(self, facade_strategy: str) -> str:
-        return self._manager._zleap_engine_strategy(facade_strategy)
+    def engine_strategy(self, facade_strategy: str) -> str:
+        return self._manager._engine_strategy(facade_strategy)
 
     # --- 读侧互相调用（经管理器转发，保持打桩语义）---
 

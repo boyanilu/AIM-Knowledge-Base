@@ -600,7 +600,7 @@ def _compatible_identity(dimensions: int) -> dict:
 
 @pytest.mark.parametrize("provider", ["lancedb", "es", "pgvector", "oceanbase"])
 def test_reset_changes_only_the_vector_destination(tmp_path, provider):
-    from zleap.sag.core.resources import build_storage
+    from aimlab.sag.core.resources import build_storage
 
     from sag_api.core.config import Settings
     from sag_api.sag.config_builder import build_engine_config
@@ -624,11 +624,11 @@ def test_reset_changes_only_the_vector_destination(tmp_path, provider):
 
 
 async def test_vector_reset_isolated_generation_rebuilds_published_records(tmp_path: Path, monkeypatch) -> None:
+    from aimlab.sag import DataEngine
+    from aimlab.sag.core.adapters import registry
+    from aimlab.sag.core.adapters.models import VectorQuery
+    from aimlab.sag.db.models import SourceChunk
     from sqlalchemy import select
-    from zleap.sag import DataEngine
-    from zleap.sag.core.adapters import registry
-    from zleap.sag.core.adapters.models import VectorQuery
-    from zleap.sag.db.models import SourceChunk
 
     from sag_api.core.config import Settings
     from sag_api.sag.config_builder import build_engine_config
@@ -1002,8 +1002,8 @@ async def test_import_reuses_declared_roles_and_rebuilds_undeclared_roles(tmp_pa
     build_structured_plan(package, plan_path, namespace)
     assert prepare_vector_reuse(package, plan_path, embedding) == {"chunk.heading", "chunk.content"}
 
+    from aimlab.sag.db.schema import create_missing_relation_tables
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from zleap.sag.db.schema import create_missing_relation_tables
 
     class VectorStore:
         def __init__(self) -> None:
@@ -1011,7 +1011,7 @@ async def test_import_reuses_declared_roles_and_rebuilds_undeclared_roles(tmp_pa
             self.records: dict[str, list[Any]] = {}
 
         async def upsert(self, collection, records):
-            from zleap.sag.core.adapters.models import BulkResult
+            from aimlab.sag.core.adapters.models import BulkResult
 
             assert all(record.payload["data_source_id"] == "shadow-partial-roles" for record in records)
             self.collections.append(collection)
@@ -1083,7 +1083,7 @@ async def test_rebuild_vectors_falls_back_to_generation_when_reuse_preparation_f
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from zleap.sag.db.models import DataSource, SourceChunk
+    from aimlab.sag.db.models import DataSource, SourceChunk
 
     from sag_api.sag import octx_vector_reuse
     from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
@@ -1110,7 +1110,7 @@ async def test_rebuild_vectors_falls_back_to_generation_when_reuse_preparation_f
             self.collections: list[str] = []
 
         async def upsert(self, collection, records):
-            from zleap.sag.core.adapters.models import BulkResult
+            from aimlab.sag.core.adapters.models import BulkResult
 
             self.collections.append(collection)
             return BulkResult(succeeded_ids=tuple(record.id for record in records))
@@ -1118,8 +1118,8 @@ async def test_rebuild_vectors_falls_back_to_generation_when_reuse_preparation_f
         async def publish(self, collections):
             self.published = tuple(collections)
 
+    from aimlab.sag.db.schema import create_missing_relation_tables
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from zleap.sag.db.schema import create_missing_relation_tables
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'fallback-sag.db'}")
     sessions = async_sessionmaker(engine, expire_on_commit=False)
@@ -1235,7 +1235,7 @@ async def test_lancedb_arrow_stream_exports_large_role_without_python_vector_mat
 
     import pyarrow as pa
     import pyarrow.ipc as ipc
-    from zleap.sag.core.adapters.limited import LimitedVectorStore
+    from aimlab.sag.core.adapters.limited import LimitedVectorStore
 
     row_count = 5001
     workspace = tmp_path / "workspace"
@@ -1317,7 +1317,7 @@ async def test_lancedb_arrow_stream_exports_large_role_without_python_vector_mat
         async def _open_table(self, _index: str):
             return table
 
-    LanceStore.__module__ = "zleap.sag.core.storage.lancedb_store"
+    LanceStore.__module__ = "aimlab.sag.core.storage.lancedb_store"
 
     class LanceAdapter:
         provider = "lancedb"
@@ -1556,8 +1556,8 @@ async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: 
     assert fallback == [vector_b]
     assert fallback_embedding.calls == [["A"]]
 
-    from zleap.sag import DataEngine
-    from zleap.sag.core.adapters.models import Filter, VectorQuery
+    from aimlab.sag import DataEngine
+    from aimlab.sag.core.adapters.models import Filter, VectorQuery
 
     from sag_api.core.config import Settings
     from sag_api.sag.config_builder import build_engine_config
@@ -1655,7 +1655,7 @@ async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: 
     shutil.copytree(workspace, unavailable_workspace)
     shutil.rmtree(unavailable_workspace / "vectors")
 
-    from zleap.sag.core.adapters.limited import LimitedVectorStore
+    from aimlab.sag.core.adapters.limited import LimitedVectorStore
 
     class UnavailableAdapter:
         provider = "lancedb"

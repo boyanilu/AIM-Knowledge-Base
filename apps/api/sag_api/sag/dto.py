@@ -1,4 +1,4 @@
-"""sag 侧的引擎结果 DTO —— 与 zleap-sag 的返回结构解耦。"""
+"""sag 侧的引擎结果 DTO —— 与 aimlab-sag 的返回结构解耦。"""
 
 from __future__ import annotations
 

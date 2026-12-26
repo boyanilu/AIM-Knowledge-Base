@@ -160,8 +160,8 @@ class LLMClient:
 
     async def probe_structured(self) -> None:
         """Exercise the extraction format contract and validate locally in every mode."""
+        from aimlab.sag.core.ai.structured import build_response_format
         from jsonschema import validate
-        from zleap.sag.core.ai.structured import build_response_format
 
         from sag_api.sag.config_builder import _structured_output_mode
 

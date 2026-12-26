@@ -117,7 +117,7 @@ async def _write(
     *,
     native: bool = False,
 ) -> int:
-    from zleap.sag.core.adapters.models import VectorRecord
+    from aimlab.sag.core.adapters.models import VectorRecord
 
     from sag_api.sag.source_version_vectors import SnapshotVectorBatch
 
@@ -176,7 +176,7 @@ async def rebuild_vectors(
         raise ValueError("OCTX vector batch size must be positive")
     if reuse_batch_size < 1:
         raise ValueError("OCTX reused vector batch size must be positive")
-    from zleap.sag.db.models import Entity, EventEntity, SourceChunk, SourceEvent
+    from aimlab.sag.db.models import Entity, EventEntity, SourceChunk, SourceEvent
 
     def native_recipe(record: Any) -> bool:
         return published_queries is not None and not (record.extra_data or {}).get("octx")
@@ -184,7 +184,7 @@ async def rebuild_vectors(
     def event_content_input(record: Any) -> str:
         content = record.content or ""
         if native_recipe(record):
-            from zleap.sag.modules.extract.config import ExtractBaseConfig
+            from aimlab.sag.modules.extract.config import ExtractBaseConfig
 
             content = content[:ExtractBaseConfig.model_fields["embedding_max_length"].default]
         return f"{record.title}\n\n{content}"

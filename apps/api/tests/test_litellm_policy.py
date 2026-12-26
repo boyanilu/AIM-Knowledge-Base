@@ -19,8 +19,8 @@ from sag_api.core.litellm_policy import install_litellm_policy, uninstall_litell
 )
 async def test_deepseek_flash_sends_non_thinking_http_request(monkeypatch: pytest.MonkeyPatch, call_kind: str) -> None:
     """Inspect serialized HTTP after real generation/dependency and LiteLLM routing."""
-    from zleap.sag.core.ai.factory import create_llm_client
-    from zleap.sag.core.ai.models import LLMMessage
+    from aimlab.sag.core.ai.factory import create_llm_client
+    from aimlab.sag.core.ai.models import LLMMessage
 
     from sag_agent import AgentMessage, CancellationToken, ModelRequest
     from sag_api.generation.llm import LLMClient
@@ -319,11 +319,11 @@ async def test_engine_extraction_sends_required_fields_through_app_policy(monkey
     from pathlib import Path
     from types import SimpleNamespace
 
-    import zleap.sag
-    from zleap.sag.core.adapters.defaults import OpenAILLMAdapter
-    from zleap.sag.modules.extract.config import ExtractConfig, ExtractionWritePlan
-    from zleap.sag.modules.extract.processor import EventProcessor
-    from zleap.sag.pipeline import RelatedEventContextOptions
+    import aimlab.sag
+    from aimlab.sag.core.adapters.defaults import OpenAILLMAdapter
+    from aimlab.sag.modules.extract.config import ExtractConfig, ExtractionWritePlan
+    from aimlab.sag.modules.extract.processor import EventProcessor
+    from aimlab.sag.pipeline import RelatedEventContextOptions
 
     from sag_api.sag.config_builder import build_engine_config
 
@@ -378,7 +378,7 @@ async def test_engine_extraction_sends_required_fields_through_app_policy(monkey
         embedding=object(),
         session_factory=object(),
         repositories=object(),
-        prompt_manager=SimpleNamespace(prompts_dir=Path(zleap.sag.__file__).parent / "prompts", language="zh"),
+        prompt_manager=SimpleNamespace(prompts_dir=Path(aimlab.sag.__file__).parent / "prompts", language="zh"),
         config=ExtractConfig(
             storage_mode="normal",
             write_plan=ExtractionWritePlan.from_storage_mode("normal"),

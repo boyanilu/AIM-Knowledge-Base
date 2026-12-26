@@ -52,7 +52,7 @@ async def test_entity_read_path():
                 await s.commit()
 
             # 注入事件—实体图谱（模拟 extract 产物）
-            from zleap.sag.db.models import (
+            from aimlab.sag.db.models import (
                 Article,
                 ArticleParseStatus,
                 DataSource,

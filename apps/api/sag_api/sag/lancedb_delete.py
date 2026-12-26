@@ -5,12 +5,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from time import perf_counter
 
-from zleap.sag import DataEngine
-from zleap.sag.core.adapters import defaults, registry
-from zleap.sag.core.adapters.models import BulkResult, VectorRecord
-from zleap.sag.core.storage.index_schemas import MODE_INDEX_NAMES
-from zleap.sag.exceptions import StateError, VectorSyncError
-from zleap.sag.operations import DeleteDataSourceRequest, OperationResult
+from aimlab.sag import DataEngine
+from aimlab.sag.core.adapters import defaults, registry
+from aimlab.sag.core.adapters.models import BulkResult, VectorRecord
+from aimlab.sag.core.storage.index_schemas import MODE_INDEX_NAMES
+from aimlab.sag.exceptions import StateError, VectorSyncError
+from aimlab.sag.operations import DeleteDataSourceRequest, OperationResult
 
 from sag_api.sag.source_version_vectors import SnapshotVectorBatch
 
@@ -55,7 +55,7 @@ async def delete_data_source(
     try:
         result = await engine.delete_data_source(request)
         if result.status == "succeeded" and result.checkpoint == "ready" and not deletion.cleared:
-            # SAG 0.15 skips vector calls for empty relations and replays of a ready
+            # The engine skips vector calls for empty relations and replays of a ready
             # receipt. The engine slot is still drained. Use the same range guard and
             # limited vector writer as a normal batch, including on a failed sweep's retry.
             async with engine._operations().write_coordination():

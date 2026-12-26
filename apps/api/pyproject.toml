@@ -1,7 +1,7 @@
 [project]
 name = "sag-api"
 version = "0.1.0"
-description = "sag — 开源知识库平台后端（FastAPI + zleap-sag）"
+description = "sag — 开源知识库平台后端（FastAPI + AIM Knowledge Engine）"
 readme = { text = "SAG API — FastAPI backend for the SAG knowledge platform.", content-type = "text/markdown" }
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -23,7 +23,7 @@ dependencies = [
     # Keep SDK tool calls compatible with MCP 1.x; 1.106 imports MCP 2.x proxy types.
     "litellm==1.103.0",
     "orjson>=3.11.6,<4",
-    "zleap-sag==0.15.0",
+    "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/6cc4f2ad567169f920d140fa1645e5e0edda0d92.tar.gz#sha256=d17474693b129016ed475f3fa162374afa53bed0149c4cb636280d6e2c9866d5",
     "alembic>=1.13",
     "trafilatura>=1.8",
     "markitdown[docx,pdf,pptx,xls,xlsx]>=0.1.6,<0.2",
@@ -38,7 +38,7 @@ dependencies = [
 [project.optional-dependencies]
 postgres = [
     "asyncpg>=0.29",
-    "zleap-sag[postgres]==0.15.0",
+    "aimlab-sag[postgres]==0.0.1",
 ]
 dev = [
     "pytest>=8.2",
@@ -54,6 +54,9 @@ desktop = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["sag_api", "sag_agent"]

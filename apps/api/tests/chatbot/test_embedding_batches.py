@@ -4,8 +4,8 @@ import json
 
 import httpx
 import pytest
-from zleap.sag.config import EmbeddingConfig
-from zleap.sag.core.adapters import registry
+from aimlab.sag.config import EmbeddingConfig
+from aimlab.sag.core.adapters import registry
 
 from sag_api.core.chatbot_config import Environment
 
@@ -183,7 +183,7 @@ async def test_keyless_query_batches_keep_authorization_absent(isolate, embeddin
 async def test_failed_sub_batch_does_not_return_partial_vectors_or_request_later_batches(
     isolate, embedding_http, query
 ):
-    from zleap.sag.exceptions import AIError
+    from aimlab.sag.exceptions import AIError
 
     from sag_api.core.errors import UpstreamError
 

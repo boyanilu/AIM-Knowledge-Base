@@ -1756,9 +1756,8 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
 ):
     from decimal import Decimal
 
-    from octx import open_octx
-    from zleap.sag.core.adapters.models import BulkResult
-    from zleap.sag.db.models import (
+    from aimlab.sag.core.adapters.models import BulkResult
+    from aimlab.sag.db.models import (
         Article,
         ArticleParseStatus,
         ArticleSection,
@@ -1769,7 +1768,8 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
         SourceChunk,
         SourceEvent,
     )
-    from zleap.sag.db.schema import create_missing_relation_tables
+    from aimlab.sag.db.schema import create_missing_relation_tables
+    from octx import open_octx
 
     from sag_api.core.config import Settings
     from sag_api.db.models import Source

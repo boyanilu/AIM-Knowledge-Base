@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+
+from filelock import FileLock
 
 IMAGE_TABLE_NAME = "document_images"
 IMAGE_BATCH_SIZE = 128
@@ -230,19 +233,24 @@ def reusable_fingerprints(
 def _writable_table(data_dir: str, generation: str | None, schema: Any):
     db = _open_lancedb(data_dir, generation)
     name = IMAGE_TABLE_NAME
-    if name not in _table_names(db):
-        return db.create_table(name, schema=schema, exist_ok=True)
-    table = db.open_table(name)
-    _check_dimensions(table.schema, schema.field("vector").type.list_size)
-    if _FINGERPRINT not in table.schema.names:
-        try:
+    dimensions = schema.field("vector").type.list_size
+    if name in _table_names(db):
+        table = db.open_table(name)
+        _check_dimensions(table.schema, dimensions)
+        if _FINGERPRINT in table.schema.names:
+            return table
+
+    # Concurrent exist_ok creates can commit two Overwrite transactions. Serialize
+    # only schema changes across workers and recheck after taking the lock.
+    lock = _lancedb_dir(data_dir, generation) / f".{name}.lock"
+    with FileLock(lock, timeout=30):
+        if name not in _table_names(db):
+            return db.create_table(name, schema=schema)
+        table = db.open_table(name)
+        _check_dimensions(table.schema, dimensions)
+        if _FINGERPRINT not in table.schema.names:
             table.add_columns(schema.field(_FINGERPRINT))
-        except Exception:
-            # Another writer may have migrated this table since it was opened.
-            table = db.open_table(name)
-            if _FINGERPRINT not in table.schema.names:
-                raise
-    return table
+        return table
 
 
 def merge_image_rows(
@@ -293,7 +301,19 @@ def merge_image_rows(
         keys.add(key)
 
     schema = image_table_schema(dimensions)
-    data = pa.Table.from_pylist(rows, schema=schema)
+    if sys.platform == "win32" and pa.default_memory_pool().backend_name == "mimalloc":
+        # Windows PyArrow can crash in from_pylist when short-lived workers
+        # hand buffers to LanceDB. Keep the allocator local to this batch.
+        pool = pa.system_memory_pool()
+        data = pa.Table.from_arrays(
+            [
+                pa.array([row.get(field.name) for row in rows], type=field.type, memory_pool=pool)
+                for field in schema
+            ],
+            schema=schema,
+        )
+    else:
+        data = pa.Table.from_pylist(rows, schema=schema)
     if not all(valid_image_vector(vector.as_py(), dimensions) for vector in data["vector"]):
         raise ValueError("图片向量无效")
     if table is None:

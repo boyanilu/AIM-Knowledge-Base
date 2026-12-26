@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import math
 
-from zleap.sag.config import EmbeddingConfig
-from zleap.sag.core.adapters.models import ModelReuseIdentity, PreparedEmbeddingInput
-from zleap.sag.core.ai.embedding import truncate_for_embedding
-from zleap.sag.core.ai.request_errors import translate_ai_provider_error
-from zleap.sag.exceptions import AIError, AIInvalidRequestError, AITransientError
+from aimlab.sag.config import EmbeddingConfig
+from aimlab.sag.core.adapters.models import ModelReuseIdentity, PreparedEmbeddingInput
+from aimlab.sag.core.ai.embedding import truncate_for_embedding
+from aimlab.sag.core.ai.request_errors import translate_ai_provider_error
+from aimlab.sag.exceptions import AIError, AIInvalidRequestError, AITransientError
 
 from sag_api.core.embedding_policy import dashscope_base_url, is_qwen_vl_embedding, with_embedding_batch_limit
 from sag_api.core.logging import get_logger

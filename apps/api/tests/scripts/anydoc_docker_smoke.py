@@ -27,9 +27,9 @@ from tests.helpers import corpus  # noqa: E402
 async def check_spreadsheet(work: Path) -> None:
     import hashlib
 
-    from zleap.sag.pipeline import ChunkOptions, DocumentSource, FileSource
-    from zleap.sag.pipeline.chunk import ChunkStage
-    from zleap.sag.pipeline.parse import ParseStage
+    from aimlab.sag.pipeline import ChunkOptions, DocumentSource, FileSource
+    from aimlab.sag.pipeline.chunk import ChunkStage
+    from aimlab.sag.pipeline.parse import ParseStage
 
     from sag_api.core.config import Settings
     from sag_api.parsing import prepare_document
@@ -74,9 +74,9 @@ def main() -> int:
     version = importlib.metadata.version("firecrawl-anydoc")
     print(f"[anydoc] installed version = {version}")
     assert version == "0.2.4", version
-    engine_version = importlib.metadata.version("zleap-sag")
-    assert engine_version == "0.13.0", engine_version
-    print(f"[engine] installed official version = {engine_version}")
+    engine_version = importlib.metadata.version("aimlab-sag")
+    assert engine_version == "0.0.1", engine_version
+    print(f"[engine] installed AIM version = {engine_version}")
 
     # 存在 Firecrawl 凭据时也必须走本地 reject 分支，不访问任何托管端点。
     os.environ["FIRECRAWL_API_KEY"] = "fc-should-never-be-used"

@@ -32,7 +32,7 @@ export const DEFAULT_SEARCH_STRATEGY: SearchStrategy = "vector";
  */
 export const SEARCH_STRATEGY_REQUIREMENTS = {
   vector: [] as const,
-  multi: [] as const,
+  multi: ["lexical_search"] as const,
   multi_es_fast: ["lexical_search"] as const,
   multi_jev: ["lexical_search", "jev"] as const,
 } as const;
@@ -59,6 +59,18 @@ export interface SearchStrategyDisabledInfo {
 export type SearchStrategyDisabledMap = Partial<
   Record<SearchStrategy, SearchStrategyDisabledInfo>
 >;
+
+/** Saved expansion modes fall back to vectors. JEV needs an explicit user choice. */
+export function getEffectiveSearchStrategy(
+  strategy: SearchStrategy,
+  disabled?: SearchStrategyDisabledMap,
+): SearchStrategy {
+  if ((strategy === "multi" || strategy === "multi_es_fast")
+    && disabled?.[strategy]?.reason === "vector_provider_lacks_lexical") {
+    return "vector";
+  }
+  return strategy;
+}
 
 /** New modes require an explicit capability signal so older APIs remain usable. */
 export function getSearchStrategiesDisabled(

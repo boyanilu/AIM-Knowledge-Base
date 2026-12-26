@@ -69,7 +69,7 @@ async def test_universe_real_store_statistics_and_keyset_cursor():
                 await session.commit()
                 user_id = await session.scalar(select(User.id).where(User.email == email))
                 assert user_id is not None
-            from zleap.sag.db.models import (
+            from aimlab.sag.db.models import (
                 DataSource,
                 Entity,
                 EntityType,
@@ -705,7 +705,7 @@ async def test_universe_timeline_orders_same_instant_book_by_narrative_rank(time
                     )
                 )
                 await session.commit()
-            from zleap.sag.db.models import (
+            from aimlab.sag.db.models import (
                 DataSource,
                 Entity,
                 EntityType,

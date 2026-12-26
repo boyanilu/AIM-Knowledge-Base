@@ -13,7 +13,7 @@ import math
 import time
 from typing import TYPE_CHECKING, Any
 
-from zleap.sag.pipeline import RankingOptions, SearchOptions, SearchOutputOptions, SearchRequest, SearchScope
+from aimlab.sag.pipeline import RankingOptions, SearchOptions, SearchOutputOptions, SearchRequest, SearchScope
 
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
 from sag_api.core.errors import ServiceUnavailableError
@@ -49,7 +49,7 @@ def _jev_sort_key(section: RetrievedSection) -> tuple[int, float]:
 
 def _input_scope_filter(data_source_ids: list[str], source_ids_by_config: dict[str, tuple[str, ...]] | None):
     """Keep each input allowlist bound to its storage range before vector limits."""
-    from zleap.sag.core.adapters.models import Filter
+    from aimlab.sag.core.adapters.models import Filter
 
     if source_ids_by_config is None:
         return Filter.one_of("data_source_id", tuple(data_source_ids))
@@ -79,12 +79,12 @@ class SearchReader:
     ) -> SearchOutcome:
         """单次检索（带每源时限）。超时抛 asyncio.TimeoutError。
 
-        strategy 是门面名；进入 zleap 前翻译成引擎名。
+        strategy 是门面名；进入引擎前翻译成引擎名。
         """
         timeout = search_source_timeout_seconds(self._access.settings, strategy)
         if source_ids is not None and not source_ids:
             return SearchOutcome(query=query, sections=[], stats={"candidates": 0})
-        engine_strategy = self._access.zleap_engine_strategy(strategy)
+        engine_strategy = self._access.engine_strategy(strategy)
         ranking_options = {}
         if strategy == "multi_jev":
             ranking_options["ranking"] = RankingOptions(
@@ -113,7 +113,7 @@ class SearchReader:
                         )
                     )
 
-        # 开一个 timings 桶,捕获 zleap 检索链内部的每 step 耗时(见 _timings_probe)。
+        # 开一个 timings 桶,捕获 SAG 检索链内部的每 step 耗时(见 _timings_probe)。
         bucket, token = _timings_capture_scope()
         try:
             result = await asyncio.wait_for(run(), timeout)
@@ -196,7 +196,7 @@ class SearchReader:
                         **outcome.stats,
                         "requested_strategy": requested_strategy,
                         "effective_strategy": strategy,
-                        "fallback_used": False,
+                        "fallback_used": strategy == "vector" and requested_strategy != "vector",
                     },
                 )
             log.info("精确检索空结果，回退快速检索 source_config_id=%s", source_config_id)
@@ -258,13 +258,21 @@ class SearchReader:
 
         if strategy == "vector" and not include_ranked_candidates and targets:
             try:
-                return await self._access.search_chunk_vectors(
+                batch = await self._access.search_chunk_vectors(
                     targets,
                     query,
                     top_k=top_k,
                     requested_sources=requested_sources,
                     source_ids_by_config=source_ids_by_config,
                 )
+                if requested_strategy == strategy:
+                    return batch
+                return batch.model_copy(update={"stats": {
+                    **batch.stats,
+                    "requested_strategy": requested_strategy,
+                    "effective_strategy": strategy,
+                    "fallback_used": True,
+                }})
             except asyncio.CancelledError:
                 raise
             except TimeoutError:
@@ -412,7 +420,7 @@ class SearchReader:
         if not source_config_ids:
             return SearchOutcome(query=query, sections=[], stats={"candidates": 0})
         await self._access.ensure_read_runtime(sources_by_config)
-        from zleap.sag.core.adapters.models import VectorQuery
+        from aimlab.sag.core.adapters.models import VectorQuery
 
         async def recall() -> tuple[list[Any], dict[str, float]]:
             timings: dict[str, float] = {}
@@ -507,7 +515,7 @@ class SearchReader:
         if not source_config_ids:
             return SearchOutcome(query=query_label, sections=[], stats={"candidates": 0})
         await self._access.ensure_read_runtime(sources_by_config)
-        from zleap.sag.core.adapters.models import VectorQuery
+        from aimlab.sag.core.adapters.models import VectorQuery
 
         async def recall() -> list[Any]:
             primary_config_id = source_config_ids[0]
@@ -606,7 +614,7 @@ class SearchReader:
         candidate_limit = min(200, max(bounded_limit * 4, 24))
 
         await self._access.ensure_read_runtime(sources_by_config)
-        from zleap.sag.core.adapters.models import VectorQuery
+        from aimlab.sag.core.adapters.models import VectorQuery
 
         async def recall_vectors() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             slot = await self._access.slot(source_config_ids[0], sources_by_config[source_config_ids[0]])

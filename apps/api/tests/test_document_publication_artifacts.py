@@ -86,9 +86,9 @@ async def test_final_agent_artifact_keeps_one_current_publication(publication_ev
 @pytest.mark.parametrize("scope", ["source", "document"])
 @pytest.mark.parametrize("state", ["paused", "switched", "deleting"])
 async def test_actual_export_keeps_its_frozen_publication(publication_evidence, tmp_path, scope, state):
+    from aimlab.sag.db.models import Article, ArticleParseStatus, SourceChunk, SourceEvent
     from octx import open_octx, validate_octx
     from sqlalchemy import update
-    from zleap.sag.db.models import Article, ArticleParseStatus, SourceChunk, SourceEvent
 
     from sag_api.core.config import Settings
     from sag_api.core.errors import ConflictError

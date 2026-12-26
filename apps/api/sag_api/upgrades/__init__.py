@@ -1,4 +1,4 @@
-"""Crash-safe zleap-sag storage upgrade contracts and compatibility gates."""
+"""Crash-safe aimlab-sag storage upgrade contracts and compatibility gates."""
 
 from sag_api.upgrades.contracts import (
     StorageBootstrapPhase,

@@ -5,8 +5,8 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import pytest
+from aimlab.sag.core.ai.embedding import EmbeddingClient
 from sqlalchemy import select
-from zleap.sag.core.ai.embedding import EmbeddingClient
 
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal

@@ -95,8 +95,8 @@ class ContentReader:
             {source_config_id: sources_by_config.get(source_config_id) for source_config_id in requested_config_ids}
         )
 
+        from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
         from sqlalchemy import and_, func, or_, select
-        from zleap.sag.db.models import Entity, EventEntity, SourceEvent
 
         section_filters = [
             and_(
@@ -340,8 +340,8 @@ class ContentReader:
     ) -> list[EntityInfo]:
         """读取该源的事件—实体图谱，按热度（关联事件数）排序。extract 后才有数据。"""
         await self._access.slot(source_config_id, source)  # 确保引擎 / DB 已初始化
+        from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
         from sqlalchemy import func, select
-        from zleap.sag.db.models import Entity, EventEntity, SourceEvent
 
         heat = func.count(EventEntity.id)
         conds = [
@@ -391,8 +391,8 @@ class ContentReader:
         避免单篇长文占满配额；关联边覆盖优先并限制密度，避免高基数图谱拖垮浏览器。
         """
         await self._access.slot(source_config_id, source)
+        from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
         from sqlalchemy import func, select, update
-        from zleap.sag.db.models import Entity, EventEntity, SourceEvent
 
         sf = await self._access.relational_session_factory(source_config_id)
         async with sf() as s:
@@ -598,8 +598,8 @@ class ContentReader:
     ) -> list[str]:
         """某实体关联事件的文本片段（用于生成人格）。"""
         await self._access.slot(source_config_id, source)
+        from aimlab.sag.db.models import EventEntity, SourceEvent
         from sqlalchemy import select
-        from zleap.sag.db.models import EventEntity, SourceEvent
 
         stmt = (
             select(SourceEvent.title, SourceEvent.summary, SourceEvent.content)
@@ -631,8 +631,8 @@ class ContentReader:
     ) -> list[dict]:
         """分块大纲：heading + rank（可限定单文档），供 MCP outline。"""
         await self._access.slot(source_config_id, source)
+        from aimlab.sag.db.models import SourceChunk
         from sqlalchemy import select
-        from zleap.sag.db.models import SourceChunk
 
         conds = [SourceChunk.data_source_id == source_config_id]
         if doc_sag_id:
@@ -657,8 +657,8 @@ class ContentReader:
     ) -> str | None:
         """读取成功入库时保存的整篇 Markdown；不存在或内容为空时返回 None。"""
         await self._access.slot(source_config_id, source)
+        from aimlab.sag.db.models import Article
         from sqlalchemy import select
-        from zleap.sag.db.models import Article
 
         sf = await self._access.relational_session_factory(source_config_id)
         async with sf() as session:
@@ -683,8 +683,8 @@ class ContentReader:
         if source_ids is not None and not source_ids:
             return []
         await self._access.ensure_read_runtime({source_config_id: source})
+        from aimlab.sag.db.models import SourceChunk
         from sqlalchemy import select
-        from zleap.sag.db.models import SourceChunk
 
         needle = pattern.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         conditions = [
@@ -764,8 +764,8 @@ class ContentReader:
         source: Source,
     ) -> ImageReferenceChunks:
         """Return one bounded page and whether it covers all possible references."""
+        from aimlab.sag.db.models import SourceChunk
         from sqlalchemy import case, or_, select
-        from zleap.sag.db.models import SourceChunk
 
         paths = {path for path in image_paths if path}
         if not paths or not publication_id:
@@ -821,8 +821,8 @@ class ContentReader:
         """读取某分块的完整原文（引用/搜索溯源）。不存在返回 None。"""
 
         await self._access.slot(source_config_id, source)
+        from aimlab.sag.db.models import SourceChunk
         from sqlalchemy import select
-        from zleap.sag.db.models import SourceChunk
 
         conditions = [SourceChunk.id == chunk_id, SourceChunk.data_source_id == source_config_id]
         if source_ids is not None:
@@ -841,7 +841,7 @@ class ContentReader:
                 metadata.get("header_repeated") and isinstance(row.references, list)
                 and all(isinstance(ref, str) for ref in row.references)
             ):
-                from zleap.sag.db.models import ArticleSection
+                from aimlab.sag.db.models import ArticleSection
 
                 sections = await s.execute(
                     select(ArticleSection.raw_content, ArticleSection.extra_data)

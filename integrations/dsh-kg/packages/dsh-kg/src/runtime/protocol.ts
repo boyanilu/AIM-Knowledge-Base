@@ -2,7 +2,8 @@ import { Buffer } from 'node:buffer'
 import type { KgEvidenceRef, KgNamespaceId } from '../brand.ts'
 
 export const RPC_PROTOCOL_VERSION = '1.0' as const
-export const REQUIRED_ENGINE_VERSION = '0.15.0' as const
+export const REQUIRED_ENGINE_DISTRIBUTION = 'aimlab-sag' as const
+export const REQUIRED_ENGINE_VERSION = '0.0.1' as const
 export const MAX_FRAME_BYTES = 8 * 1024 * 1024
 
 export type RpcId = number
@@ -10,6 +11,8 @@ export type SearchMode = 'fast' | 'precise'
 
 export interface InitializeResult {
   readonly protocolVersion: string
+  // Legacy sidecars omit the distribution. The supervisor can give a migration hint.
+  readonly engineDistribution?: string
   readonly engineVersion: string
   readonly health: 'available' | 'degraded' | 'unavailable'
   readonly evidenceRead: boolean
@@ -104,8 +107,9 @@ function validateResult(value: unknown, id: number): RpcResult {
   const keys = Object.keys(result)
   if (keys.length === 0) return {}
   if ('protocolVersion' in result) {
-    exactKeys(result, ['protocolVersion', 'engineVersion', 'health', 'evidenceRead', 'namespaces'], [], `response id ${id} initialize result`)
+    exactKeys(result, ['protocolVersion', 'engineVersion', 'health', 'evidenceRead', 'namespaces'], ['engineDistribution'], `response id ${id} initialize result`)
     if (typeof result.protocolVersion !== 'string' || typeof result.engineVersion !== 'string'
+      || ('engineDistribution' in result && typeof result.engineDistribution !== 'string')
       || !['available', 'degraded', 'unavailable'].includes(String(result.health))
       || typeof result.evidenceRead !== 'boolean'
       || !Array.isArray(result.namespaces) || !result.namespaces.every(item => typeof item === 'string')) {

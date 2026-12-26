@@ -1,7 +1,9 @@
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
-from zleap.sag.pipeline import SearchHit, SearchResult
+from aimlab.sag.core.adapters import registry
+from aimlab.sag.pipeline import SearchHit, SearchResult
 
 from dsh_kg_runtime.evidence import EvidenceRefCodec
 from dsh_kg_runtime.protocol import SearchParams
@@ -9,8 +11,11 @@ from dsh_kg_runtime.search import SearchAdapter
 
 
 class FakeEngine:
-    def __init__(self, result: SearchResult) -> None:
+    storage_mode = "normal"
+
+    def __init__(self, result: SearchResult, *, provider: str = "lancedb") -> None:
         self.result = result
+        self.resources = SimpleNamespace(vector=registry.create_vector_store(provider))
         self.requests: list[object] = []
 
     async def search(self, request: object) -> SearchResult:
@@ -72,6 +77,28 @@ async def test_search_precise_mode_caps_deduplicates_and_truncates() -> None:
     assert engine.requests[0].options.strategy == "full_expand"
     assert engine.requests[0].options.top_k == 1
     assert [item["excerpt"] for item in value["evidences"]] == ["😀中文a"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("storage_mode", ["normal", "lite"])
+async def test_precise_on_pgvector_selects_vector_before_search(storage_mode: str) -> None:
+    engine = FakeEngine(result(), provider="pgvector")
+    engine.storage_mode = storage_mode
+    adapter = SearchAdapter(FakePool(engine), EvidenceRefCodec({"a", "b"}), {"a", "b"}, max_results=5, max_excerpt_chars=200)
+
+    await adapter.search(SearchParams(query="q", namespaces=("b",), mode="precise", limit=3))
+
+    [request] = engine.requests
+    if storage_mode == "normal":
+        assert request.options.strategy == "vector"
+    else:
+        assert request.options.strategy == "pruned_expand_llm"
+        assert request.options.query.entity_extraction == "disabled"
+        assert not request.options.recall.entity.enabled
+        assert not request.options.graph.enabled
+        assert request.options.ranking.method == "vector"
+    assert request.scope.data_source_ids == ("b",)
+    assert request.options.top_k == 3
 
 
 @pytest.mark.asyncio

@@ -2,9 +2,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from zleap.sag.db import SourceEvent
-from zleap.sag.exceptions import AIAuthError, AIError, AIInvalidRequestError, AITransientError, VectorSyncError
-from zleap.sag.modules.extract.saver import EventSaver
+from aimlab.sag.db import SourceEvent
+from aimlab.sag.exceptions import AIAuthError, AIError, AIInvalidRequestError, AITransientError, VectorSyncError
+from aimlab.sag.modules.extract.saver import EventSaver
 
 from sag_api.sag.event_embeddings import install_event_embedding_recovery
 

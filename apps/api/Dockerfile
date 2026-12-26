@@ -3,7 +3,9 @@ FROM python:3.12-slim
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    PIP_RETRIES=6 \
+    PIP_TIMEOUT=60
 
 # 默认镜像只安装本地 SQLite/LanceDB 所需依赖；生产覆盖传 postgres。
 ARG SAG_API_EXTRAS=""

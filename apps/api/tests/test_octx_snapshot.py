@@ -6,14 +6,12 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-from zleap.sag.db.schema import create_missing_relation_tables
+from aimlab.sag.db.schema import create_missing_relation_tables
 
 
 @pytest.mark.asyncio
 async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_path):
-    from octx import create_octx, open_octx
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from zleap.sag.db.models import (
+    from aimlab.sag.db.models import (
         Article,
         ArticleParseStatus,
         DataSource,
@@ -23,6 +21,8 @@ async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_
         SourceChunk,
         SourceEvent,
     )
+    from octx import create_octx, open_octx
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from sag_api.sag.octx_snapshot import export_snapshot
 
@@ -187,9 +187,7 @@ async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_
 @pytest.mark.asyncio
 async def test_export_snapshot_preserves_selected_parent_event_identity(tmp_path):
     """A selected child must retain its selected parent's stored OCTX identity."""
-    from octx import create_octx
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from zleap.sag.db.models import (
+    from aimlab.sag.db.models import (
         Article,
         ArticleParseStatus,
         DataSource,
@@ -199,6 +197,8 @@ async def test_export_snapshot_preserves_selected_parent_event_identity(tmp_path
         SourceChunk,
         SourceEvent,
     )
+    from octx import create_octx
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from sag_api.sag.octx_importer import build_structured_plan
     from sag_api.sag.octx_snapshot import export_snapshot
@@ -337,9 +337,7 @@ async def test_export_snapshot_preserves_selected_parent_event_identity(tmp_path
 @pytest.mark.asyncio
 async def test_document_snapshot_detaches_parent_outside_selected_article(tmp_path):
     """A child whose parent is outside the selected documents becomes a root Event."""
-    from octx import create_octx
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from zleap.sag.db.models import (
+    from aimlab.sag.db.models import (
         Article,
         ArticleParseStatus,
         DataSource,
@@ -349,6 +347,8 @@ async def test_document_snapshot_detaches_parent_outside_selected_article(tmp_pa
         SourceChunk,
         SourceEvent,
     )
+    from octx import create_octx
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from sag_api.sag.octx_snapshot import export_snapshot
 
@@ -491,14 +491,14 @@ async def test_document_snapshot_detaches_parent_outside_selected_article(tmp_pa
 @pytest.mark.asyncio
 async def test_export_snapshot_projects_only_frozen_ready_articles(tmp_path):
     """Selecting one READY document must not leak another document's graph into the package."""
-    from octx import create_octx, open_octx
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from zleap.sag.db.models import (
+    from aimlab.sag.db.models import (
         Article,
         ArticleParseStatus,
         DataSource,
         SourceChunk,
     )
+    from octx import create_octx, open_octx
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from sag_api.sag.octx_snapshot import export_snapshot
 
@@ -582,9 +582,7 @@ async def test_export_snapshot_projects_only_frozen_ready_articles(tmp_path):
 async def test_export_snapshot_skips_events_without_entity_relation(tmp_path):
     """The engine drops one-character entity names, so an Event can end up with no
     Entity. OCTX cannot represent that Event; it must be left out, not fail the export."""
-    from octx import create_octx
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from zleap.sag.db.models import (
+    from aimlab.sag.db.models import (
         Article,
         ArticleParseStatus,
         DataSource,
@@ -594,6 +592,8 @@ async def test_export_snapshot_skips_events_without_entity_relation(tmp_path):
         SourceChunk,
         SourceEvent,
     )
+    from octx import create_octx
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from sag_api.sag.octx_snapshot import export_snapshot
 
@@ -729,8 +729,7 @@ async def test_export_snapshot_skips_events_without_entity_relation(tmp_path):
 
 @pytest.mark.asyncio
 async def test_vector_rebuilder_requires_all_four_partition_indexes(tmp_path):
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from zleap.sag.db.models import (
+    from aimlab.sag.db.models import (
         Article,
         ArticleParseStatus,
         DataSource,
@@ -740,6 +739,7 @@ async def test_vector_rebuilder_requires_all_four_partition_indexes(tmp_path):
         SourceChunk,
         SourceEvent,
     )
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
 
@@ -848,7 +848,7 @@ async def test_vector_rebuilder_requires_all_four_partition_indexes(tmp_path):
         published: tuple[str, ...] = ()
 
         async def upsert(self, collection, records):
-            from zleap.sag.core.adapters.models import BulkResult
+            from aimlab.sag.core.adapters.models import BulkResult
 
             self.indexes.append(collection)
             assert all(record.payload["data_source_id"] == scid for record in records)

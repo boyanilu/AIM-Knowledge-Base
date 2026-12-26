@@ -18,16 +18,16 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import ColumnElement, case, or_, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
-from zleap.sag.operations import (
+from aimlab.sag.operations import (
     DeleteDataSourceRequest,
     DeleteSourceRequest,
     OperationContext,
     OperationResult,
     ProcessSourceRequest,
 )
-from zleap.sag.pipeline import ChunkSetRef, EventSetRef
+from aimlab.sag.pipeline import ChunkSetRef, EventSetRef
+from sqlalchemy import ColumnElement, case, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.db import SessionLocal
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
@@ -261,7 +261,7 @@ def _classify_document_failure(e: Exception, current_status: DocumentStatus) -> 
     """推断失败的责任层与链路环节。
 
     优先信任领域异常自带的 layer/stage（LLM 分类、引擎翻译层都会填）；
-    否则退化为「按文档当前状态猜环节」，责任层归 engine（zleap-sag 抽取/入库
+    否则退化为「按文档当前状态猜环节」，责任层归 engine（aimlab-sag 抽取/入库
     过程中逃逸的裸异常，如 jsonschema.ValidationError，几乎都发生在引擎侧）。
     """
     if isinstance(e, ApiError) and e.layer is not None and e.stage is not None:

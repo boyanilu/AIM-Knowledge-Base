@@ -597,7 +597,7 @@ async def test_upload_binds_the_initialized_document_control_revision(deleting_s
 
 
 async def test_source_delete_sweeps_orphan_vectors_without_graph_rows(document_engine_manager):
-    from zleap.sag.core.adapters.models import VectorRecord
+    from aimlab.sag.core.adapters.models import VectorRecord
 
     from sag_api.services.source_service import _range_delete_request
 
@@ -632,8 +632,8 @@ async def test_source_delete_sweeps_orphan_vectors_without_graph_rows(document_e
 
 
 async def test_empty_graph_sweep_failure_retries_even_with_ready_receipt(document_engine_manager, monkeypatch):
+    from aimlab.sag.core.adapters.models import VectorRecord
     from lancedb.table import AsyncTable
-    from zleap.sag.core.adapters.models import VectorRecord
 
     from sag_api.core.errors import UpstreamError
     from sag_api.services.source_service import _range_delete_request
@@ -660,9 +660,9 @@ async def test_empty_graph_sweep_failure_retries_even_with_ready_receipt(documen
 
 
 async def test_source_vector_batch_replays_after_lost_write_acknowledgement(document_engine_manager, monkeypatch):
+    from aimlab.sag.core.adapters.models import VectorRecord
+    from aimlab.sag.db.models import SourceChunk
     from lancedb.table import AsyncTable
-    from zleap.sag.core.adapters.models import VectorRecord
-    from zleap.sag.db.models import SourceChunk
 
     from sag_api.services.source_service import _range_delete_request
 
@@ -719,10 +719,10 @@ async def test_source_vector_batch_replays_after_lost_write_acknowledgement(docu
 async def test_actual_source_delete_removes_owned_inputs_and_preserves_another_range(
     admitted_document_task, monkeypatch, lost_response,
 ):
+    from aimlab.sag import DataEngine
+    from aimlab.sag.db.models import SourceEvent
+    from aimlab.sag.pipeline import SearchOptions, SearchRequest, SearchScope
     from sqlalchemy import select
-    from zleap.sag import DataEngine
-    from zleap.sag.db.models import SourceEvent
-    from zleap.sag.pipeline import SearchOptions, SearchRequest, SearchScope
 
     from sag_api.jobs import tasks
 

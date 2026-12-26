@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from zleap.sag.db.models import SourceChunk
+from aimlab.sag.db.models import SourceChunk
 
 from sag_agent import ModelChunk, ToolCall
 from sag_api.core.db import SessionLocal

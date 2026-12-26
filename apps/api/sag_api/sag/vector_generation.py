@@ -7,11 +7,11 @@ import shutil
 from pathlib import Path
 from uuid import UUID
 
+from aimlab.sag.config import ElasticsearchVectorConfig
+from aimlab.sag.core.adapters import defaults, registry
+from aimlab.sag.core.storage.index_schemas import INDEX_SCHEMAS, MODE_INDEX_NAMES
+from aimlab.sag.core.storage.runtime import SqlRuntime
 from sqlalchemy import text
-from zleap.sag.config import ElasticsearchVectorConfig
-from zleap.sag.core.adapters import defaults, registry
-from zleap.sag.core.storage.index_schemas import INDEX_SCHEMAS, MODE_INDEX_NAMES
-from zleap.sag.core.storage.runtime import SqlRuntime
 
 
 def generation_name(generation: str) -> str:

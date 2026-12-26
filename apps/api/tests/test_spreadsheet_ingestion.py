@@ -5,11 +5,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from aimlab.sag.pipeline import DocumentSource
+from aimlab.sag.pipeline.chunk import ChunkStage
+from aimlab.sag.pipeline.parse import ParseStage
 from document_requests import document_request
 from openpyxl import Workbook
-from zleap.sag.pipeline import DocumentSource
-from zleap.sag.pipeline.chunk import ChunkStage
-from zleap.sag.pipeline.parse import ParseStage
 
 from sag_api.core.config import Settings
 from sag_api.parsing import anydoc as anydoc_parser
@@ -120,7 +120,7 @@ async def test_non_spreadsheet_keeps_existing_markdown_input(tmp_path, extension
 @pytest.mark.parametrize("extension", ["xlsx", "xls"])
 async def test_anydoc_spreadsheets_keep_existing_engine_behavior(tmp_path, cached, chunk_mode, extension, monkeypatch):
     """AnyDoc mode retains the existing Excel route, original file and record groups."""
-    from zleap.sag.pipeline import FileSource
+    from aimlab.sag.pipeline import FileSource
 
     original = tmp_path / f"costs.{extension.upper()}"
     if extension == "xls":

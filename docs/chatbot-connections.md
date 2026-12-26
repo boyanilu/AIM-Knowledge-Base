@@ -245,7 +245,7 @@ The tests create durable engine data; never use a serving database. Model transp
 remain mocked. No data migration is required; normal image rollback restores the
 preceding behavior.
 
-After updating zleap-sag, run the feature tests and affected generation, agent,
+After updating aimlab-sag, run the feature tests and affected generation, agent,
 retrieval, settings, and document-processing regressions. Review adapter registry
 factories, embedding client/request behavior, SearchReader entry points, AgentRuntime
 operation boundaries, and LiteLLM completion policy. These are ordinary native

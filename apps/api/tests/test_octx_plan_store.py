@@ -246,9 +246,7 @@ def test_import_segment_ends_are_balanced_and_capped(total, expected):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interrupted", [False, True])
 async def test_structured_plan_imports_shadow_partition(tmp_path, monkeypatch, interrupted):
-    from sqlalchemy import func, select
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from zleap.sag.db.models import (
+    from aimlab.sag.db.models import (
         Article,
         ArticleSection,
         DataSource,
@@ -257,7 +255,9 @@ async def test_structured_plan_imports_shadow_partition(tmp_path, monkeypatch, i
         SourceChunk,
         SourceEvent,
     )
-    from zleap.sag.db.schema import create_missing_relation_tables
+    from aimlab.sag.db.schema import create_missing_relation_tables
+    from sqlalchemy import func, select
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from sag_api.sag.octx_importer import import_structured_plan
     from sag_api.sag.octx_plan_store import OctxPlanStore
@@ -358,9 +358,9 @@ async def test_structured_plan_imports_shadow_partition(tmp_path, monkeypatch, i
 
 @pytest.mark.asyncio
 async def test_structured_plan_resumes_an_exactly_materialized_shadow_partition(tmp_path):
+    from aimlab.sag.db.models import Article, DataSource
+    from aimlab.sag.db.schema import create_missing_relation_tables
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from zleap.sag.db.models import Article, DataSource
-    from zleap.sag.db.schema import create_missing_relation_tables
 
     from sag_api.sag.octx_importer import import_structured_plan
     from sag_api.sag.octx_plan_store import OctxPlanError, OctxPlanStore
