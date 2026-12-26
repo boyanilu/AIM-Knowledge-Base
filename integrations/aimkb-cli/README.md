@@ -2,10 +2,10 @@
 
 [English](README.en.md) · [检索与文档操作](docs/aimkb-personal-agent.zh-CN.md)
 
-Codex 和 Claude Code 可在终端调用 `aimkb` 并读取 JSON 结果。使用 Node.js 24 和 npm，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 选择包含 `aim-lab-aimkb-cli-*.tgz` 的版本。下载后在文件所在目录运行该版本说明中的安装命令。以 CLI 0.11.0 为例。
+Codex 和 Claude Code 可在终端调用 `aimkb` 并读取 JSON 结果。使用 Node.js 24 和 npm，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 选择包含 `aimlab-aimkb-cli-*.tgz` 的版本。若全局安装过 `@aim-lab/aimkb-cli`，请先运行 `npm uninstall -g @aim-lab/aimkb-cli`，避免两个包争用 `aimkb` 命令。下载后在文件所在目录运行该版本说明中的安装命令。以 CLI 0.11.0 为例。
 
 ```sh
-npm install -g --ignore-scripts ./aim-lab-aimkb-cli-0.11.0.tgz
+npm install -g --ignore-scripts ./aimlab-aimkb-cli-0.11.0.tgz
 aimkb --json version
 aimkb --json auth status
 ```
@@ -14,7 +14,7 @@ aimkb --json auth status
 
 从旧版升级时，把脚本里的命令名从 `sag` 换成 `aimkb`，子命令和参数不变。现有配置目录、`SAG_CLI_CONFIG`、命名配置（profile）和操作记录继续生效。
 
-CLI 在系统钥匙串中使用 `@aim-lab/aimkb-cli`。首次访问某个服务或 profile 时，若新条目为空，CLI 会迁移 `@zleap-ai/sag-cli` 下对应的登录，写入并回读确认后才删除旧条目。两边都有登录时优先用新条目。执行 `auth logout` 会清除当前连接在两个服务名下的对应登录，其他 profile 不受影响。显式指定的会话文件和 `SAG_TOKEN` 不参与迁移。
+CLI 在系统钥匙串中使用 `@aimlab/aimkb-cli`。若当前连接没有登录记录，CLI 会依次查找 `@aim-lab/aimkb-cli` 和 `@zleap-ai/sag-cli`，写入新条目并回读确认后才删除匹配的旧条目。执行 `auth logout` 会清除当前连接在三个服务名下的登录，其他 profile 不受影响。显式指定的会话文件和 `SAG_TOKEN` 不参与迁移。
 
 请同步更新 Skill 和校验 `schema` 的脚本。`--json` 现在返回 `aimkb.cli.v1`，`--output ndjson` 的每条记录使用 `aimkb.skill.ndjson.v1`。
 
@@ -56,6 +56,6 @@ node ./dist/cli.js --json read-chunk --evidence-ref REF
 | `npm test` | 验证当前构建、个人版操作和跨组件引用兼容性，需同级 `dsh-kg` 源码 |
 | `npm run test:pack` | 在临时目录安装刚生成的包，验证入口、Skill 和模拟知识库流程 |
 
-在其他项目中用 `npm install --no-save --ignore-scripts <本地安装包路径>` 安装，随后使用 `node ./node_modules/@aim-lab/aimkb-cli/dist/cli.js`。构建和测试均不会替换全局命令。
+在其他项目中用 `npm install --no-save --ignore-scripts <本地安装包路径>` 安装，随后使用 `node ./node_modules/@aimlab/aimkb-cli/dist/cli.js`。构建和测试均不会替换全局命令。
 
 本组件基于 `@zleap-ai/sag-cli@0.11.0` 的发行源码映射，保留[上游 MIT 许可](LICENSE)。SDK 版本由本组件的锁文件固定。

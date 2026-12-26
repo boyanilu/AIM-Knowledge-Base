@@ -39,6 +39,7 @@ jobs:
     outputs:
       version: ${{ steps.metadata.outputs.version }}
       revision: ${{ steps.metadata.outputs.revision }}
+      image_namespace: ${{ steps.metadata.outputs.image_namespace }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,6 +60,7 @@ jobs:
             test "${{ inputs.publish_confirmation }}" = "PUBLISH"
           fi
           revision="$(git rev-parse HEAD)"
+          echo "image_namespace=${GITHUB_REPOSITORY_OWNER,,}/aimlab" >> "$GITHUB_OUTPUT"
           printf 'version=%s\n' "$manifest_version" >> "$GITHUB_OUTPUT"
           printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
       - name: Run fnOS static release tests
@@ -69,7 +71,7 @@ jobs:
     needs: verify-release-request
     permissions:
       contents: read
-    uses: Zleap-AI/SAG/.github/workflows/ci.yml@fnos/develop
+    uses: ./.github/workflows/ci.yml
 
   gateway-security:
     name: Verify and scan reviewed gateway
@@ -163,12 +165,12 @@ jobs:
         include:
           - name: API
             context: ./apps/api
-            image: ghcr.io/zleap-ai/sag-api
+            image: ghcr.io/${{ needs.verify-release-request.outputs.image_namespace }}/sag-api
             build_args: ""
             cache_scope: fnos-sag-api-multiarch
           - name: Web
             context: ./apps/web
-            image: ghcr.io/zleap-ai/sag-web
+            image: ghcr.io/${{ needs.verify-release-request.outputs.image_namespace }}/sag-web
             build_args: NEXT_PUBLIC_API_BASE=/
             cache_scope: fnos-sag-web-multiarch
     steps:
@@ -241,8 +243,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          api_digest="$(node scripts/fnos-release-registry.mjs verify-digest --docker docker --image ghcr.io/zleap-ai/sag-api --digest "$(tr -d '\r\n' < API-digest.txt)" --revision "$CANDIDATE_REVISION" --version "$CANDIDATE_VERSION")"
-          web_digest="$(node scripts/fnos-release-registry.mjs verify-digest --docker docker --image ghcr.io/zleap-ai/sag-web --digest "$(tr -d '\r\n' < Web-digest.txt)" --revision "$CANDIDATE_REVISION" --version "$CANDIDATE_VERSION")"
+          api_digest="$(node scripts/fnos-release-registry.mjs verify-digest --docker docker --image ghcr.io/${{ needs.verify-release-request.outputs.image_namespace }}/sag-api --digest "$(tr -d '\r\n' < API-digest.txt)" --revision "$CANDIDATE_REVISION" --version "$CANDIDATE_VERSION")"
+          web_digest="$(node scripts/fnos-release-registry.mjs verify-digest --docker docker --image ghcr.io/${{ needs.verify-release-request.outputs.image_namespace }}/sag-web --digest "$(tr -d '\r\n' < Web-digest.txt)" --revision "$CANDIDATE_REVISION" --version "$CANDIDATE_VERSION")"
           node scripts/fnos-release-registry.mjs write-handoff --api-digest "$api_digest" --web-digest "$web_digest" --github-output "$GITHUB_OUTPUT" --artifact verified-digests.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -258,8 +260,8 @@ jobs:
       contents: read
       packages: read
     env:
-      API_IMAGE: ghcr.io/zleap-ai/sag-api@${{ needs.inspect-images.outputs.api_digest }}
-      WEB_IMAGE: ghcr.io/zleap-ai/sag-web@${{ needs.inspect-images.outputs.web_digest }}
+      API_IMAGE: ghcr.io/${{ needs.verify-release-request.outputs.image_namespace }}/sag-api@${{ needs.inspect-images.outputs.api_digest }}
+      WEB_IMAGE: ghcr.io/${{ needs.verify-release-request.outputs.image_namespace }}/sag-web@${{ needs.inspect-images.outputs.web_digest }}
       SMOKE_SCOPE: release-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -307,7 +309,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/fnos-release-registry.mjs promote --docker docker --api-image ghcr.io/zleap-ai/sag-api --web-image ghcr.io/zleap-ai/sag-web --candidate-version "$CANDIDATE_VERSION" --api-digest "$API_DIGEST" --web-digest "$WEB_DIGEST"
+          node scripts/fnos-release-registry.mjs promote --docker docker --api-image ghcr.io/${{ needs.verify-release-request.outputs.image_namespace }}/sag-api --web-image ghcr.io/${{ needs.verify-release-request.outputs.image_namespace }}/sag-web --candidate-version "$CANDIDATE_VERSION" --api-digest "$API_DIGEST" --web-digest "$WEB_DIGEST"
 
   anonymous-digest-postcheck:
     name: Verify public immutable digests anonymously
@@ -330,8 +332,8 @@ jobs:
           set -euo pipefail
           node scripts/fnos-release-registry.mjs verify-public-digests \
             --docker docker \
-            --api-image ghcr.io/zleap-ai/sag-api \
-            --web-image ghcr.io/zleap-ai/sag-web \
+            --api-image ghcr.io/${{ needs.verify-release-request.outputs.image_namespace }}/sag-api \
+            --web-image ghcr.io/${{ needs.verify-release-request.outputs.image_namespace }}/sag-web \
             --api-digest "$API_DIGEST" \
             --web-digest "$WEB_DIGEST"
 
@@ -357,8 +359,8 @@ jobs:
           set -euo pipefail
           node scripts/fnos-release-registry.mjs verify-public \
             --docker docker \
-            --api-image ghcr.io/zleap-ai/sag-api \
-            --web-image ghcr.io/zleap-ai/sag-web \
+            --api-image ghcr.io/${{ needs.verify-release-request.outputs.image_namespace }}/sag-api \
+            --web-image ghcr.io/${{ needs.verify-release-request.outputs.image_namespace }}/sag-web \
             --candidate-version "$CANDIDATE_VERSION" \
             --api-digest "$API_DIGEST" \
             --web-digest "$WEB_DIGEST"
@@ -402,7 +404,7 @@ jobs:
             --candidate-run-id "$CANDIDATE_RUN_ID" \
             --output release-input.json
           cat > candidate-evidence.json <<EOF
-          {"api":"ghcr.1ms.run/zleap-ai/sag-api@${API_DIGEST}","web":"ghcr.1ms.run/zleap-ai/sag-web@${WEB_DIGEST}","gateway":"${GATEWAY_IMAGE}"}
+          {"api":"ghcr.1ms.run/${{ needs.verify-release-request.outputs.image_namespace }}/sag-api@${API_DIGEST}","web":"ghcr.1ms.run/${{ needs.verify-release-request.outputs.image_namespace }}/sag-web@${WEB_DIGEST}","gateway":"${GATEWAY_IMAGE}"}
           EOF
           node scripts/release-fnos.mjs package \
             --input release-input.json \
@@ -461,7 +463,7 @@ jobs:
             --candidate-run-id "$CANDIDATE_RUN_ID" \
             --output release-input.json
           cat > candidate-evidence.json <<EOF
-          {"api":"ghcr.1ms.run/zleap-ai/sag-api@${API_DIGEST}","web":"ghcr.1ms.run/zleap-ai/sag-web@${WEB_DIGEST}","gateway":"${GATEWAY_IMAGE}"}
+          {"api":"ghcr.1ms.run/${{ needs.verify-release-request.outputs.image_namespace }}/sag-api@${API_DIGEST}","web":"ghcr.1ms.run/${{ needs.verify-release-request.outputs.image_namespace }}/sag-web@${WEB_DIGEST}","gateway":"${GATEWAY_IMAGE}"}
           EOF
           node scripts/release-fnos.mjs package \
             --input release-input.json \

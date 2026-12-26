@@ -1,6 +1,6 @@
 // Exercise NSIS itself, never the real product's registration, shortcuts or data.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync,
@@ -102,6 +102,11 @@ try {
   run(setup, ["--updated"]);
   assert(!existsSync(path.join(root, executable)));
   assert(existsSync(path.join(app, executable)));
+  const key = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${guid}`;
+  const publisher = execFileSync("reg.exe", ["query", key, "/v", "Publisher"], {
+    encoding: "utf8", windowsHide: true,
+  });
+  assert.match(publisher, /Publisher\s+REG_SZ\s+aimlab\s*$/);
   for (const folder of ["data", "config", "logs"]) assert(existsSync(path.join(root, folder)));
 
   const retained = [

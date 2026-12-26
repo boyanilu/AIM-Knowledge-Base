@@ -1,5 +1,6 @@
 [project]
 name = "sag-api"
+authors = [{ name = "aimlab" }]
 version = "0.1.0"
 description = "sag — 开源知识库平台后端（FastAPI + AIM Knowledge Engine）"
 readme = { text = "SAG API — FastAPI backend for the SAG knowledge platform.", content-type = "text/markdown" }
@@ -23,7 +24,7 @@ dependencies = [
     # Keep SDK tool calls compatible with MCP 1.x; 1.106 imports MCP 2.x proxy types.
     "litellm==1.103.0",
     "orjson>=3.11.6,<4",
-    "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/6cc4f2ad567169f920d140fa1645e5e0edda0d92.tar.gz#sha256=d17474693b129016ed475f3fa162374afa53bed0149c4cb636280d6e2c9866d5",
+    "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/81624d100873469f9d64fd344ece9372540e9f0f.tar.gz#sha256=b05046350841a2f7133f0afc1c6ce20694fe921643e82770ee26512501e4c5d2",
     "alembic>=1.13",
     "trafilatura>=1.8",
     "markitdown[docx,pdf,pptx,xls,xlsx]>=0.1.6,<0.2",

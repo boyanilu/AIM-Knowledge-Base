@@ -79,7 +79,7 @@ jobs:
       - name: Install the default and PostgreSQL runtimes from the verified plugin archive
         run: |
           mkdir "$RUNNER_TEMP/dsh-embedded"
-          tar -xzf "$RUNNER_TEMP"/dsh-packages/aim-lab-dsh-kg-*.tgz -C "$RUNNER_TEMP/dsh-embedded"
+          tar -xzf "$RUNNER_TEMP"/dsh-packages/aimlab-dsh-kg-*.tgz -C "$RUNNER_TEMP/dsh-embedded"
           setup="$RUNNER_TEMP/dsh-embedded/package/scripts/setup-runtime.mjs"
           pg_python=$(node "$setup" --python "$(command -v python)" --target "$RUNNER_TEMP/dsh-embedded" --postgres)
           local_python=$(node "$setup" --python "$(command -v python)" --target "$RUNNER_TEMP/dsh-embedded")

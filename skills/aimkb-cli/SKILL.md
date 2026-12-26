@@ -13,7 +13,7 @@ description: Use the aimkb command to search authorized knowledge bases, verify 
 
 - 在 AIM-KB 仓库根目录运行 `node ./integrations/aimkb-cli/dist/cli.js --json version`。
 - 在 `integrations/aimkb-cli` 内运行 `node ./dist/cli.js --json version`。
-- 项目内安装后，运行 `node ./node_modules/@aim-lab/aimkb-cli/dist/cli.js --json version`。在其他目录使用该文件的绝对路径。只有确认 PATH 指向目标安装时才使用 `aimkb`。
+- 项目内安装后，运行 `node ./node_modules/@aimlab/aimkb-cli/dist/cli.js --json version`。在其他目录使用该文件的绝对路径。只有确认 PATH 指向目标安装时才使用 `aimkb`。
 
 默认使用 `--json`。仅在退出码为 0、`schema="aimkb.cli.v1"` 且 `ok=true` 时读取 `data`。首次使用确认版本响应的 `data.name` 为 `aimkb`，并核对所需子命令的 `--help`。缺少构建或命令执行权限时说明原因，不自动安装、申请授权或切换服务。
 
