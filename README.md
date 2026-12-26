@@ -218,7 +218,7 @@ To connect directly to the backend, open **Settings → Integrations → Knowled
 
 Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aim-lab/dsh-kg`. The plugin has its own version. Plugin **0.0.5** was tested with **DeepSeek Harness 0.3.0-rc.4**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
 
-Start KG. Download the plugin from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it locally](integrations/dsh-kg/docs/releasing.md). **If you installed the KG plugin from AIM 0.0.6, you can keep it for 0.0.7.** If your plugin came from AIM 0.0.5, save the new archive in a different directory because the filename is unchanged. Run the commands below from that directory for each active profile and restart DSH to enable connection settings and image search.
+Start KG. Download the plugin from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it locally](integrations/dsh-kg/docs/releasing.md). **For the equation and citation fixes in AIM 0.0.7, install the bundled plugin even if you already have version 0.0.5.** Save the archive in a new directory because its filename is unchanged. Run `add` there for each [active profile](integrations/dsh-kg/docs/usage.md#install-and-start) and restart DSH.
 
 ```sh
 dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz

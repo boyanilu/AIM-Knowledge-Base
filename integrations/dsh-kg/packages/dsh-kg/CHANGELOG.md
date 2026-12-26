@@ -2,6 +2,11 @@
 
 ## @aim-lab/dsh-kg 0.0.5
 
+### Bundled with AIM 0.0.7
+
+- DSH Desktop and Web now render adjacent equations separately and highlight the cited lines even when the passage extends beyond the initially loaded text (#82).
+- Save this release's `aim-lab-dsh-kg-0.0.5.tgz` in a new directory. Follow the [installation instructions](README.md#install-the-local-archive) for each active profile and restart DSH.
+
 ### Bundled with AIM 0.0.6
 
 - Download this release's `aim-lab-dsh-kg-0.0.5.tgz` to a new directory. The package version and filename match the previous release. Run the [installation commands](README.md#install-the-local-archive) from the new directory in each active profile and restart DSH.
