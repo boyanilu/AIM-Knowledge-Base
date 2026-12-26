@@ -7,7 +7,7 @@ const windowsDesktop = process.env.SAG_DESKTOP_BUILD === "true" && process.platf
 const nextConfig = {
   reactStrictMode: true,
   output: "standalone",
-  // Both the server-rendered layout and browser use the same desktop identity.
+  // Windows-specific shortcuts and local model setup are independent of branding.
   env: {
     NEXT_PUBLIC_AIM_DESKTOP: windowsDesktop ? "1" : "0",
   },
