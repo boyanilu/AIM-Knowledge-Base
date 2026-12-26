@@ -14,11 +14,12 @@ resolution-markers = [
 
 [[package]]
 name = "aimlab-sag"
-version = "0.0.1"
-source = { url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/6cc4f2ad567169f920d140fa1645e5e0edda0d92.tar.gz" }
+version = "0.0.2"
+source = { url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/e9d275efbcf1b06f9ec2252933a35b3ba73cf891.tar.gz" }
 dependencies = [
     { name = "aiohttp" },
     { name = "aiosqlite" },
+    { name = "filelock" },
     { name = "json-repair" },
     { name = "jsonschema" },
     { name = "lancedb" },
@@ -34,7 +35,7 @@ dependencies = [
     { name = "tokenizers" },
     { name = "tzdata" },
 ]
-sdist = { hash = "sha256:d17474693b129016ed475f3fa162374afa53bed0149c4cb636280d6e2c9866d5" }
+sdist = { hash = "sha256:e9f0b0e68260ff553a92f919ae8d9de368048a8615c6da80aacf43ab91951b44" }
 
 [package.optional-dependencies]
 postgres = [
@@ -55,9 +56,13 @@ requires-dist = [
     { name = "cryptography", marker = "extra == 'all'", specifier = ">=50" },
     { name = "cryptography", marker = "extra == 'dev'", specifier = ">=50" },
     { name = "cryptography", marker = "extra == 'mysql'", specifier = ">=50" },
+    { name = "dashscope", marker = "extra == 'all'", specifier = ">=2.1.2,<3" },
+    { name = "dashscope", marker = "extra == 'dev'", specifier = ">=2.1.2,<3" },
+    { name = "dashscope", marker = "extra == 'multimodal'", specifier = ">=2.1.2,<3" },
     { name = "elasticsearch", marker = "extra == 'all'", specifier = ">=8,<9" },
     { name = "elasticsearch", marker = "extra == 'dev'", specifier = ">=8,<9" },
     { name = "elasticsearch", marker = "extra == 'es'", specifier = ">=8,<9" },
+    { name = "filelock", specifier = ">=3.16,<4" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28,<1" },
     { name = "json-repair", specifier = ">=0.58" },
     { name = "jsonschema", specifier = ">=4" },
@@ -100,7 +105,7 @@ requires-dist = [
     { name = "xlrd", marker = "extra == 'dev'", specifier = ">=2.0.2,<3" },
     { name = "xlrd", marker = "extra == 'tables'", specifier = ">=2.0.2,<3" },
 ]
-provides-extras = ["all", "dev", "es", "litellm", "mysql", "postgres", "summary", "tables"]
+provides-extras = ["all", "dev", "es", "litellm", "multimodal", "mysql", "postgres", "summary", "tables"]
 
 [[package]]
 name = "aiohappyeyeballs"
@@ -3636,8 +3641,8 @@ postgres = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aimlab-sag", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/6cc4f2ad567169f920d140fa1645e5e0edda0d92.tar.gz" },
-    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.0.1" },
+    { name = "aimlab-sag", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/e9d275efbcf1b06f9ec2252933a35b3ba73cf891.tar.gz" },
+    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.0.2" },
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.13" },
     { name = "anyio", marker = "extra == 'dev'", specifier = ">=4.4" },

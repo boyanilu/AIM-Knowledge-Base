@@ -26,7 +26,7 @@ async def main():
                 await respond(request_id, {
                     "protocolVersion": "1.0",
                     "engineDistribution": "aimlab-sag",
-                    "engineVersion": "0.0.1",
+                    "engineVersion": "0.0.2",
                     "health": "available",
                     "evidenceRead": True,
                     "namespaces": ["product-docs"],

@@ -12,7 +12,7 @@ Download the packages you want. Run `dsh plugin --profile web add ./<filename>.t
 
 ## Compatibility
 
-`@aim-lab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.5` uses [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) for development and CI. Embedded mode uses [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) (`aimlab-sag==0.0.1`). The application and plugins have independent versions.
+`@aim-lab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.5` uses [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) for development and CI. Embedded mode uses [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) (`aimlab-sag==0.0.2`). The application and plugins have independent versions.
 
 All three archives were tested together in clean Web profiles on DSH `0.3.0-rc.3` and [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4). On both hosts, the KG plugin upgraded from `0.0.4` to `0.0.5` and all 12 tools worked after installation.
 

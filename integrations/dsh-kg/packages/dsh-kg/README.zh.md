@@ -9,7 +9,7 @@ dsh-kg 让 DeepSeek Harness 使用 KG 个人知识库，包括检索、阅读、
 - 插件 `0.0.5` 已在 DeepSeek Harness `0.3.0-rc.4` 上验证。宿主版本范围为 `>=0.3.0-rc.1 <1.0.0-0`，包含预发布版。
 - 支持 Node.js `^24.22.3` 或 `>=26.13.1`。本次验证使用 Node.js 24.22.3 和 pnpm 11.7.0。请确保 `dsh` 和 `pnpm` 位于 PATH 中。
 - KG 需要支持「Agent 插件」设置和连接器 API。
-- embedded 模式使用 `aimlab-sag==0.0.1`，详见[高级配置](docs/embedded.md)。
+- embedded 模式使用 `aimlab-sag==0.0.2`，详见[高级配置](docs/embedded.md)。
 
 ## 开始使用
 

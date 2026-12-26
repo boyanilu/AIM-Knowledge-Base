@@ -1,11 +1,6 @@
-"""Embedding credential origins, adapter selection and provider batch limits."""
+"""Embedding credential origins and text provider batch limits."""
 
 from urllib.parse import urlsplit
-
-
-def is_qwen_vl_embedding(model: str) -> bool:
-    name = model.rsplit("/", 1)[-1].casefold().partition(":")[0]
-    return name == "qwen3-vl-embedding"
 
 
 def embedding_origin(url: str) -> tuple[str, str, int]:
@@ -30,28 +25,9 @@ def same_embedding_origin(first: str | None, second: str | None) -> bool:
         return False
 
 
-def dashscope_base_url(base_url: str) -> str:
-    """Keep the configured host and gateway prefix when switching to the native SDK."""
-    url = urlsplit(base_url)
-    if (
-        url.scheme not in {"http", "https"} or not url.hostname
-        or url.username is not None or url.password is not None or url.query or url.fragment
-    ):
-        raise ValueError("DashScope embedding requires an HTTP(S) base URL without credentials, query or fragment")
-    path = url.path.rstrip("/")
-    suffix = "/services/embeddings/multimodal-embedding/multimodal-embedding"
-    if path.endswith(suffix):
-        path = path.removesuffix(suffix)
-    if path.endswith("/compatible-mode/v1"):
-        path = path.removesuffix("/compatible-mode/v1") + "/api/v1"
-    return url._replace(path=path).geturl()
-
-
 def _batch_limit(config):
     if config is None:
         return None
-    if is_qwen_vl_embedding(config.model):
-        return 20
     host = urlsplit(config.base_url or "").hostname or ""
     if host == "open.bigmodel.cn" and config.model == "embedding-3":
         return 64
@@ -74,14 +50,6 @@ class _BatchLimitedEmbeddingAdapter:
         vectors = []
         for start in range(0, len(texts), self.limit):
             vectors.extend(await self.original.batch_generate(texts[start : start + self.limit]))
-        return vectors
-
-    async def batch_generate_multimodal(self, items):
-        if len(items) <= self.limit:
-            return await self.original.batch_generate_multimodal(items)
-        vectors = []
-        for start in range(0, len(items), self.limit):
-            vectors.extend(await self.original.batch_generate_multimodal(items[start : start + self.limit]))
         return vectors
 
 

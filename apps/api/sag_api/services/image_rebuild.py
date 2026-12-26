@@ -17,7 +17,7 @@ from sag_api.core.errors import ConflictError, ServiceUnavailableError
 from sag_api.core.logging import get_logger
 from sag_api.db.models import Document, Source
 from sag_api.sag import EngineManager, image_vectors
-from sag_api.sag.image_index_store import ImageIndexDimensionMismatch
+from sag_api.sag.image_index_store import DatabaseError, ImageIndexDimensionMismatch, generation_exists
 from sag_api.schemas.embedding_reset import ImageResetFailure, ImageResetSummary
 from sag_api.services.document_image_artifacts import DocumentImageArtifacts, resolve_document_image_artifacts
 
@@ -79,6 +79,10 @@ async def plan_images(
         return result
     summary = result.summary
     try:
+        try:
+            read_existing = await asyncio.to_thread(generation_exists, target, generation)
+        except DatabaseError:
+            raise ServiceUnavailableError("图片向量存储暂时不可用") from None
         for source in sources:
             documents = await session.scalars(
                 select(Document).where(Document.source_id == source.id, Document.has_publication)
@@ -99,7 +103,7 @@ async def plan_images(
                         error_type = "ImageArtifactsUnavailable"
                     else:
                         plan = await asyncio.to_thread(
-                            image_vectors.prepare_image_index,
+                            image_vectors.prepare_image_index, settings=target, read_existing=read_existing,
                             data_dir=engine_manager.settings.effective_data_dir, generation=generation,
                             source_id=source.id, document_id=doc.id, publication_id=doc.sag_source_id,
                             upload_dir=target.upload_dir, markdown=artifacts.markdown, adapter=adapter,

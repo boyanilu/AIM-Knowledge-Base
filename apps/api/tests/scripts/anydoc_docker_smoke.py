@@ -75,7 +75,7 @@ def main() -> int:
     print(f"[anydoc] installed version = {version}")
     assert version == "0.2.4", version
     engine_version = importlib.metadata.version("aimlab-sag")
-    assert engine_version == "0.0.1", engine_version
+    assert engine_version == "0.0.2", engine_version
     print(f"[engine] installed AIM version = {engine_version}")
 
     # 存在 Firecrawl 凭据时也必须走本地 reject 分支，不访问任何托管端点。

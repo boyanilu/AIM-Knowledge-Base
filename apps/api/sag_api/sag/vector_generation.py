@@ -168,6 +168,8 @@ async def discard_destination(base, generation: str | None, data_dirs):
                     quote = '"' if provider == "pgvector" else "`"
                     for index in MODE_INDEX_NAMES["normal"]:
                         await conn.exec_driver_sql(f"DROP TABLE IF EXISTS {quote}{index}{quote}")
+                    if provider == "pgvector":
+                        await conn.exec_driver_sql('DROP TABLE IF EXISTS "document_images"')
         finally:
             await runtime.close()
         return

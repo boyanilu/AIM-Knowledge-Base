@@ -164,7 +164,7 @@ async def test_restart_uses_durable_images_without_original_pdf(workspace, monke
     ws = workspace
     count = 99 if boundary == "merged" else 5
     _figures(ws, count, filtered=2)
-    merge = image_index_store.merge_image_rows
+    merge = image_index_store.ImageIndex.merge
     write = image_vectors.write_image_plan
 
     async def interrupt_plan(**kwargs):
@@ -186,7 +186,7 @@ async def test_restart_uses_durable_images_without_original_pdf(workspace, monke
         elif boundary in {"publication", "verified"}:
             patch.setattr(image_vectors, "write_image_plan", interrupt_plan)
         else:
-            patch.setattr(image_index_store, "merge_image_rows", interrupt_merge)
+            patch.setattr(image_index_store.ImageIndex, "merge", interrupt_merge)
         with pytest.raises(asyncio.CancelledError):
             await _run(ws)
     doc, job, _ = await _state(ws)

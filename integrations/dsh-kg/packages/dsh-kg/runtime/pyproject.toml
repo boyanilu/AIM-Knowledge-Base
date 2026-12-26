@@ -9,11 +9,12 @@ description = "Managed KG engine sidecar for the dsh-kg plugin"
 requires-python = ">=3.11"
 dependencies = [
   "pydantic>=2.5,<3",
-  "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/6cc4f2ad567169f920d140fa1645e5e0edda0d92.tar.gz#sha256=d17474693b129016ed475f3fa162374afa53bed0149c4cb636280d6e2c9866d5",
+  "dashscope==2.1.2",
+  "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/e9d275efbcf1b06f9ec2252933a35b3ba73cf891.tar.gz#sha256=e9f0b0e68260ff553a92f919ae8d9de368048a8615c6da80aacf43ab91951b44",
 ]
 
 [project.optional-dependencies]
-postgres = ["aimlab-sag[postgres]==0.0.1"]
+postgres = ["aimlab-sag[postgres]==0.0.2"]
 
 [project.scripts]
 dsh-kg-runtime = "dsh_kg_runtime.__main__:main"

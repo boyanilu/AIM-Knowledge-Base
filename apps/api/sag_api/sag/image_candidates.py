@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
 
+from aimlab.sag.multimodal.fingerprints import IMAGE_MIME_TYPES
+
 from sag_api.core.paths import checked_image_stat, long_path
 from sag_api.parsing.mineru_artifacts import (
     iter_asset_image_references,
@@ -18,10 +20,6 @@ from sag_api.parsing.mineru_artifacts import (
 )
 
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10MB
-IMAGE_MIME_TYPES = {
-    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-    ".webp": "image/webp", ".bmp": "image/bmp", ".gif": "image/gif",
-}
 _RASTER_EXTENSIONS = tuple(IMAGE_MIME_TYPES)
 _SKIP_FILENAME_TOKENS = ("equation", "formula")
 _MIN_SIDE_PX = 80
