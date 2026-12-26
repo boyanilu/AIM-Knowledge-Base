@@ -32,11 +32,13 @@ import { RemoteWebBoundary, type RemoteWindowBinding } from "./remote-web-bounda
 import { FnOsHostContext, type HostWindow } from "./fnos-host-context";
 
 const windows = process.platform === "win32";
-const product = windows ? "AIM Knowledge Base" : "SAG";
-const windowIcon = windows ? path.join(app.getAppPath(), "assets", "aim.png") : undefined;
+const product = "火箭设计智能体";
+const windowIcon = path.join(app.getAppPath(), "assets", "shanghuo.png");
 
 if (!app.isPackaged) {
-  app.setPath("userData", path.join(app.getPath("appData"), `${product} Development`));
+  // Keep the existing profiles in sync with scripts/dev.mjs across UI renames.
+  const profile = windows ? "AIM Knowledge Base Development" : "SAG Development";
+  app.setPath("userData", path.join(app.getPath("appData"), profile));
 }
 
 const storage = windows
@@ -182,7 +184,7 @@ function showWorkspaceManager(): void {
     void managerWindow.reload(); managerWindow.show(); managerWindow.focus(); return;
   }
   managerWindow = new BrowserWindow({ icon: windowIcon, width: 800, height: 640, minWidth: 640, minHeight: 480,
-    title: `${product} · 连接设置`, backgroundColor: "#ffffff",
+    title: `${product} · 工作区连接`, backgroundColor: "#ffffff",
     webPreferences: { preload: path.join(__dirname, "workspace-preload.js"),
       nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
   });
@@ -284,19 +286,20 @@ function registerWorkspaceIpc(): void {
 function createSplashWindow(): BrowserWindow {
   const window = new BrowserWindow({
     icon: windowIcon,
-    width: windows ? 500 : 420,
-    height: windows ? 304 : 260,
+    title: product,
+    width: 500,
+    height: 304,
     resizable: false,
     frame: false,
     show: false,
-    backgroundColor: windows ? "#081a32" : "#09090b",
+    backgroundColor: "#004ea1",
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
     },
   });
-  void window.loadFile(path.join(app.getAppPath(), "assets", windows ? "aim-splash.html" : "splash.html"));
+  void window.loadFile(path.join(app.getAppPath(), "assets", "splash.html"));
   window.once("ready-to-show", () => window.show());
   return window;
 }
@@ -320,10 +323,11 @@ function showStartupError(error: unknown): void {
   log.error("Desktop startup failed", error);
   const safeMessage = escapeHtml(message);
   const html =
-    `<meta charset="utf-8"><style>`
-      + `body{margin:0;background:#09090b;color:#fafafa;font:14px system-ui;`
-      + `display:grid;place-items:center;min-height:100vh}`
-      + `main{max-width:340px;text-align:center}p{color:#a1a1aa;line-height:1.5}`
+    `<meta charset="utf-8"><title>${product} · 启动失败</title><style>`
+      + `body{margin:0;background:#004ea1;color:white;font:14px system-ui;`
+      + `display:grid;place-items:center;min-height:100vh;-webkit-app-region:drag}`
+      + `main{width:420px}p{color:#e0efff;line-height:1.6;overflow-wrap:anywhere;`
+      + `max-height:160px;overflow:auto;-webkit-app-region:no-drag}`
       + `</style><main><h2>${product} 启动失败</h2><p>${safeMessage}</p></main>`;
   void splashWindow?.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
 }

@@ -99,7 +99,9 @@ node ../../scripts/desktop-update-feed.mjs --verify "v$version" release
 | `SAG_DESKTOP_PYTHON` | `apps/api/.venv` 中的 Python | 构建 sidecar 使用的解释器 |
 | `SAG_PYTHON_DIST_DIR` | API 默认冻结产物目录 | 复用 CI 中已构建的 sidecar |
 
-Windows 桌面壳和安装器使用 `assets/aim.png`、`assets/aim.ico`，本地工作台使用同源的 `apps/web/public/aim-kb.png`。Windows 资源打包会排除普通 Web 的徽标。
+桌面端与网页端统一显示「火箭设计智能体」。本地工作台沿用网页端的[商火标志](../web/public/shanghuo-emblem.png)、侧栏名称和版本号。启动页、工作区窗口和应用图标使用同一标志的 [PNG 版本](assets/shanghuo.png)，打包时由 electron-builder 生成系统和安装器图标。
+
+Windows 的桌面和开始菜单快捷方式显示「火箭设计智能体」。可执行文件、安装目录、用户配置目录和更新通道沿用 AIM Knowledge Base，升级时无需迁移数据。
 
 本机窗口通过受限的 preload 获取实际 API 地址。已有服务占用首选 API 端口时，主进程将空闲端口同时传给窗口、API 和 DSH。远程工作区继续使用各自的服务器和独立会话。
 

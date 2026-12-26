@@ -1,6 +1,5 @@
 import { cookies, headers } from "next/headers";
 import { getRequestConfig } from "next-intl/server";
-import { AIM_DESKTOP } from "@/lib/branding";
 
 import {
   defaultLocale,
@@ -20,9 +19,7 @@ export default getRequestConfig(async () => {
   const messages = (await import(`../messages/${locale}.json`)).default;
   return {
     locale,
-    messages: AIM_DESKTOP
-      ? { ...messages, Metadata: { ...messages.Metadata, productName: "AIM Knowledge Base" } }
-      : messages,
+    messages,
     onError(error) {
       if (process.env.NODE_ENV !== "production") console.error(error);
     },

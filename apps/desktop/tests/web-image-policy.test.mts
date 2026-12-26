@@ -15,7 +15,7 @@ function brandImage(desktop: boolean): { src: string; srcSet?: string } {
     import imageProps from 'next/dist/shared/lib/get-img-props.js';
     import imageDefaults from 'next/dist/shared/lib/image-config.js';
     import imageLoader from 'next/dist/shared/lib/image-loader.js';
-    const result = imageProps.getImgProps({ src: config.env.NEXT_PUBLIC_AIM_DESKTOP === '1' ? '/aim-kb.png' : '/shanghuo-emblem.png', alt: '', width: 32, height: 32 }, {
+    const result = imageProps.getImgProps({ src: '/shanghuo-emblem.png', alt: '', width: 32, height: 32 }, {
       defaultLoader: imageLoader.default,
       imgConf: { ...imageDefaults.imageConfigDefault, ...config.images },
     });
@@ -25,7 +25,7 @@ function brandImage(desktop: boolean): { src: string; srcSet?: string } {
 
 test("desktop brand image bypasses the optimizer that writes into the signed bundle", () => {
   const image = brandImage(true);
-  assert.equal(image.src, process.platform === "win32" ? "/aim-kb.png" : "/shanghuo-emblem.png");
+  assert.equal(image.src, "/shanghuo-emblem.png");
   assert.equal(image.srcSet, undefined);
 });
 
