@@ -6,10 +6,12 @@ import { withFileLock, type FileLockOptions } from '@deepseek-ai/dsh-atomic-writ
 function parents(): Map<number, number> {
   const result = new Map<number, number>()
   if (process.platform === 'win32') {
+    // Cold PowerShell and CIM startup can take several seconds. Bound this
+    // lookup separately from the writer lock wait and recheck both files below.
     const text = execFileSync('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-Command',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress',
-    ], { encoding: 'utf8', timeout: 2500, maxBuffer: 2 * 1024 * 1024 })
+      'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress',
+    ], { encoding: 'utf8', timeout: 8_000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 })
     const rows = JSON.parse(text)
     for (const row of Array.isArray(rows) ? rows : [rows]) result.set(row.ProcessId, row.ParentProcessId)
   } else {

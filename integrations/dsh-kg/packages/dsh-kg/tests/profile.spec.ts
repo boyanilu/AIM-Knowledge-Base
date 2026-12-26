@@ -225,6 +225,21 @@ describe('selected-profile connection persistence', () => {
     } finally { await cli.dispose() }
   })
 
+  it('preserves the manager lock when running as its recorded child', async () => {
+    const { dir } = await profile()
+    const lock = `${process.ppid}\n`
+    const record = JSON.stringify({ pid: process.pid, grouped: false })
+    await writeFile(join(dir, 'package.json.lock'), lock)
+    await mkdir(join(dir, '.plugin-manager'))
+    await writeFile(join(dir, '.plugin-manager', 'run.json'), record)
+
+    const operation = vi.fn(async () => 'saved')
+    await expect(withCliProfileLock(dir, operation, { waitMs: 25 })).resolves.toBe('saved')
+    expect(operation).toHaveBeenCalledOnce()
+    expect(await readFile(join(dir, 'package.json.lock'), 'utf8')).toBe(lock)
+    expect(await readFile(join(dir, '.plugin-manager', 'run.json'), 'utf8')).toBe(record)
+  }, 15_000)
+
   it('does not borrow or delete an unrelated live writer lock with a forged run record', async () => {
     const { dir } = await profile()
     const writer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
@@ -246,7 +261,7 @@ describe('selected-profile connection persistence', () => {
       writer.kill('SIGTERM')
       await stopped
     }
-  })
+  }, 15_000)
 
   it('preserves inherited config when creating a new connection override', async () => {
     const { home, dir } = await profile()
