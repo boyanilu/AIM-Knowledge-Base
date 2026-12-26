@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -21,7 +21,7 @@ from zleap.sag.operations import DeleteDataSourceRequest, DeleteSourceRequest, O
 
 from sag_api.core.config import Settings
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
-from sag_api.core.errors import ConfigurationError, ServiceUnavailableError
+from sag_api.core.errors import ConfigurationError, ServiceUnavailableError, VectorSchemaConflict
 from sag_api.core.logging import get_logger
 from sag_api.enums import (
     SEARCH_STRATEGIES,
@@ -537,6 +537,21 @@ class EngineManager:
         try:
             with map_sag_errors(stage=ErrorStage.PERSIST):
                 await engine.init_schema()
+        except VectorSchemaConflict as error:
+            if self._settings.sag_vector_provider == "lancedb":
+                from sag_api.sag.vector_schema import inspect_lancedb
+
+                # Retain the generic schema error for unreadable or mixed layouts.
+                schema = None
+                with suppress(Exception):
+                    schema = await asyncio.to_thread(
+                        inspect_lancedb, (data_dir or self._settings.data_dir,),
+                        self._settings.active_vector_generation, main_only=True,
+                    )
+                expected = self._settings.effective_embedding_schema_dimensions
+                if schema and len(schema.dimensions) == 1 and expected not in schema.dimensions:
+                    raise VectorSchemaConflict(next(iter(schema.dimensions)), expected) from error
+            raise
         except SQLAlchemyError as error:
             log.exception("知识引擎数据库结构初始化失败")
             raise UpstreamError(

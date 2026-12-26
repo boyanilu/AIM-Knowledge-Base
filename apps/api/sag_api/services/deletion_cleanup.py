@@ -9,6 +9,8 @@ import stat
 import time
 from pathlib import Path
 
+from sag_api.core.paths import long_path, source_directory_names, storage_id
+from sag_api.parsing.document_paths import is_storage_id
 from sag_api.parsing.service import parsed_sidecar_paths
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:+-]*$")
@@ -92,7 +94,7 @@ def remove_path_strict(path: str | Path, *, retries: int = 3, delay: float = 0.0
     Raises DeletionCleanupError (a retryable OSError) if removal still fails after
     retries, so delete jobs stay resumable.
     """
-    target = Path(path)
+    target = long_path(path)
     if not os.path.lexists(target):
         return False
 
@@ -129,23 +131,33 @@ def remove_path_strict(path: str | Path, *, retries: int = 3, delay: float = 0.0
 
 
 def remove_parsed_sidecars_strict(path: str) -> None:
-    """Strictly remove an original document file and all of its `.parsed.*` sidecars."""
+    """Strictly remove an original document file and its parser sidecars."""
     for candidate in [path, *parsed_sidecar_paths(path)]:
         remove_path_strict(candidate)
 
 
 def remove_document_upload_prefix_files(upload_dir: str, source_id: str, document_id: str) -> None:
-    """Remove orphaned direct children matching `<document_id>_*` under `uploads/<source_id>/`."""
+    """Remove the document directory and its orphaned legacy prefixed files."""
     remove_documents_upload_prefix_files(upload_dir, source_id, [document_id])
 
 
 def remove_documents_upload_prefix_files(upload_dir: str, source_id: str, document_ids: list[str]) -> None:
-    """Scan the source directory just once, even when retiring an entire partition."""
+    """Scan each owned source directory once, even when retiring an entire partition."""
     prefixes = tuple(f"{value}_" for value in document_ids if _SAFE_ID.fullmatch(value))
     if not _SAFE_ID.fullmatch(source_id) or not prefixes:
         return
-    upload_root = Path(upload_dir).resolve()
-    source_dir = upload_root / source_id
+    owned = {name for value in document_ids if is_storage_id(name := storage_id(value))}
+    # Legacy bundle imports stored parser output in <source UUID>/<document UUID>.
+    legacy_ids = {value for value in document_ids if storage_id(value) != value}
+    upload_root = long_path(upload_dir).resolve()
+    for name in source_directory_names(source_id):
+        _remove_document_files(upload_root, name, prefixes, owned, legacy_ids if name == source_id else set())
+
+
+def _remove_document_files(
+    upload_root: Path, name: str, prefixes: tuple[str, ...], owned: set[str], legacy_ids: set[str],
+) -> None:
+    source_dir = upload_root / name
     if not source_dir.exists() or _is_reparse_or_symlink(source_dir) or not source_dir.is_dir():
         return
     resolved_source = source_dir.resolve()
@@ -153,7 +165,9 @@ def remove_documents_upload_prefix_files(upload_dir: str, source_id: str, docume
         return
 
     for entry in sorted(resolved_source.iterdir(), key=lambda p: p.name):
-        if not entry.name.startswith(prefixes):
+        if entry.name not in owned and not entry.name.startswith(prefixes) and not (
+            entry.name in legacy_ids and entry.is_dir()
+        ):
             continue
         if _is_reparse_or_symlink(entry):
             continue
@@ -161,6 +175,8 @@ def remove_documents_upload_prefix_files(upload_dir: str, source_id: str, docume
 
     candidates_dir = resolved_source / ".document-candidates"
     if candidates_dir.is_dir() and not _is_reparse_or_symlink(candidates_dir):
+        for doc_id in legacy_ids:
+            remove_path_strict(candidates_dir / doc_id)
         try:
             candidates_dir.rmdir()
         except OSError:

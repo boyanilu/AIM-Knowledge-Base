@@ -1,12 +1,33 @@
 from __future__ import annotations
 
 import shutil
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from sag_api.upgrades.backup import create_backup
+from sag_api.upgrades.backup import create_backup, create_sqlite_backup
+from sag_api.upgrades.detector import _relational_probe
+from sag_api.upgrades.fresh_workspace import _metadata_snapshot_is_valid
 from sag_api.upgrades.types import StorageLayout
+
+
+def test_storage_probe_and_backup_treat_uri_characters_as_filename_data(tmp_path: Path) -> None:
+    root = tmp_path / "知识库#1 %20"
+    root.mkdir()
+    original, snapshot = root / "sag.db", root / "backup.db"
+    with closing(sqlite3.connect(original)) as db:
+        db.execute("CREATE TABLE documents AS SELECT 42 AS id")
+
+    assert _relational_probe(original)[0] == {"documents": {"id"}}
+    create_sqlite_backup(original, snapshot)
+    with closing(sqlite3.connect(snapshot)) as db:
+        assert db.execute("SELECT id FROM documents").fetchall() == [(42,)]
+    assert _metadata_snapshot_is_valid(snapshot)
+    snapshot.write_bytes(b"invalid database")
+    assert not _metadata_snapshot_is_valid(snapshot)
+    assert not (tmp_path / "知识库").exists()
 
 
 def test_backup_copies_octx_payload_without_windows_restricted_metadata(

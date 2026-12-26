@@ -17,6 +17,7 @@ from zleap.sag.exceptions import (
     ResourceNotFoundError,
     RetryableError,
     SagError,
+    StorageSchemaMismatchError,
 )
 from zleap.sag.operations import OperationResult
 from zleap.sag.pipeline.errors import SearchStageError
@@ -29,6 +30,7 @@ from sag_api.core.errors import (
     ServiceUnavailableError,
     UpstreamError,
     ValidationError,
+    VectorSchemaConflict,
 )
 
 try:  # jsonschema 是 zleap-sag structured-output 校验的传递依赖
@@ -119,6 +121,10 @@ def map_sag_errors(*, stage: ErrorStage = ErrorStage.UNKNOWN, search_strategy: s
             layer=ErrorLayer.LLM,
             stage=stage,
         ) from e
+    except StorageSchemaMismatchError as e:
+        # Diffs can describe missing columns, metadata or types. Do not parse
+        # arbitrary numbers from them or expose the underlying storage paths.
+        raise VectorSchemaConflict() from e
     except SagError as e:
         raise UpstreamError(
             str(e),

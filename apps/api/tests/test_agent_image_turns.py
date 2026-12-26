@@ -4,14 +4,18 @@ import asyncio
 import base64
 import json
 import sys
+from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from fastapi import UploadFile
 from sqlalchemy import select
 
 from sag_agent import ModelChunk, ToolCall
-from sag_api.core.config import settings
+from sag_api.api.v1 import attachments
+from sag_api.core.config import Settings, settings
 from sag_api.core.db import SessionLocal, init_db
 from sag_api.core.errors import ConfigurationError, ValidationError
 from sag_api.db.models import Document, Message, Source
@@ -56,6 +60,30 @@ def _stream(chat, plan, model):
         SessionLocal, plan=plan, agent=chat.agent, thread_id=chat.thread.id,
         engine_manager=chat.manager, llm=model, tool_registry=registry, knowledge_only=True,
     )
+
+
+async def test_relative_upload_and_history_after_switching_to_absolute_root(chat, tmp_path, monkeypatch):
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.chdir(config)
+    monkeypatch.setenv("SAG_UPLOAD_DIR", "../data/uploads")
+    root = tmp_path / "data" / "uploads"
+    relative = Settings(_env_file=None)
+    assert Path(relative.upload_dir) == root
+    monkeypatch.setattr(settings, "upload_dir", relative.upload_dir)
+    result = await attachments.upload(UploadFile(BytesIO(_PNG), filename="示意图.png"))
+    image_id = result["id"]
+    original = await _ask(chat, query="看图", attachments=[image_id])
+    assert original.attachments[0]["path"] == str(root / "attachments" / image_id)
+
+    monkeypatch.setenv("SAG_UPLOAD_DIR", str(root))
+    monkeypatch.setattr(settings, "upload_dir", Settings(_env_file=None).upload_dir)
+    followup = await _ask(
+        chat, query="继续问这张图", history_message_id=original.user_message_id, attachments=[image_id],
+    )
+    expected = "data:image/png;base64," + base64.b64encode(_PNG).decode()
+    for plan in (original, followup):
+        assert str(plan.messages[-1]).count(expected) == 1
 
 
 async def test_history_attachment_requires_a_matching_user_message_and_current_selection(chat):

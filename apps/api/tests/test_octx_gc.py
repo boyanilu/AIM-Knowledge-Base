@@ -8,6 +8,8 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from zleap.sag.db.schema import create_missing_relation_tables
 
+from sag_api.core.paths import storage_id
+
 
 @pytest_asyncio.fixture
 async def gc_sessions(tmp_path):
@@ -82,9 +84,20 @@ async def test_installation_gc_rejects_current_active_partition(gc_sessions):
             )
 
 
+def test_installation_gc_cannot_collect_a_snapshot_or_another_source(tmp_path):
+    from uuid import uuid4
+
+    from sag_api.services.octx_gc_service import _controlled_document_path
+
+    source = uuid4().hex
+    for path in (tmp_path / source / ".versions" / "old.md", tmp_path / uuid4().hex / "old.md"):
+        assert _controlled_document_path(str(path), upload_root=tmp_path, source_id=source) is None
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
 async def test_installation_gc_deletes_only_expired_retained_partition(
-    gc_sessions, tmp_path
+    gc_sessions, tmp_path, legacy
 ):
     from zleap.sag.db.models import DataSource
 
@@ -161,7 +174,8 @@ async def test_installation_gc_deletes_only_expired_retained_partition(
             )
             session.add(installation)
             await session.flush()
-            controlled = tmp_path / "uploads" / source.id / "old.md"
+            name = source.id if legacy else storage_id(source.id)
+            controlled = tmp_path / "uploads" / name / "old.md"
             controlled.parent.mkdir(parents=True)
             controlled.write_text("old", encoding="utf-8")
             document = Document(

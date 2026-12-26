@@ -17,6 +17,7 @@ from sag_api.db.base import Base
 from sag_api.db.models import Document, Job, Source, UniverseDirtySource, User
 from sag_api.enums import DocumentStatus, JobStatus
 from sag_api.jobs import inproc, tasks
+from sag_api.parsing.document_paths import parser_cache_path
 from sag_api.parsing.service import PreparedDocument
 from sag_api.sag import image_index_store, image_vectors
 from sag_api.sag.embedding_adapters import DashScopeEmbeddingAdapter
@@ -81,7 +82,7 @@ async def workspace(tmp_path, monkeypatch, controller_identity):
             session, source, filename="chapter.pdf", content_type="application/pdf",
             data=b"%PDF-test", upload_dir=settings.upload_dir, job_queue=queue,
         )
-    parsed = Path(doc.storage_path + ".parsed.v1.md")
+    parsed = Path(parser_cache_path(doc.storage_path, "v1"))
     parse = AsyncMock(return_value=PreparedDocument(str(parsed), "mineru"))
     encode = AsyncMock(side_effect=_vectors)
     monkeypatch.setattr(tasks, "prepare_document", parse)
@@ -396,6 +397,7 @@ async def test_completion_rescans_earlier_batches_and_bounds_repairs(workspace, 
             data_dir=ws.settings.effective_data_dir, generation=ws.settings.active_vector_generation,
             source_id="src", document_id=ws.doc_id, publication_id=job.image_checkpoint["publication_id"],
             upload_dir=ws.settings.upload_dir, markdown=ws.parsed.read_text(encoding="utf-8"), adapter=model,
+            published_parent=ws.parsed.parent, expected_assets_dir=ws.images.parent.name,
         )
         assert current.scan.complete and not current.pending
     finally:

@@ -18,6 +18,12 @@ from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.datastructures import UploadFile
 
+from sag_api.core.paths import storage_id
+from tests.test_image_vectors import _make_png
+
+# A valid thumbnail keeps file-transfer tests offline even with image embedding enabled.
+_PAGE_PNG = _make_png(1, 1)
+
 
 class Queue:
     def __init__(self) -> None:
@@ -71,10 +77,11 @@ def _bundle_client(monkeypatch, session, storage, *, user_id="owner", engine=Non
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
-async def _source_with_documents(session, tmp_path: Path, *, filename="manual.pdf"):
+async def _source_with_documents(session, tmp_path: Path, *, filename="manual.pdf", managed=False):
     from sag_api.db.base import new_id
     from sag_api.db.models import Document, Job, Source
     from sag_api.enums import DocumentStatus, JobStatus, JobType
+    from sag_api.parsing.document_paths import original_name, parser_cache_path
 
     source = Source(
         id=new_id(),
@@ -105,7 +112,7 @@ async def _source_with_documents(session, tmp_path: Path, *, filename="manual.pd
         filename=filename,
         content_type="application/pdf",
         size_bytes=4,
-        storage_path=str(tmp_path / "uploads" / source.id / "placeholder"),
+        storage_path=str(tmp_path / "uploads" / storage_id(source.id) / "placeholder"),
         status=DocumentStatus.READY,
         sag_source_id=article_id,
         published_operation_id=new_id(),
@@ -121,22 +128,23 @@ async def _source_with_documents(session, tmp_path: Path, *, filename="manual.pd
         filename="pending.txt",
         content_type="text/plain",
         size_bytes=7,
-        storage_path=str(tmp_path / "uploads" / source.id / "pending.txt"),
+        storage_path=str(tmp_path / "uploads" / storage_id(source.id) / "pending.txt"),
         status=DocumentStatus.PENDING,
     )
     session.add_all([ready, pending])
     await session.flush()
-    original = tmp_path / "uploads" / source.id / f"{ready.id}_{filename}"
+    root = tmp_path / "uploads" / storage_id(source.id)
+    original = root / storage_id(ready.id) / original_name(filename) if managed else root / f"{ready.id}_{filename}"
     original.parent.mkdir(parents=True)
     original.write_bytes(b"PDF!")
     ready.storage_path = str(original)
-    parsed = original.with_name(original.name + ".parsed.test.md")
+    parsed = original if filename.endswith(".md") else Path(parser_cache_path(str(original), "test"))
     parsed.write_text(
         "# Manual\n\n![page](" + parsed.with_suffix(".assets").name + "/images/page.png)\n", encoding="utf-8"
     )
     assets = parsed.with_suffix(".assets")
     (assets / "images").mkdir(parents=True)
-    (assets / "images" / "page.png").write_bytes(b"PNG")
+    (assets / "images" / "page.png").write_bytes(_PAGE_PNG)
     session.add(
         Job(
             type=JobType.PROCESS_DOCUMENT,
@@ -258,6 +266,52 @@ def test_bundle_slug_limits_user_controlled_component():
     assert _slug("A" * 100, "source-id", set()) == "a" * 32
 
 
+def test_legacy_relative_root_preserves_the_source_boundary(tmp_path, monkeypatch):
+    from sag_api.core.paths import source_location
+    from sag_api.services.knowledge_bundle_export import _safe_source_file
+
+    source = uuid.uuid4().hex
+    uploads = tmp_path / "app" / "uploads"
+    (uploads / source).mkdir(parents=True)
+    raw = uploads / source / "old.pdf"
+    raw.write_bytes(b"legacy")
+    monkeypatch.chdir(uploads.parent)
+    root = Path("../app/uploads")
+    assert _safe_source_file(str(root / source / raw.name), uploads, source) == (raw.parent, raw)
+    for prefix in (root / "another" / "..", root / source / ".."):
+        with pytest.raises(ValueError):
+            source_location(uploads, source, prefix / source / raw.name)
+
+
+@pytest.mark.parametrize("redirected", [False, True])
+async def test_replaced_legacy_candidate_directory_is_removed(tmp_path, monkeypatch, redirected):
+    from sag_api.core.config import settings
+    from sag_api.db.models import Document
+    from sag_api.services import deletion_cleanup
+    from sag_api.services.document_service import document_cleanup_targets
+    from sag_api.services.knowledge_bundle_import import _collect_replaced_sources
+
+    monkeypatch.setattr(settings, "upload_dir", str(tmp_path))
+    source, doc_id = uuid.uuid4().hex, uuid.uuid4().hex
+    candidates = tmp_path / source / ".document-candidates"
+    raw = candidates / doc_id / "version" / "old_guide.md"
+    image = raw.with_suffix(".assets") / "images" / "page.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"retired")
+    raw.write_bytes(b"old")
+    (candidates / "other").mkdir()
+    if redirected:
+        # The same guard covers symlinks and Windows junctions.
+        check = deletion_cleanup._is_reparse_or_symlink
+        monkeypatch.setattr(
+            deletion_cleanup, "_is_reparse_or_symlink", lambda path: path.name == candidates.name or check(path),
+        )
+    doc = Document(id=doc_id, source_id=source, storage_path=str(tmp_path / source / "manual.pdf"))
+    targets = {"source_id": source, "document_id": doc_id, **document_cleanup_targets(doc, [])}
+    await _collect_replaced_sources([], [targets], retained_partition_ids=[], engine_manager=None)
+    assert raw.exists() is redirected and image.exists() is redirected and (candidates / "other").is_dir()
+
+
 def test_copy_originals_uses_bounded_paths_and_preserves_restore_names(tmp_path):
     from datetime import UTC, datetime
     from types import SimpleNamespace
@@ -265,7 +319,8 @@ def test_copy_originals_uses_bounded_paths_and_preserves_restore_names(tmp_path)
     from sag_api.parsing.mineru_artifacts import assets_dir_for
     from sag_api.services.knowledge_bundle_export import _copy_originals
 
-    source_root = tmp_path / "uploads"
+    source_id = uuid.uuid4().hex
+    source_root = tmp_path / source_id  # A library exported before the Base32 layout.
     source_root.mkdir()
     raw = source_root / ("n" * 80 + ".pdf")
     raw.write_bytes(b"PDF")
@@ -292,7 +347,8 @@ def test_copy_originals_uses_bounded_paths_and_preserves_restore_names(tmp_path)
     originals, warnings = _copy_originals(
         [document],
         [job],
-        source_root=source_root,
+        upload_root=tmp_path,
+        source_id=source_id,
         destination=tmp_path / "bundle",
     )
 
@@ -326,8 +382,37 @@ def test_copy_originals_rejects_sibling_document_directory(tmp_path):
         "parsed_artifact": {"path": str(sibling)},
     })
 
-    originals, _ = _copy_originals([doc], [job], source_root=root, destination=tmp_path / "bundle")
+    originals, _ = _copy_originals(
+        [doc], [job], upload_root=tmp_path, source_id="uploads", destination=tmp_path / "bundle",
+    )
     assert "parser_artifact" not in originals[doc.id]
+
+
+def test_bundle_private_images_must_belong_to_the_original_even_without_a_parser(tmp_path):
+    from sag_api.core.errors import ValidationError
+    from sag_api.db.models import Document
+    from sag_api.services.knowledge_bundle_export import _copy_originals
+    from sag_api.services.knowledge_bundle_import import _validate_document_files
+
+    root, bundle = tmp_path / "uploads", tmp_path / "bundle"
+    doc = Document(id=uuid.uuid4().hex, filename="guide.md")
+    raw = root / storage_id(doc.id) / "version" / "original.md"
+    raw.parent.mkdir(parents=True)
+    raw.write_text('![](cover%20A.png)\n<img src="cover%20A.png">\n![](../other.png)')
+    doc.storage_path = str(raw)
+    for name in ("cover%20A.png", "cover A.png", "other.png"):
+        (raw.parent / name).write_bytes(name.encode())
+    originals, warnings = _copy_originals([doc], [], upload_root=tmp_path, source_id=root.name, destination=bundle)
+    assert not warnings
+    document = {"id": doc.id, "filename": doc.filename, "original": originals[doc.id]}
+    _validate_document_files(bundle, document)
+    folder = bundle / "attachments" / doc.id
+    assert {file.name: file.read_bytes() for file in folder.iterdir()} == {
+        "cover%20A.png": b"cover%20A.png", "cover A.png": b"cover A.png",
+    }
+    (folder / "other.png").write_bytes(b"not referenced")
+    with pytest.raises(ValidationError, match="unreferenced"):
+        _validate_document_files(bundle, document)
 
 
 @pytest.mark.asyncio
@@ -1125,7 +1210,8 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
         assert restored.filename == "manual.pdf"
         assert Path(restored.storage_path).is_file()
         assert Path(restored.storage_path).read_bytes() == b"PDF!"
-        assert Path(restored.storage_path).parent == tmp_path / "restored-uploads" / restored_source.id
+        directory = tmp_path / "restored-uploads" / storage_id(restored_source.id) / storage_id(restored.id)
+        assert Path(restored.storage_path) == directory / "original.pdf"
         image_job = await session.scalar(
             select(Job).where(Job.document_id == restored.id, Job.status == JobStatus.SUCCEEDED)
         )
@@ -1135,6 +1221,8 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
         from sag_api.parsing.mineru_artifacts import assets_dir_for
 
         assets = Path(assets_dir_for(str(parsed_path)))
+        assert parsed_path.parent == directory
+        assert f"({assets.name}/images/page.png)" in parsed_path.read_text(encoding="utf-8")
         assert (assets / "images/page.png").is_file()
         assert "never-export" not in json.dumps(restored_source.config)
 
@@ -1154,7 +1242,7 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
             assert parser["filename"] == parsed_path.name
             assert parser["assets_filename"] == assets.name
             assert archive.read(f"{root}/{parser['path']}") == parsed_path.read_bytes()
-            assert archive.read(f"{root}/{parser['assets_path']}/images/page.png") == b"PNG"
+            assert archive.read(f"{root}/{parser['assets_path']}/images/page.png") == _PAGE_PNG
 
 
 def test_archive_validation_rejects_traversal(tmp_path):
@@ -1369,6 +1457,47 @@ def test_bundle_files_walks_through_extended_length_root(tmp_path):
     assert listed[0][0].read_bytes() == b"PDF"
 
 
+def test_native_markdown_can_be_its_own_parser_output_but_cannot_be_overwritten(tmp_path):
+    from sag_api.core.errors import ValidationError
+    from sag_api.sag.octx_plan_store import OctxPlanStore
+    from sag_api.services.knowledge_bundle_import import _restore_document_files
+
+    source_id, old_id, new_id = (uuid.uuid4().hex for _ in range(3))
+    snapshot, namespace = _exchange_id(), str(uuid.uuid4())
+    plan = tmp_path / "plan.sqlite"
+    with OctxPlanStore(plan, namespace) as store:
+        store.add_record("document", {"id": snapshot})
+    original = b"# Native\r\n![](original.assets/images/page.png)\r\n"
+    (tmp_path / "raw.md").write_bytes(original)
+    parsed = tmp_path / "parsed.md"
+    parsed.write_bytes(original)
+    (tmp_path / "attachments/images").mkdir(parents=True)
+    (tmp_path / "attachments/images/page.png").write_bytes(b"page")
+    document = {
+        "id": old_id, "snapshot_document_id": snapshot, "filename": "手册.md",
+        "original": {"path": "raw.md", "parser_artifact": {
+            "path": "parsed.md", "filename": "original.md",
+            "assets_path": "attachments", "assets_filename": "original.assets",
+        }},
+    }
+    target = {"target_source_id": source_id, "id_namespace": namespace, "document_ids": {old_id: new_id}}
+
+    def restore():
+        return _restore_document_files(
+            {"documents": [document]}, target, plan, bundle_source_root=tmp_path,
+            upload_root=tmp_path / "uploads", stop=threading.Event(),
+        )[old_id]
+
+    restored = restore()
+    raw = Path(restored["storage_path"])
+    assert raw == Path(restored["parsed_path"]) and raw.read_bytes() == original
+    assert (raw.parent / "original.assets/images/page.png").read_bytes() == b"page"
+    parsed.write_bytes(b"conflicting contents")
+    with pytest.raises(ValidationError, match="重名"):
+        restore()
+    assert raw.read_bytes() == original
+
+
 def test_restore_filename_bounds_manifest_supplied_names():
     from sag_api.core.errors import ValidationError
     from sag_api.services.knowledge_bundle_import import _restore_filename
@@ -1511,14 +1640,15 @@ async def _check_restored_image(session, source, storage, engine, upload_dir, mo
         link = parsed.text.split("![page](", 1)[1].split(")", 1)[0]
         assert link.startswith(f"{base}/assets/") and link.endswith(f"?publication={doc.sag_source_id}")
         image = await client.get(link)
-        assert image.status_code == 200 and image.content == b"PNG"
+        assert image.status_code == 200 and image.content == _PAGE_PNG
         assert (await client.get(link.partition("?")[0])).status_code == 404
 
         # A sibling directory with an identically named sidecar is not this document's publication.
         job = await session.scalar(select(Job).where(Job.document_id == doc.id))
         cache = Path(job.payload["parsed_artifact"]["path"])
-        assert cache.parent == Path(doc.storage_path).parent / doc.id
-        sibling = cache.parent.parent / uuid.uuid4().hex / cache.name
+        assert cache.parent == Path(doc.storage_path).parent
+        assert cache.parent.name == storage_id(doc.id)
+        sibling = cache.parent.parent / storage_id(uuid.uuid4().hex) / cache.name
         other = sibling.with_suffix(".assets") / "images" / "page.png"
         other.parent.mkdir(parents=True)
         other.write_bytes(b"unrelated")
@@ -2673,3 +2803,105 @@ def test_transfer_payload_hides_document_detail_until_decision():
 
     finished = KnowledgeBundleTransferOut.from_transfer(transfer_at(OctxTransferStatus.FAILED))
     assert "documents" not in finished.sources[0]
+
+
+async def test_import_preflight_retries_then_fails_without_persisting_private_errors(
+    bundle_sessions, monkeypatch, caplog,
+):
+    from sag_api.core.config import settings
+    from sag_api.core.error_log import ErrorLog
+    from sag_api.core.errors import ServiceUnavailableError
+    from sag_api.db.models import Job, OctxTransfer
+    from sag_api.enums import JobStatus, JobType, OctxTransferDirection, OctxTransferStatus
+    from sag_api.jobs.inproc import InProcessAsyncQueue
+    from sag_api.schemas.knowledge_bundle import KnowledgeBundleTransferOut
+    from sag_api.services import knowledge_bundle_import
+
+    private = "SELECT private_key FROM local_secrets"
+
+    async def unavailable(*args, **kwargs):
+        wrapped = ServiceUnavailableError(private)
+        wrapped.details = {"sql": private, "path": "C:/private"}
+        raise wrapped
+
+    monkeypatch.setattr(knowledge_bundle_import, "preflight_import", unavailable)
+    monkeypatch.setattr(settings, "job_max_attempts", 2)
+    async with bundle_sessions.begin() as session:
+        transfer = OctxTransfer(
+            direction=OctxTransferDirection.IMPORT, status=OctxTransferStatus.VALIDATING,
+            progress=0.02, checkpoint={"transfer_kind": "knowledge_bundle"},
+        )
+        session.add(transfer)
+        await session.flush()
+        job = Job(type=JobType.OCTX_PREFLIGHT, status=JobStatus.QUEUED, payload={"transfer_id": transfer.id})
+        session.add(job)
+    scheduled = []
+    queue = InProcessAsyncQueue(bundle_sessions, engine_manager=None, concurrency=1)
+    monkeypatch.setattr(queue, "_schedule_retry", lambda job_id, delay: scheduled.append(job_id))
+    try:
+        for retrying in (True, False):
+            await queue._run_job(job.id)
+            async with bundle_sessions() as session:
+                current = await session.get(OctxTransfer, transfer.id)
+                worker = await session.get(Job, job.id)
+                assert worker.status == (JobStatus.QUEUED if retrying else JobStatus.FAILED)
+                assert current.status == (OctxTransferStatus.VALIDATING if retrying else OctxTransferStatus.FAILED)
+                assert current.error["retryable"] is retrying and current.progress == 0.02
+                assert current.error["code"] == "service_unavailable" and current.error["stage"] == "octx_validate"
+                assert current.error["job_id"] == job.id != transfer.id
+                assert "details" not in current.error and current.error["message"] in worker.error
+                assert private not in str((worker.error, current.error, current.checkpoint))
+                assert KnowledgeBundleTransferOut.from_transfer(current).error == current.error
+        assert scheduled == [job.id] and private not in caplog.text
+        events = [
+            json.loads(ErrorLog.format(None, record))
+            for record in caplog.records if getattr(record, "job_id", None) == job.id
+            and getattr(record, "error_code", None) in {"job_retry", "job_failed"}
+        ]
+        assert [event["code"] for event in events] == ["job_retry", "job_failed"]
+        assert all(e["cause"] == "service_unavailable" and e["stage"] == "octx_validate" for e in events)
+        assert private not in str(events)
+    finally:
+        await queue.stop()
+
+
+def test_public_import_error_filters_history_and_requires_system_evidence_for_path_length():
+    from datetime import UTC, datetime
+
+    from sag_api.core.errors import BundleImagesIncomplete
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.schemas.knowledge_bundle import KnowledgeBundleTransferOut
+    from sag_api.services.knowledge_bundle_errors import import_failure, public_import_error
+
+    private = "C:/private/secret-token"
+    raw = {
+        "code": "vector_schema_dimension_mismatch", "message": private, "stage": private,
+        "layer": private, "job_id": private,
+        "details": {"index_dimensions": "1024", "expected_dimensions": 2560, "path": private},
+    }
+    row = OctxTransfer(
+        id="legacy", direction=OctxTransferDirection.IMPORT, status=OctxTransferStatus.FAILED,
+        error=raw, progress=0.1, checkpoint={"progress_detail": {"can_resume": True}},
+    )
+    row.created_at = row.updated_at = datetime.now(UTC)
+    output = KnowledgeBundleTransferOut.from_transfer(row)
+    assert private not in output.model_dump_json() and "details" not in output.error
+    assert not output.progress_detail.get("can_resume")
+    for code in (
+        "octx_invalid_package", "octx_resource_limit", "octx_recovery_attempts_exhausted", "octx_recovery_job_missing",
+    ):
+        safe = public_import_error({"code": code, "message": private})
+        assert safe["code"] == code and private not in str(safe)
+    row.direction = OctxTransferDirection.EXPORT
+    assert KnowledgeBundleTransferOut.from_transfer(row).error == raw
+    for value in ({"code": private, "message": private}, {"code": [private]}, private):
+        cleaned = public_import_error(value)
+        assert cleaned["code"] == "internal_error" and private not in str(cleaned)
+
+    def classify(exc):
+        return import_failure(exc, validating=False, retryable=False)["code"]
+
+    assert classify(BundleImagesIncomplete(2, 0)) == "knowledge_bundle_images_incomplete"
+    assert classify(OSError(errno.ENAMETOOLONG, private)) == "knowledge_bundle_path_too_long"
+    assert classify(ValueError("WinError 206 " + private)) == "internal_error"

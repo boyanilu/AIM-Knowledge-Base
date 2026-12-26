@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 from sqlalchemy import select
 
 from sag_api.core.db import SessionLocal
+from sag_api.core.paths import storage_id
 from sag_api.db.models import Document
 from sag_api.generation.prompt import build_citations
 from sag_api.parsing.mineru_artifacts import source_asset_url
@@ -127,7 +128,7 @@ async def test_only_used_body_images_are_resolved_together_and_reuse_existing_nu
 ):
     source = await publication_source("Book", "config-body", "p-body")
     config, publication = source.sag_source_config_id, "p-body"
-    root = tmp_path / source.id
+    root = tmp_path / storage_id(source.id)
     images = root / "book.assets" / "images"
     images.mkdir(parents=True)
     for file in ("one.jpg", "two.jpg"):

@@ -39,23 +39,27 @@ Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启�
 
 ## 用户下载与更新
 
-桌面版仅发布 Windows x64。请在 [AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 选择包含 `AIM-Knowledge-Base-Setup-<版本>-win-x64.exe` 的正式版。标记为 Latest 的版本可能只发布了源码、CLI 和 DSH 包。
+桌面版仅发布 Windows x64 安装包。请在 [AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-<版本>-win-x64.exe`。正式版会先显示为 Latest，Windows 构建和质量检查通过后才会出现安装包。旧版本可能没有安装包。
 
 - 安装器使用 NSIS，当前未签名，Windows 可能显示“未知发布者”。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 对照同一版本的 `SHA256SUMS.txt`。
 - 客户端后台检查更新。点击“下载更新”后才下载，完成后点击“重启并安装”才安装。普通退出或重启会保留原版本。
 
 ## GitHub 发布流程
 
-1. 通过发布 PR 将准备好的版本合入 `main`，使用发布脚本创建 `vX.Y.Z` 注解标签。[Release](../../.github/workflows/release.yml) 在隔离环境中安装验证[个人版 CLI](../../integrations/aimkb-cli/README.md) 和[三个 DSH 包](../../integrations/dsh-kg/docs/releasing.md)，校验四个包的独立版本，再创建带更新日志、下载链接和安装命令的 GitHub 正式版。GitHub 自动提供源码 ZIP 和 tar.gz。此步骤不会上传桌面安装包或发布到 npm。
-2. 如需预热缓存，在 **Actions → Desktop Dependency Cache → Run workflow** 选择 `main`。[预热工作流](../../.github/workflows/desktop-dependency-cache.yml) 与 Windows 构建共用[依赖安装步骤](../../.github/actions/setup-desktop-build/action.yml)。未命中缓存时会重新下载 npm 和 uv 依赖。
-3. 打开 **[Actions → Desktop Release](https://github.com/boyanilu/AIM-Knowledge-Base/actions/workflows/desktop-release.yml) → Run workflow**，按下表选择运行方式。Windows 发布无需 Apple 凭据或单独的签名环境。
+1. 通过发布 PR 将准备好的版本合入 `main`，再使用发布脚本创建并推送 `vX.Y.Z` 注解标签。[Release](../../.github/workflows/release.yml) 在隔离环境中安装验证[个人版 CLI](../../integrations/aimkb-cli/README.md) 和[三个 DSH 包](../../integrations/dsh-kg/docs/releasing.md)，校验四个包的独立版本，再创建带更新日志、下载链接和安装命令的 GitHub 正式版。GitHub 自动提供源码 ZIP 和 tar.gz。
+2. 四个包发布成功后，Release 在同一次运行中使用该标签调用 [Desktop Release](../../.github/workflows/desktop-release.yml)。版本和附件预检通过后，质量检查与 Windows x64 构建并行执行。全部通过后才会上传安装包和[发布更新通道](#发布更新通道)。常规发布无需手动启动第二次构建。
+3. 在 [Actions → Release](https://github.com/boyanilu/AIM-Knowledge-Base/actions/workflows/release.yml) 查看 **Windows Desktop** 任务并完成[更新验收](#更新验收)。桌面阶段失败时，已有的四个包会保留。如果上传中断，使用原构建产物重试失败的发布任务。完整发布后重跑会核对摘要和更新通道，验证通过即跳过构建。
+
+### 手动测试与补发
+
+需要提前验证打包或为支持 Windows 的旧流程补发时，打开 **[Actions → Desktop Release](https://github.com/boyanilu/AIM-Knowledge-Base/actions/workflows/desktop-release.yml) → Run workflow**。可选的 [Desktop Dependency Cache](../../.github/workflows/desktop-dependency-cache.yml) 在 `main` 预热依赖。
 
 | 运行来源 | `publish_tag` | 结果 |
 | --- | --- | --- |
 | `main` | 留空 | 完成质量检查、Windows 打包、安装和更新测试。构建产物保留 7 天，不对外发布。 |
 | 与目标标签同一提交的 `main` 或该标签 | 最新稳定标签 `vX.Y.Z` | 检查通过后向已有的稳定版追加 Windows 文件，再更新应用内渠道。 |
 
-如果 `main` 已前进，在 PowerShell 使用最新稳定标签运行[桌面发布工作流](../../.github/workflows/desktop-release.yml)。确认正式版的四个包已齐全后再执行。旧标签保留当时的工作流，无法用新流程补发。
+补发前检查对应版本的 Release 和 Desktop Release 记录，确认四个包已齐全，桌面版尚未发布且没有正在进行的构建。旧标签沿用当时的工作流，例如 `v0.0.6` 的安装包就通过手动流程补发。即使 `main` 已前进，也可在 PowerShell 指定最新稳定标签。
 
 ```powershell
 $tag = Read-Host "最新稳定版本标签 (vX.Y.Z)"
@@ -124,12 +128,15 @@ Windows 桌面壳和安装器使用 `assets/aim.png`、`assets/aim.ico`，本地
 - 旧版 AIM 已在 `%APPDATA%\AIM Knowledge Base\.data\` 存有知识库、所选目录还没有知识库时，继续从原位置读写，沿用旧版配置和日志目录。所选目录中已有知识库时优先使用它。不会自动导入 SAG、开发环境或远程服务器的数据。
 - 运行密钥、登录状态、工作区连接和本机端口授权仍由 Windows 用户配置 `%APPDATA%\AIM Knowledge Base\` 管理。需要完整备份时，请退出应用并一并备份实际数据目录、配置和用户配置，妥善保管其中的凭据。
 
+从 0.0.6 原地升级到 0.0.7 时，保留原有目录名即可。桌面端会将上传目录的绝对路径传给本机 API。旧文档、历史对话图片和快照仍从原位置读取，新文档和快照使用较短的 Base32 目录名。[两种目录可以共存](../../docs/document-storage-plan.md#原地升级)，无需搬动文件或重建索引。
+
 macOS 继续使用 `~/Library/Application Support/SAG/`。直接运行 Windows 的 `win-unpacked` 仍使用用户配置目录，以免重新打包覆盖数据。
 
 ### Windows 首次配置
 
 - 仅在没有 `.env` 且未发现已有知识库时创建初始配置。默认上传上限为 256 MB，MinerU 轮询超时为 7200 秒。已有数据或外部向量配置会保留原有向量空间。
-- 新工作区默认选用百炼 `qwen3-vl-embedding`（2560 维），在快速设置中单独填写向量密钥。也可选择原来的纯文本预设。客户端不附带密钥。
+- 未设置任何 `SAG_EMBEDDING_*` 环境变量时，新工作区默认选用百炼 `qwen3-vl-embedding`（2560 维），写入 `SAG_EMBEDDING_MAX_TOKENS=8192`。在快速设置中单独填写向量密钥，也可选择纯文本预设。客户端不附带密钥。
+- 在 **设置 → 模型 → 向量模型** 查看实际生效的 **向量输入 Token 上限**。升级保留原配置。若本地索引维度不匹配，只有系统确认索引为空时才会提供 **重新初始化空索引**。已有入库文档时，切换模型或维度需要[重建全部向量](../../docs/chatbot-connections.md#rebuilding-vectors)。
 - 使用[本机 MinerU](../../docs/mineru-setup.md) 时，在 `Ctrl+Shift+W` 的工作区窗口授权一个可信端口，再在文档解析设置填写同一地址。仅允许 `http://127.0.0.1:<端口>`，随时可以撤销。
 - DSH 插件优先读取显式指定的连接文件。Windows 安装版将连接文件写入 `%APPDATA%\AIM-KB\connection.json`，与安装位置无关。
 
@@ -153,7 +160,7 @@ macOS 继续使用 `~/Library/Application Support/SAG/`。直接运行 Windows �
 
 [发布脚本](../../scripts/desktop-update-feed.mjs) 会重新计算安装器的 SHA-512，和构建元数据中的版本、文件名及摘要一起核对。上传前会检查已有正式版的三个 DSH 包和一个 CLI 包，保留原有标题、更新日志和附件。
 
-脚本先上传桌面文件的 `SHA256SUMS.txt`，再上传三个桌面文件。上传中断时，用原构建产物重跑失败的发布任务。只有清单相同时才补传缺失的文件。遇到未知附件、包不齐全、已有桌面文件缺少清单或清单冲突时，先查明原因，切勿重建标签或覆盖原文件。
+脚本先上传桌面文件的 `SHA256SUMS.txt`，再上传三个桌面文件。上传中断时，用原构建产物重跑失败的发布任务。只有清单相同时才补传缺失的文件。如果发布后的校验失败，重跑时会核对更新通道的版本、下载地址、文件大小和摘要。全部一致时保留原有 `latest.yml` 和发布时间。遇到未知附件、包不齐全、已有桌面文件缺少清单或清单冲突时，先查明原因，切勿重建标签或覆盖原文件。
 
 上传成功后，脚本创建或更新预发布渠道 `desktop-manual-updates`，仅替换 `latest.yml`。替换前备份旧文件，失败时重试并尝试恢复。渠道始终保持预发布状态，正式版仍为 Latest。
 

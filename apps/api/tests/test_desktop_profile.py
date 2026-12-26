@@ -23,11 +23,13 @@ def test_fresh_windows_profile_defaults_and_user_edits(tmp_path):
     assert settings.mineru_poll_timeout == 7200
     assert not settings.mineru_allow_private_base_url
     assert settings.embedding_model == "qwen3-vl-embedding"
+    assert settings.embedding_max_tokens == 8192
     assert settings.effective_embedding_schema_dimensions == settings.effective_embedding_request_dimensions == 2560
     assert settings.effective_embedding_api_key is None
-    path.write_text("SAG_MAX_UPLOAD_MB=80", encoding="utf-8")
+    path.write_text("SAG_MAX_UPLOAD_MB=80\nSAG_EMBEDDING_MAX_TOKENS=512\n", encoding="utf-8")
     _initialize_windows_profile(tmp_path)
     assert Settings(_env_file=path).max_upload_mb == 80
+    assert Settings(_env_file=path).embedding_max_tokens == 512
 
 
 def test_existing_data_keeps_its_vector_space(tmp_path):

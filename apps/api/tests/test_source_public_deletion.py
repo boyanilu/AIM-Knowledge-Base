@@ -7,6 +7,7 @@ from sqlalchemy import delete
 
 from sag_api.core.db import SessionLocal, init_db
 from sag_api.core.errors import ApiError
+from sag_api.core.paths import storage_id
 from sag_api.db.models import Document, Job, Source
 from sag_api.enums import DocumentStatus, JobStatus, JobType, SourceStatus
 from sag_api.jobs.inproc import InProcessAsyncQueue
@@ -55,7 +56,7 @@ async def deleting_source(tmp_path):
         source = Source(name="source-delete-controller", sag_source_config_id=uuid4().hex)
         session.add(source)
         await session.flush()
-        root = tmp_path / source.id
+        root = tmp_path / storage_id(source.id)
         root.mkdir()
         raw = root / "published.md"
         raw.write_text("published body", encoding="utf-8")
@@ -131,7 +132,12 @@ async def test_source_delete_reports_committed_tables_per_range_across_retries(d
     from sag_api.sag.lancedb_delete import VectorTableResult
     from sag_api.services.source_service import _range_delete_request
 
-    source_id, _, _, primary, _, upload_dir = deleting_source
+    source_id, _, _, primary, raw, upload_dir = deleting_source
+    legacy = upload_dir / source_id / ".versions" / "old"
+    neighbor = upload_dir / uuid4().hex / "keep.md"
+    for path in (legacy, neighbor):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"keep")
     shadow = uuid4().hex
     kinds = ("entities", "events", "associations", "chunks")
     failures = [RuntimeError("interrupted")]
@@ -153,6 +159,7 @@ async def test_source_delete_reports_committed_tables_per_range_across_retries(d
         job = await delete_source(session, source_id, upload_dir=str(upload_dir), job_queue=RecordingQueue())
         with pytest.raises(RuntimeError, match="interrupted"):
             await _delete_source_task_unlocked(session, job, engine_manager=Engine())
+        assert raw.exists() and legacy.exists()
         async with SessionLocal() as reader:
             snapshot = JobOut.model_validate(await reader.get(Job, job.id))
         progress = snapshot.deletion_progress
@@ -174,6 +181,8 @@ async def test_source_delete_reports_committed_tables_per_range_across_retries(d
         assert first.completed and second.completed
         assert first.tables[0].status == "skipped" and first.tables[0].deleted_rows is None
         assert second.tables[0].deleted_rows == 12 and second.tables[0].elapsed_ms == 4
+        assert not raw.parent.exists() and not (upload_dir / source_id).exists()
+        assert neighbor.read_bytes() == b"keep"
         assert [t.kind for t in second.tables] == list(kinds)
         assert shadow not in public.model_dump_json() and primary not in public.model_dump_json()
 

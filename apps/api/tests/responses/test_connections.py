@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sag_api.core.chatbot_config import Environment
 from sag_api.core.config import Settings
 from sag_api.core.errors import ConfigurationError
-from sag_api.db.models import Setting
+from sag_api.db.models import OctxOperationLease, Setting
 from sag_api.generation.chatbot import QueryLLM
 from sag_api.generation.llm import LLMClient
 from sag_api.generation.responses.routing import register
@@ -101,7 +101,8 @@ async def test_original_responses_validates_before_commit_and_clears_keys_on_end
     monkeypatch.setattr(settings_service, "_settings", stock)
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/config.db")
     async with engine.begin() as connection:
-        await connection.run_sync(lambda sync: Setting.__table__.create(sync))
+        await connection.run_sync(Setting.__table__.create)
+        await connection.run_sync(OctxOperationLease.__table__.create)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with sessions() as session:

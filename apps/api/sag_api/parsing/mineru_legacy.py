@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from sag_api.core.errors import ServiceUnavailableError, UpstreamError
+from sag_api.core.paths import long_path
 from sag_api.parsing.mineru import ParsePaused, PauseCallback, StateCallback, _find_error_message
 from sag_api.parsing.mineru_artifacts import MinerUResult
 from sag_api.parsing.mineru_v1 import SelfHostedMinerUClient, _mineru_file_name, _required_string
@@ -33,7 +34,7 @@ class LegacyMinerUClient(SelfHostedMinerUClient):
             "return_content_list": "true",
         }
         try:
-            with open(path, "rb") as source:
+            with long_path(path).open("rb") as source:
                 if not os.fstat(source.fileno()).st_size:
                     raise UpstreamError("待解析文件为空")
                 return await self._task_json(

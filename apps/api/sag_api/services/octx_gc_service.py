@@ -5,19 +5,24 @@ import logging
 import re
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import ColumnElement, and_, delete, or_, select, text, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import load_only
 
 from sag_api.core.config import Settings, settings
-from sag_api.core.errors import ConflictError, NotFoundError
-from sag_api.db.models import Document, Job, OctxInstallation, OctxTransfer, Source
+from sag_api.core.errors import ConflictError, NotFoundError, ServiceUnavailableError
+from sag_api.core.paths import long_path, resolved_path, source_location, storage_id
+from sag_api.db.models import Document, Job, OctxInstallation, OctxTransfer, SnapshotResource, Source
 from sag_api.db.models.octx import transition_installation
 from sag_api.enums import JobStatus, JobType, OctxInstallationStatus, OctxTransferDirection, OctxTransferStatus
 from sag_api.octx.storage import OctxStorage
 from sag_api.services.deletion_cleanup import remove_path_strict
+
+if TYPE_CHECKING:
+    from sag_api.sag import EngineManager
+    from sag_api.services.knowledge_bundle_export import KnowledgeBundleStorage
 
 _VECTOR_INDEXES = (
     "source_chunks",
@@ -118,9 +123,11 @@ async def delete_source_partition(
 def _controlled_document_path(
     raw_path: str, *, upload_root: Path, source_id: str
 ) -> Path | None:
-    root = (upload_root / source_id).resolve()
-    path = Path(raw_path).resolve()
-    if path == root or root not in path.parents:
+    try:
+        root, path = source_location(upload_root, source_id, raw_path)
+    except ValueError:
+        return None
+    if path == root or path.is_relative_to(root / ".versions") or resolved_path(path) != path:
         return None
     return path
 
@@ -195,7 +202,7 @@ async def gc_installation(
             source_id=installation.source_id,
         )
         if controlled is not None:
-            controlled.unlink(missing_ok=True)
+            long_path(controlled).unlink(missing_ok=True)
         await session.delete(document)
     transition_installation(installation, OctxInstallationStatus.GC)
     await session.commit()
@@ -246,7 +253,6 @@ def _discarded_bundle_documents() -> ColumnElement[bool]:
 def _remove_bundle_documents(config: Settings, ids: list[str], targets: list[dict]) -> None:
     from sag_api.sag.image_vectors import delete_by_documents
     from sag_api.services.deletion_cleanup import remove_documents_upload_prefix_files
-    from sag_api.services.knowledge_bundle_export import long_path
     from sag_api.services.source_version_files import source_upload_dir
 
     delete_by_documents(config.effective_data_dir, ids, all_generations=True, strict=True)
@@ -258,8 +264,17 @@ def _remove_bundle_documents(config: Settings, ids: list[str], targets: list[dic
             # The importer generates these IDs locally. Never use an archive path for deletion.
             if not re.fullmatch(r"[0-9a-f]{32}", doc_id):
                 raise ValueError("invalid staged document id")
-            remove_path_strict(long_path(root / doc_id))
+            remove_path_strict(long_path(root / storage_id(doc_id)))
         remove_documents_upload_prefix_files(config.upload_dir, source_id, staged)
+
+
+async def _referenced(session: AsyncSession, column, ids: list[str]) -> bool:
+    # ZIPs without originals can still carry more IDs than the driver's
+    # maximum bind count. Check every page before allowing any deletion.
+    for start in range(0, len(ids), 500):
+        if await session.scalar(select(column).where(column.in_(ids[start:start + 500])).limit(1)):
+            return True
+    return False
 
 
 async def collect_bundle_documents(session: AsyncSession, transfer: OctxTransfer, config: Settings) -> None:
@@ -278,7 +293,7 @@ async def collect_bundle_documents(session: AsyncSession, transfer: OctxTransfer
         return
     if not ids:
         return
-    if await session.scalar(select(Document.id).where(Document.id.in_(ids)).limit(1)):
+    if await _referenced(session, Document.id, ids):
         logger.warning("refusing to remove referenced bundle documents for transfer=%s", transfer.id)
         return
     try:
@@ -286,7 +301,105 @@ async def collect_bundle_documents(session: AsyncSession, transfer: OctxTransfer
     except Exception:
         logger.warning("failed to remove bundle documents for transfer=%s", transfer.id, exc_info=True)
         return
-    transfer.checkpoint = {**saved, "retired_image_documents": None, "files_staged": False}
+    cleared = {**saved, "retired_image_documents": None, "files_staged": False}
+    if transfer.status is OctxTransferStatus.READY:
+        transfer.checkpoint = cleared
+        return
+    # Explicit discard can finish while an expiry sweep is removing files.
+    # Never put targets or progress back into an already cleared receipt.
+    await session.execute(
+        update(OctxTransfer).where(OctxTransfer.id == transfer.id, _discarded_bundle_documents())
+        .values(checkpoint=cleared).execution_options(synchronize_session=False)
+    )
+    await session.refresh(transfer, attribute_names=["checkpoint"])
+
+
+def _failed_import(owner: str) -> ColumnElement[bool]:
+    from sag_api.services.knowledge_bundle_export import TRANSFER_KIND
+
+    saved = OctxTransfer.checkpoint
+    return and_(
+        OctxTransfer.direction == OctxTransferDirection.IMPORT,
+        OctxTransfer.status == OctxTransferStatus.FAILED,
+        OctxTransfer.selected_action.is_not(None),
+        saved["transfer_kind"].as_string() == TRANSFER_KIND,
+        saved["requested_by_user_id"].as_string() == owner,
+        saved["resumed_by"].as_string().is_(None),
+        saved["restore_targets"][0]["source_config_id"].as_string().is_not(None),
+    )
+
+
+async def failed_imports(session: AsyncSession, owner: str) -> list[dict]:
+    """Allow recovery after the dialog was closed, including pre-upgrade failures."""
+    name = OctxTransfer.checkpoint["bundle_metadata"]["sources"][0]["name"].as_string()
+    rows = await session.execute(
+        select(OctxTransfer.id, OctxTransfer.created_at, name.label("source_name"))
+        .where(_failed_import(owner)).order_by(OctxTransfer.created_at.desc(), OctxTransfer.id.desc())
+    )
+    return [
+        {
+            "id": row.id, "created_at": row.created_at,
+            "source_name": str(row.source_name) if row.source_name is not None else None,
+        }
+        for row in rows
+    ]
+
+
+async def discard_failed_import(
+    session: AsyncSession, transfer: OctxTransfer, owner: str,
+    engine_manager: EngineManager, storage: KnowledgeBundleStorage,
+) -> None:
+    """Claim against resume before deleting independently committed graph/vector data."""
+    from sag_api.sag.source_version import drop_import_partition
+    from sag_api.services.source_operation_service import acquire_operation_lease
+    from sag_api.services.source_version_cleanup import finish_io
+    from sag_api.services.vector_schema import INDEX_LEASE
+
+    transfer_id = transfer.id
+    sessions = async_sessionmaker(session.bind, expire_on_commit=False)
+    keys = [INDEX_LEASE, f"knowledge-bundle:{transfer_id}"]
+    async with acquire_operation_lease(sessions, keys, owner=f"discard:{transfer_id}") as lost:
+        async with sessions.begin() as claim_session:
+            claim = await claim_session.execute(
+                update(OctxTransfer).where(OctxTransfer.id == transfer_id, _failed_import(owner))
+                .values(cancellation_requested=True).execution_options(synchronize_session=False)
+            )
+            if claim.rowcount != 1:
+                raise ConflictError("Failed import is no longer available")
+            receipt = await claim_session.get(OctxTransfer, transfer_id)
+            targets = receipt.checkpoint["restore_targets"]
+            partitions = [target["source_config_id"] for target in targets]
+            ids = [doc for target in targets for doc in target["document_ids"].values()]
+            for column, values in (
+                (Source.sag_source_config_id, partitions), (SnapshotResource.partition_id, partitions),
+                (OctxInstallation.sag_source_config_id, partitions), (Document.id, ids),
+            ):
+                if await _referenced(claim_session, column, values):
+                    raise ConflictError("Import data is still referenced")
+            if await claim_session.scalar(select(Job.id).where(
+                Job.type == JobType.OCTX_IMPORT, Job.payload["transfer_id"].as_string() == transfer_id,
+                Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.PAUSED)),
+            ).limit(1)):
+                raise ConflictError("Import job is still active")
+        # Keep the cancellation flag and targets on interruption. A retry can
+        # finish the sweep but a concurrent upload can never reuse these rows.
+        await session.refresh(transfer)
+        for partition in partitions:
+            if lost.is_set():
+                raise ConflictError("Import cleanup lease lost")
+            await finish_io(drop_import_partition(engine_manager, partition))
+        # Before 0.0.6 the importer copied originals and parser files without
+        # recording files_staged. Their generated IDs still delimit the sweep.
+        if transfer.checkpoint.get("files_staged", True):
+            await finish_io(asyncio.to_thread(_remove_bundle_documents, engine_manager.settings, ids, targets))
+        if await finish_io(remove_transfer_staging(storage.root, storage.staging_dir(transfer_id))) is None:
+            raise ServiceUnavailableError("Could not remove import staging. Retry cleanup.")
+        transfer.staging_key = None
+        transfer.input_signature = None
+        transfer.checkpoint = {
+            **transfer.checkpoint, "restore_targets": [], "restore_state": {}, "files_staged": False,
+        }
+        await session.commit()
 
 
 async def schedule_transfer_gc(session: AsyncSession) -> Job | None:
@@ -328,10 +441,8 @@ async def schedule_transfer_gc(session: AsyncSession) -> Job | None:
 
 async def remove_transfer_staging(root: Path, directory: Path) -> bool | None:
     """Return None on failure so the transfer stays eligible for another sweep."""
-    from sag_api.services.knowledge_bundle_export import long_path
-
     try:
-        if directory.parent != root / "staging" or directory.resolve() != directory:
+        if directory.parent != root / "staging" or resolved_path(directory) != directory:
             raise ValueError("unexpected redirect in transfer staging path")
         return await asyncio.to_thread(remove_path_strict, long_path(directory))
     except (OSError, ValueError, RuntimeError):
@@ -345,7 +456,7 @@ async def gc_expired_transfers(
     storage: OctxStorage,
 ) -> dict[str, int]:
     """Remove staging and knowledge bundle artifacts for expired transfers."""
-    from sag_api.services.knowledge_bundle_export import artifact_key_for, long_path
+    from sag_api.services.knowledge_bundle_export import artifact_key_for
 
     now = datetime.now(UTC)
     transfers = await session.execute(
@@ -387,7 +498,7 @@ async def gc_expired_transfers(
             continue
         try:
             artifact = storage.resolve_key(artifact_key)
-            if artifact != storage.root / artifact_key or artifact.is_dir():
+            if artifact != storage.root / artifact_key or long_path(artifact).is_dir():
                 raise ValueError("unexpected knowledge bundle artifact path")
             deleted = await asyncio.to_thread(remove_path_strict, long_path(artifact))
         except (OSError, ValueError, RuntimeError):
@@ -396,7 +507,7 @@ async def gc_expired_transfers(
             )
             continue
         try:
-            artifact.parent.rmdir()
+            long_path(artifact.parent).rmdir()
         except OSError:
             pass
         transfer.artifact_key = None

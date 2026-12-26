@@ -105,6 +105,7 @@ async def plan_images(
                             upload_dir=target.upload_dir, markdown=artifacts.markdown, adapter=adapter,
                             published_parent=artifacts.published_parent,
                             expected_assets_dir=artifacts.expected_assets_dir,
+                            native_markdown=artifacts.native_markdown,
                         )
                         summary.image_references += plan.scan.references_found
                         summary.image_filtered += plan.scan.filtered

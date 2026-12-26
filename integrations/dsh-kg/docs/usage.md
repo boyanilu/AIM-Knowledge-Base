@@ -20,7 +20,7 @@ Start KG first. If you need to install dsh, run the following command.
 npm install --global @deepseek-ai/dsh@0.3.0-rc.4
 ```
 
-Run these commands from the directory containing the local package archive. AIM 0.0.5 and 0.0.6 use the same KG filename. When upgrading, save the new archive in a different directory and run `add` there for each active profile.
+To get the equation and citation fixes in AIM 0.0.7, save the bundled archive in a new directory. Its filename is the same as in AIM 0.0.5 and 0.0.6. Run `add` there for each active profile and restart DSH.
 
 ```sh
 dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz

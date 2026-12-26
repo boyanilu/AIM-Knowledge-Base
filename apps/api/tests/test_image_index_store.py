@@ -45,6 +45,23 @@ def test_probe_and_empty_merges_do_not_create_storage(tmp_path):
     assert not (directory / "__manifest").exists()
 
 
+def test_invalid_image_table_is_not_reported_as_a_width_change(tmp_path):
+    import pyarrow as pa
+
+    schema = store.image_table_schema(2)
+    index = schema.get_field_index("vector")
+    for broken in (schema.remove(index), schema.set(index, pa.field("vector", pa.list_(pa.float64(), 3)))):
+        with pytest.raises(store.ImageIndexSchemaMismatch) as failure:
+            store.image_table_dimensions(broken)
+        assert not isinstance(failure.value, store.ImageIndexDimensionMismatch)
+
+    root = str(tmp_path)
+    store._open_lancedb(root).create_table(store.IMAGE_TABLE_NAME, schema=schema)
+    with pytest.raises(store.ImageIndexDimensionMismatch) as failure:
+        store._writable_table(root, None, store.image_table_schema(3))
+    assert (failure.value.actual, failure.value.expected) == (2, 3)
+
+
 def test_obsolete_input_deletion_matches_exact_revision_key_and_old_fingerprint(tmp_path):
     scope = (str(tmp_path), *_SCOPE)
     table = store._open_lancedb(str(tmp_path)).create_table(store.IMAGE_TABLE_NAME, schema=store.image_table_schema(2))
@@ -113,8 +130,9 @@ def test_reuse_excludes_duplicates_invalid_vectors_and_other_publications(tmp_pa
     urls["book.assets", "2.png"] = "wrong-url"
     assets["book.assets", "3.png"] = "stale"
     assert store.exportable_vectors(table, *_SCOPE[1:], assets, urls) == {("book.assets", "1.png"): [1, 0]}
-    with pytest.raises(store.ImageIndexDimensionMismatch):
+    with pytest.raises(store.ImageIndexDimensionMismatch) as error:
         store.reusable_fingerprints(*scope[:-1], 3)
+    assert (error.value.actual, error.value.expected) == (2, 3)
     assert store.reusable_fingerprints(*scope[:-2], None, 2) == {("book.assets", "unpublished.png"): "abc"}
     store.verify_image_rows(*scope, expected)
     with pytest.raises(RuntimeError, match="校验"):

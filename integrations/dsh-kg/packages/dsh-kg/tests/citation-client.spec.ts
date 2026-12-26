@@ -7,7 +7,7 @@ const ref = 'c_M2cTL7jRwmNSye_5GN4sVg'
 const href = `./.aim-citations/${ref}.aimref`
 const address = AIMPreview.fileAddressFor('demo', 'C:/资料 文档', href)
 const filename = '工程制图.pdf'
-const location = { match: 'exact', startLine: 6, endLine: 6, heading: '剖视图' }
+const location = { match: 'exact', startLine: 12, endLine: 13, heading: '剖视图' }
 const data = { filename, location, hasPdf: true, hasOriginalMarkdown: false, path: 'C:/cache/工程制图.aim.md' }
 
 async function client() {
@@ -48,7 +48,17 @@ async function client() {
     actions: { openResource: vi.fn(), close: vi.fn() },
   }
   const props = { sessionId: 'demo', useTabInfo: () => ({ tab }), t: ctx.locale.bind() }
-  return { definition, renderer, slots, effects, fetch, tab, props }
+  function read(text: string, startLine?: number, endLine = startLine, eof = true) {
+    const params = startLine ? {
+      line: endLine, aimCitation: { ref, ...data, location: { ...location, startLine, endLine } },
+    } : {}
+    return slots['sidebar.right.tab.document']({
+      ...props, useTabInfo: () => ({ tab: { ...tab, navigation: { params, revision: 2 } } }),
+      resourceAddress: AIMPreview.fileAddressFor('demo', undefined, data.path),
+      content: { kind: 'text', pages: [{ offset: 1, lines: text.split('\n').length }], eof, text },
+    }).children[2].children.map((part: any) => part?.children?.[0].props)
+  }
+  return { definition, renderer, slots, effects, fetch, tab, props, read }
 }
 
 describe('KG citation preview', () => {
@@ -65,7 +75,7 @@ describe('KG citation preview', () => {
     await vi.waitFor(() => expect(tab.actions.close).toHaveBeenCalledOnce())
     expect(fetch.mock.calls[0]![0].href).toBe(`dsh-app://app/api/aim-kg/citation?sessionId=demo&ref=${ref}&view=markdown`)
     expect(tab.actions.openResource).toHaveBeenCalledWith(AIMPreview.fileAddressFor('demo', undefined, data.path), {
-      replaceTab: true, params: { line: 6, aimCitation: { ref, filename, location, hasPdf: true, hasOriginalMarkdown: false } },
+      replaceTab: true, params: { line: 13, aimCitation: { ref, filename, location, hasPdf: true, hasOriginalMarkdown: false } },
     })
   })
 
@@ -134,15 +144,53 @@ describe('KG citation preview', () => {
     expect(markdown.text).toBe(prose + '\n!\\[示意图](https://example.org/picture.png)\n\n' + ambiguous.replace('![', '!\\['))
   })
 
+  it('repairs neighboring equations before selecting a range in original source lines', async () => {
+    const { read } = await client()
+    const source = ['$$', 'A=1', '$$$$', 'B=2', '$$$$', 'C=3', '$$', '', 'After.', '', 'Next.'].join('\r\n')
+    const [before, hit, after] = read(source, 4, 7)
+    expect(before.text.trim()).toBe('$$\r\nA=1\r\n$$')
+    expect(hit.text).toBe('$$\r\nB=2\r\n$$\r\n\r\n$$\r\nC=3\r\n$$')
+    expect(after.text.trim()).toBe('After.\r\n\r\nNext.')
+    expect(read(source, 3, 5)[1].text).toBe('$$\r\nB=2\r\n$$')
+    expect(read(source, 5)[1].text).toBe(hit.text)
+    expect(read(source, 9)[1].text).toBe('After.')
+    expect(read(source)[0].text).toBe(before.text + hit.text + after.text)
+  })
+
+  it('waits for the source page and keeps incomplete math, long fences and examples literal', async () => {
+    const { read } = await client()
+    const pair = '$$\na\n$$$$\nb\n$$'
+    const examples = ['```md', pair, '```', '', '$$$$\nx\n$$$$', '', '`$$$$`', ''].join('\n')
+    const partial = examples + '$$\na\n$$$$'
+    expect(read(partial)[0].text).toBe(partial)
+    const target = partial.split('\n').length + 1
+    const waiting = read(partial, target - 3, target + 1, false)
+    expect(waiting[0].streaming).toBe(true)
+    expect(waiting[1]).toBeUndefined()
+    const [before, hit] = read(examples + pair, target)
+    expect(before.text).toBe(examples + '$$\na\n$$\n\n')
+    expect(hit.text).toBe('$$\nb\n$$')
+  })
+
+  it('retains distinct trailing equation labels and collapses an exact duplicate only in display math', async () => {
+    const { read } = await client()
+    const labels = String.raw`\tag {2.6-7}\tag{2.6-17}`
+    expect(read('$$\nx' + labels + '\n$$', 2)[1].text).toBe('$$\nx\\tag*{(2.6-7)\\quad(2.6-17)}\n$$')
+    const text = ['$$', 'a' + labels, '$$$$', 'b\\tag{2}\\tag{2}', '$$', '', '`' + labels + '`'].join('\n')
+    expect(read(text)[0].text).toBe([
+      '$$', 'a\\tag*{(2.6-7)\\quad(2.6-17)}', '$$', '', '$$', 'b\\tag{2}', '$$', '', '`' + labels + '`',
+    ].join('\n'))
+  })
+
   it('keeps a table intact and passes the citation line only to source views', async () => {
     const { slots, props, tab, fetch } = await client()
     const image = `./images/${'a'.repeat(64)}.png`
-    const params = { line: 6, aimCitation: { ref, ...data, hasOriginalMarkdown: true } }
+    const params = { line: 13, aimCitation: { ref, ...data, hasOriginalMarkdown: true } }
     const view = slots['sidebar.right.tab.document']({
       ...props, useTabInfo: () => ({ tab: { ...tab, navigation: { params, revision: 2 } } }),
       resourceAddress: AIMPreview.fileAddressFor('demo', undefined, data.path),
-      content: { kind: 'text', pages: [{ offset: 1, lines: 8 }], eof: true,
-        text: '# 图表\n\n| 类型 | 数值 |\n|---|---|\n| 甲 | 1 |\n| 乙 | 2 |\n\n'
+      content: { kind: 'text', pages: [{ offset: 1, lines: 14 }], eof: true,
+        text: '$$\na\n$$$$\nb\n$$\n\n# 图表\n\n| 类型 | 数值 |\n|---|---|\n| 甲 | 1 |\n| 乙 | 2 |\n\n'
           + `![图](${image}) ![远程](https://example.org/a.png) ![相对](../logo.png)` },
     })
     const [, header, article] = view.children
@@ -159,11 +207,11 @@ describe('KG citation preview', () => {
     const source = controls.children.find((child: any) => child?.children?.includes('source'))
     fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ...data, path: 'C:/cache/document.md.txt' }) })
     await source.props.onClick()
-    expect(tab.actions.openResource).toHaveBeenCalledWith(expect.stringContaining('document.md.txt'), { replaceTab: false, params: { line: 6 } })
+    expect(tab.actions.openResource).toHaveBeenCalledWith(expect.stringContaining('document.md.txt'), { replaceTab: false, params: { line: 12 } })
     const original = controls.children.find((child: any) => child?.children?.includes('original'))
     fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ...data, path: 'C:/cache/document.original.md.txt' }) })
     await original.props.onClick()
-    expect(tab.actions.openResource).toHaveBeenCalledWith(expect.stringContaining('original.md.txt'), { replaceTab: false, params: { line: 6 } })
+    expect(tab.actions.openResource).toHaveBeenCalledWith(expect.stringContaining('original.md.txt'), { replaceTab: false, params: { line: 12 } })
     const pdf = controls.children.find((child: any) => child?.children?.includes('pdf'))
     fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ...data, path: 'C:/cache/original.pdf' }) })
     await pdf.props.onClick()

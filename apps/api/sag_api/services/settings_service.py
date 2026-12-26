@@ -12,6 +12,7 @@ import os
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -27,6 +28,9 @@ from sag_api.core.model_providers import get_model_provider
 from sag_api.db.models import Document, Job, OctxOperationLease, Setting
 from sag_api.enums import SEARCH_STRATEGIES, JobStatus, JobType, normalize_search_strategy
 from sag_api.schemas.system import ModelConfigUpdate
+
+if TYPE_CHECKING:
+    from sag_api.runtime import KnowledgeRuntime
 
 _SCOPE = "global"
 _KEY = "model_config"
@@ -195,8 +199,9 @@ async def embedding_reset_pending(session: AsyncSession) -> bool:
     # This unique reservation is created with the queued job and released in the
     # publication (or failure) transaction, including across service restarts.
     from sag_api.services.embedding_reset import pending_target
+    from sag_api.services.vector_schema import repair_pending
 
-    return await pending_target(session) is not None
+    return await pending_target(session) is not None or await repair_pending(session)
 
 
 @asynccontextmanager
@@ -469,6 +474,7 @@ def effective_model_config() -> dict:
         "llm_api_key_set": bool(_settings.llm_api_key),
         "embedding_model": _settings.embedding_model,
         "embedding_base_url": _settings.embedding_base_url,
+        "embedding_max_tokens": _settings.embedding_max_tokens,
         "embedding_dimensions": (
             _settings.effective_embedding_schema_dimensions
             if _settings.embedding_schema_dimensions is not None
@@ -521,7 +527,23 @@ async def save_system_preferences(session: AsyncSession, patch: dict) -> dict[st
     return effective_system_preferences()
 
 
-async def save_model_config(session: AsyncSession, patch: dict) -> dict:
+def _reset_engines(before: Settings, after: Settings, patch: dict) -> bool:
+    fields = (
+        "llm_provider", "llm_responses_provider", "llm_responses_endpoint", "llm_responses_api_version",
+        "llm_responses_send_temperature", "llm_base_url", "llm_model", "llm_temperature", "llm_max_tokens",
+        "llm_timeout_ms", "llm_max_retries", "llm_structured_output_mode", "embedding_model",
+        "embedding_base_url", "jev_endpoint", "jev_model", "sag_language", "active_vector_generation",
+        # The public alias can stay equal across changes to a legacy split request policy.
+        "effective_embedding_schema_dimensions", "effective_embedding_request_dimensions",
+    )
+    return any(getattr(before, key) != getattr(after, key) for key in fields) or any(
+        patch.get(key) for key in ("llm_api_key", "embedding_api_key", "jev_api_key")
+    )
+
+
+async def save_model_config(
+    session: AsyncSession, patch: dict, *, runtime: KnowledgeRuntime | None = None, repair_only: bool = False,
+) -> dict:
     """合并保存模型配置：入库 + 覆盖 settings 单例；返回生效配置（脱敏）。
 
     约定（配合 `exclude_unset`）：
@@ -530,10 +552,12 @@ async def save_model_config(session: AsyncSession, patch: dict) -> dict:
     - 可空字段（base_url / dimensions）值为空 → 置 None（清除）。
     """
     async with _MODEL_CONFIG_SAVE_LOCK:
-        return await _save_model_config_locked(session, patch)
+        return await _save_model_config_locked(session, patch, runtime=runtime, repair_only=repair_only)
 
 
-async def _save_model_config_locked(session: AsyncSession, patch: dict) -> dict:
+async def _save_model_config_locked(
+    session: AsyncSession, patch: dict, *, runtime: KnowledgeRuntime | None, repair_only: bool,
+) -> dict:
     # Validate this card's explicit writes only. Re-validating the entire saved
     # profile here would change older accepted values in unrelated model cards.
     try:
@@ -621,13 +645,36 @@ async def _save_model_config_locked(session: AsyncSession, patch: dict) -> dict:
     ):
         stored["llm_api_key"] = ""
 
-    if row is None:
-        session.add(Setting(scope=_SCOPE, key=_KEY, value=stored))
-    else:
-        row.value = stored
-    await session.commit()
+    target = before.model_copy()
+    apply_overrides(target, stored)
 
-    apply_overrides(_settings, stored)
+    async def commit(generation: str | None = None) -> None:
+        if generation:
+            current = await session.scalar(
+                select(Setting.value).where(Setting.scope == _SCOPE, Setting.key == _KEY).with_for_update()
+            )
+            if (
+                current != (raw if row else None)
+                or _settings.active_vector_generation != target.active_vector_generation
+            ):
+                raise ConflictError("模型配置已变化，请刷新后重试。")
+            stored["active_vector_generation"] = generation
+        if row is None:
+            session.add(Setting(scope=_SCOPE, key=_KEY, value=stored))
+        else:
+            row.value = stored
+        await session.commit()
+        apply_overrides(_settings, stored)
+
+    if repair_only or patch.keys() & {"embedding_model", "embedding_dimensions"}:
+        from sag_api.services.vector_schema import initialize_if_needed
+
+        if await initialize_if_needed(session, target, runtime, commit, repair_only=repair_only):
+            return effective_model_config()
+    reset = _reset_engines(before, target, patch)
+    await commit()
+    if runtime is not None:
+        await runtime.apply_settings(_settings, reset_engines=reset)
     return effective_model_config()
 
 
@@ -636,6 +683,7 @@ async def save_302_quick_setup(
     api_key: str,
     embedding_api_key: str,
     embedding_provider: EmbeddingSetupProvider = "302",
+    *, runtime: KnowledgeRuntime | None = None,
 ) -> dict:
     """Apply 302 generation/parser defaults with the selected embedding connection."""
     return await save_model_config(
@@ -647,6 +695,7 @@ async def save_302_quick_setup(
             "embedding_api_key": embedding_api_key,
             "mineru_api_key": api_key,
         },
+        runtime=runtime,
     )
 
 
@@ -655,6 +704,7 @@ async def save_deepseek_quick_setup(
     api_key: str,
     embedding_api_key: str,
     embedding_provider: EmbeddingSetupProvider = "302",
+    *, runtime: KnowledgeRuntime | None = None,
 ) -> dict:
     """Apply official DeepSeek generation with independent embedding credentials."""
     return await save_model_config(
@@ -665,6 +715,7 @@ async def save_deepseek_quick_setup(
             "llm_api_key": api_key,
             "embedding_api_key": embedding_api_key,
         },
+        runtime=runtime,
     )
 
 

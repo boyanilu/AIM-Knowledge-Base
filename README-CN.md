@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.6-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.7-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="许可" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -140,7 +140,9 @@ Docker Compose 或 `.env` 中的 `SAG_LLM_*` 用于提供首次启动时的模�
 
 快速配置建议使用生成模型 `qwen3.8-flash`。未显式设置生成模型的部署仍沿用 `qwen3.6-flash`。Docker Compose 默认使用百炼的 `qwen3-vl-embedding`（2560 维）进行文本和图片向量化。请在根目录 `.env` 填写百炼密钥 `SAG_EMBEDDING_API_KEY`，或在设置页配置[向量连接](docs/chatbot-connections.md#configuration)。快速配置会采用所选服务商的向量预设。
 
-**从 0.0.5 升级时**，保留现有向量模型、服务地址、密钥和维度。两版 Compose 都默认使用 `qwen3-vl-embedding`（2560 维）。仅当旧索引实际使用早期默认配置时，才在根目录 `.env` 保留 `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`、`SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` 和 `SAG_EMBEDDING_DIMENSIONS=1024`。切换模型或维度时，在 **设置 → 模型 → 向量模型** 测试新连接，选择 **全部向量**，再点 **重建知识库向量**。
+升级时保留现有向量模型、服务地址、密钥、维度和 `SAG_EMBEDDING_MAX_TOKENS` 设置。仅当旧索引实际使用早期默认配置时，才在根目录 `.env` 保留 `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`、`SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` 和 `SAG_EMBEDDING_DIMENSIONS=1024`。
+
+在 **设置 → 模型 → 向量模型** 查看 **向量输入 Token 上限**。若提示维度不匹配且显示 **重新初始化空索引**，可点击该按钮[修复空索引](docs/chatbot-connections.md#rebuilding-vectors)，无需调用模型。已有入库文档时，如需切换模型或维度，请先测试新连接，选择 **全部向量**，再点 **重建知识库向量**。
 
 已配置 `qwen3-vl-embedding` 时，选择 **仅补建图片向量**，再点 **重建知识库向量**。系统会利用已保存的解析结果[修复图片索引](docs/chatbot-connections.md#rebuilding-vectors)，预览时不会调用模型。
 
@@ -162,11 +164,15 @@ Compose 默认核对图片像素，使用单路检索。在根目录 `.env` 设�
 
 在信源详情页点击 **快照**，可以保存已就绪的文档、图谱和索引，查看各版本与当前内容的差异，再切换到选定版本。切换前请先保存需要保留的改动。详见[信源版本快照](docs/source-versions.md)。
 
-跨实例迁移时，在 **导出知识包** 中同时勾选 **包含原始文件** 和 **包含向量索引数据**。**导出向量索引** 单独显示进度。导入前可查看每个信源能复用和需补建的图片向量数。补建可能产生费用，缺少解析图片的包无法恢复图片检索。详见[用知识包迁移图片索引](docs/multimodal-qa.md#用知识包迁移图片索引)。
+跨实例迁移时，请在原电脑保留生成索引时的向量配置。在 **导出知识包** 中同时勾选 **包含原始文件** 和 **包含向量索引数据**。**导出向量索引** 单独显示进度。ZIP 会保留 Markdown 正文引用且已存入该文档目录的本地图片。单独上传 Markdown 文件不会同时上传电脑上的图片。
+
+即使两端的向量服务地址不同，导入预检也会按信源显示可复用的图片向量数和需要补建的原因。若无法确认两端模型权重一致，请选择 **重置向量**。重建可能产生费用，缺少解析图片的包无法恢复图片检索。详见[用知识包迁移图片索引](docs/multimodal-qa.md#用知识包迁移图片索引)。
 
 通过**导入数据包**恢复信源 ZIP 时，弹窗会分别显示总进度和当前阶段已保存的段数。每个信源的导入计划、知识图谱和向量索引各按记录数分为 1 至 10 段。全部信源检查通过后才会发布，覆盖更新期间仍可使用原信源。
 
-后端重启后会自动恢复还有重试次数的导入任务。如果任务已失败，请用同一账号重新上传原 ZIP，选择上次的导入方式和向量设置，确认**继续导入**。取消勾选可从头导入。服务器默认在上传 24 小时后清理已结束任务的暂存文件，停机时间也计入。重新上传可重建临时计划，继续使用仍然有效的图谱和向量进度。
+后端重启后会自动恢复还有重试次数的导入任务。如果任务失败，请先查看失败阶段和处理建议。要使用已保存的进度，请用同一账号重新上传原 ZIP，选择上次的导入方式和向量设置。进度仍可复用时，选择 **继续导入** 或 **继续覆盖更新**。取消勾选可从头导入。目标信源或向量配置变化后，可能需要重新导入。
+
+服务器默认在上传 24 小时后清理已结束任务的暂存文件，停机时间也计入。重新上传可重建临时计划，继续使用仍然有效的图谱和向量进度。
 
 如果待确认的旧任务未记录上传账号，系统会提示重新上传 ZIP。新任务会从头导入，旧任务的进度不会转移到当前账号。
 
@@ -212,7 +218,7 @@ Agent 会在本轮知识范围内检索、流式生成回答，并附上可点�
 
 通过 `@aim-lab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.5** 已在 **DeepSeek Harness 0.3.0-rc.4** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
 
-启动知识库，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载插件，或按[打包说明](integrations/dsh-kg/docs/releasing.md)自行构建。**从 AIM 0.0.5 升级时，请把本次发布的同名 KG 包下载到新目录**，保留文件名，在该目录执行下列命令。每个使用中的 profile 都要重新安装并重启 DSH，才能使用新的连接设置和图片检索。
+启动知识库，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载插件，或按[打包说明](integrations/dsh-kg/docs/releasing.md)自行构建。**要使用 AIM 0.0.7 修复的公式显示和引用定位功能，已安装插件 0.0.5 的用户也需换用本次随附的安装包。** 文件名未变，请把新包保存到新目录，在该目录为[使用中的各个 profile](integrations/dsh-kg/docs/usage.zh.md#安装并启动) 执行 `add`，然后重启 DSH。
 
 ```sh
 dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
@@ -244,6 +250,8 @@ SAG 可以通过专用兼容端点接入 Dify 的“连接外部知识库”，�
 [`docs/dify-integration.md`](docs/dify-integration.md)。
 
 ### 运行与更新
+
+**从 0.0.6 升级到 0.0.7** 无需移动文件或重建索引。请保留原有文档和快照的目录名，系统可同时读取旧 UUID 目录和新的 [Base32 短目录](docs/document-storage-plan.md#原地升级)。
 
 升级前暂停写入，一起备份数据库、上传文件和引擎数据。保留原来的 `.env`、Compose 项目名和数据卷。默认部署可用以下命令更新。使用 PostgreSQL 或 Dify 时，请继续带上原来的 `-f` 参数。
 
@@ -310,7 +318,7 @@ apps/
     │   ├── connectors/     文件/网页信源连接器与注册表
     │   ├── parsing/        MarkItDown 与 MinerU 文档规范化
     │   ├── jobs/           后台 ingest → extract 状态机
-    │   ├── sag/            应用内唯一导入 zleap-sag 的适配层
+    │   ├── sag/            zleap-sag 适配层，管理引擎生命周期和查询
     │   ├── generation/     检索证据 → 流式带引用回答
     │   ├── mcp/            知识库 MCP Server 与 HTTP 挂载
     │   ├── services/       应用与领域编排
@@ -357,7 +365,7 @@ cd apps/web && npm run build
 
 ### 桌面客户端
 
-桌面版仅发布 Windows x64 安装包，内含 Next.js 工作台和本地 FastAPI 后端。请在 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 选择带有 `AIM-Knowledge-Base-Setup-*-win-x64.exe` 的版本。[桌面版指南](apps/desktop/README.md)介绍安装、更新、数据目录和手动发布流程。
+正式版发布 CLI 和 DSH 包后会自动构建 Windows x64 安装包，内含 Next.js 工作台和本地 FastAPI 后端。请在 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-*-win-x64.exe`。[桌面版指南](apps/desktop/README.md)介绍安装、更新、数据目录和发布失败后的恢复步骤。
 
 ### 直接使用 `zleap-sag`
 

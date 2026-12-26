@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import lancedb
 
 from sag_api.core.config import Settings
+from sag_api.core.paths import sqlite_file_uri
 from sag_api.upgrades.types import StorageLayout, StorageProbe, StorageVersion
 
 
@@ -14,8 +16,8 @@ def _table_columns(db: sqlite3.Connection, table: str) -> set[str]:
 
 
 def _relational_probe(db_path: Path) -> tuple[dict[str, set[str]], str | None]:
-    uri = f"file:{db_path}?mode=ro"
-    with sqlite3.connect(uri, uri=True) as db:
+    uri = sqlite_file_uri(db_path) + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
         tables = {str(row[0]) for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         columns = {table: _table_columns(db, table) for table in tables}
         schema_version: str | None = None

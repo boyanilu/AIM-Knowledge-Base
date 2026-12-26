@@ -11,7 +11,6 @@ from datetime import UTC, datetime
 from enum import Enum, auto
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +18,7 @@ from zleap.sag.operations import OperationResult, ProcessSourceRequest
 from zleap.sag.pipeline import ChunkSetRef, EventSetRef
 
 from sag_api.core.errors import ConflictError, DocumentRestartRequiredError, NotFoundError, ValidationError
+from sag_api.core.paths import absolute_path, long_path, resolved_path, storage_id
 from sag_api.db.base import new_id
 from sag_api.db.models import Document, Job, Source
 from sag_api.db.models.job import job_payload_matches
@@ -26,6 +26,7 @@ from sag_api.enums import DocumentStatus, JobStatus, JobType
 from sag_api.jobs import JobQueue
 from sag_api.jobs.control import JobPaused
 from sag_api.jobs.scheduling import DELETE_PRIORITY, MANUAL_RECOVERY, RESUME_PRIORITY, set_scheduler
+from sag_api.parsing.document_paths import is_storage_id, original_name
 from sag_api.sag.document_identity import processing_identity_restart_reason
 from sag_api.sag.document_vector_identity import record_document_vector_identity
 from sag_api.sag.dto import extraction_display_percent
@@ -35,6 +36,7 @@ from sag_api.services.document_image_artifacts import published_asset_image as p
 from sag_api.services.document_images import image_checkpoint, owns_image_phase, vector_target
 from sag_api.services.settings_service import document_vector_publication
 from sag_api.services.source_operation_service import touch_source_revision
+from sag_api.services.source_version_files import copy_markdown_images
 
 if TYPE_CHECKING:
     from sag_api.sag import EngineManager
@@ -95,8 +97,8 @@ async def read_document_lines(
         return None
     # Active OCTX installations own immutable published Markdown artifacts.
     path = document.storage_path
-    if document.octx_installation_id and path and os.path.isfile(path):
-        with open(path, encoding="utf-8", errors="replace") as file:
+    if document.octx_installation_id and path and long_path(path).is_file():
+        with long_path(path).open(encoding="utf-8", errors="replace") as file:
             return file.readlines()
     markdown = await engine_manager.get_document_markdown(
         source.sag_source_config_id,
@@ -125,10 +127,10 @@ async def create_document_from_upload(
         raise ConflictError("信源正在删除或已不存在，无法上传")
     doc_id = new_id()
     safe_name = os.path.basename(filename) or "upload"
-    dest_dir = os.path.join(upload_dir, source.id)
-    os.makedirs(dest_dir, exist_ok=True)
-    storage_path = os.path.join(dest_dir, f"{doc_id}_{safe_name}")
-    with open(storage_path, "wb") as f:
+    dest_dir = absolute_path(upload_dir) / storage_id(source.id) / storage_id(doc_id)
+    long_path(dest_dir).mkdir(parents=True)
+    storage_path = str(dest_dir / original_name(safe_name))
+    with long_path(storage_path).open("xb") as f:
         f.write(data)
 
     document = Document(
@@ -201,26 +203,27 @@ async def ingest_content(
     return document
 
 
-def _document_candidate_root(document: Document) -> Path:
+def _document_upload_root(document: Document) -> Path:
     from sag_api.core.config import settings
 
-    return Path(settings.upload_dir) / document.source_id / ".document-candidates" / document.id
+    return Path(settings.upload_dir) / storage_id(document.source_id)
 
 
 def _snapshot_document_input(document: Document, job_id: str, *, input_path: str | None = None) -> dict:
     """Keep a new attempt's raw bytes outside every prior parser cache."""
-    directory = _document_candidate_root(document) / job_id
+    source_root = _document_upload_root(document)
+    directory = source_root / storage_id(document.id) / storage_id(job_id)
     original_path = input_path or document.storage_path
     original = Path(original_path)
     markdown_input = original.suffix.lower() in {".md", ".markdown"}
     # A Markdown upload owns <stored stem>.assets. Renaming it to the display
     # name would disconnect the copied relative references from that directory.
-    target = directory / (original.name if markdown_input else Path(document.filename).name or "upload")
-    directory.mkdir(parents=True)
+    target = directory / (original.name if markdown_input else original_name(document.filename))
+    long_path(directory).mkdir(parents=True)
     digest = hashlib.sha256()
     size = 0
     try:
-        with open(original_path, "rb") as source, target.open("xb") as candidate:
+        with long_path(original).open("rb") as source, long_path(target).open("xb") as candidate:
             while block := source.read(64 * 1024):
                 candidate.write(block)
                 digest.update(block)
@@ -228,27 +231,12 @@ def _snapshot_document_input(document: Document, job_id: str, *, input_path: str
             candidate.flush()
             os.fsync(candidate.fileno())
         if markdown_input:
-            from zleap.sag.modules.load.chunking import BlockType, MarkdownBlockParser, MarkdownInputNormalizer
-
-            raw_root = original.resolve().parent
-            candidate_root = directory.resolve()
-            markdown = MarkdownInputNormalizer().normalize(target.read_text(encoding="utf-8-sig"))
-            for block in MarkdownBlockParser(parse_images=True).parse_blocks(markdown):
-                if block.block_type != BlockType.IMAGE:
-                    continue
-                reference = Path(block.metadata["image_src"])
-                if reference.is_absolute() or urlsplit(str(reference)).scheme:
-                    continue
-                original_image = (raw_root / reference).resolve()
-                candidate_image = (candidate_root / reference).resolve()
-                if not original_image.is_relative_to(raw_root) or not candidate_image.is_relative_to(candidate_root):
-                    continue
-                if original_image.is_file() and candidate_image != target.resolve():
-                    candidate_image.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(original_image, candidate_image)
+            raw = resolved_path(original)
+            # Both legacy UUID and Base32 source directories are shared by unrelated documents.
+            copy_markdown_images(raw, directory, shared=raw.parent.parent == resolved_path(source_root.parent))
         return {"path": str(target), "directory": str(directory), "sha256": digest.hexdigest(), "size_bytes": size}
     except BaseException:
-        shutil.rmtree(directory)
+        shutil.rmtree(long_path(directory))
         raise
 
 
@@ -290,7 +278,7 @@ def _failed_restart_conditions(source: Source, document: Document, job: Job):
     # A failed replacement owns a separate input while the old version is still published.
     if job.image_checkpoint is not None and original != Path(document.storage_path):
         raise ConflictError("文档原文件路径已变化，请刷新后重试")
-    if document.octx_installation_id or not original.is_file():
+    if document.octx_installation_id or not long_path(original).is_file():
         raise DocumentRestartRequiredError("resume_input_unavailable")
     return (
         Document.source_id.in_(select(Source.id).where(
@@ -512,7 +500,9 @@ async def reprocess_document(
         )
     except OSError as error:
         # A confirmed input can disappear between identity verification and copying.
-        if confirmed_job is not None and error.filename == _processing_input_path(document, confirmed_job.payload):
+        if confirmed_job is not None and error.filename and (
+            long_path(error.filename) == long_path(_processing_input_path(document, confirmed_job.payload))
+        ):
             raise DocumentRestartRequiredError("resume_input_unavailable") from None
         raise
     try:
@@ -560,7 +550,7 @@ async def reprocess_document(
                 replacement_id = confirmed_job.payload.get("replacement_job_id")
                 replacement = await session.get(Job, replacement_id) if replacement_id else None
                 if replacement is not None and replacement.document_id == document_id:
-                    shutil.rmtree(Path(artifact["path"]).parent)
+                    shutil.rmtree(long_path(artifact["directory"]))
                     return replacement
                 raise ConflictError("文档或任务状态已变化，请刷新后重试")
             if current is not None and current.status not in {DocumentStatus.DELETING, DocumentStatus.DELETE_FAILED}:
@@ -575,7 +565,7 @@ async def reprocess_document(
                     .limit(1)
                 )
                 if existing is not None:
-                    shutil.rmtree(Path(artifact["path"]).parent)
+                    shutil.rmtree(long_path(artifact["directory"]))
                     return existing
             raise ConflictError("文档状态已变化，请刷新后重试")
         job = Job(
@@ -607,7 +597,7 @@ async def reprocess_document(
         await session.commit()
     except BaseException:
         await session.rollback()
-        shutil.rmtree(Path(artifact["path"]).parent)
+        shutil.rmtree(long_path(artifact["directory"]))
         raise
     await session.refresh(document)
     await session.refresh(job)
@@ -638,7 +628,11 @@ def document_cleanup_targets(document: Document, jobs: list[Job]) -> dict:
     paths = {document.storage_path} if document.storage_path else set()
     # A killed snapshot may precede its Job commit. The document owns this
     # complete subtree, including attempts whose bindings never reached SQL.
-    directories = {str(_document_candidate_root(document))}
+    source_dir = _document_upload_root(document)
+    directories = {str(source_dir / ".document-candidates" / document.id)}
+    folder = storage_id(document.id)
+    if is_storage_id(folder):
+        directories.add(str(source_dir / folder))
     for candidate in jobs:
         payload = candidate.payload or {}
         input_id = _job_input_id(payload)
@@ -1504,8 +1498,8 @@ async def delete_document(
         for path in cleanup_targets["artifact_paths"]:
             remove_parsed_sidecars(path)
         for directory in cleanup_targets["candidate_directories"]:
-            if Path(directory).exists():
-                shutil.rmtree(directory)
+            if long_path(directory).exists():
+                shutil.rmtree(long_path(directory))
         return completed
 
     if existing is None:

@@ -18,18 +18,39 @@ from sag_api.enums import OctxImportAction, OctxTransferDirection, OctxTransferS
 from sag_api.sag.image_vectors import vector_target
 from sag_api.sag.octx_importer import import_segment_ends
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
+from sag_api.services.knowledge_bundle_errors import RESTART_REQUIRED, public_import_error
 from sag_api.services.knowledge_bundle_export import TRANSFER_KIND, KnowledgeBundleStorage, file_sha256
 from sag_api.services.octx_checkpoint import has_import_progress, merge_checkpoint
 from sag_api.services.octx_transfer_common import _ensure_transfer_active
 
 
-def restore_profile(settings: Settings) -> str:
+def restore_profile(settings: Settings, sources: list[dict] | None = None) -> str:
     # Change the format version when the mapping or cursor semantics change.
     profile = [
         2, configured_embedding_identity(settings), settings.sag_vector_provider,
         vector_target(settings), settings.octx_arrow_vector_reuse_enabled,
     ]
+    # Older clients can read the same Arrow columns but make a different reuse decision.
+    # Only invalidate those checkpoints, leaving legacy ZIPs resumable.
+    portable = [(source.get("image_vectors") or {}).get("portable") for source in sources or ()]
+    if any(portable):
+        versioned = any(isinstance(item, dict) and ":" in str(item.get("model")) for item in portable)
+        profile.append("portable-images.v2" if versioned else "portable-images.v1")
     return hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
+
+
+def has_saved_progress(transfer: OctxTransfer) -> bool:
+    saved = transfer.checkpoint or {}
+    return bool(
+        transfer.status is OctxTransferStatus.FAILED and not transfer.cancellation_requested
+        and transfer.selected_action and transfer.upload_sha256 and saved.get("requested_by_user_id")
+        and saved.get("restore_targets") and has_import_progress(saved, staged=bool(transfer.staging_key))
+    )
+
+
+def requires_restart(transfer: OctxTransfer) -> bool:
+    phase = (transfer.checkpoint.get("progress_detail") or {}).get("phase")
+    return public_import_error(transfer.error, phase=phase)["code"] in RESTART_REQUIRED
 
 
 async def resume_candidate(
@@ -54,16 +75,12 @@ async def resume_candidate(
         ).order_by(OctxTransfer.created_at.desc(), OctxTransfer.id.desc()).limit(1)
         .execution_options(populate_existing=True)
     )
-    if (
-        previous is None
-        or previous.status is not OctxTransferStatus.FAILED
-        or previous.cancellation_requested
-    ):
+    if previous is None or not has_saved_progress(previous):
+        return None
+    if requires_restart(previous):
         return None
     saved = previous.checkpoint
-    plans = saved.get("restore_targets")
-    if not plans or not has_import_progress(saved, staged=bool(previous.staging_key)):
-        return None
+    plans = saved["restore_targets"]
     if saved.get("restore_profile") != profile:
         return None
     if previous.selected_action is OctxImportAction.UPDATE:
@@ -128,7 +145,7 @@ async def discard_saved_imports(session: AsyncSession, transfer: OctxTransfer) -
             OctxTransfer.status == OctxTransferStatus.FAILED,
             OctxTransfer.checkpoint["transfer_kind"].as_string() == TRANSFER_KIND,
             OctxTransfer.checkpoint["requested_by_user_id"].as_string() == owner,
-            OctxTransfer.checkpoint["files_staged"].as_boolean().is_(True),
+            OctxTransfer.checkpoint["restore_targets"][0]["source_config_id"].as_string().is_not(None),
             OctxTransfer.checkpoint["resumed_by"].as_string().is_(None),
         ).values(cancellation_requested=True).execution_options(synchronize_session=False)
     )

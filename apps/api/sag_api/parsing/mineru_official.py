@@ -18,6 +18,7 @@ from sag_api.core.errors import (
     UpstreamError,
     ValidationError,
 )
+from sag_api.core.paths import long_path
 from sag_api.parsing import mineru as mineru_core
 from sag_api.parsing.mineru import MinerU302Client, ParsePaused, PauseCallback, StateCallback
 from sag_api.parsing.mineru_artifacts import MinerUResult
@@ -120,7 +121,7 @@ class OfficialMinerUClient(MinerU302Client):
 
     async def _upload_file(self, path: str, upload_url: str) -> None:
         try:
-            if os.path.getsize(path) > 200 * 1024 * 1024:
+            if long_path(path).stat().st_size > 200 * 1024 * 1024:
                 raise ValidationError("MinerU 官方接口限制文件不得超过 200MB")
         except OSError as exc:
             raise UpstreamError(f"无法读取待解析 PDF：{exc}") from exc
@@ -264,7 +265,7 @@ async def _validate_signed_url(url: str) -> None:
 
 
 async def _file_chunks(path: str) -> AsyncIterator[bytes]:
-    with open(path, "rb") as source:
+    with long_path(path).open("rb") as source:
         while chunk := await asyncio.to_thread(source.read, 1024 * 1024):
             yield chunk
 

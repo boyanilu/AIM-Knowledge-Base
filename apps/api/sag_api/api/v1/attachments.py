@@ -23,6 +23,7 @@ from sag_api.core.attachments import (
 from sag_api.core.db import get_session
 from sag_api.core.deps import get_current_user
 from sag_api.core.errors import NotFoundError, ValidationError
+from sag_api.core.paths import long_path
 from sag_api.db.models import User
 
 router = APIRouter(prefix="/attachments", tags=["attachments"])
@@ -47,7 +48,7 @@ async def upload(
     if len(data) > max_upload_bytes:
         raise ValidationError(f"图片过大（上限 {_MAX_MB}MB）")
     attachment_id = f"{uuid.uuid4().hex}{ext}"
-    with open(attachment_file_path(attachment_id), "wb") as f:
+    with long_path(attachment_file_path(attachment_id)).open("xb") as f:
         f.write(data)
     return {"id": attachment_id, "name": file.filename or attachment_id, "media_type": media_type}
 
@@ -60,4 +61,4 @@ async def get_file(
     path = attachment_path(attachment_id)
     if path is None:
         raise NotFoundError("附件不存在")
-    return FileResponse(path, media_type=media_type_for_attachment(attachment_id))
+    return FileResponse(long_path(path), media_type=media_type_for_attachment(attachment_id))

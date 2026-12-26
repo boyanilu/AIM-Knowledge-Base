@@ -29,9 +29,11 @@ from sag_api.core.config import Settings
 from sag_api.core.embedding_policy import dashscope_base_url, is_qwen_vl_embedding
 from sag_api.core.errors import ValidationError
 from sag_api.core.logging import get_logger
+from sag_api.core.paths import long_path, resolved_path, source_location
 from sag_api.parsing.mineru_artifacts import assets_dir_for, parse_source_asset_url, source_asset_url
 from sag_api.sag import image_index_store as store
 from sag_api.sag.image_candidates import (
+    IMAGE_MIME_TYPES,
     DocumentImageCandidate,
     ImageScan,
     read_image_bytes,
@@ -45,6 +47,7 @@ from sag_api.sag.image_candidates import (
 )
 from sag_api.sag.image_index_store import IMAGE_TABLE_NAME as IMAGE_TABLE_NAME
 from sag_api.sag.image_index_store import _open_image_table, _sql_literal
+from sag_api.sag.image_vector_compatibility import portable_image_fingerprint
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
 
 log = get_logger("sag.image_vectors")
@@ -54,6 +57,22 @@ _EMBED_BATCH_SIZE = 4
 _DELETE_BATCH_SIZE = 256
 _MAX_FINGERPRINT_ROWS = 4096
 _MAX_FINGERPRINT_HITS = 2
+
+
+def _legacy_image_mimes() -> dict[str, str]:
+    # Snapshot the v0.0.6 rule before requests can change mimetypes.types_map.
+    legacy = {}
+    try:
+        for suffix in IMAGE_MIME_TYPES:
+            fallback = "image/webp" if suffix == ".webp" else "image/jpeg"
+            legacy[suffix] = mimetypes.guess_type(f"image{suffix}")[0] or fallback
+    except OSError:
+        # An unreadable Windows registry cannot establish any v1 matches.
+        return {}
+    return legacy
+
+
+_LEGACY_IMAGE_MIMES = _legacy_image_mimes()
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,14 +120,19 @@ def vector_target(settings: Settings) -> dict:
     }
 
 
-def _image_uri(file_path: str, data: bytes) -> str:
+def _image_mime(file_path: str) -> str:
     suffix = Path(file_path).suffix.lower()
-    mime = mimetypes.types_map.get(suffix) or ("image/webp" if suffix == ".webp" else "image/jpeg")
+    # Indexed images must not depend on OS MIME overrides. Keep the fallback for other query files.
+    return IMAGE_MIME_TYPES.get(suffix) or mimetypes.types_map.get(suffix) or "image/jpeg"
+
+
+def _image_uri(file_path: str, data: bytes) -> str:
+    mime = _image_mime(file_path)
     return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
 
 
 def image_file_to_data_uri(file_path: str) -> str:
-    return _image_uri(file_path, Path(file_path).read_bytes())
+    return _image_uri(file_path, long_path(file_path).read_bytes())
 
 
 def _all_lancedb_generations(data_dir: str, active_generation: str | None = None) -> list[str | None]:
@@ -273,20 +297,21 @@ def _fingerprint_hits(
     if adapter is None:
         return []
     digest = hashlib.sha256(read_image_bytes(os.path.abspath(image_path))).hexdigest()
-    cache: dict[str, str] = {}
+    cache: dict[tuple[str, str], str] = {}
 
     def matches(row: dict) -> bool:
         if not row.get("input_fingerprint"):
             return False
         hint = _hint(row.get("heading"), row.get("caption"))
-        if hint not in cache:
-            cache[hint] = _input_fingerprint(hint, digest, adapter)
-        return cache[hint] == row["input_fingerprint"]
+        key = hint, Path(row["image_path"]).suffix.lower()
+        if key not in cache:
+            cache[key] = _input_fingerprint(hint, digest, adapter, row["image_path"])
+        return cache[key] == row["input_fingerprint"]
 
     if any(matches(row) for row in rows):
         return []
     # Never decode the corpus or fetch vectors to scan it. Skip oversized scopes entirely.
-    columns = ["id", "heading", "caption", "input_fingerprint"]
+    columns = ["id", "heading", "caption", "image_path", "input_fingerprint"]
     candidates = table.search().where(scope).select(columns).limit(_MAX_FINGERPRINT_ROWS + 1).to_list()
     if len(candidates) > _MAX_FINGERPRINT_ROWS:
         return []
@@ -391,19 +416,33 @@ def _hint(heading: str | None, caption: str | None) -> str:
     return " ".join(part for part in (heading, caption) if part).strip()
 
 
-def _input_fingerprint(text: str, digest: str, adapter: Any) -> str:
-    # Use the provider's own truncation and credential-free model identity.
-    prepared = asdict(adapter.prepare_input(text)) if hasattr(adapter, "prepare_input") else text
-    recipe = json.dumps(["image.v1", prepared, digest], sort_keys=True)
+def _local_fingerprint(prepared: dict | str, digest: str, file_path: str) -> str:
+    # v0.0.6 chose MIME from the OS and did not record it. Preserve its local
+    # identity only where that rule agrees with the actual data URI we send.
+    suffix = Path(file_path).suffix.lower()
+    legacy = _LEGACY_IMAGE_MIMES.get(suffix)
+    mime = _image_mime(file_path)
+    inputs = ["image.v1", prepared, digest] if legacy == mime else ["image.v2", prepared, digest, mime]
+    recipe = json.dumps(inputs, sort_keys=True)
     return hashlib.sha256(recipe.encode()).hexdigest()
 
 
+def _input_fingerprint(text: str, digest: str, adapter: Any, file_path: str) -> str:
+    # Use the provider's own truncation and credential-free model identity.
+    prepared = asdict(adapter.prepare_input(text)) if hasattr(adapter, "prepare_input") else text
+    return _local_fingerprint(prepared, digest, file_path)
+
+
 def _fingerprint(item: DocumentImageCandidate, data: bytes, adapter: Any) -> str:
-    return _input_fingerprint(_hint(item.heading, item.caption), hashlib.sha256(data).hexdigest(), adapter)
+    return _input_fingerprint(
+        _hint(item.heading, item.caption), hashlib.sha256(data).hexdigest(), adapter, item.file_path,
+    )
 
 
-def image_fingerprints(scan: ImageScan, adapter: Any) -> dict[AssetKey, str]:
-    """Bind image bytes and nearby text to the exact provider input, without embedding."""
+def image_fingerprints(
+    scan: ImageScan, adapter: Any, *, portable: dict[AssetKey, bytes] | None = None,
+) -> dict[AssetKey, str]:
+    """Derive local and optional bundle identities from a single read of each image."""
     fingerprints = {}
     for item in scan.candidates:
         try:
@@ -413,7 +452,17 @@ def image_fingerprints(scan: ImageScan, adapter: Any) -> dict[AssetKey, str]:
         except OSError:
             scan.missing_files += 1
             continue
-        fingerprints[_key(item)] = _fingerprint(item, data, adapter)
+        key = _key(item)
+        if portable is None:
+            fingerprints[key] = _fingerprint(item, data, adapter)
+        else:
+            hint = _hint(item.heading, item.caption)
+            prepared = adapter.prepare_input(hint)
+            digest = hashlib.sha256(data).hexdigest()
+            fingerprints[key] = _local_fingerprint(asdict(prepared), digest, item.file_path)
+            portable[key] = portable_image_fingerprint(
+                digest, _image_mime(item.file_path), prepared.wire_text if hint else None,
+            )
     return fingerprints
 
 
@@ -423,17 +472,26 @@ def image_manifest_digest(fingerprints: dict[AssetKey, str]) -> str:
 
 def restored_image_inputs(
     settings: Settings, source_id: str, document_id: str, publication_id: str, parsed: Path, adapter: Any,
+    *, original_path: str | None = None,
 ) -> dict[str, Any]:
     """Bind snapshot and ZIP restoration to the new publication and its own parser output."""
-    source_root = (Path(settings.upload_dir) / source_id).resolve()
-    if not parsed.resolve().is_relative_to(source_root):
+    try:
+        source_root, parsed = source_location(settings.upload_dir, source_id, parsed)
+    except ValueError as exc:
+        raise ValidationError("解析文件超出当前信源范围") from exc
+    if resolved_path(parsed) != parsed:
         raise ValidationError("解析文件超出当前信源范围")
+    native = bool(
+        original_path and parsed.parent != source_root and parsed.suffix.lower() in {".md", ".markdown"}
+        and parsed == resolved_path(original_path)
+    )
     return dict(
         data_dir=settings.effective_data_dir, generation=settings.active_vector_generation,
         upload_dir=settings.upload_dir, source_id=source_id, document_id=document_id,
         publication_id=publication_id, published_parent=parsed.parent,
+        native_markdown=native,
         expected_assets_dir=Path(assets_dir_for(str(parsed))).name,
-        markdown=parsed.read_text(encoding="utf-8-sig"), adapter=adapter,
+        markdown=long_path(parsed).read_text(encoding="utf-8-sig"), adapter=adapter,
     )
 
 
@@ -449,11 +507,15 @@ def prepare_image_index(
     adapter: Any,
     published_parent: os.PathLike[str] | None = None,
     expected_assets_dir: str | None = None,
+    portable: dict[AssetKey, bytes] | None = None,
+    native_markdown: bool = False,
+    allow_missing_native_images: bool = False,
 ) -> ImageIndexPlan:
     """Read-only preflight. Neither the adapter nor the index is written during a scan."""
     scan = scan_document_images(
         markdown, upload_dir=upload_dir, source_id=source_id, publication_id=publication_id,
-        published_parent=published_parent, expected_assets_dir=expected_assets_dir,
+        published_parent=published_parent, expected_assets_dir=expected_assets_dir, native_markdown=native_markdown,
+        allow_missing_native_images=allow_missing_native_images,
     )
     dimensions = getattr(getattr(adapter, "config", None), "schema_dimensions", None)
     target = (data_dir, generation, source_id, document_id, publication_id)
@@ -464,7 +526,7 @@ def prepare_image_index(
         existing = store.reusable_fingerprints(
             *target, dimensions, expected_urls=scan.referenced_urls,
         )
-    fingerprints = image_fingerprints(scan, adapter)
+    fingerprints = image_fingerprints(scan, adapter, portable=portable)
     pending = [
         item for item in scan.candidates
         if _key(item) in fingerprints and existing.get(_key(item)) != fingerprints[_key(item)]
@@ -541,6 +603,7 @@ async def index_document_images(
     generation: str | None = None,
     published_parent: os.PathLike[str] | None = None,
     expected_assets_dir: str | None = None,
+    native_markdown: bool = False,
     batch_size: int = _EMBED_BATCH_SIZE,
     cached_vectors: dict[AssetKey, list[float]] | None = None,
     cached_fingerprints: dict[AssetKey, str] | None = None,
@@ -554,7 +617,7 @@ async def index_document_images(
     plan = plan or await _image_io(
         prepare_image_index, data_dir=data_dir, generation=generation, upload_dir=upload_dir, source_id=source_id,
         document_id=document_id, publication_id=publication_id, markdown=markdown, adapter=adapter,
-        published_parent=published_parent, expected_assets_dir=expected_assets_dir,
+        published_parent=published_parent, expected_assets_dir=expected_assets_dir, native_markdown=native_markdown,
     )
     return await write_image_plan(
         plan=plan, adapter=adapter, data_dir=data_dir, generation=generation, source_id=source_id,

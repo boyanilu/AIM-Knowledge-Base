@@ -76,6 +76,9 @@ const messages = {
     askEvent: ({ label }: ClientErrorValues) => `解释事件“${label || "-"}”的背景、关键实体和后续关联，并标出知识库依据。`,
     serverNotFound: "请求的资源不存在",
     serverConflict: "当前操作与资源状态冲突",
+    vectorSchemaBusy: "索引正在使用或已发生变化，请稍后重试。",
+    vectorSchemaProtected: "索引中有现存数据或未完成的导入，请检查向量模型设置和相关任务。",
+    vectorSchemaIncompatible: "无法确认或初始化向量索引，请检查存储及访问权限。",
     imageIndexIncomplete: ({ label }: ClientErrorValues) =>
       `${label} 的图片索引尚未完成。请等待处理完成，或继续已暂停的任务、重试失败的任务。`,
     serverInvalidRequest: "请求内容无效，请检查后重试",
@@ -153,6 +156,9 @@ const messages = {
     askEvent: ({ label }: ClientErrorValues) => `Explain the background, key entities, and later relationships of “${label || "-"}”, citing the supporting knowledge sources.`,
     serverNotFound: "The requested resource was not found",
     serverConflict: "This action conflicts with the current resource state",
+    vectorSchemaBusy: "The index is in use or has changed. Please retry later.",
+    vectorSchemaProtected: "Review existing data or unfinished imports in the embedding settings before changing the index.",
+    vectorSchemaIncompatible: "Could not verify or initialize the index. Check storage and permissions.",
     imageIndexIncomplete: ({ label }: ClientErrorValues) =>
       `Image indexing is incomplete for ${label}. Wait for processing to finish, resume paused tasks, or retry failed tasks.`,
     serverInvalidRequest: "The request is invalid. Check it and try again.",
@@ -195,6 +201,9 @@ export function serverErrorMessage(
   let key: ClientErrorKey = "serverRequestFailed";
   if (normalizedCode === "image_input_unsupported") key = "imageInputUnsupported";
   else if (normalizedCode === "image_decoder_unavailable") key = "imageDecoderUnavailable";
+  else if (normalizedCode === "vector_schema_busy") key = "vectorSchemaBusy";
+  else if (normalizedCode === "vector_schema_protected") key = "vectorSchemaProtected";
+  else if (normalizedCode === "vector_schema_incompatible") key = "vectorSchemaIncompatible";
   else if (normalizedCode === "history_image_unavailable") key = "historyImageUnavailable";
   else if (normalizedCode === "history_image_forbidden") key = "historyImageForbidden";
   else if (normalizedCode.includes("not_found") || status === 404) key = "serverNotFound";

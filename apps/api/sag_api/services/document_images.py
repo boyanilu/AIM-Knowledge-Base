@@ -167,6 +167,7 @@ async def _prepare(
         generation=settings.active_vector_generation, source_id=source.id, document_id=doc.id,
         publication_id=doc.sag_source_id, upload_dir=settings.upload_dir, markdown=artifacts.markdown,
         adapter=adapter, published_parent=artifacts.published_parent, expected_assets_dir=artifacts.expected_assets_dir,
+        native_markdown=artifacts.native_markdown,
     )
 
 

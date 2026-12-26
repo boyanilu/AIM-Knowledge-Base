@@ -6,13 +6,13 @@ import asyncio
 import logging
 from collections import defaultdict
 from datetime import UTC, datetime
-from pathlib import Path
 
 from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, ServiceUnavailableError
+from sag_api.core.paths import resolved_path, source_location
 from sag_api.db.models import Document, Job, SnapshotResource, Source, SourceSnapshot
 from sag_api.enums import JobStatus, JobType
 from sag_api.services import source_version_files as files
@@ -53,16 +53,15 @@ def _remove_files(source_id: str, document_ids: list[str], targets: list[dict]) 
         remove_path_strict,
     )
 
-    root = files.source_upload_dir(source_id)
     for record in targets:
         for kind, remove in (
             ("artifact_paths", remove_parsed_sidecars_strict), ("candidate_directories", remove_path_strict),
         ):
             for raw in record[kind]:
-                target = Path(raw).resolve()
-                if root not in target.parents or target.relative_to(root).parts[0] == ".versions":
+                root, target = source_location(settings.upload_dir, source_id, raw)
+                if target == root or resolved_path(target) != target or target.is_relative_to(root / ".versions"):
                     raise ValueError("Unexpected path in retired source")
-                remove(raw)
+                remove(str(target))
     files.remove_restored_files(source_id, document_ids)
     if document_ids:
         delete_by_documents(settings.effective_data_dir, document_ids, all_generations=True, strict=True)

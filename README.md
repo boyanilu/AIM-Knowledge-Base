@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.6-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.7-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -140,7 +140,9 @@ The UI and services still start without model credentials. Embeddings are requir
 
 Quick setup suggests `qwen3.8-flash` for generation. Deployments without an explicit generation model retain `qwen3.6-flash`. Docker Compose defaults to DashScope's `qwen3-vl-embedding` with 2560 dimensions for text and images. Set `SAG_EMBEDDING_API_KEY` in the root `.env` to your DashScope key or configure the [embedding connection](docs/chatbot-connections.md#configuration) in Settings. Quick setup applies the selected provider's embedding preset.
 
-**When upgrading from 0.0.5**, keep your embedding model, endpoint, API key and dimensions. Both releases default to `qwen3-vl-embedding` with 2560 dimensions in Compose. Keep `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`, `SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` and `SAG_EMBEDDING_DIMENSIONS=1024` in the root `.env` only if your index uses those earlier defaults. To switch models or dimensions, test the new connection in **Settings → Model → Embedding model**, select **All vectors** and choose **Rebuild knowledge base vectors**.
+When upgrading, keep your embedding model, endpoint, API key, dimensions and `SAG_EMBEDDING_MAX_TOKENS` setting. Use `SAG_EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B`, `SAG_EMBEDDING_BASE_URL=https://api.302ai.cn/v1` and `SAG_EMBEDDING_DIMENSIONS=1024` in the root `.env` only if your index uses those earlier defaults.
+
+Check **Embedding input token limit** under **Settings → Model → Embedding model**. If AIM reports a dimension mismatch and offers **Reinitialize empty index**, you can [repair the empty index](docs/chatbot-connections.md#rebuilding-vectors) without calling the model. To change the model or dimensions for published documents, test the connection, select **All vectors** and choose **Rebuild knowledge base vectors**.
 
 With `qwen3-vl-embedding` already configured, select **Missing image vectors only** to [repair the image index](docs/chatbot-connections.md#rebuilding-vectors) from saved parser output. Previewing this scope makes no model calls.
 
@@ -162,11 +164,15 @@ The document list and details show upload, extraction and image indexing progres
 
 Open **Snapshots** on a source's detail page to save its ready documents, graph and index. Review the document changes before switching versions. Save any current changes you want to keep first. See the [source snapshots guide (Chinese)](docs/source-versions.md).
 
-To move a library between installations, select **Include original files** and **Include vector index data** in **Export Knowledge Bundle**. **Export vector indexes** shows its own progress. The import preview counts reusable image vectors and those needing a rebuild for each source. Rebuilding can incur charges. Image search requires the parsed images in the ZIP. See [transferring image indexes (Chinese)](docs/multimodal-qa.md#用知识包迁移图片索引).
+To move a library between installations, keep the original embedding settings on the source computer. Select **Include original files** and **Include vector index data** in **Export Knowledge Bundle**. **Export vector indexes** shows its own progress. The ZIP includes referenced images already stored in the Markdown document's own directory. Uploading a Markdown file alone does not upload images from your computer.
+
+For each source, the import preview shows how many image vectors can be reused across endpoints and why others need rebuilding. If you cannot confirm both endpoints serve the same model weights, choose **Reset vectors**. Rebuilding may incur charges. Image search requires the parsed images in the ZIP. See [transferring image indexes (Chinese)](docs/multimodal-qa.md#用知识包迁移图片索引).
 
 When you use **Import bundle** to restore a source ZIP, the dialog shows overall progress and the segments saved in the current stage. Each source has 1 to 10 segments per stage for the import plan, knowledge graph, and vector index, based on record count. The original sources remain available during an update. The new data goes live once all sources pass validation.
 
-After a restart, the backend automatically resumes interrupted imports with retries left. If an import failed, upload the same ZIP under the same account, choose the previous import and vector settings, and confirm **Resume import**. Clear the checkbox to start over. By default, completed or failed tasks become eligible for staging cleanup 24 hours after upload, including time offline. A fresh upload can rebuild the temporary plan and reuse valid graph and vector checkpoints.
+After a restart, the backend automatically resumes interrupted imports with retries left. If an import fails, follow the instructions for the failed stage. To use saved progress, upload the same ZIP under the same account and select the previous import and vector options. If the checkpoint still matches, choose **Resume import** or **Resume overwrite**. Clear the checkbox to start over. Changes to the target or embedding settings can require a fresh import.
+
+By default, completed or failed tasks become eligible for staging cleanup 24 hours after upload, including time offline. A fresh upload can rebuild the temporary plan and reuse valid graph and vector checkpoints.
 
 If an older import awaiting confirmation has no recorded uploader, upload the ZIP again. The new import starts from the beginning because the previous progress cannot be attributed to your account.
 
@@ -212,7 +218,7 @@ To connect directly to the backend, open **Settings → Integrations → Knowled
 
 Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aim-lab/dsh-kg`. The plugin has its own version. Plugin **0.0.5** was tested with **DeepSeek Harness 0.3.0-rc.4**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
 
-Start KG. Download the plugin from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it locally](integrations/dsh-kg/docs/releasing.md). **Upgrading from AIM 0.0.5? Save this release's KG archive in a new directory.** Both releases use the same filename. Keep the filename, run the commands below from the new directory and restart DSH. Repeat for each active profile to enable the new connection settings and image search.
+Start KG. Download the plugin from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it locally](integrations/dsh-kg/docs/releasing.md). **For the equation and citation fixes in AIM 0.0.7, install the bundled plugin even if you already have version 0.0.5.** Save the archive in a new directory because its filename is unchanged. Run `add` there for each [active profile](integrations/dsh-kg/docs/usage.md#install-and-start) and restart DSH.
 
 ```sh
 dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
@@ -242,6 +248,8 @@ The response is a standard `chat.completion` with an additional `sag.citations` 
 SAG can connect to Dify's **Connect to an External Knowledge Base** feature through a dedicated compatibility endpoint, with no Dify source-code changes. For the API key, Docker network, Source ID, and Dify console configuration, see [`docs/dify-integration.en.md`](docs/dify-integration.en.md).
 
 ### Operate and update
+
+**Upgrading from 0.0.6 to 0.0.7** requires no file moves or index rebuild. Leave document and snapshot directories under their original names. AIM reads both the old UUID names and the new [Base32 names (Chinese)](docs/document-storage-plan.md#原地升级).
 
 Pause writes and back up the database, uploads and engine data together. Keep the existing `.env`, Compose project name and volumes. These commands assume the default deployment. Keep your original `-f` options if you use PostgreSQL or Dify.
 
@@ -308,7 +316,7 @@ apps/
     │   ├── connectors/     File/web source connectors and registry
     │   ├── parsing/        MarkItDown and MinerU normalization
     │   ├── jobs/           Background ingest → extract state machine
-    │   ├── sag/            The only application adapter importing zleap-sag
+    │   ├── sag/            zleap-sag adapter for engine lifecycle and queries
     │   ├── generation/     Retrieved evidence → streamed cited answer
     │   ├── mcp/            Knowledge MCP server and HTTP mount
     │   ├── services/       Application/domain orchestration
@@ -355,7 +363,7 @@ cd apps/web && npm run build
 
 ### Desktop client
 
-Desktop releases support Windows x64 only. The installer bundles the Next.js workbench and local FastAPI backend. Choose a [GitHub Release](https://github.com/boyanilu/AIM-Knowledge-Base/releases) with an `AIM-Knowledge-Base-Setup-*-win-x64.exe` attachment. The [desktop guide](apps/desktop/README.md) covers installation, updates, data locations and manual publication.
+Stable releases build the Windows x64 installer after publishing the CLI and DSH packages. Download `AIM-Knowledge-Base-Setup-*-win-x64.exe` from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases). It bundles the Next.js workbench and local FastAPI backend. The [desktop guide](apps/desktop/README.md) covers installation, updates, data locations and release recovery.
 
 ### Use `zleap-sag` directly
 

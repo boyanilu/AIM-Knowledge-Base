@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from sag_api.enums import OctxTransferDirection, OctxTransferStatus
-from sag_api.services.octx_checkpoint import has_import_progress
+from sag_api.services.knowledge_bundle_errors import public_import_error
 
 # 只有需要人工决策或已完成时，客户端才真正消费信源下的文档明细。
 # 其余状态下轮询频率高（600ms），只返回信源摘要，避免响应体随文档数量膨胀。
@@ -36,6 +36,12 @@ class KnowledgeBundleExportCreate(BaseModel):
         if not self.all_sources and not self.source_ids:
             raise ValueError("select source_ids or all_sources")
         return self
+
+
+class FailedImportOut(BaseModel):
+    id: str
+    created_at: datetime
+    source_name: str | None
 
 
 class KnowledgeBundleImportDecision(BaseModel):
@@ -74,10 +80,16 @@ class KnowledgeBundleTransferOut(BaseModel):
     def from_transfer(cls, transfer) -> KnowledgeBundleTransferOut:
         checkpoint = dict(transfer.checkpoint or {})
         progress_detail = dict(checkpoint.get("progress_detail") or {})
-        if transfer.status == OctxTransferStatus.FAILED and checkpoint.get("restore_state"):
-            progress_detail["can_resume"] = not transfer.cancellation_requested and has_import_progress(
-                checkpoint, staged=bool(transfer.staging_key),
-            )
+        error = transfer.error
+        if transfer.direction == OctxTransferDirection.IMPORT:
+            if error is not None:
+                error = public_import_error(error, phase=progress_detail.get("phase"))
+            progress_detail.pop("can_resume", None)
+            progress_detail.pop("restore_config_changed", None)
+            if transfer.status == OctxTransferStatus.FAILED and checkpoint.get("restore_state"):
+                from sag_api.services.knowledge_bundle_import import failed_restore_detail
+
+                progress_detail.update(failed_restore_detail(transfer))
         raw_sources = list(
             checkpoint.get("bundle_metadata", {}).get("sources")
             or checkpoint.get("sources")
@@ -157,7 +169,7 @@ class KnowledgeBundleTransferOut(BaseModel):
             package_digest=transfer.package_digest,
             artifact_name=(f"knowledge-bundle-{transfer.id}.zip" if transfer.artifact_key else None),
             warnings=list(transfer.warnings or []),
-            error=transfer.error,
+            error=error,
             created_at=transfer.created_at,
             updated_at=transfer.updated_at,
         )

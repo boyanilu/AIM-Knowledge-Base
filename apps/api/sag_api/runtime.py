@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 from typing import Any
@@ -184,12 +185,19 @@ class KnowledgeRuntime:
             self._ready = False
             await self._cleanup()
 
-    async def apply_settings(self, settings: Any, *, reset_engines: bool) -> None:
+    async def apply_settings(
+        self, settings: Any, *, reset_engines: bool, publish: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         """Synchronize persisted settings into the live knowledge runtime."""
         async with self._lock:
             refreshed = settings.model_copy(update={"data_dir": str(self._active_path)})
             if self._engine_manager is not None:
-                await self._engine_manager.apply_settings(refreshed, reset_engines=reset_engines)
+                if publish is None:
+                    await self._engine_manager.apply_settings(refreshed, reset_engines=reset_engines)
+                else:
+                    await self._engine_manager.apply_settings(refreshed, reset_engines=reset_engines, publish=publish)
+            elif publish is not None:
+                raise RuntimeError("Knowledge runtime is not available for index publication")
             else:
                 for field_name in refreshed.__class__.model_fields:
                     setattr(self._settings, field_name, getattr(refreshed, field_name))

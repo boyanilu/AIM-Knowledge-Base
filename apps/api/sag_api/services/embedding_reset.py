@@ -44,6 +44,7 @@ from sag_api.services.source_operation_service import (
     touch_source_revision,
     wait_for_vector_readers,
 )
+from sag_api.services.vector_schema import INDEX_LEASE, check_reset_scope, repair_pending
 
 if TYPE_CHECKING:
     from sag_api.jobs.queue import JobQueue
@@ -166,6 +167,7 @@ async def preview(
     session: AsyncSession, user_id: str, draft: EmbeddingModelDraft, *, scope: ResetScope = "all", engine_manager,
 ) -> ResetPreview:
     _, target = _reset_target(scope, draft)
+    await check_reset_scope(session, target, scope)
     if scope == "all":
         probe = await probe_embedding_connection(target)
         if not probe["ok"]:
@@ -232,6 +234,9 @@ async def confirm(
         return _status(previous)
     if claims.get("generation") != settings.active_vector_generation:
         raise ConflictError("活动向量代已变化，请重新预览")
+    if await repair_pending(session):
+        raise ConflictError("正在初始化空索引，请稍后重试。")
+    await check_reset_scope(session, target, body.scope)
     inventory = await _inventory(session)
     if inventory.signature != claims["inventory"]:
         raise ConflictError("知识库内容已变化，请重新预览重置范围")
@@ -321,7 +326,7 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
     async with AsyncExitStack() as stack:
         try:
             lost = await stack.enter_async_context(acquire_operation_lease(
-                SessionLocal, ["workspace:embedding-index"], owner=f"embedding-reset:{job.id}",
+                SessionLocal, [INDEX_LEASE], owner=f"embedding-reset:{job.id}",
             ))
         except ConflictError as error:
             raise JobYielded(SOURCE_BUSY) from error

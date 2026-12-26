@@ -20,7 +20,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
-from sag_api.core.errors import ConflictError, NotFoundError, ValidationError
+from sag_api.core.error_taxonomy import ErrorCode
+from sag_api.core.errors import (
+    BundleImagesIncomplete,
+    ConflictError,
+    NotFoundError,
+    ValidationError,
+    VectorSchemaConflict,
+)
+from sag_api.core.paths import long_path, storage_id
 from sag_api.db.base import new_id
 from sag_api.db.models import Document, Job, OctxTransfer, Source
 from sag_api.db.models.octx import transition_transfer
@@ -42,6 +50,7 @@ from sag_api.octx.decision_token import (
     verify_decision_token,
 )
 from sag_api.octx.storage import FileSignature, StoredUpload
+from sag_api.parsing.document_paths import original_name
 from sag_api.parsing.mineru_artifacts import assets_dir_for
 from sag_api.sag import bundle_image_vectors, image_index_store, image_vectors
 from sag_api.sag.octx_importer import build_structured_plan, import_structured_plan
@@ -54,9 +63,9 @@ from sag_api.services.knowledge_bundle_export import (
     BUNDLE_FORMAT,
     BUNDLE_VERSION,
     KnowledgeBundleStorage,
+    bundle_files,
     file_sha256,
     is_knowledge_bundle_transfer,
-    long_path,
     run_bundle_step,
     sanitize_config,
     stored_upload,
@@ -66,6 +75,8 @@ from sag_api.services.knowledge_bundle_resume import (
     claim_resume,
     copy_saved_plan,
     discard_saved_imports,
+    has_saved_progress,
+    requires_restart,
     restore_profile,
     resume_candidate,
     resume_offer,
@@ -75,6 +86,7 @@ from sag_api.services.octx_gc_service import collect_bundle_documents, delete_so
 from sag_api.services.octx_transfer_common import _claim_pending_decision, _create_job, _ensure_transfer_active
 from sag_api.services.octx_transfer_service import deactivate_import_target
 from sag_api.services.source_operation_service import touch_source_revision
+from sag_api.services.source_version_files import markdown_image_files
 
 if TYPE_CHECKING:
     from sag_api.jobs import JobQueue
@@ -83,8 +95,33 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _validation(message: str) -> ValidationError:
-    return ValidationError(message, code="knowledge_bundle_invalid")
+def _validation(message: str, code: ErrorCode = ErrorCode.KNOWLEDGE_BUNDLE_INVALID) -> ValidationError:
+    return ValidationError(message, code=code)
+
+
+def _checkpoint_profile(checkpoint: dict) -> str:
+    # Portable image bundles add a format marker to the profile used at preflight.
+    return restore_profile(settings, checkpoint.get("bundle_sources"))
+
+
+def failed_restore_detail(transfer: OctxTransfer) -> dict[str, bool]:
+    """Only advertise a possible resume when the worker can still use this cursor."""
+    if not has_saved_progress(transfer):
+        return {"can_resume": False}
+    try:
+        profile = _checkpoint_profile(transfer.checkpoint)
+    except ValueError:
+        # A bad endpoint in the current settings must not hide a historical failure.
+        return {"can_resume": False, "restore_config_changed": True}
+    if transfer.checkpoint.get("restore_profile") != profile:
+        return {"can_resume": False, "restore_config_changed": True}
+    return {"can_resume": not requires_restart(transfer)}
+
+
+def _config_changed() -> ConflictError:
+    return ConflictError(
+        "向量配置在预检后已变化，请重新上传知识包。", code=ErrorCode.KNOWLEDGE_BUNDLE_RESTORE_CONFIG_CHANGED,
+    )
 
 
 def _safe_archive_name(value: str) -> PurePosixPath:
@@ -110,6 +147,27 @@ def _load_json(path: Path) -> dict[str, Any]:
     return value
 
 
+def _markdown_attachments(root: Path, document: dict, source: Path) -> list[tuple[Path, Path]]:
+    """Bind each ZIP member to a safe, non-sidecar reference in this document's original."""
+    doc_id = str(document["id"])
+    if _safe_archive_name(doc_id).name != doc_id:
+        raise _validation("knowledge bundle document identifier is invalid")
+    directory = root / "attachments" / doc_id
+    if not long_path(directory).exists():
+        return []
+    raw = directory / original_name(str(document.get("filename") or "document"))
+    if raw.suffix not in {".md", ".markdown"} or not long_path(directory).is_dir():
+        raise _validation("knowledge bundle Markdown attachments do not belong to this document")
+    try:
+        images = list(markdown_image_files(raw, source, copied_assets=raw.with_suffix(".assets")))
+    except UnicodeError as error:
+        raise _validation("knowledge bundle Markdown original is invalid") from error
+    # Directory enumeration can return the first spelling used on Windows.
+    if {Path(name) for _, name in bundle_files(directory)} != {relative for relative, _ in images}:
+        raise _validation("knowledge bundle contains an unreferenced Markdown attachment")
+    return images
+
+
 def _validate_document_files(root: Path, document: dict) -> None:
     """Only this document's verified sidecar may supply an embedding input."""
     original = document.get("original")
@@ -125,6 +183,7 @@ def _validate_document_files(root: Path, document: dict) -> None:
                 or (raw.parent.parts == ("raw",) and raw.stem == doc_id))
     ):
         raise _validation("knowledge bundle original is missing")
+    _markdown_attachments(root, document, root.joinpath(*raw.parts))
     parser = original.get("parser_artifact")
     if parser is None:
         return
@@ -142,12 +201,17 @@ def _validate_document_files(root: Path, document: dict) -> None:
         assets = _safe_archive_name(parser["assets_path"])
         if assets.parts != ("assets", doc_id) and assets.parts[:-1] != legacy:
             raise _validation("knowledge bundle images do not belong to this document")
-    _parser_output_names(parser)
+    parser_name, _ = _parser_output_names(parser)
+    storage_name = original_name(str(document.get("filename") or "document"))
+    if Path(parser_name) == Path(storage_name) and (
+        file_sha256(root.joinpath(*raw.parts)) != file_sha256(root.joinpath(*path.parts))
+    ):
+        raise _validation("解析文件与原件重名且内容不一致。")
 
 
 def _validate_manifest(root: Path, manifest: dict[str, Any], actual_names: set[str]) -> tuple[dict, dict, dict]:
     if manifest.get("format") != BUNDLE_FORMAT or manifest.get("format_version") != BUNDLE_VERSION:
-        raise _validation("unsupported knowledge bundle format")
+        raise _validation("unsupported knowledge bundle format", ErrorCode.KNOWLEDGE_BUNDLE_UNSUPPORTED)
     sources = manifest.get("sources")
     if not isinstance(sources, list) or not sources:
         raise _validation("knowledge bundle has no sources")
@@ -172,7 +236,7 @@ def _validate_manifest(root: Path, manifest: dict[str, Any], actual_names: set[s
         }
         <= actual_names
     ):
-        raise _validation("knowledge bundle files do not match its manifest")
+        raise _validation("knowledge bundle files do not match its manifest", ErrorCode.KNOWLEDGE_BUNDLE_INTEGRITY)
     for name, item in declared.items():
         path = root.joinpath(*PurePosixPath(name).parts)
         if (
@@ -180,7 +244,7 @@ def _validate_manifest(root: Path, manifest: dict[str, Any], actual_names: set[s
             or path.stat().st_size != item.get("size_bytes")
             or file_sha256(path) != item.get("sha256")
         ):
-            raise _validation(f"knowledge bundle file integrity check failed: {name}")
+            raise _validation("knowledge bundle file integrity check failed", ErrorCode.KNOWLEDGE_BUNDLE_INTEGRITY)
     metadata = _load_json(root / "metadata.json")
     profiles = _load_json(root / "model-profiles.json")
     metadata_sources = metadata.get("sources")
@@ -238,7 +302,7 @@ def _validate_manifest(root: Path, manifest: dict[str, Any], actual_names: set[s
 
 
 def inspect_bundle_archive(archive_path: str | Path, destination: str | Path) -> dict[str, Any]:
-    archive_path = Path(archive_path)
+    archive_path = long_path(archive_path)
     destination = long_path(Path(destination))
     if destination.exists():
         raise _validation("knowledge bundle extraction directory already exists")
@@ -285,7 +349,9 @@ def inspect_bundle_archive(archive_path: str | Path, destination: str | Path) ->
     except OSError as error:
         shutil.rmtree(destination, ignore_errors=True)
         if getattr(error, "winerror", None) == 206 or error.errno == errno.ENAMETOOLONG:
-            raise _validation("knowledge bundle path exceeds the filesystem limit") from error
+            raise _validation(
+                "knowledge bundle path exceeds the filesystem limit", ErrorCode.KNOWLEDGE_BUNDLE_PATH_TOO_LONG,
+            ) from error
         raise _validation("invalid or unsafe knowledge bundle Zip archive") from error
     except (zipfile.BadZipFile, NotImplementedError) as error:
         shutil.rmtree(destination, ignore_errors=True)
@@ -411,7 +477,7 @@ def require_import_owner(transfer: OctxTransfer, user_id: str) -> None:
     if not owner and transfer.status is OctxTransferStatus.DECISION_REQUIRED:
         raise ConflictError(
             "This import has no recorded uploader. Upload the ZIP again.",
-            code="knowledge_bundle_reupload_required",
+            code=ErrorCode.KNOWLEDGE_BUNDLE_REUPLOAD_REQUIRED,
         )
     if not owner or owner != user_id:
         raise NotFoundError("knowledge bundle import transfer not found")
@@ -458,6 +524,20 @@ async def create_import_transfer(
     return transfer
 
 
+async def _check_destination_images(sources: list[dict]) -> None:
+    if not any((source.get("image_index") or {}).get("status") == "enabled" for source in sources):
+        return
+    try:
+        await asyncio.to_thread(
+            image_index_store.check_image_schema, settings.effective_data_dir,
+            settings.active_vector_generation, settings.effective_embedding_schema_dimensions,
+        )
+    except image_index_store.ImageIndexDimensionMismatch as error:
+        raise VectorSchemaConflict(error.actual, error.expected) from error
+    except (OSError, RuntimeError, ValueError) as error:
+        raise VectorSchemaConflict() from error
+
+
 async def preflight_import(
     session: AsyncSession,
     transfer: OctxTransfer,
@@ -488,7 +568,7 @@ async def preflight_import(
         if isinstance(item, dict)
     }
     local_identity = configured_embedding_identity(settings)
-    profile_digest = restore_profile(settings)
+    profile_digest = restore_profile(settings, manifest["sources"])
     metadata_by_id = {str(item["id"]): item for item in metadata["sources"]}
     for source in manifest["sources"]:
         path = bundle_root.joinpath(*PurePosixPath(source["knowledge_path"]).parts)
@@ -505,7 +585,7 @@ async def preflight_import(
         structured = validated.capabilities.get("sag-structured")
         version = structured.get("version") if isinstance(structured, dict) else structured
         if version != "0.1":
-            raise _validation("knowledge bundle structured capability is unsupported")
+            raise _validation("unsupported structured capability", ErrorCode.KNOWLEDGE_BUNDLE_UNSUPPORTED)
         vector_layer = (validated.report.get("capabilities") or {}).get("vectors")
         vector_valid = bool(isinstance(vector_layer, dict) and vector_layer.get("valid") is True)
         profile = profiles_by_id.get(str(source["source_id"]), {})
@@ -516,7 +596,7 @@ async def preflight_import(
             else VectorRoleCompatibility(frozenset(), frozenset())
         )
         source_id = str(source["source_id"])
-        image_index, image_digests = await asyncio.to_thread(
+        image_index, image_digests, image_reuse_digests = await asyncio.to_thread(
             bundle_image_vectors.preview_images, path.parent, source_id, metadata_by_id[source_id]["documents"],
             inspected["image_caches"][source_id], settings,
             originals=bool(manifest.get("include_originals", True) and source.get("originals_included", True)),
@@ -526,6 +606,7 @@ async def preflight_import(
                 **source,
                 "image_index": image_index,
                 "image_digests": image_digests,
+                "image_reuse_digests": image_reuse_digests,
                 "vector_valid": vector_valid,
                 **_vector_reuse_summary(
                     vector_valid=vector_valid,
@@ -537,6 +618,7 @@ async def preflight_import(
         )
         reports.append({"source_id": source["source_id"], "valid": True, "record_counts": validated.record_counts})
     conflicts, targets, revisions = await _analyze_conflicts(session, metadata)
+    await _check_destination_images(bundle_sources)
     previous = await resume_candidate(session, transfer, targets, revisions, profile_digest)
     expires_at = datetime.now(UTC) + timedelta(minutes=15)
     token = issue_decision_token(
@@ -624,8 +706,11 @@ async def submit_import_decision(
     if action == "update" and not conflicts:
         raise ConflictError("knowledge bundle has no conflicting sources to update")
     if action == "update" and revisions != claims.source_revisions:
-        raise ConflictError("a target source changed after conflict analysis; upload the bundle again")
-    profile = restore_profile(settings)
+        raise ConflictError(
+            "a target source changed after conflict analysis; upload the bundle again",
+            code=ErrorCode.KNOWLEDGE_BUNDLE_TARGET_CHANGED,
+        )
+    profile = _checkpoint_profile(transfer.checkpoint)
     if transfer.checkpoint.get("preview_profile", profile) != profile or (
         "preview_profile" not in transfer.checkpoint and image_vectors.is_image_embedding_enabled(settings)
         and any(
@@ -633,7 +718,7 @@ async def submit_import_decision(
             for source in metadata["sources"] for doc in source["documents"]
         )
     ):
-        raise ConflictError("向量配置在预检后已变化，请重新上传知识包。")
+        raise _config_changed()
     previous = None
     if resume:
         previous = await claim_resume(
@@ -709,7 +794,7 @@ def _restore_filename(value: Any, fallback: str) -> str:
 def _copy_file(source: Path, target: Path) -> None:
     target = long_path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, target)
+    shutil.copyfile(long_path(source), target)
     target.chmod(0o600)
 
 
@@ -729,7 +814,7 @@ def _parser_output_names(parser: dict) -> tuple[str, str | None]:
     for name in (filename, assets):
         size = len(name.encode("utf-16-le")) // 2 if os.name == "nt" else len(os.fsencode(name))
         if size > 255:
-            raise _validation("解析文件或图片目录名称超出文件系统限制。")
+            raise _validation("解析文件或图片目录名称超出文件系统限制。", ErrorCode.KNOWLEDGE_BUNDLE_PATH_TOO_LONG)
     return filename, assets
 
 
@@ -748,7 +833,7 @@ def _restore_document_files(
         return shutil.copy2(source, destination)
 
     restored: dict[str, dict[str, Any]] = {}
-    destination = upload_root / target["target_source_id"]
+    destination = upload_root / storage_id(target["target_source_id"])
     long_path(destination).mkdir(parents=True, exist_ok=True, mode=0o700)
     # Open and close the SQLite plan on the same worker thread as the copy.
     with OctxPlanStore(plan_path, target["id_namespace"], create=False) as plan:
@@ -763,38 +848,54 @@ def _restore_document_files(
         original_id = str(document["id"])
         snapshot_id = str(document["snapshot_document_id"])
         new_document_id = target["document_ids"][original_id]
+        directory = destination / storage_id(new_document_id)
         original = document.get("original") if isinstance(document.get("original"), dict) else None
         storage_path: Path | None = None
         parser_path: Path | None = None
+        legacy_name = None
         if original and isinstance(original.get("path"), str):
             source = bundle_source_root.joinpath(*_safe_archive_name(original["path"]).parts)
-            filename = Path(str(document.get("filename") or "document")).name
-            storage_path = destination / f"{new_document_id}_{filename}"
+            legacy_name = bundle_image_vectors.legacy_markdown_name(bundle_source_root, document)
+            if legacy_name:
+                # The snapshot layout accepts the original basename and keeps
+                # raw == parsed, including on reprocessing and image rebuilds.
+                directory = directory / "version"
+            storage_path = directory / (legacy_name or original_name(str(document.get("filename") or "document")))
             _copy_file(source, storage_path)
+            for relative, image in _markdown_attachments(bundle_source_root, document, source):
+                if stop.is_set():
+                    raise ConflictError("import cancelled during file restoration")
+                _copy_file(image, directory / relative)
             parser = original.get("parser_artifact")
             if isinstance(parser, dict) and isinstance(parser.get("path"), str):
                 parsed_source = bundle_source_root.joinpath(*_safe_archive_name(parser["path"]).parts)
-                # Keep a retry's parser artifacts separate from the currently published document.
-                artifacts = destination / new_document_id
                 parser_name, assets_name = _parser_output_names(parser)
-                parser_path = artifacts / parser_name
-                _copy_file(parsed_source, parser_path)
+                parser_path = directory / parser_name
+                if parser_path == storage_path:
+                    # Native Markdown may be its own parser output. A different
+                    # parser payload must never overwrite the original file.
+                    if file_sha256(parsed_source, stop=stop) != file_sha256(storage_path, stop=stop):
+                        raise _validation("解析文件与原件重名且内容不一致。")
+                else:
+                    _copy_file(parsed_source, parser_path)
                 if assets_name:
                     assets_source = bundle_source_root.joinpath(*_safe_archive_name(parser["assets_path"]).parts)
-                    assets_target = artifacts / assets_name
+                    assets_target = parser_path.with_suffix(".assets")
                     write_target = long_path(assets_target)
                     if write_target.exists():
                         shutil.rmtree(write_target)
-                    shutil.copytree(assets_source, write_target, copy_function=copy_asset)
+                    shutil.copytree(long_path(assets_source), write_target, copy_function=copy_asset)
         if storage_path is None:
             body = str(plan_documents[snapshot_id].get("body") or "")
-            storage_path = destination / f"{new_document_id}_snapshot.md"
+            storage_path = directory / "snapshot.md"
             write_target = long_path(storage_path)
+            write_target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             write_target.write_text(body, encoding="utf-8")
             write_target.chmod(0o600)
         operation_id = new_id()
         restored[original_id] = {
             "document_id": new_document_id,
+            "snapshot_origin_id": legacy_name[:32] if legacy_name else None,
             "publication_id": publications[snapshot_id],
             "storage_path": str(storage_path),
             "size_bytes": long_path(storage_path).stat().st_size,
@@ -813,18 +914,16 @@ async def _restore_images(
         return preview
     transfer = progress.transfer
     checkpoint = transfer.checkpoint
-    if (
-        checkpoint.get("reset_vectors") or not settings.octx_arrow_vector_reuse_enabled
-        or (cache and cache.dimensions != settings.effective_embedding_schema_dimensions)
-    ):
+    reset = checkpoint.get("reset_vectors")
+    if reset:
         cache = None
     total = preview["total"]
     completed = reused = 0
 
     async def guard() -> None:
         await _ensure_transfer_active(progress.session, transfer, stage="restoring_images")
-        if checkpoint["restore_profile"] != restore_profile(settings):
-            raise ConflictError("图片向量配置已变化，请重新上传知识包。")
+        if checkpoint["restore_profile"] != _checkpoint_profile(checkpoint):
+            raise _config_changed()
         await progress.session.commit()
 
     async def record(verified: int, _total: int, _failed: int) -> None:
@@ -833,7 +932,7 @@ async def _restore_images(
     await guard()
     adapter = image_vectors.build_multimodal_embedding_adapter(settings)
     if adapter is None:
-        raise ConflictError("当前模型不支持图片向量，请重新上传知识包。")
+        raise _config_changed()
     try:
         await progress.save("restoring_images", 0, total)
         for document in item["metadata"]["documents"]:
@@ -842,19 +941,38 @@ async def _restore_images(
                 continue
             files = item["files"][str(document["id"])]
             if not files["parsed_path"]:
-                raise _validation("导入文档缺少用于恢复图片索引的解析文件。")
+                raise BundleImagesIncomplete()
             inputs = await asyncio.to_thread(
                 image_vectors.restored_image_inputs, settings, item["target"]["target_source_id"],
                 files["document_id"], files["publication_id"], Path(files["parsed_path"]), adapter,
+                original_path=files["storage_path"],
             )
-            plan = await asyncio.to_thread(image_vectors.prepare_image_index, **inputs)
+            portable = {}
+            plan = await asyncio.to_thread(
+                image_vectors.prepare_image_index, **inputs, allow_missing_native_images=True,
+                portable=portable if cache and cache.profile else None,
+            )
             if not plan.scan.complete:
-                raise _validation("导入的解析图片不完整，无法恢复图片索引。")
+                raise BundleImagesIncomplete(plan.scan.missing_files, plan.scan.invalid_paths)
             if image_vectors.image_manifest_digest(plan.fingerprints) != source["image_digests"][snapshot_id]:
-                raise _validation("图片或图注在预检后发生变化，请重新上传知识包。")
-            fingerprints = cache.fingerprints.get(snapshot_id, {}) if cache else {}
-            matched = sum(fingerprints.get(key) == value for key, value in plan.fingerprints.items())
-            vectors = await asyncio.to_thread(cache.load, snapshot_id) if cache and matched and plan.pending else {}
+                raise _validation(
+                    "图片或图注在预检后发生变化，请重新上传知识包。", ErrorCode.KNOWLEDGE_BUNDLE_INTEGRITY,
+                )
+            # Count the whole document on retries, including rows already persisted in the target.
+            fingerprints, _ = bundle_image_vectors.match_images(
+                cache, snapshot_id, adapter, plan.fingerprints, portable,
+                reuse_enabled=settings.octx_arrow_vector_reuse_enabled,
+            )
+            if not reset and ("image_reuse_digests" in source or (cache and cache.profile)):
+                expected = source.get("image_reuse_digests", {}).get(snapshot_id)
+                if image_vectors.image_manifest_digest(fingerprints) != expected:
+                    raise _validation(
+                        "可复用的图片向量在预检后发生变化，请重新上传知识包。", ErrorCode.KNOWLEDGE_BUNDLE_INTEGRITY,
+                    )
+            matched = len(fingerprints)
+            vectors = {}
+            if cache and matched:
+                vectors = await asyncio.to_thread(cache.verified_vectors, snapshot_id, plan, fingerprints)
             count = await image_vectors.index_document_images(
                 **inputs, plan=plan, batch_size=image_index_store.IMAGE_BATCH_SIZE,
                 cached_vectors=vectors, cached_fingerprints=fingerprints,
@@ -865,10 +983,17 @@ async def _restore_images(
             }
             completed += count
             reused += matched
-        if completed != total or reused != (0 if checkpoint.get("reset_vectors") else preview["reused"]):
-            raise _validation("图片索引恢复结果与预检不一致。")
+        if completed != total or reused != (0 if reset else preview["reused"]):
+            raise _validation("图片索引恢复结果与预检不一致。", ErrorCode.KNOWLEDGE_BUNDLE_INTEGRITY)
         await progress.save("restoring_images", completed, total)
-        return {**preview, "reused": reused, "rebuilt": completed - reused}
+        result = {**preview, "reused": reused, "rebuilt": completed - reused}
+        if reset and completed:
+            result["rebuild_reasons"] = {"reset_requested": completed}
+        return result
+    except image_index_store.ImageIndexDimensionMismatch as error:
+        raise VectorSchemaConflict(error.actual, error.expected) from error
+    except image_index_store.ImageIndexSchemaMismatch as error:
+        raise VectorSchemaConflict() from error
     finally:
         await adapter.close()
 
@@ -908,7 +1033,8 @@ async def _retire_knowledge_target(session: AsyncSession, source: Source) -> tup
     await touch_source_revision(session, source.id)
     installation, documents = await deactivate_import_target(session, source)
     targets = [
-        {"document_id": document.id, **await _document_cleanup_targets(session, document)} for document in documents
+        {"source_id": source.id, "document_id": document.id, **await _document_cleanup_targets(session, document)}
+        for document in documents
     ]
     for document in documents:
         await session.delete(document)
@@ -932,12 +1058,20 @@ async def execute_import(
     targets = list(checkpoint.get("restore_targets") or [])
     if not metadata or not targets:
         raise ValidationError("knowledge bundle import has no confirmed restore plan")
-    if checkpoint.get("restore_profile") and checkpoint["restore_profile"] != restore_profile(settings):
-        raise ConflictError("Embedding or vector storage configuration changed. Upload the bundle again.")
+    if checkpoint.get("restore_profile") and checkpoint["restore_profile"] != _checkpoint_profile(checkpoint):
+        raise _config_changed()
+    # Guard stale queued plans, including those requeued by an older worker after publication.
+    if await session.scalar(select(Source.id).where(
+        Source.sag_source_config_id.in_([target["source_config_id"] for target in targets]),
+    ).limit(1)):
+        raise ConflictError("restore partition already published", code=ErrorCode.KNOWLEDGE_BUNDLE_TARGET_CHANGED)
     if transfer.selected_action is OctxImportAction.UPDATE:
         _conflicts, _targets, current_revisions = await _analyze_conflicts(session, metadata)
         if current_revisions != dict(checkpoint.get("confirmed_target_revisions") or {}):
-            raise ConflictError("a target source changed after confirmation; restart the import")
+            raise ConflictError(
+                "a target source changed after confirmation; restart the import",
+                code=ErrorCode.KNOWLEDGE_BUNDLE_TARGET_CHANGED,
+            )
     upload = stored_upload(transfer, storage)
     if not upload.unchanged():
         raise ValidationError("knowledge bundle upload changed after validation")
@@ -949,6 +1083,7 @@ async def execute_import(
     bundle_root = inspected["root"]
     metadata_by_id = {str(item["id"]): item for item in metadata["sources"]}
     bundle_source_by_id = {str(item["source_id"]): item for item in checkpoint["bundle_sources"]}
+    await _check_destination_images(checkpoint["bundle_sources"])
     transition_transfer(transfer, OctxTransferStatus.IMPORTING)
     transfer.error = None
     if not checkpoint.get("restore_state"):
@@ -1058,12 +1193,15 @@ async def execute_import(
     merge_checkpoint(transfer, progress_detail={"phase": "activating"})
     await session.commit()
     await _ensure_transfer_active(session, transfer, stage="before_publish")
-    if checkpoint.get("restore_profile") and checkpoint["restore_profile"] != restore_profile(settings):
-        raise ConflictError("Embedding or vector storage configuration changed during import.")
+    if checkpoint.get("restore_profile") and checkpoint["restore_profile"] != _checkpoint_profile(checkpoint):
+        raise _config_changed()
     if transfer.selected_action is OctxImportAction.UPDATE:
         _, current_targets, revisions = await _analyze_conflicts(session, metadata)
         if revisions != checkpoint["confirmed_target_revisions"] or current_targets != checkpoint["conflict_targets"]:
-            raise ConflictError("a target source changed during import; restart the import")
+            raise ConflictError(
+                "a target source changed during import; restart the import",
+                code=ErrorCode.KNOWLEDGE_BUNDLE_TARGET_CHANGED,
+            )
     imported_sources = []
     old_partition_ids = []
     retained_partition_ids = []
@@ -1072,6 +1210,11 @@ async def execute_import(
         target = item["target"]
         source_metadata = item["metadata"]
         source = await session.get(Source, target["target_source_id"])
+        if source is not None and (
+            transfer.selected_action != OctxImportAction.UPDATE
+            or source.sag_source_config_id == target["source_config_id"]
+        ):
+            raise ConflictError("restore target already in use", code=ErrorCode.KNOWLEDGE_BUNDLE_TARGET_CHANGED)
         if source is not None and source.is_deleting:
             raise ConflictError("an import target is being deleted")
         if source is None:
@@ -1124,6 +1267,7 @@ async def execute_import(
                 chunk_count, event_count = plan.document_counts(snapshot_id)
                 document = Document(
                     id=files["document_id"],
+                    snapshot_origin_id=files.get("snapshot_origin_id"),
                     source_id=source.id,
                     filename=str(document_metadata.get("filename") or "document.md")[:512],
                     content_type=str(document_metadata.get("content_type") or "application/octet-stream")[:128],
@@ -1197,16 +1341,20 @@ async def execute_import(
     )
     transition_transfer(transfer, OctxTransferStatus.READY)
     await session.commit()
-    await session.refresh(transfer)
-    if old_cleanup_targets:
-        await collect_bundle_documents(session, transfer, settings)
-        await session.commit()
-    await _collect_replaced_sources(
-        old_partition_ids,
-        old_cleanup_targets,
-        retained_partition_ids=retained_partition_ids,
-        engine_manager=engine_manager,
-    )
+    try:
+        await session.refresh(transfer)
+        if old_cleanup_targets:
+            await collect_bundle_documents(session, transfer, settings)
+            await session.commit()
+    finally:
+        # The switch committed. A failed refresh must not strand the previous
+        # source's files and rows, nor cause a second switch on a queue retry.
+        await _collect_replaced_sources(
+            old_partition_ids,
+            old_cleanup_targets,
+            retained_partition_ids=retained_partition_ids,
+            engine_manager=engine_manager,
+        )
     return transfer
 
 
@@ -1219,6 +1367,7 @@ async def _collect_replaced_sources(
 ) -> None:
     """Best-effort removal of the partition, documents, and files an update replaced."""
     from sag_api.parsing.service import remove_parsed_sidecars
+    from sag_api.services.deletion_cleanup import remove_documents_upload_prefix_files
 
     for partition_id in partition_ids:
         try:
@@ -1238,7 +1387,9 @@ async def _collect_replaced_sources(
             logger.warning(
                 "failed to release replaced knowledge bundle partition=%s", partition_id, exc_info=True
             )
+    retired: dict[str, list[str]] = {}
     for targets in cleanup_targets:
+        retired.setdefault(targets["source_id"], []).append(targets["document_id"])
         for path in targets["artifact_paths"]:
             try:
                 remove_parsed_sidecars(path)
@@ -1246,8 +1397,15 @@ async def _collect_replaced_sources(
                 logger.warning("failed to remove replaced knowledge bundle file=%s", path, exc_info=True)
         for directory in targets["candidate_directories"]:
             try:
-                shutil.rmtree(directory, ignore_errors=True)
+                shutil.rmtree(long_path(directory), ignore_errors=True)
             except Exception:
                 logger.warning(
                     "failed to remove replaced knowledge bundle directory=%s", directory, exc_info=True
                 )
+    # Only the guarded upload sweep may discover legacy UUID directories.
+    # It validates both the source and candidate parents before descending.
+    for source_id, document_ids in retired.items():
+        try:
+            await asyncio.to_thread(remove_documents_upload_prefix_files, settings.upload_dir, source_id, document_ids)
+        except OSError:
+            logger.warning("failed to remove retired uploads source=%s", source_id, exc_info=True)

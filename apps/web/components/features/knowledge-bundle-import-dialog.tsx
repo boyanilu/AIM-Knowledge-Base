@@ -3,9 +3,11 @@
 import * as React from "react";
 import { CheckCircle2, CircleX, Database, FileArchive, PackageOpen, TriangleAlert, Upload } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
+import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -25,7 +27,9 @@ import {
   knowledgeBundleProgressPercent,
   normalizedKnowledgeBundleStatus,
 } from "@/lib/knowledge-bundle";
+import { settingsTabHref } from "@/lib/settings-config";
 import type {
+  FailedBundleImport,
   KnowledgeBundleImportDecision,
   KnowledgeBundleImageIndex,
   KnowledgeBundleModel,
@@ -48,13 +52,154 @@ function sourceIncludesOriginals(source: KnowledgeBundleSource, transfer: Knowle
   return source.originals_included ?? transfer.include_originals;
 }
 
+function importStageKey(phase?: string) {
+  switch (phase) {
+    case "building_plan": return "planStage";
+    case "restoring_structure": return "graphStage";
+    case "restoring_vectors": return "vectorStage";
+    case "restoring_images": return "imageStage";
+    case "activating": return "failure.activation";
+    default: return "failure.import";
+  }
+}
+
+function reuploadMessage(code?: string) {
+  switch (code) {
+    case "knowledge_bundle_reupload_required": return "reuploadRequired";
+    case "knowledge_bundle_restore_config_changed": return "failure.changed";
+    case "knowledge_bundle_target_changed": return "failure.target";
+    case "octx_invalid_package":
+    case "knowledge_bundle_invalid": return "failure.invalid";
+    case "octx_resource_limit": return "failure.limit";
+    case "knowledge_bundle_unsupported": return "failure.unsupported";
+    case "knowledge_bundle_integrity": return "failure.integrity";
+  }
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function ImportFailure({ transfer }: { transfer: KnowledgeBundleTransfer }) {
+  const t = useTranslations("KnowledgeBundle");
+  const { error, progress_detail: progress } = transfer;
+  const code = error?.code;
+  const stage = error?.stage === "octx_validate" || (!progress?.phase && transfer.progress === 0.02)
+    ? t("failure.preflight") : t(importStageKey(progress?.phase));
+  const restart = reuploadMessage(code);
+  const schema = code === "vector_schema_dimension_mismatch" || code === "vector_schema_incompatible";
+  const changed = progress?.restore_config_changed === true;
+
+  // Older servers can return raw filesystem, SQL or upstream exception messages.
+  function reason() {
+    if (restart) return t(restart);
+    const { index_dimensions: actual, expected_dimensions: expected, missing_files, invalid_paths } = error?.details ?? {};
+    switch (code) {
+      case "vector_schema_dimension_mismatch":
+        return isCount(actual) && isCount(expected) && actual > 0 && expected > 0 && actual !== expected
+          ? t("failure.dimensions", { actual, expected }) : t("failure.mismatch");
+      case "vector_schema_incompatible": return t("failure.schema");
+      case "knowledge_bundle_images_incomplete":
+        return isCount(missing_files) && isCount(invalid_paths) && missing_files + invalid_paths > 0
+          ? t("failure.imageCounts", { missing: missing_files, invalid: invalid_paths }) : t("failure.images");
+      case "knowledge_bundle_path_too_long": return t("failure.path");
+      case "configuration_error": return t("failure.configuration");
+      case "service_unavailable": return t("failure.unavailable");
+      case "upstream_error": return t("failure.upstream");
+      case "conflict": return t("failure.conflict");
+      case "octx_recovery_attempts_exhausted": return t("failure.exhausted");
+      case "octx_recovery_job_missing": return t("failure.missingJob");
+      default: return t("failure.unknown");
+    }
+  }
+
+  return (
+    <div className="mt-2 space-y-1 text-sm leading-5" aria-live="polite">
+      <p className="break-words">{t("failure.atStage", { stage })} {reason()}</p>
+      {error?.job_id && /^[a-f0-9]{32}$/.test(error.job_id) && (
+        <p className="break-all text-xs">{t("failure.job", { id: error.job_id })}</p>
+      )}
+      {code === "knowledge_bundle_images_incomplete" && <p className="text-xs">{t("failure.checkImages")}</p>}
+      {(schema || changed || code === "configuration_error") && (
+        <Link className="font-medium underline underline-offset-2" href={settingsTabHref("model", "embedding")} prefetch={false}>
+          {t("failure.openSettings")}
+        </Link>
+      )}
+      {!restart && changed && <p className="text-xs">{t("failure.changed")}</p>}
+      {!restart && !schema && !changed && progress?.can_resume === true && (
+        <p className="text-xs text-muted-foreground">{t("retrySameZip")}</p>
+      )}
+    </div>
+  );
+}
+
+function FailedImports({ onDiscard }: { onDiscard: (id: string) => void }) {
+  const t = useTranslations("KnowledgeBundle.discard");
+  const locale = useLocale();
+  const [items, setItems] = React.useState<FailedBundleImport[]>();
+  const [selected, setSelected] = React.useState<FailedBundleImport>();
+  const [loading, setLoading] = React.useState(false);
+  const [error, setError] = React.useState(false);
+
+  async function load() {
+    setLoading(true);
+    setError(false);
+    try {
+      setItems(await api.listFailedBundleImports());
+    } catch {
+      setError(true);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function discard() {
+    if (!selected) return;
+    setError(false);
+    try {
+      await api.discardFailedBundleImport(selected.id);
+      setItems(items?.filter(item => item.id !== selected.id));
+      onDiscard(selected.id);
+    } catch {
+      setError(true);
+    }
+  }
+
+  const label = (item: FailedBundleImport) =>
+    `${item.source_name || item.id} · ${new Date(item.created_at).toLocaleString(locale)}`;
+
+  return (
+    <div className="space-y-2 text-sm">
+      <Button variant="link" size="sm" className="h-auto p-0" disabled={loading} onClick={load}>
+        {loading && <Spinner />}{t("manage")}
+      </Button>
+      {error && <p role="alert" className="text-destructive">{t("error")}</p>}
+      {items?.length === 0 && !error && <p role="status">{t("empty")}</p>}
+      {items?.map(item => (
+        <div key={item.id} className="flex items-center gap-2">
+          <span className="min-w-0 flex-1 break-words">{label(item)}</span>
+          <Button size="sm" variant="outline" disabled={loading} onClick={() => setSelected(item)}>
+            {t("action")}
+          </Button>
+        </div>
+      ))}
+      <ConfirmDialog
+        open={!!selected}
+        onOpenChange={open => { if (!open) setSelected(undefined); }}
+        title={t("confirm")}
+        description={selected && t("warning", { name: label(selected) })}
+        confirmLabel={t("delete")}
+        onConfirm={discard}
+      />
+    </div>
+  );
+}
+
 function SavedSegments({ detail }: { detail: KnowledgeBundleSegment }) {
   const t = useTranslations("KnowledgeBundle");
   const { phase, completed_records, total_records, completed_segments, total_segments } = detail;
   if (!total_segments || completed_segments == null || !total_records || completed_records == null) return null;
-  const stage = phase === "building_plan" ? t("planStage")
-    : phase === "restoring_structure" ? t("graphStage")
-      : phase === "restoring_images" ? t("imageStage") : t("vectorStage");
+  const stage = t(importStageKey(phase));
   return (
     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
       <span>
@@ -66,6 +211,12 @@ function SavedSegments({ detail }: { detail: KnowledgeBundleSegment }) {
     </div>
   );
 }
+
+const imageRebuildReasons = [
+  "legacy_fingerprint_mismatch", "model_mismatch", "model_version_mismatch",
+  "schema_dimension_mismatch", "request_dimension_mismatch", "recipe_mismatch",
+  "input_changed", "vector_missing", "reuse_disabled", "reset_requested",
+] as const;
 
 function ImageIndexSummary({ images, reset, status }: {
   images: KnowledgeBundleImageIndex;
@@ -79,11 +230,20 @@ function ImageIndexSummary({ images, reset, status }: {
   const complete = status === "READY";
   const reused = reset && !complete ? 0 : images.reused;
   const rebuilt = images.total - reused;
+  const reasons = reset && !complete ? { reset_requested: rebuilt } : images.rebuild_reasons;
+  const codes = imageRebuildReasons.filter((code) => (reasons?.[code] ?? 0) > 0);
   return (
     <div className="space-y-1" aria-live="polite">
       <p className="font-medium text-foreground">
         {t(complete ? "imagesRestored" : "imagesPreview", { total: images.total, reused, rebuilt })}
       </p>
+      {rebuilt > 0 && reasons && codes.length > 0 && (
+        <ul className="list-disc space-y-0.5 pl-4">
+          {codes.map((code) => (
+            <li key={code}>{t(`imageRebuildReasons.${code}`, { count: reasons[code] })}</li>
+          ))}
+        </ul>
+      )}
       {status === "DECISION_REQUIRED" && rebuilt > 0 && (
         <p className="text-amber-800 dark:text-amber-300">{t("imageRebuildCost")}</p>
       )}
@@ -233,10 +393,11 @@ export function KnowledgeBundleImportDialog({
   }, [open]);
 
   const reportImportError = React.useCallback((reason: unknown | null) => {
-    if (reason instanceof ApiError && reason.code === "knowledge_bundle_reupload_required") {
+    const restart = reason instanceof ApiError ? reuploadMessage(reason.code) : undefined;
+    if (restart) {
       setTransfer(null);
       setFile(null);
-      setError(new Error(t("reuploadRequired")));
+      setError(new Error(t(restart)));
       return;
     }
     setError(reason);
@@ -476,11 +637,7 @@ export function KnowledgeBundleImportDialog({
                 aria-label={t("importProgress")}
               />
               {detail && <SavedSegments detail={detail} />}
-              {failed && detail?.can_resume && (
-                <p className="mt-2 text-xs leading-5 text-muted-foreground">
-                  {t("retrySameZip")}
-                </p>
-              )}
+              {failed && transfer && <ImportFailure transfer={transfer} />}
               {ready && <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-400">{t("importComplete")}</p>}
             </section>
           )}
@@ -599,6 +756,9 @@ export function KnowledgeBundleImportDialog({
             </fieldset>
           )}
 
+          {(failed || (!file && !transfer && !uploading)) && (
+            <FailedImports onDiscard={id => { if (id === transfer?.id) chooseAnother(); }} />
+          )}
           {error !== null && (
             <p role="alert" className="rounded-md bg-destructive/8 px-3 py-2 text-sm text-destructive">
               {errorMessage(error, pending ? t("pollingFailed") : t("importFailed"))}

@@ -24,7 +24,7 @@ The host provides the [native tool registry](https://github.com/deepseek-ai/deep
 
 ## Verify and pack
 
-Use Node.js 24.22.3, pnpm 11.7.0, uv and a DSH installation in the declared range. Run in the plugin workspace containing `pnpm-workspace.yaml`.
+Use Node.js 24.22.3, pnpm 11.7.0, uv and a DSH installation in the declared range. In the workspace containing `pnpm-workspace.yaml`, select the checks relevant to your changes during development. Before submitting a PR, follow the [required checks](../../../CONTRIBUTING.md#checks).
 
 ```sh
 pnpm install --frozen-lockfile
@@ -35,12 +35,13 @@ pnpm run test:python
 pnpm run test:release
 pnpm run check:release
 pnpm run check:pack
-pnpm run pack
 ```
 
-`pack` builds the standalone CLI, regenerates notices, synchronizes the Python runtime and writes `artifacts/aim-lab-dsh-kg-0.0.5.tgz`. `check:pack` installs the actual tarball into a clean profile and verifies CLI behavior, Web startup/shutdown, invalid configuration rejection and shared Cordis identity. Set `DSH_BIN` to select a host outside PATH. These checks do not by themselves validate a real KG deployment or external model quality.
+`check:pack` builds the plugin, packs it and installs the tarball in a clean profile. It checks reproducibility, CLI behavior, Web startup and shutdown, invalid configuration rejection and shared Cordis identity. Set `DSH_BIN` to select a host outside PATH.
 
-In the full repository, run the combined Web check from `integrations/dsh-kg`. It installs the three archives into a clean profile, checks that the default remains standard and compares the preset plugins against the installed host, allowing only the two Web tool switches and the extra persona instructions to differ.
+For a standalone archive in `artifacts/` or to test the packaging command itself, run `pnpm run pack`. For routine package verification, `check:pack` is sufficient.
+
+To check all three Web integrations in the full repository, use the following commands in place of the single-plugin check. They verify the default preset and compare the installed plugins, allowing only the two Web tool switches and the extra persona instructions to differ.
 
 ```sh
 npm --prefix ../dsh-brand run pack

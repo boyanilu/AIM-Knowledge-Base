@@ -6,6 +6,7 @@ from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
+from sag_api.core.error_taxonomy import ErrorCode
 from sag_api.db.models import (
     Job,
     OctxInstallation,
@@ -163,7 +164,8 @@ async def recover_octx_state(session: AsyncSession) -> dict[str, int]:
         if transfer.id in exhausted_by_transfer:
             transfer.status = OctxTransferStatus.FAILED
             transfer.error = {
-                "code": "octx_recovery_attempts_exhausted",
+                "code": ErrorCode.OCTX_RECOVERY_ATTEMPTS_EXHAUSTED,
+                "job_id": exhausted_by_transfer[transfer.id].id,
                 "message": (
                     "导入任务已达到自动重试上限，请重新上传原文件。"
                     if transfer.direction is OctxTransferDirection.IMPORT
@@ -176,7 +178,7 @@ async def recover_octx_state(session: AsyncSession) -> dict[str, int]:
         if job is None:
             transfer.status = OctxTransferStatus.FAILED
             transfer.error = {
-                "code": "octx_recovery_job_missing",
+                "code": ErrorCode.OCTX_RECOVERY_JOB_MISSING,
                 "message": "unfinished OCTX transfer has no recoverable job",
                 "retryable": False,
             }
