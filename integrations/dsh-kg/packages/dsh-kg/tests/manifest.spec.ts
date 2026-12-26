@@ -136,7 +136,7 @@ describe('package manifest', () => {
     expect(zh.indexOf('exec dsh-kg setup')).toBeGreaterThan(zh.indexOf('exec dsh-kg doctor'))
     expect(en.indexOf('exec dsh-kg setup')).toBeGreaterThan(en.indexOf('exec dsh-kg doctor'))
     expect(embedded).toContain('Python 3.11')
-    expect(embedded).toContain('dsh plugin --profile web exec node node_modules/@aim-lab/dsh-kg/scripts/setup-runtime.mjs')
+    expect(embedded).toContain('dsh plugin --profile web exec node node_modules/@aimlab/dsh-kg/scripts/setup-runtime.mjs')
     expect(embedded).not.toContain('exec node ./node_modules/')
     expect(embedded).toContain('$DSH_HOME/profiles/web/cordis.patch.yml')
     expect(embedded).toContain('dsh --profile web --dump-config')

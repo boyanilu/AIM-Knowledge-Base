@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@aim-lab/dsh-kg',
+  id: '@aimlab/dsh-kg',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -47,8 +47,8 @@ window.__ModuleLoader__.load({
     }
 
     const NS = 'aimCitation'
-    const CITATION = '@aim-lab/dsh-kg/citation'
-    const MARKDOWN = '@aim-lab/dsh-kg/markdown'
+    const CITATION = '@aimlab/dsh-kg/citation'
+    const MARKDOWN = '@aimlab/dsh-kg/markdown'
     const messages = {
       zh: {
         title: '知识库原文', readOnly: '只读', loading: '正在读取原文…', failed: '原文暂时无法打开，请检查知识库连接。', retry: '重试',

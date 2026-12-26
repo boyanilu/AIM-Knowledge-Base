@@ -16,7 +16,7 @@ node scripts/setup-runtime.mjs --python python3 --target "$HOME/.local/share/dsh
 `dsh plugin ... exec` 会在该 profile 的安装目录中运行命令，因此不依赖当前目录存在 `node_modules`：
 
 ```sh
-dsh plugin --profile web exec node node_modules/@aim-lab/dsh-kg/scripts/setup-runtime.mjs --python python3 --target "$HOME/.local/share/dsh-kg"
+dsh plugin --profile web exec node node_modules/@aimlab/dsh-kg/scripts/setup-runtime.mjs --python python3 --target "$HOME/.local/share/dsh-kg"
 ```
 
 命令会在目标目录的 `dsh-kg-runtime-aimlab-0.0.2` 中安装锁定的 Python 环境，并输出解释器路径。Windows 可以把命令中的 `python3` 换成 `python`，使用输出的 `Scripts\python.exe` 路径。
@@ -51,7 +51,7 @@ EMBEDDING_REQUEST_DIMENSIONS=none
 默认安装使用 SQLite 和 LanceDB。要读取已有的 PostgreSQL + pgvector 引擎库，请为上面的安装命令加上 `--postgres`。例如在已安装插件的 profile 中运行以下命令。
 
 ```sh
-dsh plugin --profile web exec node node_modules/@aim-lab/dsh-kg/scripts/setup-runtime.mjs --python python3 --target "$HOME/.local/share/dsh-kg" --postgres
+dsh plugin --profile web exec node node_modules/@aimlab/dsh-kg/scripts/setup-runtime.mjs --python python3 --target "$HOME/.local/share/dsh-kg" --postgres
 ```
 
 命令会在独立的 `dsh-kg-runtime-aimlab-0.0.2-postgres` 目录中安装 PostgreSQL 驱动。使用输出的解释器路径，把以下配置补充到前面的环境文件。请将示例值替换为实际引擎库的连接信息。即使关系表与向量表在同一数据库中，两组连接也要分别配置。
@@ -87,7 +87,7 @@ Harness home 优先使用 `$DSH_HOME`，未设置时是 `~/.dsh`。将下列 pat
 
 ```yaml
 - id: dsh-kg
-  name: '@aim-lab/dsh-kg'
+  name: '@aimlab/dsh-kg'
   config:
     mode: embedded
     pythonCommand: !!js process.env.DSH_KG_PYTHON

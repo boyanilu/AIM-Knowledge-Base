@@ -147,7 +147,8 @@ test("no profile: failed discovery does not fall back to another service or cred
 });
 
 const legacyKey = ref => JSON.stringify(["@zleap-ai/sag-cli", ref]);
-const aimKey = ref => JSON.stringify(["@aim-lab/aimkb-cli", ref]);
+const previousKey = ref => JSON.stringify(["@aim-lab/aimkb-cli", ref]);
+const aimKey = ref => JSON.stringify(["@aimlab/aimkb-cli", ref]);
 
 test("automatic discovery migrates only the matching login, then stops when it expires", async t => {
   const { env, run, requests } = await fixture(t);
@@ -172,7 +173,7 @@ test("profile migration preserves the old login on failure and logout cannot rev
   const keys = join(env.HOME, "keys.json");
   const token = `fake-personal-${new URL(env.MOCK_ORIGIN).port}-${env.MOCK_USER}`;
   const status = ["--profile", "work", "auth", "status"];
-  const old = { [legacyKey(ref)]: token };
+  const old = { [previousKey(ref)]: token, [legacyKey(ref)]: "stale" };
   await writeFile(keys, JSON.stringify(old));
   for (const failure of ["throw", "discard"]) {
     env.MOCK_KEYCHAIN_WRITE_FAILURE = failure;
@@ -181,9 +182,9 @@ test("profile migration preserves the old login on failure and logout cannot rev
   }
   delete env.MOCK_KEYCHAIN_WRITE_FAILURE;
   assert.equal((await run(status)).authenticated, true);
-  assert.deepEqual(JSON.parse(await readFile(keys)), { [aimKey(ref)]: token });
+  assert.deepEqual(JSON.parse(await readFile(keys)), { [aimKey(ref)]: token, [legacyKey(ref)]: "stale" });
   // If an older CLI left a different login, the new one is authoritative.
-  await writeFile(keys, JSON.stringify({ [aimKey(ref)]: token, [legacyKey(ref)]: "stale" }));
+  await writeFile(keys, JSON.stringify({ ...old, [previousKey(ref)]: "older", [aimKey(ref)]: token }));
   assert.equal((await run(status)).authenticated, true);
   env.MOCK_KEYCHAIN_DELETE_FAILURE = "1";
   await run(["auth", "logout"], "CONFIG_CONFLICT");

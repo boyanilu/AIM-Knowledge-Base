@@ -73,7 +73,7 @@ function dependencies(options: {
 
 describe('dsh-kg CLI', () => {
   it('recognizes a pnpm bin symlink as the direct CLI entry without treating an import as execution', () => {
-    const cliPath = join(tmpdir(), 'profile', 'node_modules', '@aim-lab', 'dsh-kg', 'lib', 'cli.js')
+    const cliPath = join(tmpdir(), 'profile', 'node_modules', '@aimlab', 'dsh-kg', 'lib', 'cli.js')
     const moduleUrl = pathToFileURL(cliPath).href
     const resolveRealPath = vi.fn((path: string) => path === '/profile/node_modules/.bin/dsh-kg'
       ? cliPath

@@ -1,5 +1,6 @@
 [project]
 name = "sag-api"
+authors = [{ name = "aimlab" }]
 version = "0.1.0"
 description = "sag — 开源知识库平台后端（FastAPI + AIM Knowledge Engine）"
 readme = { text = "SAG API — FastAPI backend for the SAG knowledge platform.", content-type = "text/markdown" }

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { name, version } from "./support/entry.mjs";
 
-assert.equal(name, "@aim-lab/aimkb-cli");
+assert.equal(name, "@aimlab/aimkb-cli");
 const archive = resolve("artifacts", name.slice(1).replace("/", "-") + "-" + version + ".tgz");
 const project = mkdtempSync(join(tmpdir(), "aimkb cli "));
 const options = { cwd: project, windowsHide: true, stdio: "inherit" };

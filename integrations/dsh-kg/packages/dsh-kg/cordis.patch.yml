@@ -1,5 +1,5 @@
 - insert:
     - id: dsh-kg
-      name: '@aim-lab/dsh-kg'
+      name: '@aimlab/dsh-kg'
       config:
         mode: local

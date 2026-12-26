@@ -1,5 +1,6 @@
 import re
 import tomllib
+from importlib.metadata import metadata
 from pathlib import Path
 
 import yaml
@@ -7,9 +8,11 @@ import yaml
 
 def test_api_and_embedded_runtime_pin_the_same_aim_engine_archive():
     root = Path(__file__).parents[3]
+    assert metadata("aimlab-sag")["Author"] == "aimlab"
     pins = set()
     for directory in (root / "apps/api", root / "integrations/dsh-kg/python/runtime"):
         project = tomllib.loads((directory / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        assert project["authors"] == [{"name": "aimlab"}]
         lock = tomllib.loads((directory / "uv.lock").read_text(encoding="utf-8"))
         assert all(pkg["name"] != "zleap-sag" for pkg in lock["package"])
         [engine] = [pkg for pkg in lock["package"] if pkg["name"] == "aimlab-sag"]

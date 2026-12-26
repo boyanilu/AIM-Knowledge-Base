@@ -1,7 +1,8 @@
 {
-  "name": "@aim-lab/dsh-brand",
+  "name": "@aimlab/dsh-brand",
+  "author": "aimlab",
   "version": "0.1.3",
-  "description": "AIM-Lab 的 DeepSeek Harness 品牌插件",
+  "description": "aimlab 的 DeepSeek Harness 品牌插件",
   "type": "module",
   "license": "MIT",
   "engines": {

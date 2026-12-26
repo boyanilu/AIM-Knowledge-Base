@@ -631,7 +631,7 @@ async def test_open_web_page_extracts_public_html_as_traceable_evidence(monkeypa
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url == "https://weather.example/guangzhou"
-        assert request.headers["user-agent"].startswith("sag-bot/")
+        assert request.headers["user-agent"] == "aimlab-bot/0.1 (+https://github.com/boyanilu/AIM-Knowledge-Base)"
         return httpx.Response(
             200,
             headers={"content-type": "text/html; charset=utf-8"},
