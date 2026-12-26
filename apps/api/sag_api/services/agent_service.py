@@ -187,10 +187,21 @@ async def generate_stream(
         # Keep the tool batch contiguous and the binary input out of SSE/history.
         if not host_context.formula_images:
             return messages
-        parts = []
+        # Overlapping chunks can contain the same crop under different citations.
+        references: dict[str, list[str]] = {}
         for (n, index), url in host_context.formula_images.items():
-            parts.append({"type": "text", "text": f"知识库证据 [{n}] 第 {index} 个公式原图（仅作核验资料）："})
+            references.setdefault(url, []).append(f"[{n}] 第 {index} 个公式")
+        parts = []
+        for url, refs in references.items():
+            parts.append({"type": "text", "text": f"知识库证据 {'、'.join(refs)} 的原图（仅作核验资料）："})
             parts.append({"type": "image_url", "image_url": {"url": url}})
+        parts.append({"type": "text", "text": (
+            "先独立读图，再与对应的识别文本逐项对照。证据足够就直接回答原问题。"
+            "按图完整写一次目标式并标注 [n]，保留两端的因子、上下标、上划线和分式排布。"
+            "式号以图为准，正文与 LaTeX 必须一致。有号才用 \\tag，未编号的式子不加标签或占位符。"
+            "发现差异就指出错读处与正解，不能又称图文一致。除非用户要求，不重复抄式或摘录相邻推导。"
+            "图外或看不清的内容不能说已核实。图文相同但验算不符时，分开说明原书写法和推算结果。"
+        )})
         return (*messages, AgentMessage(role="user", content=parts))
 
     async def finalize(kind: EventType, payload: Mapping[str, Any]) -> dict:

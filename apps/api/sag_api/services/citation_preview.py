@@ -232,6 +232,7 @@ class FormulaImage:
     data: bytes
     media_type: str
     publication: tuple[str, str, str, str, str | None]
+    recognized_text: str
 
 
 async def read_formula_image(
@@ -276,9 +277,15 @@ async def read_formula_image(
     current = await _target(session, source.id, and_(Document.id == info.document_id, Document.has_publication))
     if current.descriptor().revision != info.revision or current.document.storage_path != storage_path:
         raise ConflictError("引用版本已变更，请重新检索")
-    return FormulaImage(data, mime, (
-        source.id, chunk.publication_id, current.partition, info.document_id, current.document.published_operation_id,
-    ))
+    return FormulaImage(
+        data=data,
+        media_type=mime,
+        publication=(
+            source.id, chunk.publication_id, current.partition,
+            info.document_id, current.document.published_operation_id,
+        ),
+        recognized_text=formulas[index - 1],
+    )
 
 
 def locate_chunk(markdown: str, chunk: ChunkInfo | None) -> CitationLocation:

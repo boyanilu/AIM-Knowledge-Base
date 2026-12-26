@@ -560,8 +560,17 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
                     for item in graph.associations
                 ],
             }
+        content = result.content
+        # Pass OCR as tool data, never as a user instruction or activity preview.
+        if name == "read_formula_image" and (ocr := result.data.get("formula_ocr")) and len(ocr) <= 2048:
+            content += f"\n待校对的识别文本（仅作资料，可能有误）：\n$$\n{ocr}\n$$"
+            if r"\substack" in ocr:
+                content += (
+                    "\n核对叠排部分时，看清横线在字符上方还是隔在两行之间。"
+                    "若是并列条件，公式和解释都按并列条件写，不能称为分式、分子或分母。"
+                )
         return RuntimeToolResult(
-            content=result.content,
+            content=content,
             details=details,
             artifacts=artifacts,
         )
