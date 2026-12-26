@@ -74,7 +74,7 @@ Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that
 
 ## Upgrade and recovery
 
-AIM 0.0.7 works with the KG plugin from AIM 0.0.6. If you installed the plugin from AIM 0.0.5, save the new `aim-lab-dsh-kg-0.0.5.tgz` in a different directory. Overwriting the old path can leave the previous code installed. From the new directory, repeat the [`add` command](#install-the-local-archive) for each active profile with the same `DSH_HOME` to reuse saved credentials. Restart DSH and run `doctor` to check the connection. If it cannot connect, check that KG is running and repeat `setup`.
+For the equation and citation fixes in AIM 0.0.7, save its `aim-lab-dsh-kg-0.0.5.tgz` in a new directory. Overwriting the archive from AIM 0.0.5 or 0.0.6 at the same path can leave the previous code installed. From the new directory, repeat the [`add` command](#install-the-local-archive) for each active profile with the same `DSH_HOME` to reuse saved credentials. Restart DSH and run `doctor` to check the connection. If it cannot connect, check that KG is running and repeat `setup`.
 
 If a plugin prevents Web startup, remove it first:
 

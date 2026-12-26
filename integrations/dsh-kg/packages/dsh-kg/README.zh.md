@@ -74,7 +74,7 @@ dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
 
 ## 升级与恢复
 
-升级到 AIM 0.0.7 时，可以继续使用 AIM 0.0.6 随附的 KG 插件。如果插件来自 AIM 0.0.5，请将新的 `aim-lab-dsh-kg-0.0.5.tgz` 保存在新目录。直接覆盖旧包可能导致 DSH 继续使用旧代码。在新目录中为各个使用中的 profile 重新运行 [`add` 命令](#安装本地包)，保留原来的 `DSH_HOME` 即可复用已保存的凭据。重启 DSH 后运行 `doctor` 检查连接。若连接失败，先确认 KG 已启动，再重新执行 `setup`。
+AIM 0.0.7 随附的插件修复了相邻公式显示和引用定位问题。请将新的 `aim-lab-dsh-kg-0.0.5.tgz` 保存在新目录。直接覆盖 AIM 0.0.5 或 0.0.6 的同名安装包可能导致 DSH 继续使用旧代码。在新目录中为各个使用中的 profile 重新运行 [`add` 命令](#安装本地包)，保留原来的 `DSH_HOME` 即可复用已保存的凭据。重启 DSH 后运行 `doctor` 检查连接。若连接失败，先确认 KG 已启动，再重新执行 `setup`。
 
 若插件阻止 Web 启动，可以先运行：
 

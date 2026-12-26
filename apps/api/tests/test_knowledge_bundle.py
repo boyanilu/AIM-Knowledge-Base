@@ -19,6 +19,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.datastructures import UploadFile
 
 from sag_api.core.paths import storage_id
+from tests.test_image_vectors import _make_png
+
+# A valid thumbnail keeps file-transfer tests offline even with image embedding enabled.
+_PAGE_PNG = _make_png(1, 1)
 
 
 class Queue:
@@ -140,7 +144,7 @@ async def _source_with_documents(session, tmp_path: Path, *, filename="manual.pd
     )
     assets = parsed.with_suffix(".assets")
     (assets / "images").mkdir(parents=True)
-    (assets / "images" / "page.png").write_bytes(b"PNG")
+    (assets / "images" / "page.png").write_bytes(_PAGE_PNG)
     session.add(
         Job(
             type=JobType.PROCESS_DOCUMENT,
@@ -1238,7 +1242,7 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
             assert parser["filename"] == parsed_path.name
             assert parser["assets_filename"] == assets.name
             assert archive.read(f"{root}/{parser['path']}") == parsed_path.read_bytes()
-            assert archive.read(f"{root}/{parser['assets_path']}/images/page.png") == b"PNG"
+            assert archive.read(f"{root}/{parser['assets_path']}/images/page.png") == _PAGE_PNG
 
 
 def test_archive_validation_rejects_traversal(tmp_path):
@@ -1636,7 +1640,7 @@ async def _check_restored_image(session, source, storage, engine, upload_dir, mo
         link = parsed.text.split("![page](", 1)[1].split(")", 1)[0]
         assert link.startswith(f"{base}/assets/") and link.endswith(f"?publication={doc.sag_source_id}")
         image = await client.get(link)
-        assert image.status_code == 200 and image.content == b"PNG"
+        assert image.status_code == 200 and image.content == _PAGE_PNG
         assert (await client.get(link.partition("?")[0])).status_code == 404
 
         # A sibling directory with an identically named sidecar is not this document's publication.

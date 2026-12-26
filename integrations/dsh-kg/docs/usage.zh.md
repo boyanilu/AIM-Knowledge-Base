@@ -20,7 +20,7 @@
 npm install --global @deepseek-ai/dsh@0.3.0-rc.4
 ```
 
-在安装包所在目录执行以下命令。升级到 AIM 0.0.7 时，可以继续使用 AIM 0.0.6 随附的 KG 插件。如果插件来自 AIM 0.0.5，请将同名新包保存在新目录，在该目录为各个使用中的 profile 重新执行 `add` 并重启 DSH。
+AIM 0.0.7 随附的插件修复了相邻公式显示和引用定位问题。安装包和 AIM 0.0.5、0.0.6 中的文件同名，请把新包保存到新目录，在该目录为各个使用中的 profile 执行 `add` 并重启 DSH。
 
 ```sh
 dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz

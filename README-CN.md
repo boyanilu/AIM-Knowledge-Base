@@ -218,7 +218,7 @@ Agent 会在本轮知识范围内检索、流式生成回答，并附上可点�
 
 通过 `@aim-lab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.5** 已在 **DeepSeek Harness 0.3.0-rc.4** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
 
-启动知识库，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载插件，或按[打包说明](integrations/dsh-kg/docs/releasing.md)自行构建。**已安装 AIM 0.0.6 随附的 KG 插件，升级到 0.0.7 时可继续使用。** 如果插件来自 AIM 0.0.5，请把同名新包下载到新目录，保留文件名，在该目录为每个使用中的 profile 执行下列命令，重启 DSH 后即可使用连接设置和图片检索。
+启动知识库，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载插件，或按[打包说明](integrations/dsh-kg/docs/releasing.md)自行构建。**要使用 AIM 0.0.7 修复的公式显示和引用定位功能，已安装插件 0.0.5 的用户也需换用本次随附的安装包。** 文件名未变，请把新包保存到新目录，在该目录为[使用中的各个 profile](integrations/dsh-kg/docs/usage.zh.md#安装并启动) 执行 `add`，然后重启 DSH。
 
 ```sh
 dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz

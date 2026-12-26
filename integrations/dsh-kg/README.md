@@ -8,7 +8,7 @@ dsh-kg 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) �
 
 插件 `0.0.5` 已在 DeepSeek Harness `0.3.0-rc.4` 上验证。默认连接已运行的 KG，无需 Python。高级 embedded 模式使用 `zleap-sag==0.15.0`。
 
-升级到 AIM 0.0.7 时，可以继续使用 AIM 0.0.6 随附的 KG 插件。如果插件来自 AIM 0.0.5，请将新的 `aim-lab-dsh-kg-0.0.5.tgz` 保存在新目录，在该目录为各个使用中的 profile 重新执行下方的 `add` 命令并重启 DSH。单独升级 DSH 宿主时，在 `>=0.3.0-rc.1 <1.0.0-0` 范围内（含预发布版）无需同步升级插件。
+AIM 0.0.7 随附的插件修复了相邻公式显示和引用定位问题。安装包仍叫 `aim-lab-dsh-kg-0.0.5.tgz`。请把新包保存到新目录，在该目录为各个使用中的 profile 执行下方的 `add` 命令并重启 DSH。单独升级 DSH 宿主时，在 `>=0.3.0-rc.1 <1.0.0-0` 范围内（含预发布版）无需同步升级插件。
 
 先启动 KG，准备 Node.js 24.22.3 和 pnpm 11.7.0。如果尚未安装 dsh，可以运行 `npm install --global @deepseek-ai/dsh@0.3.0-rc.4`。
 
