@@ -41,7 +41,7 @@ Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启�
 
 桌面版仅发布 Windows x64 安装包。请在 [AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-<版本>-win-x64.exe`。正式版会先显示为 Latest，Windows 构建和质量检查通过后才会出现安装包。旧版本可能没有安装包。
 
-- 安装器使用 NSIS，当前未签名，Windows 可能显示“未知发布者”。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 对照同一版本的 `SHA256SUMS.txt`。
+- NSIS 安装器和 Windows「已安装的应用」中的发布方为 `aimlab`。安装器当前未签名，Windows 安全提示仍可能显示“未知发布者”。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 对照同一版本的 `SHA256SUMS.txt`。
 - 客户端后台检查更新。点击“下载更新”后才下载，完成后点击“重启并安装”才安装。普通退出或重启会保留原版本。
 
 ## GitHub 发布流程
@@ -91,7 +91,7 @@ node ../../scripts/desktop-update-feed.mjs --verify "v$version" release
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `SAG_DESKTOP_APP_ID` | Windows `io.github.boyanilu.aimkb`，macOS `ai.zleap.sag` | 应用唯一标识；首次公开发布后不得随意修改 |
+| `SAG_DESKTOP_APP_ID` | Windows `io.github.boyanilu.aimkb`，macOS `ai.aimlab.sag` | 应用唯一标识。更新已签名的 macOS 发行版时，显式传入原有的 Bundle ID，避免改变签名身份。 |
 | `SAG_DESKTOP_API_PORT` | `8000` | 本地 API 首选端口，运行时自动处理冲突 |
 | `SAG_DESKTOP_WEB_PORT` | `32100` | 本地 Web 首选端口；被占用时向后寻找可用端口 |
 | `SAG_UPDATE_GITHUB_REPOSITORY` | 未设置 | GitHub 更新源，格式 `owner/repository`。正式流水线传入 `boyanilu/AIM-Knowledge-Base` |

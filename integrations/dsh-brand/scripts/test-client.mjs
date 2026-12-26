@@ -69,7 +69,7 @@ vm.createContext(context);
 vm.runInContext(readFileSync(join(root, "client.js"), "utf8"), context, { filename: "client.js" });
 
 check(captured !== null, "client.js did not call window.__ModuleLoader__.load");
-check(captured?.id === "@aim-lab/dsh-brand", `unexpected module id: ${captured?.id}`);
+check(captured?.id === "@aimlab/dsh-brand", `unexpected module id: ${captured?.id}`);
 
 const registrations = [];
 const slots = {

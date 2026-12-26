@@ -17,7 +17,7 @@ async function archive(t) {
   await writeFile(path.join(root, 'package/dist/cli.js'), 'CLI entry');
   const { name, version, filename } = cliPackage;
   const pack = async (changes = {}) => {
-    const manifest = { name, version, bin: { aimkb: 'dist/cli.js' }, ...changes };
+    const manifest = { name, version, author: 'aimlab', bin: { aimkb: 'dist/cli.js' }, ...changes };
     await writeFile(path.join(root, 'package/package.json'), JSON.stringify(manifest));
     execFileSync('tar', ['-czf', filename, '-C', '..', 'package'], { cwd: directory });
   };
@@ -31,7 +31,7 @@ test('release notes offer the versioned CLI and its npm installation command', a
   const notes = execFileSync(process.execPath, ['scripts/cli-release-asset.mjs', directory, url], {
     cwd: new URL('../../', import.meta.url), encoding: 'utf8',
   });
-  const filename = `aim-lab-aimkb-cli-${cliPackage.version}.tgz`;
+  const filename = `aimlab-aimkb-cli-${cliPackage.version}.tgz`;
   assert.ok(notes.includes(`[${filename}](${url}/${filename})`));
   assert.ok(notes.includes(`npm install -g --ignore-scripts ./${filename}`));
   assert.ok(notes.includes('aimkb --json version'));
@@ -39,7 +39,7 @@ test('release notes offer the versioned CLI and its npm installation command', a
 
 test('CLI publication rejects stale archives, wrong manifests and a missing skill', async (t) => {
   const { directory, pack, skill } = await archive(t);
-  for (const changes of [{ name: '@other/cli' }, { version: '0.0.0-local' }, { bin: { aimkb: 'other.js' } }]) {
+  for (const changes of [{ name: '@other/cli' }, { author: 'other' }, { version: '0.0.0-local' }, { bin: { aimkb: 'other.js' } }]) {
     await pack(changes);
     assert.throws(() => verifyCliPackage(directory), /Unexpected CLI package/);
   }

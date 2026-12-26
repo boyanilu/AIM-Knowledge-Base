@@ -1,5 +1,6 @@
 {
-  "name": "@aim-lab/dsh-kg",
+  "name": "@aimlab/dsh-kg",
+  "author": "aimlab",
   "description": "在对话中搜索 AIM 知识库、查看图片、上传和管理文档。",
   "version": "0.0.5",
   "keywords": [

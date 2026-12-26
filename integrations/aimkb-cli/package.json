@@ -1,5 +1,6 @@
 {
-  "name": "@aim-lab/aimkb-cli",
+  "name": "@aimlab/aimkb-cli",
+  "author": "aimlab",
   "version": "0.11.0",
   "description": "Personal AIM-KB CLI for knowledge search, evidence and document management",
   "type": "module",

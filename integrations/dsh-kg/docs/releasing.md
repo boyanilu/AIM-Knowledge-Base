@@ -4,15 +4,17 @@ The [release workflow](../../../.github/workflows/release.yml) attaches three DS
 
 | Package | Release asset |
 | --- | --- |
-| [Knowledge base](../README.md) | `aim-lab-dsh-kg-<version>.tgz` |
-| [Branding](../../dsh-brand/README.md) | `aim-lab-dsh-brand-<version>.tgz` |
-| [No-web-search preset](../../dsh-no-web-search-preset/README.md) | `local-dsh-no-web-search-preset-<version>.tgz` |
+| [Knowledge base](../README.md) | `aimlab-dsh-kg-<version>.tgz` |
+| [Branding](../../dsh-brand/README.md) | `aimlab-dsh-brand-<version>.tgz` |
+| [No-web-search preset](../../dsh-no-web-search-preset/README.md) | `aimlab-dsh-no-web-search-preset-<version>.tgz` |
 
-Download the packages you want. Run `dsh plugin --profile web add ./<filename>.tgz` for each archive in your download directory, then restart the Web profile. The preset is optional and leaves the standard preset selected.
+Download the packages you want. When upgrading from the old scopes, remove only the corresponding old packages first. For example, run `dsh plugin --profile web remove @aim-lab/dsh-kg` for KG. The previous branding and preset packages were `@aim-lab/dsh-brand` and `@local/dsh-no-web-search-preset`. Switch back to the standard preset before removing the old preset.
+
+Keep the same `DSH_HOME` and update any explicit package names in profile patches. Run `dsh plugin --profile web add ./<filename>.tgz` for each archive in your download directory, then restart the Web profile. The preset is optional and leaves the standard preset selected.
 
 ## Compatibility
 
-`@aim-lab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.5` uses [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) for development and CI. Embedded mode uses [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) (`aimlab-sag==0.0.1`). The application and plugins have independent versions.
+`@aimlab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.5` uses [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) for development and CI. Embedded mode uses [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) (`aimlab-sag==0.0.1`). The application and plugins have independent versions.
 
 All three archives were tested together in clean Web profiles on DSH `0.3.0-rc.3` and [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4). On both hosts, the KG plugin upgraded from `0.0.4` to `0.0.5` and all 12 tools worked after installation.
 

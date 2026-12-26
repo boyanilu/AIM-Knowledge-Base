@@ -1,4 +1,5 @@
-// Native releases are built on the target OS. Keep the existing Mac signing identity.
+// Native releases are built on the target OS. Preserve the published Windows upgrade identity.
+const { author } = require("./package.json");
 const windows = process.platform === "win32";
 const windowsProduct = "AIM Knowledge Base";
 const updateBaseUrl = process.env.SAG_UPDATE_BASE_URL?.replace(/\/+$/, "");
@@ -29,17 +30,17 @@ const publish = githubPublishConfig(updateGitHubRepository)
 
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
-  appId: process.env.SAG_DESKTOP_APP_ID || (windows ? "io.github.boyanilu.aimkb" : "ai.zleap.sag"),
+  appId: process.env.SAG_DESKTOP_APP_ID || (windows ? "io.github.boyanilu.aimkb" : "ai.aimlab.sag"),
   productName: windows ? windowsProduct : "SAG",
   ...(windows && {
     extraMetadata: {
       name: "aim-knowledge-base-desktop",
       productName: windowsProduct,
       description: "AIM Knowledge Base for Windows",
-      author: { name: "AIM Knowledge Base contributors" },
+      author: { name: author },
     },
   }),
-  copyright: windows ? "Copyright © AIM Knowledge Base contributors" : "Copyright © Zleap AI",
+  copyright: `Copyright © ${author}`,
   asar: true,
   compression: "normal",
   npmRebuild: false,

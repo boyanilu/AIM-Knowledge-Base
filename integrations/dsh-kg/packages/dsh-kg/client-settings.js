@@ -200,5 +200,5 @@ export function registerConnectionSettings(ctx, React, { Button, Input }) {
   ctx.effect(() => ctx.locale.register(NS, messages))
   const name = 'plugins.bundle.config'
   ctx.effect(() => ctx.configForms.whileServed(['dsh-kg'], () =>
-    ctx.slots.inject(name, () => ctx.slots.register({ name, key: '@aim-lab/dsh-kg', locale: NS }, ConnectionSettings))))
+    ctx.slots.inject(name, () => ctx.slots.register({ name, key: '@aimlab/dsh-kg', locale: NS }, ConnectionSettings))))
 }

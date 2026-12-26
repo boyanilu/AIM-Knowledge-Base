@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from sag_api.connectors.web import extract_web_markdown, extract_web_title
+from sag_api.connectors.web import WEB_USER_AGENT, extract_web_markdown, extract_web_title
 from sag_api.core.config import settings
 from sag_api.core.logging import get_logger
 from sag_api.enums import SEARCH_STRATEGIES, normalize_search_strategy
@@ -695,7 +695,7 @@ async def _download_public_web_page(url: str) -> tuple[str, str]:
         async with httpx.AsyncClient(
             timeout=timeout_seconds,
             follow_redirects=False,
-            headers={"User-Agent": "sag-bot/0.1 (+https://github.com/Zleap-AI/SAG)"},
+            headers={"User-Agent": WEB_USER_AGENT},
         ) as client:
             for _ in range(_WEB_PAGE_MAX_REDIRECTS + 1):
                 async with client.stream("GET", current_url) as response:
