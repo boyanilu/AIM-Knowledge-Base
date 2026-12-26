@@ -16,14 +16,14 @@ const { values } = parseArgs({ options: { evidence: { type: 'string' }, help: { 
 if (values.help) {
   console.log('Usage: node scripts/run-live-kg.mjs [--evidence <new disposable directory>]')
   console.log('Prerequisites: set AIM_API_ROOT to the installed API directory and run pnpm run build. On Windows set DSH_BIN and PNPM_CLI to the Node entry points for the host and package manager.')
-  console.log('Uses the published zleap-sag 0.15.0 and real KG HTTP/MCP/SQLite/LanceDB, with deterministic local extraction/embedding responses. External model quality is not validated.')
+  console.log('Uses the pinned aimlab-sag 0.0.1 and real KG HTTP/MCP/SQLite/LanceDB, with deterministic local extraction/embedding responses. External model quality is not validated.')
   process.exit(0)
 }
 const integrationRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const apiRoot = process.env.AIM_API_ROOT ? resolve(process.env.AIM_API_ROOT) : resolve(integrationRoot, '../../apps/api')
 const python = join(apiRoot, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
-const engine = await promisify(execFile)(python, ['-c', 'import importlib.metadata; print(importlib.metadata.version("zleap-sag"))'])
-assert.equal(engine.stdout.trim(), '0.15.0', 'Install the pinned published API dependencies first')
+const engine = await promisify(execFile)(python, ['-I', '-c', 'import aimlab.sag, importlib.metadata as m; assert m.version("aimlab-sag") == aimlab.sag.__version__; print(aimlab.sag.__version__)'])
+assert.equal(engine.stdout.trim(), '0.0.1', 'Install the pinned API dependencies first')
 const evidence = values.evidence ? resolve(values.evidence) : await mkdtemp(join(tmpdir(), 'dsh-kg-real-'))
 await mkdir(evidence, { recursive: true })
 assert.deepEqual(await readdir(evidence), [], 'Use a new, empty evidence directory to keep acceptance storage isolated')
@@ -148,7 +148,7 @@ async function check(readOnly = false) {
     assert.equal(outcome.code, 0, `Registered tools acceptance failed (${readOnly ? 'after API restart' : 'main path'}); inspect acceptance logs`)
   } finally { clearTimeout(timer) }
 }
-const summary = { backend: 'real KG API', engine: 'published zleap-sag 0.15.0', modelBoundary: 'deterministic-local-fixture',
+const summary = { backend: 'real KG API', engine: `aimlab-sag ${engine.stdout.trim()}`, modelBoundary: 'deterministic-local-fixture',
   dshVersion: hostManifest.version, packageArchive: archive, profileDir, installedPackage,
   externalModelsValidated: false, apiOrigin: origin, modelOrigin: `http://127.0.0.1:${modelPort}/v1`, evidenceDirectory: evidence, completed: false, ownedProcessesStopped: false }
 let api

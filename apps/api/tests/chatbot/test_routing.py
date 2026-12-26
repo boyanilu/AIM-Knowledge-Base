@@ -36,10 +36,10 @@ async def test_concurrent_durable_and_query_adapters(isolate, monkeypatch, keyle
             {**isolate.environment.env, "SAG_CHATBOT_LLM_API_KEY": "", "SAG_CHATBOT_EMBEDDING_API_KEY": ""}
         )
     import litellm
+    from aimlab.sag.config import EmbeddingConfig, LLMConfig
+    from aimlab.sag.core.adapters import registry
+    from aimlab.sag.core.ai.models import LLMMessage
     from openai import AsyncOpenAI
-    from zleap.sag.config import EmbeddingConfig, LLMConfig
-    from zleap.sag.core.adapters import registry
-    from zleap.sag.core.ai.models import LLMMessage
 
     calls = []
 
@@ -212,7 +212,7 @@ async def test_search_reader_scope_covers_raw_bulk_and_event_entries(isolate):
 
     async def engine_search(request):
         seen.append(rt.query_scope.get())
-        # SearchOutcome.from_result accepts a zleap-like chunk response.
+        # SearchOutcome.from_result accepts a SAG-like chunk response.
         return SimpleNamespace(query=request.query, chunks=[], stats={})
 
     engine = SimpleNamespace(resources=SimpleNamespace(embedding=Embedding(), vector=Vector()), search=engine_search)
@@ -224,7 +224,7 @@ async def test_search_reader_scope_covers_raw_bulk_and_event_entries(isolate):
         async def use(self, *args):
             yield engine
 
-        def zleap_engine_strategy(self, strategy):
+        def engine_strategy(self, strategy):
             return strategy
 
         async def ensure_read_runtime(self, *args):
@@ -432,10 +432,10 @@ async def test_real_document_import_rebuild_and_concurrent_search(isolate, monke
 @pytest.mark.parametrize("fail_after_query", [False, True])
 async def test_stdio_loads_saved_connections_and_closes_policy(isolate, database, monkeypatch, fail_after_query):
     import litellm
+    from aimlab.sag.config import LLMConfig
+    from aimlab.sag.core.adapters import registry
+    from aimlab.sag.core.ai.models import LLMMessage
     from openai import AsyncOpenAI
-    from zleap.sag.config import LLMConfig
-    from zleap.sag.core.adapters import registry
-    from zleap.sag.core.ai.models import LLMMessage
 
     from sag_api.db.models import Source
     from sag_api.mcp import server

@@ -55,7 +55,7 @@ Upload a document once. AIM Knowledge Base parses it, splits it into chunks, emb
 | Source tracing | Open any result or citation back to the exact original chunk |
 | Knowledge graph | Inspect events, entities, and their queryable associations |
 | Agent chat | Multi-turn answers grounded in selected sources, with clickable citations |
-| Integration | Self-hosted REST/OpenAPI, OpenAI-compatible chat, MCP, and the `zleap-sag` Python package |
+| Integration | Self-hosted REST/OpenAPI, OpenAI-compatible chat, MCP, and the `aimlab-sag` Python package |
 
 The product is deliberately local-first and single-user. It starts with SQLite and LanceDB, requires no external database, and keeps a clear path to PostgreSQL/pgvector and other production backends.
 
@@ -302,7 +302,7 @@ On first launch, `password` mode guides you through creating an email and passwo
 
 ### System boundaries
 
-SAG has a separated Next.js frontend and FastAPI backend. The backend is a reference application built on the public `zleap-sag` Python engine. You can reuse the complete backend from another frontend, or embed `zleap-sag` directly in a Python service of your own.
+AIM Knowledge Base uses Next.js for the frontend and FastAPI for the backend. You can connect a different frontend to this API or embed [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) in your own Python service.
 
 ### Repository map
 
@@ -316,7 +316,7 @@ apps/
     │   ├── connectors/     File/web source connectors and registry
     │   ├── parsing/        MarkItDown and MinerU normalization
     │   ├── jobs/           Background ingest → extract state machine
-    │   ├── sag/            zleap-sag adapter for engine lifecycle and queries
+    │   ├── sag/            aimlab-sag adapter for engine lifecycle and queries
     │   ├── generation/     Retrieved evidence → streamed cited answer
     │   ├── mcp/            Knowledge MCP server and HTTP mount
     │   ├── services/       Application/domain orchestration
@@ -365,14 +365,16 @@ cd apps/web && npm run build
 
 Stable releases build the Windows x64 installer after publishing the CLI and DSH packages. Download `AIM-Knowledge-Base-Setup-*-win-x64.exe` from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases). It bundles the Next.js workbench and local FastAPI backend. The [desktop guide](apps/desktop/README.md) covers installation, updates, data locations and release recovery.
 
-### Use `zleap-sag` directly
+### Use AIM Knowledge Engine directly
 
-[`zleap-sag`](https://pypi.org/project/zleap-sag/) is the continuously maintained Python engine behind the SAG application. Distribution name: `zleap-sag`; import path: `zleap.sag`; Python: 3.11+; license: MIT. The application currently requires `zleap-sag==0.15.0`.
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API and embedded DSH runtime pin the same source archive and verify its SHA-256 digest.
 
-Install the zero-infrastructure local stack:
+From the platform root, install the locked version as shown below. Keep any extras your installation uses, including `--extra postgres` for PostgreSQL. The package rename preserves `SAG_` settings and storage formats. Existing indexes remain usable with the same model and vector dimensions.
 
 ```bash
-pip install zleap-sag==0.15.0
+cd apps/api
+uv sync --frozen --python 3.12
+uv run --no-sync python -c "import aimlab.sag as sag; print(sag.__version__)"
 ```
 
 With an existing `knowledge.md` and working model credentials, run the complete ingest → extract → search lifecycle:
@@ -381,9 +383,9 @@ With an existing `knowledge.md` and working model credentials, run the complete 
 import asyncio
 from pathlib import Path
 
-from zleap.sag import DataEngine, EngineConfig
-from zleap.sag.config import EmbeddingConfig, LLMConfig
-from zleap.sag.pipeline import SearchOptions, SearchRequest, SearchScope
+from aimlab.sag import DataEngine, EngineConfig
+from aimlab.sag.config import EmbeddingConfig, LLMConfig
+from aimlab.sag.pipeline import SearchOptions, SearchRequest, SearchScope
 
 
 async def main() -> None:
@@ -440,7 +442,7 @@ export EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B
 ```
 
 ```python
-from zleap.sag import EngineConfig
+from aimlab.sag import EngineConfig
 
 config = EngineConfig.from_env()
 ```
@@ -460,7 +462,7 @@ config = EngineConfig.from_env()
 | `await engine.search(request)` | Search with an explicit `SearchRequest` (query, scope, options); return a `SearchResult` with `chunks`, `events`, and `stats` |
 | `await engine.init_schema()` | Idempotently initialize production schemas; not needed for the default local stack |
 
-Pipeline request and result types are available from `zleap.sag.pipeline`: `ParsedSource`, `ChunkSet`, `ChunkSetRef`, `EventSetRef`, `SearchRequest`, and `SearchResult`. All engine exceptions derive from `SagError` in `zleap.sag.exceptions`, so application boundaries can catch one base type.
+Pipeline request and result types are available from `aimlab.sag.pipeline`: `ParsedSource`, `ChunkSet`, `ChunkSetRef`, `EventSetRef`, `SearchRequest`, and `SearchResult`. All engine exceptions derive from `SagError` in `aimlab.sag.exceptions`, so application boundaries can catch one base type.
 
 #### Retrieval modes
 
@@ -471,7 +473,7 @@ Pipeline request and result types are available from `zleap.sag.pipeline`: `Pars
 | Precise | `multi` | Combines entity relationships with LLM reranking for more complete results |
 | JEV reranking | `multi_jev` | Scores recalled and graph-expanded evidence through an independent JEV service |
 
-These are the application/API strategy names; the application maps `multi` to the Python engine's `full_expand` and `multi_es_fast` to `pruned_expand_rff`. Availability depends on storage capabilities: `multi_es_fast` requires lexical search support.
+The API maps `multi` to the engine's `full_expand` and `multi_es_fast` to `pruned_expand_rff`. Both need lexical search, including when entity extraction returns no matches. With bare pgvector or OceanBase vector storage, AIM uses `vector` for these requests and keeps the saved settings. An explicit JEV request still requires a compatible backend and a configured JEV service.
 
 Configure 302.AI, TypeSafe, or a custom JEV service in **Settings → Knowledge → Retrieval** (default model: `jev-latest`, separate API key), then select **JEV reranking**. Saving the service alone does not enable it. The default deadline is 30 seconds; failures return an error unless coarse fallback is enabled.
 
@@ -482,13 +484,15 @@ JEV supports LanceDB and Elasticsearch. Support for pgvector is currently unavai
 | Deployment | Relational storage | Vector storage | Package extra |
 | --- | --- | --- | --- |
 | Local default | SQLite | LanceDB | none |
-| Single database | PostgreSQL | pgvector | `zleap-sag[postgres]` |
-| Production split | MySQL/PostgreSQL/OceanBase | Elasticsearch | `zleap-sag[mysql]`, `[postgres]`, `[es]` |
-| Single database | OceanBase 4.3.3+ | OceanBase vector | `zleap-sag[mysql]` |
+| Single database | PostgreSQL | pgvector | `aimlab-sag[postgres]` |
+| Production split | MySQL/PostgreSQL/OceanBase | Elasticsearch | `aimlab-sag[mysql]`, `[postgres]`, `[es]` |
+| Single database | OceanBase 4.3.3+ | OceanBase vector | `aimlab-sag[mysql]` |
+
+For PostgreSQL, set the embedding dimensions to match the model. pgvector keeps its cosine HNSW indexes for up to 2,000 dimensions. Wider vectors, including the 2,560-dimensional Compose preset, use full-precision exact search and may take longer on large collections.
 
 Changing `EngineConfig` changes the backend without changing ingest/extract/search calls. Each `DataEngine` instance owns its connections and resources; close it with `async with` or `aclose()`.
 
-For the full package configuration, extras, examples, and changelog, see the [`zleap-sag` package page](https://pypi.org/project/zleap-sag/).
+For the full package configuration, extras, examples, and changelog, see the [AIM Knowledge Engine repository](https://github.com/boyanilu/AIM-Knowledge-Engine).
 
 ### Build your own frontend with the SAG backend
 

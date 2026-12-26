@@ -99,7 +99,7 @@ async def test_health_ready_and_upload_whitelist():
 
             # 创建信源必须同步建立引擎父记录；增量加载器会直接写 article，
             # 缺少该记录时将触发 FOREIGN KEY constraint failed。
-            from zleap.sag.db import DataSource
+            from aimlab.sag.db import DataSource
 
             from sag_api.core.db import SessionLocal
             from sag_api.db.models import Source

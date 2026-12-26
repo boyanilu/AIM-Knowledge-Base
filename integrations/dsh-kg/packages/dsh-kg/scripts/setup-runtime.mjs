@@ -12,12 +12,14 @@ function option(name) {
 
 function run(command, commandArgs, options = {}) {
   const result = spawnSync(command, commandArgs, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options })
+  if (result.error) throw result.error
   if (result.status !== 0) throw new Error(result.stderr.trim() || `${command} exited ${result.status}`)
   return result.stdout.trim()
 }
 
 const python = option('--python')
 const target = resolve(option('--target'))
+const postgres = args.includes('--postgres')
 const version = run(python, ['-c', 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")'])
 const [major, minor] = version.split('.').map(Number)
 if (major < 3 || (major === 3 && minor < 11)) throw new Error(`Python 3.11+ is required; got ${version}`)
@@ -36,12 +38,14 @@ for (const candidate of candidates) {
 }
 if (!project) throw new Error('bundled dsh-kg runtime project is missing')
 
-const environment = join(target, 'dsh-kg-runtime-0.15.0')
+// Syncing a local profile must not remove the drivers used by a PostgreSQL profile.
+const environment = join(target, `dsh-kg-runtime-aimlab-0.0.1${postgres ? '-postgres' : ''}`)
 await mkdir(target, { recursive: true })
-run('uv', ['venv', '--python', python, environment])
-run('uv', ['sync', '--frozen', '--no-dev', '--project', project], {
+const extras = postgres ? ['--extra', 'postgres'] : []
+run('uv', ['sync', '--python', python, '--frozen', '--no-dev', '--no-editable', '--project', project, ...extras], {
   env: { ...process.env, UV_PROJECT_ENVIRONMENT: environment, PATH: `${process.env.PATH ?? ''}${delimiter}${dirname(python)}` },
 })
 const executable = process.platform === 'win32' ? join(environment, 'Scripts', 'python.exe') : join(environment, 'bin', 'python')
-run(executable, ['-c', "import importlib.metadata as m; assert m.version('zleap-sag') == '0.15.0'"])
+run(executable, ['-I', '-c', "import aimlab.sag, dsh_kg_runtime.__main__, importlib.metadata as m; assert m.version('aimlab-sag') == aimlab.sag.__version__ == '0.0.1'"])
+if (postgres) run(executable, ['-I', '-c', 'import asyncpg, psycopg2'])
 process.stdout.write(`${executable}\n`)

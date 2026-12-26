@@ -6,9 +6,9 @@ import json
 from hashlib import sha256
 from pathlib import Path
 
+from aimlab.sag.operations import DeleteDataSourceRequest, OperationContext
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from zleap.sag.operations import DeleteDataSourceRequest, OperationContext
 
 from sag_api.connectors import registry
 from sag_api.core.config import settings

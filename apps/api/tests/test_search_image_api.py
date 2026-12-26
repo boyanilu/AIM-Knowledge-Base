@@ -7,10 +7,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from aimlab.sag.db.models import SourceChunk
 from fastapi import Request
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import update
-from zleap.sag.db.models import SourceChunk
 
 from sag_api.api.v1 import search
 from sag_api.core.config import settings

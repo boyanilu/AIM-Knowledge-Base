@@ -1,6 +1,6 @@
 """Muse-wide LiteLLM request policy.
 
-Generation calls can apply this policy directly.  zleap-sag calls LiteLLM
+Generation calls can apply this policy directly.  aimlab-sag calls LiteLLM
 inside the dependency, so the application lifespan also installs the same
 policy as a LiteLLM pre-call hook.  This keeps provider quirks in Muse without
 patching ``site-packages``.

@@ -18,10 +18,8 @@ from uuid import uuid4
 
 import aiosqlite
 import orjson
-from sqlalchemy import DateTime, Numeric, String, and_, bindparam, delete, func, insert, inspect, or_, select, update
-from sqlalchemy.orm import aliased, selectinload
-from zleap.sag.core.storage.repositories.bundle import build_repository_bundle
-from zleap.sag.db.models import (
+from aimlab.sag.core.storage.repositories.bundle import build_repository_bundle
+from aimlab.sag.db.models import (
     Article,
     ArticleSection,
     DataSource,
@@ -33,7 +31,9 @@ from zleap.sag.db.models import (
     SourceChunk,
     SourceEvent,
 )
-from zleap.sag.modules.extract.saver import EventSaver
+from aimlab.sag.modules.extract.saver import EventSaver
+from sqlalchemy import DateTime, Numeric, String, and_, bindparam, delete, func, insert, inspect, or_, select, update
+from sqlalchemy.orm import aliased, selectinload
 
 from sag_api.core.paths import long_path, sqlite_file_uri
 from sag_api.db.models import Document, Source
@@ -430,7 +430,7 @@ async def materialize(
 
 
 async def _sweep_orphans(vector, partition: str) -> None:
-    from zleap.sag.core.adapters.models import Filter, VectorQuery
+    from aimlab.sag.core.adapters.models import Filter, VectorQuery
 
     names = await vector.schema_object_names()
     collections = sorted({collection for collection, _ in ROLE_STORAGE.values()} & names)
@@ -467,8 +467,8 @@ async def _has_partition(relational, config, partition: str) -> bool:
 
 async def drop_import_partition(manager: EngineManager, partition_id: str) -> None:
     """Remove only a claimed unpublished ZIP partition from the existing stores."""
-    from zleap.sag.core.resources import build_storage
-    from zleap.sag.db.models import KBDocument
+    from aimlab.sag.core.resources import build_storage
+    from aimlab.sag.db.models import KBDocument
 
     if not re.fullmatch(r"kb_[0-9a-f]{24}", partition_id):
         raise ValueError("Invalid bundle partition")
@@ -493,7 +493,7 @@ async def drop_import_partition(manager: EngineManager, partition_id: str) -> No
 
 async def drop_partition(manager: EngineManager, source: Source, partition_id: str) -> None:
     """Retire exactly the reserved partition. Replays must never re-create a missing source."""
-    from zleap.sag.core.resources import build_storage
+    from aimlab.sag.core.resources import build_storage
 
     from sag_api.jobs.tasks import _require_delete_completion
     from sag_api.services.source_service import _range_delete_request

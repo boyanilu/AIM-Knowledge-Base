@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { KgRuntimeSupervisor } from '../src/runtime/supervisor.ts'
 
-function fakeRuntime(options: { health?: string; engineVersion?: string } = {}) {
+function fakeRuntime(options: { health?: string; engineVersion?: string; legacy?: boolean } = {}) {
   const stdin = new PassThrough()
   const stdout = new PassThrough()
   let doneResolve!: (value: { exitCode: number | null; signal: NodeJS.Signals | null }) => void
@@ -15,7 +15,8 @@ function fakeRuntime(options: { health?: string; engineVersion?: string } = {}) 
       if (request.method === 'initialize') {
         stdout.write(`${JSON.stringify({
           jsonrpc: '2.0', id: request.id, result: {
-            protocolVersion: '1.0', engineVersion: options.engineVersion ?? '0.15.0',
+            protocolVersion: '1.0', engineVersion: options.engineVersion ?? '0.0.1',
+            engineDistribution: options.legacy ? undefined : 'aimlab-sag',
             health: options.health ?? 'available', evidenceRead: true, namespaces: ['product-docs'],
           },
         })}\n`)
@@ -68,7 +69,13 @@ describe('KgRuntimeSupervisor', () => {
 
   it('terminates a sidecar whose engine version fails the handshake', async () => {
     const fixture = fakeRuntime({ engineVersion: '0.9.0' })
-    await expect(KgRuntimeSupervisor.start(fixture.runtime, config)).rejects.toThrow(/0\.15\.0/)
+    await expect(KgRuntimeSupervisor.start(fixture.runtime, config)).rejects.toThrow(/0\.0\.1/)
+    expect(fixture.terminateCalls).toBe(1)
+  })
+
+  it('rejects a legacy sidecar even when the engine version matches', async () => {
+    const fixture = fakeRuntime({ legacy: true })
+    await expect(KgRuntimeSupervisor.start(fixture.runtime, config)).rejects.toThrow(/aimlab-sag.*setup-runtime.*pythonCommand/)
     expect(fixture.terminateCalls).toBe(1)
   })
 

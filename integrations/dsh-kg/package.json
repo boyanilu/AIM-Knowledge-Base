@@ -12,7 +12,7 @@
     "typecheck": "pnpm --filter @aim-lab/dsh-kg typecheck && tsc -p tsconfig.tests.json",
     "lint": "eslint packages/dsh-kg/src --max-warnings=0",
     "test": "vitest run",
-    "test:python": "uv run --project python/runtime pytest python/runtime/tests -q",
+    "test:python": "uv run --project python/runtime --frozen pytest python/runtime/tests -q",
     "check:pack": "node scripts/check-pack.mjs",
     "setup:runtime": "node scripts/setup-runtime.mjs",
     "dsh-kg": "node packages/dsh-kg/lib/cli.js",

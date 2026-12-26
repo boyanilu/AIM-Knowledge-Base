@@ -9,7 +9,7 @@ In local mode, connect to a KG server advertising `knowledge.citation_preview`. 
 - Plugin `0.0.5` was tested with DeepSeek Harness `0.3.0-rc.4`. It accepts `>=0.3.0-rc.1 <1.0.0-0`, including prereleases.
 - Use Node.js `^24.22.3` or `>=26.13.1`. This build was tested with Node.js 24.22.3 and pnpm 11.7.0. Keep both `dsh` and `pnpm` on PATH.
 - KG must support the Agent plugin settings and connector API.
-- Embedded engine: `zleap-sag==0.15.0`. See [advanced configuration](docs/embedded.md).
+- Embedded mode uses `aimlab-sag==0.0.1`. See [advanced configuration](docs/embedded.md).
 
 ## Quick start
 
@@ -74,7 +74,7 @@ Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that
 
 ## Upgrade and recovery
 
-For the equation and citation fixes in AIM 0.0.7, save its `aim-lab-dsh-kg-0.0.5.tgz` in a new directory. Overwriting the archive from AIM 0.0.5 or 0.0.6 at the same path can leave the previous code installed. From the new directory, repeat the [`add` command](#install-the-local-archive) for each active profile with the same `DSH_HOME` to reuse saved credentials. Restart DSH and run `doctor` to check the connection. If it cannot connect, check that KG is running and repeat `setup`.
+Save the new `aim-lab-dsh-kg-0.0.5.tgz` in a new directory. Overwriting an older archive at the same path can leave the previous code installed. From the new directory, repeat the [`add` command](#install-the-local-archive) for each active profile with the same `DSH_HOME` to reuse saved credentials. In embedded mode, [install the new Python sidecar](docs/embedded.md) before restarting DSH. In local mode, restart DSH and run `doctor` to check the connection. If it cannot connect, check that KG is running and repeat `setup`.
 
 If a plugin prevents Web startup, remove it first:
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import struct
 
-from zleap.sag.core.adapters.models import BulkResult, VectorRecord
+from aimlab.sag.core.adapters.models import BulkResult, VectorRecord
 
 from sag_api.sag.octx_vector_protocol import ROLE_STORAGE, _fetch_vector_fields, _float_vector, _vector_backend
 

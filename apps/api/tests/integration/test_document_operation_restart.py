@@ -3,10 +3,10 @@
 import asyncio
 
 import pytest
-from zleap.sag import DataEngine
-from zleap.sag.core.ai.embedding import EmbeddingClient
-from zleap.sag.exceptions import AITransientError, StorageError
-from zleap.sag.modules.extract.saver import EventSaver
+from aimlab.sag import DataEngine
+from aimlab.sag.core.ai.embedding import EmbeddingClient
+from aimlab.sag.exceptions import AITransientError, StorageError
+from aimlab.sag.modules.extract.saver import EventSaver
 
 from sag_api.core.db import SessionLocal
 from sag_api.core.errors import UpstreamError

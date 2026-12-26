@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from re import Pattern
 
-from zleap.sag.modules.load.chunking import BlockType, MarkdownBlockParser, MarkdownInputNormalizer
+from aimlab.sag.modules.load.chunking import BlockType, MarkdownBlockParser, MarkdownInputNormalizer
 
 
 def required_image_references(markdown: str, *, examples: Pattern[str]) -> Iterator[str]:

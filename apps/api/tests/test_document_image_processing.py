@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from aimlab.sag.exceptions import AIError, AIInvalidRequestError, AITransientError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from zleap.sag.exceptions import AIError, AIInvalidRequestError, AITransientError
 
 from sag_api.core.config import Settings
 from sag_api.db.base import Base

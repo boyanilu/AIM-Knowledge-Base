@@ -1,4 +1,4 @@
-"""EngineManager —— 管理 zleap-sag `DataEngine` 的生命周期与调用。
+"""EngineManager —— 管理 aimlab-sag `DataEngine` 的生命周期与调用。
 
 SAG 为每个业务信源缓存一个 `DataEngine`，向引擎传入通用存储范围标识。
 引擎按需构造并缓存；每源一把锁串行化该源上的读写。生命周期读写闸门允许
@@ -16,8 +16,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from zleap.sag import DataEngine, EngineConfig
-from zleap.sag.operations import DeleteDataSourceRequest, DeleteSourceRequest, OperationResult, ProcessSourceRequest
+from aimlab.sag import DataEngine, EngineConfig
+from aimlab.sag.operations import DeleteDataSourceRequest, DeleteSourceRequest, OperationResult, ProcessSourceRequest
 
 from sag_api.core.config import Settings
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
@@ -138,7 +138,7 @@ class _Slot:
 
 
 class _EngineLifecycleGate:
-    """Writer-preferring async gate around zleap-sag's shared runtime reset."""
+    """Writer-preferring async gate around aimlab-sag's shared runtime reset."""
 
     def __init__(self) -> None:
         self._condition = asyncio.Condition()
@@ -268,7 +268,7 @@ class EngineManager:
         await discard_destination(base, generation, data_dirs)
 
     async def _relational_session_factory(self, source_config_id: str, source: Source | None = None) -> Any:
-        """0.8.2 起 zleap 无全局会话工厂;经引擎注入的 RelationalStore 访问关系库。"""
+        """0.8.2 起 引擎无全局会话工厂;经引擎注入的 RelationalStore 访问关系库。"""
         slot = await self._slot(source_config_id, source)
         return slot.engine.resources.relational.session_factory()
 
@@ -288,8 +288,8 @@ class EngineManager:
             return
         self._universe_indexes_ready = True
         try:
+            from aimlab.sag.db.models import EventEntity, SourceEvent
             from sqlalchemy import Index, func
-            from zleap.sag.db.models import EventEntity, SourceEvent
 
             specs = (
                 (
@@ -389,10 +389,10 @@ class EngineManager:
         except Exception:  # noqa: BLE001 - indexes are an optimization, never availability
             log.exception("创建知识宇宙查询索引失败，继续使用现有索引")
 
-    # 门面策略(sag_api 对外) → zleap engine 实际接收的策略名。
-    # 门面提供更细粒度的可选项(如 multi_es_fast/precise),而 zleap 上游 mode
+    # 门面策略(sag_api 对外) → SAG 引擎实际接收的策略名。
+    # 门面提供更细粒度的可选项(如 multi_es_fast/precise),而引擎 mode
     # 默认已经是 fast;此处保留翻译点是为了给后续 precise 变体和 telemetry 区分留位置。
-    _FACADE_TO_ZLEAP_STRATEGY: dict[str, str] = {
+    _FACADE_TO_ENGINE_STRATEGY: dict[str, str] = {
         "vector": "vector",
         "multi": "full_expand",
         "multi_es_fast": "pruned_expand_rff",
@@ -450,9 +450,9 @@ class EngineManager:
             fallback = "vector"
         return fallback
 
-    def _zleap_engine_strategy(self, facade_strategy: str) -> str:
-        """把门面策略翻译成 zleap DataEngine.search 认识的名字。"""
-        return self._FACADE_TO_ZLEAP_STRATEGY.get(facade_strategy, facade_strategy)
+    def _engine_strategy(self, facade_strategy: str) -> str:
+        """把门面策略翻译成 DataEngine.search 认识的名字。"""
+        return self._FACADE_TO_ENGINE_STRATEGY.get(facade_strategy, facade_strategy)
 
     @classmethod
     def _capability_disabled_reason(cls, capability: str, provider: str) -> tuple[str, str] | None:
@@ -568,15 +568,15 @@ class EngineManager:
         source: Source | None = None,
         engine: Any | None = None,
     ) -> None:
-        """Ensure the zleap-sag parent row exists before derived data is written.
+        """Ensure the aimlab-sag parent row exists before derived data is written.
 
         0.8.2 把 0.7.1 的 ``SourceConfig`` 换成 ``DataSource``,且无全局会话工厂;
         这里经注入的 engine 访问关系库。SAG 专属的 octx 向量复用元数据
-        (原 target_config)改存 SAG 元库 ``Source.config``,不再写入 zleap 库
+        (原 target_config)改存 SAG 元库 ``Source.config``,不再写入引擎库
         (迁移注记:向量复用信任暂降级为关闭,导出走向量重建的安全路径)。
         """
+        from aimlab.sag.db import DataSource
         from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-        from zleap.sag.db import DataSource
 
         effective_engine = engine
         if effective_engine is None:
@@ -617,7 +617,7 @@ class EngineManager:
             ) from error
 
     async def _configure_sqlite_document_store(self, engine: Any) -> None:
-        """Apply bounded writer contention settings to zleap's SQLite store."""
+        """Apply bounded writer contention settings to the engine's SQLite store."""
         if self._settings.sag_relational_provider not in (None, "sqlite"):
             return
         from sqlalchemy import text

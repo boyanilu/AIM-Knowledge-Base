@@ -126,7 +126,7 @@ async def export_snapshot(
     Events without any Entity relation are not exported (OCTX cannot represent
     them); their number is reported as ``SnapshotStats.skipped_events``.
     """
-    from zleap.sag.db.models import Article, Entity, EventEntity, SourceChunk, SourceEvent
+    from aimlab.sag.db.models import Article, Entity, EventEntity, SourceChunk, SourceEvent
 
     root = Path(workspace)
     if root.exists():

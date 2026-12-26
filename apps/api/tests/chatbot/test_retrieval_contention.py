@@ -277,9 +277,9 @@ async def test_search_during_extraction(
 
 @pytest.mark.asyncio
 async def test_saved_query_embedding_can_still_wait_for_shared_engine_capacity(monkeypatch):
-    from zleap.sag.config import RuntimeLimits
-    from zleap.sag.core.adapters.limited import LimitedEmbeddingAdapter
-    from zleap.sag.runtime import RuntimeGovernor, RuntimeResource
+    from aimlab.sag.config import RuntimeLimits
+    from aimlab.sag.core.adapters.limited import LimitedEmbeddingAdapter
+    from aimlab.sag.runtime import RuntimeGovernor, RuntimeResource
 
     stock = settings.model_copy(deep=True)
     stock.embedding_schema_dimensions = 16

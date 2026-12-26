@@ -49,7 +49,7 @@ async def _delete_vector_partition(
 ) -> None:
     """按 data_source_id 删除一个分区:优先 0.8.2 VectorStore(query+delete),
     兼容测试/遗留客户端形态(_open_table / delete_by_query / _engine)。"""
-    from zleap.sag.core.adapters.models import Filter, VectorQuery
+    from aimlab.sag.core.adapters.models import Filter, VectorQuery
 
     if callable(getattr(client, "query", None)):
         hits = await client.query(
@@ -102,7 +102,7 @@ async def delete_source_partition(
     sag_session_factory: Any = None,
     vector_client: Any = None,
 ) -> None:
-    """Idempotently delete one exact zleap-sag relational/vector partition."""
+    """Idempotently delete one exact aimlab-sag relational/vector partition."""
     if sag_session_factory is None or vector_client is None:
         raise RuntimeError(
             "0.8.2 无全局会话工厂/向量客户端:delete_source_partition 必须注入引擎级资源"
@@ -111,7 +111,7 @@ async def delete_source_partition(
     for index in _VECTOR_INDEXES:
         await _delete_vector_partition(vector_client, index, source_config_id)
 
-    from zleap.sag.db.models import DataSource
+    from aimlab.sag.db.models import DataSource
 
     async with sag_session_factory() as sag_session:
         await sag_session.execute(

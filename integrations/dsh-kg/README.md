@@ -6,9 +6,9 @@ dsh-kg 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) �
 
 ## 安装和连接
 
-插件 `0.0.5` 已在 DeepSeek Harness `0.3.0-rc.4` 上验证。默认连接已运行的 KG，无需 Python。高级 embedded 模式使用 `zleap-sag==0.15.0`。
+插件 `0.0.5` 已在 DeepSeek Harness `0.3.0-rc.4` 上验证。默认连接已运行的 KG，无需 Python。高级 embedded 模式使用 `aimlab-sag==0.0.1`。
 
-AIM 0.0.7 随附的插件修复了相邻公式显示和引用定位问题。安装包仍叫 `aim-lab-dsh-kg-0.0.5.tgz`。请把新包保存到新目录，在该目录为各个使用中的 profile 执行下方的 `add` 命令并重启 DSH。单独升级 DSH 宿主时，在 `>=0.3.0-rc.1 <1.0.0-0` 范围内（含预发布版）无需同步升级插件。
+安装包仍叫 `aim-lab-dsh-kg-0.0.5.tgz`。请把新包保存到新目录，在该目录为各个使用中的 profile 执行下方的 `add` 命令。使用 embedded 模式时，请先[更新 Python 侧车](packages/dsh-kg/docs/embedded.md)，再重启 DSH。单独升级 DSH 宿主时，在 `>=0.3.0-rc.1 <1.0.0-0` 范围内（含预发布版）无需同步升级插件。
 
 先启动 KG，准备 Node.js 24.22.3 和 pnpm 11.7.0。如果尚未安装 dsh，可以运行 `npm install --global @deepseek-ai/dsh@0.3.0-rc.4`。
 
@@ -86,7 +86,7 @@ pnpm run check:pack
 
 `check:pack` 会自行构建、打包并在干净的 profile 中安装验证，日常验证无需另跑 `pack`。需要在 `artifacts/` 生成独立安装包或检查打包命令本身时，用 `pnpm run pack`。
 
-默认宿主是 PATH 中的 dsh，可用 `DSH_BIN` 指定。检查覆盖 CLI、Web 起停、错误配置拒绝和 Cordis 共享。Python 测试验证已安装的 0.15.0 引擎及 stdio 生命周期。
+默认宿主是 PATH 中的 dsh，可用 `DSH_BIN` 指定。检查覆盖 CLI、Web 起停、错误配置拒绝和 Cordis 共享。Python 测试验证已安装的 0.0.1 引擎及 stdio 生命周期。
 
 在完整仓库中，若要同时验证品牌插件和无联网搜索预设，先执行 `npm --prefix ../dsh-brand run pack`，再用 `pnpm run check:pack --with-web-integrations` 代替上面的单插件检查。详见[打包说明](docs/releasing.md#verify-and-pack)。
 
@@ -98,4 +98,4 @@ pnpm run build
 node scripts/run-live-kg.mjs
 ```
 
-脚本使用临时目录和动态本机端口，启动真实 KG API 与已发布的 0.15.0 引擎，逐项调用 12 个工具，检查上传处理、检索阅读、图片缺失响应、删除审批及 API 重启后的连接恢复。外部模型由本机固定响应代替。脚本结束时停止所创建的服务，并输出验证结果所在的目录。
+脚本使用临时目录和动态本机端口，启动真实 KG API 与锁定的 AIM Knowledge Engine，逐项调用 12 个工具，检查上传处理、检索阅读、图片缺失响应、删除审批及 API 重启后的连接恢复。外部模型由本机固定响应代替。脚本结束时停止所创建的服务，并输出验证结果所在的目录。

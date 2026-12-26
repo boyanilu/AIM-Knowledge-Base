@@ -1,10 +1,10 @@
-"""把 zleap-sag 的 `SagError` 家族翻译为 sag 领域异常。"""
+"""把 aimlab-sag 的 `SagError` 家族翻译为 sag 领域异常。"""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 
-from zleap.sag.exceptions import (
+from aimlab.sag.exceptions import (
     AIAuthError,
     AIError,
     AIInvalidRequestError,
@@ -19,8 +19,8 @@ from zleap.sag.exceptions import (
     SagError,
     StorageSchemaMismatchError,
 )
-from zleap.sag.operations import OperationResult
-from zleap.sag.pipeline.errors import SearchStageError
+from aimlab.sag.operations import OperationResult
+from aimlab.sag.pipeline.errors import SearchStageError
 
 from sag_api.core.error_taxonomy import ErrorCode, ErrorLayer, ErrorStage
 from sag_api.core.errors import (
@@ -33,7 +33,7 @@ from sag_api.core.errors import (
     VectorSchemaConflict,
 )
 
-try:  # jsonschema 是 zleap-sag structured-output 校验的传递依赖
+try:  # jsonschema 是 aimlab-sag structured-output 校验的传递依赖
     from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 except Exception:  # noqa: BLE001 - 依赖缺失时退化为不可能匹配的哨兵
     JsonSchemaValidationError = ()  # type: ignore[assignment]

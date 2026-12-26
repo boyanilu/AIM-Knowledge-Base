@@ -4,9 +4,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateTable
-from zleap.sag.db.models import Entity, EventEntity, SourceEvent
 
 from sag_api.sag import RetrievedSection, SearchOutcome
 from sag_api.sag.content_reader import ContentReader

@@ -9,7 +9,7 @@ dsh-kg 让 DeepSeek Harness 使用 KG 个人知识库，包括检索、阅读、
 - 插件 `0.0.5` 已在 DeepSeek Harness `0.3.0-rc.4` 上验证。宿主版本范围为 `>=0.3.0-rc.1 <1.0.0-0`，包含预发布版。
 - 支持 Node.js `^24.22.3` 或 `>=26.13.1`。本次验证使用 Node.js 24.22.3 和 pnpm 11.7.0。请确保 `dsh` 和 `pnpm` 位于 PATH 中。
 - KG 需要支持「Agent 插件」设置和连接器 API。
-- embedded 引擎：`zleap-sag==0.15.0`，详见[高级配置](docs/embedded.md)。
+- embedded 模式使用 `aimlab-sag==0.0.1`，详见[高级配置](docs/embedded.md)。
 
 ## 开始使用
 
@@ -74,7 +74,7 @@ dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
 
 ## 升级与恢复
 
-AIM 0.0.7 随附的插件修复了相邻公式显示和引用定位问题。请将新的 `aim-lab-dsh-kg-0.0.5.tgz` 保存在新目录。直接覆盖 AIM 0.0.5 或 0.0.6 的同名安装包可能导致 DSH 继续使用旧代码。在新目录中为各个使用中的 profile 重新运行 [`add` 命令](#安装本地包)，保留原来的 `DSH_HOME` 即可复用已保存的凭据。重启 DSH 后运行 `doctor` 检查连接。若连接失败，先确认 KG 已启动，再重新执行 `setup`。
+请将新的 `aim-lab-dsh-kg-0.0.5.tgz` 保存在新目录。直接覆盖同名安装包可能导致 DSH 继续使用旧代码。在新目录中为各个使用中的 profile 重新运行 [`add` 命令](#安装本地包)，保留原来的 `DSH_HOME` 即可复用已保存的凭据。使用 embedded 模式时，请先[更新 Python 侧车](docs/embedded.md)，再重启 DSH。使用本机 KG 时，重启 DSH 后运行 `doctor` 检查连接。若连接失败，先确认 KG 已启动，再重新执行 `setup`。
 
 若插件阻止 Web 启动，可以先运行：
 

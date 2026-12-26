@@ -3,11 +3,11 @@
 所有配置项均可通过环境变量 `SAG_*` 或 `.env` 覆盖。设计上区分三类后端：
 
 - **sag 元数据库**（用户 / 信源 / 文档 / 会话）：`database_url`
-- **zleap-sag 存储**（分块 / 向量 / 事件图谱）：`sag_*` + `data_dir`
+- **aimlab-sag 存储**（分块 / 向量 / 事件图谱）：`sag_*` + `data_dir`
 - **LLM / embedding**（抽取与答案生成）：`llm_*` / `embedding_*`
 - **文档解析**（PDF / Office 等转 Markdown）：`document_parser` / `mineru_*`
 
-默认零依赖：SQLite 元数据 + zleap-sag 本地 LanceDB。生产可整体切到 Postgres。
+默认零依赖：SQLite 元数据 + aimlab-sag 本地 LanceDB。生产可整体切到 Postgres。
 """
 
 from __future__ import annotations
@@ -32,11 +32,11 @@ from sag_api.enums import SearchStrategy, normalize_search_strategy
 _DEFAULT_LLM_PROVIDER = get_model_provider("openai")
 MAX_JEV_RANKING_TIMEOUT_SECONDS = 120.0
 
-# zleap-sag 0.13.0 之前的默认向量维度：未显式配置时用它预建向量 schema，
+# 上游 SAG 0.13.0 之前的默认向量维度：未显式配置时用它预建向量 schema，
 # 保持既有知识库的向量空间不变（存量 LanceDB 向量与该维度绑定）。
 _DEFAULT_EMBEDDING_DIMENSIONS = 1024
 
-# 已知拒绝 OpenAI `dimensions` 请求参数的服务商/模型组合。zleap-sag 0.12.0 把
+# 已知拒绝 OpenAI `dimensions` 请求参数的服务商/模型组合。上游 SAG 0.12.0 把
 # schema 维度与请求参数混为同一字段，SAG 曾用「引擎初始化后改写私有属性」绕过；
 # 0.13.0 拆分后可在此直接表达为 request_dimensions 省略。
 _EMBEDDING_REQUEST_DIMENSIONS_UNSUPPORTED = ("api.siliconflow.cn", "baai/bge-m3")
@@ -123,7 +123,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./.data/sag.db"
 
     # ── 存储 ────────────────────────────────────────────────────────────
-    data_dir: str = "./.data/engine"  # zleap-sag data_dir（LanceDB + SQLite）
+    data_dir: str = "./.data/engine"  # aimlab-sag data_dir（LanceDB + SQLite）
     upload_dir: str = "./.data/uploads"  # 上传原始文件落盘
     max_upload_mb: int = 25  # 单文件上传上限
     job_concurrency: int = Field(default=2, ge=1)  # 后台处理并发
@@ -177,7 +177,7 @@ class Settings(BaseSettings):
     octx_reused_vector_batch_size: int = Field(default=500, ge=50, le=2000)
     octx_vector_progress_interval_seconds: float = Field(default=1.0, ge=0.1, le=10.0)
 
-    # ── zleap-sag 后端选择 ─────────────────────────────────────────────
+    # ── aimlab-sag 后端选择 ─────────────────────────────────────────────
     # None → 零基础设施（LanceDB + 内置 SQLite，落在 data_dir）
     sag_vector_provider: Literal["lancedb", "es", "pgvector", "oceanbase"] = "lancedb"
     sag_relational_provider: Literal["sqlite", "postgres", "mysql", "oceanbase"] | None = None
@@ -264,7 +264,7 @@ class Settings(BaseSettings):
     active_vector_generation: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     embedding_base_url: str | None = "https://api.302ai.cn/v1"
     embedding_api_key: str | None = None
-    # zleap-sag 0.13.0 起维度拆成两项独立语义（旧版共用一个 `dimensions` 字段）：
+    # 上游 SAG 0.13.0 起维度拆成两项独立语义（旧版共用一个 `dimensions` 字段）：
     #   schema_dimensions  —— 向量库 schema 与返回向量校验（决定向量空间）
     #   request_dimensions —— 请求体的 OpenAI `dimensions` 参数；None = 不发送
     # `embedding_dimensions` 保留为兼容别名，同时喂给上面两项（见 effective_* 属性）。
@@ -273,12 +273,12 @@ class Settings(BaseSettings):
     embedding_request_dimensions: int | None = None
     embedding_max_tokens: int = Field(default=512, ge=1)
     # Per-engine embedding HTTP concurrency. llama.cpp --parallel 1 cannot
-    # absorb the zleap default of 8; queued batches hit the client timeout
+    # absorb the SAG default of 8; queued batches hit the client timeout
     # and the indexer rolls the whole document back.
     embedding_concurrency: int = Field(default=8, ge=1, le=64)
     embedding_timeout: int = Field(default=60, ge=5, le=600)
 
-    # ── 文档解析（进入 zleap-sag 前统一转为 Markdown）─────────────────
+    # ── 文档解析（进入 aimlab-sag 前统一转为 Markdown）─────────────────
     # auto：PDF 优先 MinerU，未配置或 MinerU 失败时回退本地 MarkItDown。
     # anydoc：本地 AnyDoc 转换（不做 OCR），仅其不支持的文件回退 MarkItDown。
     document_parser: Literal["auto", "markitdown", "mineru", "anydoc"] = "auto"

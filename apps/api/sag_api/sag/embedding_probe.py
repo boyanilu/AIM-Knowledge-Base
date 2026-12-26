@@ -5,9 +5,9 @@ from __future__ import annotations
 import math
 from typing import NotRequired, TypedDict
 
-from zleap.sag.config import EmbeddingConfig
-from zleap.sag.core.adapters.defaults import OpenAIEmbeddingAdapter
-from zleap.sag.exceptions import AIAuthError, AIError, AIInvalidRequestError, AITransientError
+from aimlab.sag.config import EmbeddingConfig
+from aimlab.sag.core.adapters.defaults import OpenAIEmbeddingAdapter
+from aimlab.sag.exceptions import AIAuthError, AIError, AIInvalidRequestError, AITransientError
 
 from sag_api.core.config import Settings
 from sag_api.sag.embedding_adapters import apply_embedding_policy

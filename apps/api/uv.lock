@@ -13,6 +13,96 @@ resolution-markers = [
 ]
 
 [[package]]
+name = "aimlab-sag"
+version = "0.0.1"
+source = { url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/6cc4f2ad567169f920d140fa1645e5e0edda0d92.tar.gz" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "aiosqlite" },
+    { name = "json-repair" },
+    { name = "jsonschema" },
+    { name = "lancedb" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "openai" },
+    { name = "pillow" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+    { name = "pyyaml" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
+    { name = "tiktoken" },
+    { name = "tokenizers" },
+    { name = "tzdata" },
+]
+sdist = { hash = "sha256:d17474693b129016ed475f3fa162374afa53bed0149c4cb636280d6e2c9866d5" }
+
+[package.optional-dependencies]
+postgres = [
+    { name = "asyncpg" },
+    { name = "psycopg2-binary" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", specifier = ">=3.14.3" },
+    { name = "aiomysql", marker = "extra == 'all'", specifier = ">=0.2" },
+    { name = "aiomysql", marker = "extra == 'dev'", specifier = ">=0.2" },
+    { name = "aiomysql", marker = "extra == 'mysql'", specifier = ">=0.2" },
+    { name = "aiosqlite", specifier = ">=0.19" },
+    { name = "asyncpg", marker = "extra == 'all'", specifier = ">=0.29" },
+    { name = "asyncpg", marker = "extra == 'dev'", specifier = ">=0.29" },
+    { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.29" },
+    { name = "cryptography", marker = "extra == 'all'", specifier = ">=50" },
+    { name = "cryptography", marker = "extra == 'dev'", specifier = ">=50" },
+    { name = "cryptography", marker = "extra == 'mysql'", specifier = ">=50" },
+    { name = "elasticsearch", marker = "extra == 'all'", specifier = ">=8,<9" },
+    { name = "elasticsearch", marker = "extra == 'dev'", specifier = ">=8,<9" },
+    { name = "elasticsearch", marker = "extra == 'es'", specifier = ">=8,<9" },
+    { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28,<1" },
+    { name = "json-repair", specifier = ">=0.58" },
+    { name = "jsonschema", specifier = ">=4" },
+    { name = "lancedb", specifier = ">=0.16" },
+    { name = "litellm", marker = "extra == 'all'", specifier = ">=1.40,<2" },
+    { name = "litellm", marker = "extra == 'litellm'", specifier = ">=1.40,<2" },
+    { name = "markitdown", extras = ["xlsx"], marker = "extra == 'all'", specifier = ">=0.1.5,<0.2" },
+    { name = "markitdown", extras = ["xlsx"], marker = "extra == 'dev'", specifier = ">=0.1.5,<0.2" },
+    { name = "markitdown", extras = ["xlsx"], marker = "extra == 'tables'", specifier = ">=0.1.5,<0.2" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = "==2.4.1" },
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "openai", specifier = ">=1.6" },
+    { name = "openpyxl", marker = "extra == 'all'", specifier = ">=3.1.5,<4" },
+    { name = "openpyxl", marker = "extra == 'dev'", specifier = ">=3.1.5,<4" },
+    { name = "openpyxl", marker = "extra == 'tables'", specifier = ">=3.1.5,<4" },
+    { name = "packaging", marker = "extra == 'dev'", specifier = ">=23" },
+    { name = "pandas", marker = "extra == 'all'", specifier = ">=2.2,<3" },
+    { name = "pandas", marker = "extra == 'dev'", specifier = ">=2.2,<3" },
+    { name = "pandas", marker = "extra == 'tables'", specifier = ">=2.2,<3" },
+    { name = "pillow", specifier = ">=10" },
+    { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=3.6" },
+    { name = "psycopg2-binary", marker = "extra == 'all'", specifier = ">=2.9" },
+    { name = "psycopg2-binary", marker = "extra == 'dev'", specifier = ">=2.9" },
+    { name = "psycopg2-binary", marker = "extra == 'postgres'", specifier = ">=2.9" },
+    { name = "pydantic", specifier = ">=2.5" },
+    { name = "pydantic-settings", specifier = ">=2.6" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7" },
+    { name = "pyyaml", specifier = ">=6" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = "==0.16.4" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0" },
+    { name = "sumy", extras = ["chinese"], marker = "extra == 'all'", specifier = ">=0.12,<0.13" },
+    { name = "sumy", extras = ["chinese"], marker = "extra == 'dev'", specifier = ">=0.12,<0.13" },
+    { name = "sumy", extras = ["chinese"], marker = "extra == 'summary'", specifier = ">=0.12,<0.13" },
+    { name = "tiktoken", specifier = ">=0.5" },
+    { name = "tokenizers", specifier = ">=0.22,<1" },
+    { name = "tzdata" },
+    { name = "xlrd", marker = "extra == 'all'", specifier = ">=2.0.2,<3" },
+    { name = "xlrd", marker = "extra == 'dev'", specifier = ">=2.0.2,<3" },
+    { name = "xlrd", marker = "extra == 'tables'", specifier = ">=2.0.2,<3" },
+]
+provides-extras = ["all", "dev", "es", "litellm", "mysql", "postgres", "summary", "tables"]
+
+[[package]]
 name = "aiohappyeyeballs"
 version = "2.7.1"
 source = { registry = "https://pypi.org/simple" }
@@ -3500,6 +3590,7 @@ name = "sag-api"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "aimlab-sag" },
     { name = "aiosqlite" },
     { name = "alembic" },
     { name = "bcrypt" },
@@ -3525,7 +3616,6 @@ dependencies = [
     { name = "trafilatura" },
     { name = "tzdata" },
     { name = "uvicorn", extra = ["standard"] },
-    { name = "zleap-sag" },
 ]
 
 [package.optional-dependencies]
@@ -3540,12 +3630,14 @@ dev = [
     { name = "ruff" },
 ]
 postgres = [
+    { name = "aimlab-sag", extra = ["postgres"] },
     { name = "asyncpg" },
-    { name = "zleap-sag", extra = ["postgres"] },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "aimlab-sag", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/6cc4f2ad567169f920d140fa1645e5e0edda0d92.tar.gz" },
+    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.0.1" },
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.13" },
     { name = "anyio", marker = "extra == 'dev'", specifier = ">=4.4" },
@@ -3578,8 +3670,6 @@ requires-dist = [
     { name = "trafilatura", specifier = ">=1.8" },
     { name = "tzdata", specifier = ">=2024.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
-    { name = "zleap-sag", specifier = "==0.15.0" },
-    { name = "zleap-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.15.0" },
 ]
 provides-extras = ["postgres", "dev", "desktop"]
 
@@ -4321,37 +4411,4 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/b9/d8/eab98a517c14134c0b2eb4e2387bc5f457334293ec5d2dd3857ec2966802/zipp-4.1.0.tar.gz", hash = "sha256:4cb57381f544315db7688e976e922a2b18cdb513d21cc194eb42232ba2a3e602", size = 26214, upload-time = "2026-05-18T20:08:57.967Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3a/13/547360d81e6d88d58492968ffda9f9542854f11310ee556fef14260cc886/zipp-4.1.0-py3-none-any.whl", hash = "sha256:25ad4e16390cd314347dd8f1de67a2ac538ae658ed4ab9db16029c07c188e97f", size = 10238, upload-time = "2026-05-18T20:08:57.045Z" },
-]
-
-[[package]]
-name = "zleap-sag"
-version = "0.15.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "aiohttp" },
-    { name = "aiosqlite" },
-    { name = "json-repair" },
-    { name = "jsonschema" },
-    { name = "lancedb" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "openai" },
-    { name = "pillow" },
-    { name = "pydantic" },
-    { name = "pydantic-settings" },
-    { name = "pyyaml" },
-    { name = "sqlalchemy", extra = ["asyncio"] },
-    { name = "tiktoken" },
-    { name = "tokenizers" },
-    { name = "tzdata" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/2c/2d/672e64596fc17053e14354b3d218fc6638cbb30e6629a56eb1ae98e4b109/zleap_sag-0.15.0.tar.gz", hash = "sha256:3df4af4018f5b2dcf422a1d9c9734ef7f6c725e25c0c23e219700c27c397d0e9", size = 3959361, upload-time = "2026-10-16T07:24:31.403Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/2d/57/e3fbc2225ce93c65c9bd8b2384548ffc4804cc7185a2e0c3874405a77a3c/zleap_sag-0.15.0-py3-none-any.whl", hash = "sha256:089b69aad011b2feade9cd3f382149e3d539d1830574df990e3b235a4c791a10", size = 3353879, upload-time = "2026-10-16T07:24:29.525Z" },
-]
-
-[package.optional-dependencies]
-postgres = [
-    { name = "asyncpg" },
-    { name = "psycopg2-binary" },
 ]

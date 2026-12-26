@@ -30,9 +30,14 @@ concurrency:
 
 jobs:
   verify:
-    name: DSH integrations and zleap-sag 0.15.0
+    name: DSH integrations and aimlab-sag 0.0.1
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      PIP_RETRIES: "6"
+      PIP_TIMEOUT: "60"
+      UV_HTTP_RETRIES: "5"
+      UV_HTTP_TIMEOUT: "60"
     defaults:
       run:
         working-directory: integrations/dsh-kg
@@ -51,7 +56,7 @@ jobs:
       - name: Install locked dependencies
         run: |
           pnpm install --frozen-lockfile
-          python -m pip install uv==0.10.8
+          python -m pip install uv==0.13.7
           uv sync --project python/runtime --frozen
       - run: pnpm run lint
       - run: pnpm run typecheck
@@ -71,6 +76,16 @@ jobs:
           npm --prefix ../dsh-brand run pack
           pnpm run check:pack --with-web-integrations --pack-destination "$RUNNER_TEMP/dsh-packages"
           node ../../scripts/dsh-release-assets.mjs "$RUNNER_TEMP/dsh-packages"
+      - name: Install the default and PostgreSQL runtimes from the verified plugin archive
+        run: |
+          mkdir "$RUNNER_TEMP/dsh-embedded"
+          tar -xzf "$RUNNER_TEMP"/dsh-packages/aim-lab-dsh-kg-*.tgz -C "$RUNNER_TEMP/dsh-embedded"
+          setup="$RUNNER_TEMP/dsh-embedded/package/scripts/setup-runtime.mjs"
+          pg_python=$(node "$setup" --python "$(command -v python)" --target "$RUNNER_TEMP/dsh-embedded" --postgres)
+          local_python=$(node "$setup" --python "$(command -v python)" --target "$RUNNER_TEMP/dsh-embedded")
+          test "$local_python" != "$pg_python"
+          "$pg_python" -I -c 'import asyncpg, psycopg2'
+          "$local_python" -I -c 'from importlib.util import find_spec; assert not any(map(find_spec, ["asyncpg", "psycopg2"]))'
       - name: Verify real KG upload, processing, retrieval and restart
         run: |
           uv sync --project ../../apps/api --frozen --extra dev

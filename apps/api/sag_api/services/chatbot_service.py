@@ -70,12 +70,12 @@ class KeylessEmbeddingAdapter:
         return [item.embedding for item in sorted(response.data, key=lambda item: item.index)]
 
     async def generate(self, text):
-        from zleap.sag.core.ai.embedding import truncate_for_embedding
+        from aimlab.sag.core.ai.embedding import truncate_for_embedding
 
         return (await self._generate(truncate_for_embedding(text, self.config.max_tokens), 1))[0]
 
     async def batch_generate(self, texts):
-        from zleap.sag.core.ai.embedding import truncate_for_embedding
+        from aimlab.sag.core.ai.embedding import truncate_for_embedding
 
         if not texts:
             return []
@@ -101,8 +101,8 @@ class Snapshot:
 
     def adapter(self, kind):
         if kind not in self.adapters:
-            from zleap.sag.config import EmbeddingConfig, LLMConfig
-            from zleap.sag.core.adapters.defaults import (
+            from aimlab.sag.config import EmbeddingConfig, LLMConfig
+            from aimlab.sag.core.adapters.defaults import (
                 OpenAIEmbeddingAdapter,
                 OpenAILLMAdapter,
             )
@@ -468,11 +468,11 @@ _adapters_installed = False
 
 
 def install_query_adapters():
-    """Register SAG's contextual AI adapters using zleap's supported provider API."""
+    """Register SAG's contextual AI adapters using the engine's provider API."""
     global _adapters_installed
     if _adapters_installed:
         return
-    from zleap.sag.core.adapters import defaults, registry
+    from aimlab.sag.core.adapters import defaults, registry
 
     from sag_api.sag.embedding_adapters import apply_embedding_policy
 

@@ -8,6 +8,7 @@ import os
 import runpy
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -15,8 +16,7 @@ import certifi
 import pytest
 
 
-@pytest.fixture
-def desktop_analysis(monkeypatch):
+def _evaluate_spec(monkeypatch, tmp_path, *, engine_url=None):
     """Evaluate the production spec without collecting or freezing dependencies."""
     hooks = ModuleType("PyInstaller.utils.hooks")
     hooks.collect_all = lambda *_args, **_kwargs: ([], [], [])
@@ -33,12 +33,33 @@ def desktop_analysis(monkeypatch):
         return SimpleNamespace(pure=[], scripts=[], binaries=[], datas=kwargs["datas"])
 
     spec = Path(__file__).parents[1] / "packaging" / "sag-api.spec"
+    # Certificate CI has no application dependencies. Give the real metadata
+    # reader a temporary installed distribution with the locked origin.
+    lock = tomllib.loads((spec.parents[1] / "uv.lock").read_text(encoding="utf-8"))
+    [engine] = [pkg for pkg in lock["package"] if pkg["name"] == "aimlab-sag"]
+    metadata = tmp_path / f"aimlab_sag-{engine['version']}.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text(f"Name: aimlab-sag\nVersion: {engine['version']}\n", encoding="utf-8")
+    (metadata / "direct_url.json").write_text(
+        json.dumps({"url": engine_url or engine["source"]["url"]}), encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
     runpy.run_path(str(spec), init_globals={
         "SPECPATH": str(spec.parent),
         "Analysis": analysis,
         **{name: lambda *_args, **_kwargs: None for name in ("PYZ", "EXE", "COLLECT")},
     })
     return captured
+
+
+@pytest.fixture
+def desktop_analysis(monkeypatch, tmp_path):
+    return _evaluate_spec(monkeypatch, tmp_path)
+
+
+def test_packaging_rejects_same_version_from_a_different_engine_commit(monkeypatch, tmp_path):
+    with pytest.raises(SystemExit, match="aimlab-sag version or source"):
+        _evaluate_spec(monkeypatch, tmp_path, engine_url="https://example.invalid/other.tar.gz")
 
 
 def _run_hooks(analysis):

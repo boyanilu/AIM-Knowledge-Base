@@ -10,7 +10,7 @@
   历史上散落在各抛出点的字面量（``code="xxx"``）统一收敛到 :class:`ErrorCode`，
   杜绝魔法值；新增错误码一律在本文件登记。
 - **layer（责任归属）**：这个错误的根子在谁那里 —— 前端 / SAG 自身 /
-  zleap-sag 引擎 / LLM 厂商 / 存储。决定「找谁排查」。
+  aimlab-sag 引擎 / LLM 厂商 / 存储。决定「找谁排查」。
 - **stage（链路环节）**：错误发生在业务链路的哪一步。决定「哪一步崩了」。
 
 前端把 code/layer/stage/message/request_id 一并采集进诊断日志，研发拿到
@@ -220,7 +220,7 @@ class ErrorLayer(StrEnum):
     """SAG 后端自身 —— 编排、鉴权、参数校验、配置缺失等本地逻辑。"""
 
     ENGINE = "engine"
-    """zleap-sag 引擎 —— 分块、抽取、schema 校验、引擎内部存储等。"""
+    """aimlab-sag 引擎 —— 分块、抽取、schema 校验、引擎内部存储等。"""
 
     LLM = "llm"
     """LLM 厂商 —— 超时、限流、鉴权失败、返回结构不合规（如 schema 拒绝）。"""

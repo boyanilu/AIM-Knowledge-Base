@@ -53,7 +53,7 @@ def test_jev_mode_requires_both_connection_and_lexical_capability():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fallback_reason", [None, "ranking_timeout"])
 async def test_jev_native_request_keeps_scope_and_overrides_only_ranking_budget(monkeypatch, fallback_reason):
-    from zleap.sag.pipeline import SearchHit, SearchResult
+    from aimlab.sag.pipeline import SearchHit, SearchResult
 
     from sag_api.sag.search_reader import search_source_timeout_seconds
     from sag_api.schemas.search import GlobalSearchRequest

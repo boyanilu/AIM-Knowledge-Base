@@ -4,12 +4,12 @@ from collections.abc import Sequence
 from time import perf_counter
 from typing import Any
 
-from zleap.sag import DataEngine
-from zleap.sag.db import SourceEvent
-from zleap.sag.exceptions import VectorSyncError
-from zleap.sag.modules.extract.config import ExtractConfig
-from zleap.sag.modules.extract.saver import EventSaver
-from zleap.sag.utils.batch import batch_upsert_vectors, run_batches, split_batches
+from aimlab.sag import DataEngine
+from aimlab.sag.db import SourceEvent
+from aimlab.sag.exceptions import VectorSyncError
+from aimlab.sag.modules.extract.config import ExtractConfig
+from aimlab.sag.modules.extract.saver import EventSaver
+from aimlab.sag.utils.batch import batch_upsert_vectors, run_batches, split_batches
 
 
 def install_event_embedding_recovery(engine: DataEngine) -> None:
@@ -24,7 +24,7 @@ def install_event_embedding_recovery(engine: DataEngine) -> None:
 
 
 class _DocumentEventSaver(EventSaver):
-    """SAG 0.15.0 drops retryability when its single-event fallback fails."""
+    """The engine drops retryability when its single-event fallback fails."""
 
     async def _batch_sync_events(
         self,

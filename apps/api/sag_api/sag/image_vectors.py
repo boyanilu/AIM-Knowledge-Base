@@ -1,6 +1,6 @@
 """独立轻量图片向量存储（旁路 LanceDB 表 ``document_images``）。
 
-不修改 ``zleap-sag`` 内部表结构，仅在配置为多模态模型（``qwen3-vl-embedding``）时启用：
+不修改 ``aimlab-sag`` 内部表结构，仅在配置为多模态模型（``qwen3-vl-embedding``）时启用：
 - 文档解析入库后，过滤公式/极小装饰图，提取正文图片与相邻图注，经
   ``DashScopeEmbeddingAdapter.batch_generate_multimodal`` 编码为与文本同空间的向量写入
   ``<data_dir>/lancedb/document_images.lance``。
@@ -363,7 +363,7 @@ def build_multimodal_embedding_adapter(settings: Settings, *, prepare_only: bool
     """按当前配置构造 DashScope 多模态 Embedding 适配器；非 qwen3-vl-embedding 返回 None。"""
     if not is_image_embedding_enabled(settings):
         return None
-    from zleap.sag.config import EmbeddingConfig
+    from aimlab.sag.config import EmbeddingConfig
 
     from sag_api.sag.embedding_adapters import DashScopeEmbeddingAdapter
 
@@ -568,7 +568,7 @@ async def _encode_batch(
     entries: list[tuple[DocumentImageCandidate, dict[str, str]]],
     before_batch: ImageGuard | None,
 ) -> AsyncIterator[list[tuple[DocumentImageCandidate, list[float] | None]]]:
-    from zleap.sag.exceptions import AIInvalidRequestError
+    from aimlab.sag.exceptions import AIInvalidRequestError
 
     if before_batch:
         await before_batch()

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import lancedb
 import pyarrow as pa
-from zleap.sag.core.storage.lancedb_store import LanceDBStore
+from aimlab.sag.core.storage.lancedb_store import LanceDBStore
 
 from sag_api.core.config import Settings
 from sag_api.core.paths import sqlite_file_uri

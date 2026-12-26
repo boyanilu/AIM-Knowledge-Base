@@ -100,14 +100,14 @@ def weight(value: Any) -> float:
 
 
 def database_time(value: datetime | None) -> datetime | None:
-    """zleap-sag currently stores naive UTC datetimes in SQLite."""
+    """aimlab-sag currently stores naive UTC datetimes in SQLite."""
     if value is None or value.tzinfo is None:
         return value
     return value.astimezone(UTC).replace(tzinfo=None)
 
 
 def utc_time(value: datetime | None) -> datetime | None:
-    """Normalize zleap-sag's naive SQLite timestamps at the API boundary."""
+    """Normalize aimlab-sag's naive SQLite timestamps at the API boundary."""
     if value is None:
         return None
     if value.tzinfo is None:

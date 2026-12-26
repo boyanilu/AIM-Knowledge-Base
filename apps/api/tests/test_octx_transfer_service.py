@@ -6,10 +6,10 @@ from io import BytesIO
 
 import pytest
 import pytest_asyncio
+from aimlab.sag.db.schema import create_missing_relation_tables
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.datastructures import UploadFile
-from zleap.sag.db.schema import create_missing_relation_tables
 
 
 class DeterministicEmbedding:
@@ -304,12 +304,12 @@ def test_document_display_metadata_uses_readable_and_path_safe_fallbacks():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_events", [False, True], ids=["zero-event", "event-entity"])
 async def test_structured_import_activates_source_only_after_shadow_is_ready(transfer_sessions, tmp_path, with_events):
+    from aimlab.sag.db.models import SourceChunk, SourceEvent
     from octx import create_octx
     from octx.sag_align import write_structured_to_workspace
     from sqlalchemy import func, select
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     from starlette.datastructures import UploadFile
-    from zleap.sag.db.models import SourceChunk, SourceEvent
 
     from sag_api.core.config import Settings
     from sag_api.db.models import Document, OctxInstallation, OctxSourceBinding, Source
@@ -492,9 +492,7 @@ async def test_export_transfer_builds_immutable_fully_validated_release(
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
 
-    from octx import open_octx, validate_octx
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from zleap.sag.db.models import (
+    from aimlab.sag.db.models import (
         Article,
         ArticleParseStatus,
         DataSource,
@@ -504,6 +502,8 @@ async def test_export_transfer_builds_immutable_fully_validated_release(
         SourceChunk,
         SourceEvent,
     )
+    from octx import open_octx, validate_octx
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from sag_api.core.config import Settings
     from sag_api.db.models import (
@@ -825,7 +825,7 @@ async def test_export_transfer_builds_immutable_fully_validated_release(
                     published: tuple[str, ...] = ()
 
                     async def upsert(self, collection, records):
-                        from zleap.sag.core.adapters.models import BulkResult
+                        from aimlab.sag.core.adapters.models import BulkResult
 
                         self.indexes.append(collection)
                         assert all(record.payload["data_source_id"] == "src_roundtrip" for record in records)
@@ -1045,8 +1045,8 @@ async def test_smoke_test_installation_rejects_missing_shadow_partition(tmp_path
 
 @pytest.mark.asyncio
 async def test_smoke_test_installation_rejects_row_count_mismatch(tmp_path):
+    from aimlab.sag.db.models import DataSource
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from zleap.sag.db.models import DataSource
 
     from sag_api.core.error_taxonomy import ErrorCode
     from sag_api.core.errors import ValidationError
@@ -1097,8 +1097,8 @@ async def test_smoke_test_installation_rejects_row_count_mismatch(tmp_path):
 
 @pytest.mark.asyncio
 async def test_smoke_test_installation_wraps_engine_search_failure(tmp_path):
+    from aimlab.sag.db.models import DataSource
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from zleap.sag.db.models import DataSource
 
     from sag_api.core.error_taxonomy import ErrorCode
     from sag_api.core.errors import ValidationError
@@ -2516,12 +2516,11 @@ async def test_octx_export_import_reexport_records_the_active_vector_identity(
     from types import SimpleNamespace
     from uuid import uuid4
 
-    from octx import open_octx, validate_octx
-    from zleap.sag.config import LanceDBVectorConfig
-    from zleap.sag.core.adapters.defaults import LanceDBVectorStore
-    from zleap.sag.core.adapters.models import VectorQuery
-    from zleap.sag.core.storage.lancedb_store import LanceDBStore
-    from zleap.sag.db.models import (
+    from aimlab.sag.config import LanceDBVectorConfig
+    from aimlab.sag.core.adapters.defaults import LanceDBVectorStore
+    from aimlab.sag.core.adapters.models import VectorQuery
+    from aimlab.sag.core.storage.lancedb_store import LanceDBStore
+    from aimlab.sag.db.models import (
         Article,
         ArticleParseStatus,
         DataSource,
@@ -2531,6 +2530,7 @@ async def test_octx_export_import_reexport_records_the_active_vector_identity(
         SourceChunk,
         SourceEvent,
     )
+    from octx import open_octx, validate_octx
 
     from sag_api.core.config import Settings, settings
     from sag_api.db.models import (

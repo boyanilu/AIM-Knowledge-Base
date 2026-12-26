@@ -1,4 +1,4 @@
-"""由 sag 配置装配 zleap-sag 0.8.2 的 `EngineConfig`。
+"""由 sag 配置装配 aimlab-sag 的 `EngineConfig`。
 
 支持信源级覆盖（`overrides`）——目前支持 `language`，未来可扩展 `entity_types` 等。
 0.8.2 变更:`storage_mode` 必填;向量库改为显式 VectorConfig 家族
@@ -10,8 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from zleap.sag import EngineConfig
-from zleap.sag.config import (
+from aimlab.sag import EngineConfig
+from aimlab.sag.config import (
     ElasticsearchVectorConfig,
     EmbeddingConfig,
     JevConfig,
@@ -24,7 +24,7 @@ from zleap.sag.config import (
     RelationalConfig,
     RuntimeLimits,
 )
-from zleap.sag.core.ai.structured import StructuredOutputMode
+from aimlab.sag.core.ai.structured import StructuredOutputMode
 
 from sag_api.core.config import Settings
 
@@ -32,7 +32,7 @@ from sag_api.core.config import Settings
 # 真正的 ingest / extract / search 会在运行时因缺少凭证而报错（服务层已前置守卫）。
 _PLACEHOLDER = "not-configured"
 
-# SAG 的向量后端取值 → 0.8.2 的 VectorConfig 构造。lancedb 由 EngineConfig 从
+# SAG 的向量后端取值 → 引擎的 VectorConfig 构造。lancedb 由 EngineConfig 从
 # data_dir 自动派生（vector=None），其余需显式连接配置。
 _VECTOR_PROVIDERS = frozenset({"lancedb", "es", "pgvector", "oceanbase"})
 
@@ -125,7 +125,7 @@ def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None 
         model=settings.embedding_model,
         base_url=settings.effective_embedding_base_url,
         api_key=settings.effective_embedding_api_key or _PLACEHOLDER,
-        # zleap-sag 0.13.0 起维度拆成两项：schema 维度决定向量空间与返回向量校验，
+        # 上游 SAG 0.13.0 起维度拆成两项：schema 维度决定向量空间与返回向量校验，
         # 请求维度是发往 OpenAI-compatible 接口的可选参数（None = 不发送）。
         # 旧 SAG_EMBEDDING_DIMENSIONS 同时喂给两者，见 Settings 的 effective_* 属性。
         schema_dimensions=settings.effective_embedding_schema_dimensions,

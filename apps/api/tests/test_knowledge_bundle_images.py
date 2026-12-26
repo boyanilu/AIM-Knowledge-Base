@@ -12,8 +12,8 @@ from uuid import uuid4
 
 import pyarrow as pa
 import pytest
+from aimlab.sag.db.models import Article, ArticleParseStatus, SourceChunk
 from sqlalchemy import select
-from zleap.sag.db.models import Article, ArticleParseStatus, SourceChunk
 
 from sag_api.core.config import Settings
 from sag_api.core.errors import ValidationError

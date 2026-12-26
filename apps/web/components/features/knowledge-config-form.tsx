@@ -22,7 +22,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
 import { Spinner } from "@/components/ui/spinner";
 import { api, ApiError } from "@/lib/api";
-import { getSearchStrategiesDisabled, SEARCH_STRATEGIES } from "@/lib/retrieval-config";
+import { getEffectiveSearchStrategy, getSearchStrategiesDisabled, SEARCH_STRATEGIES } from "@/lib/retrieval-config";
 import type { ModelConfig, ModelConfigPatch } from "@/lib/types";
 import {
   Tooltip,
@@ -87,8 +87,7 @@ export function KnowledgeConfigForm() {
   const jevStorageUnsupported = disabledStrategies.multi_jev?.reason === "vector_provider_lacks_lexical";
   const jevUnsupported = jevStorageUnsupported || disabledStrategies.multi_jev?.reason === "unsupported_backend";
   const strategyChanged = savedJevDraft !== null && strategy !== savedJevDraft.strategy;
-  const legacyVectorFallback = !strategyChanged && strategy === "multi_es_fast"
-    && disabledStrategies.multi_es_fast?.reason === "vector_provider_lacks_lexical";
+  const legacyVectorFallback = !strategyChanged && getEffectiveSearchStrategy(strategy, disabledStrategies) !== strategy;
   const vectorProvider = capabilities?.vector_provider;
   const storageName = vectorProvider ? ({
     lancedb: "LanceDB", es: "Elasticsearch", pgvector: "PostgreSQL (pgvector)", oceanbase: "OceanBase",
@@ -414,7 +413,9 @@ export function KnowledgeConfigForm() {
           : t("jevDescription")}>
           {jevStorageUnsupported ? (
             <div className="space-y-2 text-sm leading-6 text-muted-foreground">
-              <p>{t(savedJevDraft?.strategy === "multi_jev" ? "jevStorageSelectCompatible" : "jevStorageUnchanged")}</p>
+              <p>{savedJevDraft?.strategy === "multi_jev"
+                ? t("jevStorageSelectCompatible", { strategy: strategies("vectorLabel") })
+                : t("jevStorageUnchanged")}</p>
               <p>{t("jevStorageNoChanges")}</p>
             </div>
           ) : <>

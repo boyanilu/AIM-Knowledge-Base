@@ -51,8 +51,8 @@ async def import_knowledge_package(
     limits: ArchiveLimits | None = None,
 ) -> ImportStats:
     """Rebuild a knowledge-only package through the existing document pipeline."""
-    from zleap.sag.operations import OperationContext, ProcessSourceRequest
-    from zleap.sag.pipeline import ChunkSetRef, EventSetRef
+    from aimlab.sag.operations import OperationContext, ProcessSourceRequest
+    from aimlab.sag.pipeline import ChunkSetRef, EventSetRef
 
     from sag_api.core.error_taxonomy import ErrorStage
     from sag_api.db.base import new_id
@@ -196,7 +196,7 @@ def _raw_title(document: dict[str, Any]) -> str:
     return Path(str(document.get("path") or "document.md")).stem
 
 
-# SAG column bounds — mirrors zleap.sag.db.models. Fields without a reversible
+# SAG column bounds — mirrors aimlab.sag.db.models. Fields without a reversible
 # adapter are rejected before opening the SAG session. Event titles are the one
 # exception: SAG stores a 255-character display value and preserves the complete
 # OCTX title in extra_data so a later export remains lossless.
@@ -433,7 +433,7 @@ async def import_structured_plan(
     resume: bool = False,
 ) -> ImportStats:
     """Build a private partition, optionally checkpointing verified prefixes for ZIP imports."""
-    from zleap.sag.db.models import (
+    from aimlab.sag.db.models import (
         Article,
         ArticleParseStatus,
         ArticleSection,

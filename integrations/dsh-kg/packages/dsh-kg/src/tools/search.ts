@@ -99,7 +99,7 @@ function createEmbeddedSearchTool(client: KgRuntimeClient, config: ResolvedEmbed
     parameters: {
       query: { type: 'string', required: true, description: 'Nonblank question, terms or identifier.' },
       namespaces: { type: 'array', items: { type: 'string' }, description: 'Configured namespace IDs. Omit for all configured namespaces.' },
-      mode: { type: 'string', enum: ['fast', 'precise'], description: `Fast vector search or precise expansion. Defaults to ${config.defaultMode}.` },
+      mode: { type: 'string', enum: ['fast', 'precise'], description: `Fast vector search or precise expansion. Backends without BM25, including plain pgvector, use vector search for both modes. Defaults to ${config.defaultMode}.` },
       limit: { type: 'integer', description: `Positive result count. Defaults to ${config.maxResults} and is capped there.` },
     },
     output: { schema: SEARCH_OUTPUT_SCHEMA, render: (_args, value) => [{ type: 'text', text: renderSearch(value as unknown as SearchResult, labels) }] },

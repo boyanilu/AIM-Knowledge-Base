@@ -7,9 +7,9 @@ from collections.abc import Awaitable, Callable
 from hashlib import sha256
 from pathlib import Path
 
-from zleap.sag import DataEngine
-from zleap.sag.operations import OperationContext, OperationResult, ProcessSourceRequest
-from zleap.sag.pipeline import (
+from aimlab.sag import DataEngine
+from aimlab.sag.operations import OperationContext, OperationResult, ProcessSourceRequest
+from aimlab.sag.pipeline import (
     CancellationToken,
     ChunkOptions,
     DocumentSource,
@@ -20,7 +20,7 @@ from zleap.sag.pipeline import (
     SourceDescriptor,
     SourceType,
 )
-from zleap.sag.pipeline.events import StageEvent, StageEventType, StageName
+from aimlab.sag.pipeline.events import StageEvent, StageEventType, StageName
 
 from sag_api.core.logging import get_logger
 from sag_api.core.paths import long_path

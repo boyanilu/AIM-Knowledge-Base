@@ -148,7 +148,7 @@ async def test_cached_merges_are_independent_of_provider_batch_limit(tmp_path):
 
 
 async def test_rejected_batch_checks_each_request_and_saves_each_good_half(tmp_path):
-    from zleap.sag.exceptions import AIInvalidRequestError
+    from aimlab.sag.exceptions import AIInvalidRequestError
 
     inputs = _batch_inputs(tmp_path, 5)
     adapter = inputs["adapter"]
@@ -179,7 +179,7 @@ async def test_rejected_batch_checks_each_request_and_saves_each_good_half(tmp_p
 
 
 async def test_transient_error_and_write_guard_leave_only_completed_batches(tmp_path):
-    from zleap.sag.exceptions import AITransientError
+    from aimlab.sag.exceptions import AITransientError
 
     inputs = _batch_inputs(tmp_path, 5)
     adapter = inputs["adapter"]
@@ -776,16 +776,25 @@ async def test_reset_images_ignore_source_data_dir_override(tmp_path: Path, monk
 
 def test_first_concurrent_image_table_creation_keeps_both_documents(tmp_path: Path, monkeypatch):
     data_dir = str(tmp_path / "engine")
-    barrier = Barrier(2)
+    both_missing = Event()
+    barrier = Barrier(2, action=both_missing.set)
     original_table_names = store._table_names
+    connection = type(store._open_lancedb(data_dir))
+    original_create = connection.create_table
+    created = []
+
+    def record_create(db, name, **options):
+        created.append(name)
+        return original_create(db, name, **options)
 
     def synchronized_table_names(db):
         names = original_table_names(db)
-        if store.IMAGE_TABLE_NAME not in names:
+        if store.IMAGE_TABLE_NAME not in names and not both_missing.is_set():
             barrier.wait(timeout=5)
         return names
 
     monkeypatch.setattr(store, "_table_names", synchronized_table_names)
+    monkeypatch.setattr(connection, "create_table", record_create)
 
     def write(document_id: str):
         row = {
@@ -805,7 +814,10 @@ def test_first_concurrent_image_table_creation_keeps_both_documents(tmp_path: Pa
         list(pool.map(write, ["doc-1", "doc-2"]))
 
     db = store._open_lancedb(data_dir)
-    assert db.open_table(store.IMAGE_TABLE_NAME).count_rows() == 2
+    assert both_missing.is_set()
+    assert created == [store.IMAGE_TABLE_NAME]
+    table = db.open_table(store.IMAGE_TABLE_NAME)
+    assert sorted(row["document_id"] for row in table.search().to_list()) == ["doc-1", "doc-2"]
 
 
 def test_image_hits_require_finite_distance_and_matching_local_asset(monkeypatch):

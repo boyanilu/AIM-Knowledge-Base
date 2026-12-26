@@ -1,4 +1,4 @@
-"""Published engine and stdio contract, with deterministic HTTP model responses.
+"""AIM Knowledge Engine and stdio contract, with deterministic HTTP model responses.
 
 The engine, OpenAI clients, SQLite, LanceDB and sidecar process are real. The
 local provider verifies integration structure rather than external model quality.
@@ -14,10 +14,10 @@ import sys
 
 from aiohttp import web
 import pytest
-from zleap.sag import DataEngine, EngineConfig
-from zleap.sag.config import EmbeddingConfig, LLMConfig
-from zleap.sag.operations import OperationContext, ProcessSourceRequest
-from zleap.sag.pipeline import ArticleSource, ExtractionOptions, SourceDescriptor
+from aimlab.sag import DataEngine, EngineConfig
+from aimlab.sag.config import EmbeddingConfig, LLMConfig
+from aimlab.sag.operations import OperationContext, ProcessSourceRequest
+from aimlab.sag.pipeline import ArticleSource, ExtractionOptions, SourceDescriptor
 
 CONTENT = "# 上传说明\n\nDW-2412P30 单文件上传上限为 100 MiB。🙂"
 
@@ -79,7 +79,9 @@ def sidecar_environment():
 async def send(process, request_id, method, params, diagnostics=None):
     process.stdin.write((json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}) + "\n").encode())
     await process.stdin.drain()
-    frame = await asyncio.wait_for(process.stdout.readline(), 20)
+    # The first response also waits for the interpreter, native libraries and storage to start.
+    timeout = 90 if method == "initialize" else 20
+    frame = await asyncio.wait_for(process.stdout.readline(), timeout)
     if not frame:
         await asyncio.wait_for(process.wait(), 5)
         detail = (await diagnostics).decode() if diagnostics is not None else f"exit {process.returncode}"
@@ -88,8 +90,8 @@ async def send(process, request_id, method, params, diagnostics=None):
 
 
 @pytest.mark.asyncio
-async def test_published_015_sidecar_starts_searches_reads_cancels_and_restarts(tmp_path):
-    assert importlib.metadata.version("zleap-sag") == "0.15.0"
+async def test_aimlab_sidecar_starts_searches_reads_cancels_and_restarts(tmp_path):
+    assert importlib.metadata.version("aimlab-sag") == "0.0.1"
     provider = LocalProvider()
     application = web.Application()
     application.router.add_post("/v1/embeddings", provider.embeddings)
@@ -139,7 +141,8 @@ async def test_published_015_sidecar_starts_searches_reads_cancels_and_restarts(
             diagnostics = asyncio.create_task(process.stderr.read())
             ready = await send(process, 1, "initialize", {"protocolVersion": "1.0"}, diagnostics)
             assert ready["result"] == {
-                "protocolVersion": "1.0", "engineVersion": "0.15.0", "health": "available",
+                "engineDistribution": "aimlab-sag",
+                "protocolVersion": "1.0", "engineVersion": "0.0.1", "health": "available",
                 "evidenceRead": True, "namespaces": ["product-docs"],
             }
             for mode in ("fast", "precise"):

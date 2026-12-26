@@ -135,7 +135,7 @@ The Web agent can select a strategy through a persona or global JEV settings. As
 | `source_ids` (local) | Supply up to 256 selected KB IDs in a nonempty array. Use `kg_list_sources` to resolve a named KB before searching. Put book titles in `query`. Omit this array only for unrestricted KB scope. |
 | `strategy` (local) | Prefer `vector` for semantic Q&A. Use `multi_es_fast` for lexical entity matching and multi-hop events without LLM reranking, `multi` for relationship expansion with LLM reranking, or `multi_jev` for configured JEV scoring. Both `multi_es_fast` and `multi_jev` require lexical search support. |
 | `namespaces` (embedded) | Array of configured namespace IDs. Omit to search all configured namespaces. |
-| `mode` (embedded) | Omit to use `defaultMode`, normally `fast` for vector search. Choose `precise` for full expansion. |
+| `mode` (embedded) | Omit to use `defaultMode`, normally `fast` for vector search. `precise` uses full expansion on backends with BM25, such as LanceDB. On plain pgvector both modes use vector search. |
 | `limit` | Maximum evidence items per request. Local accepts integers 1 through 50 and defaults to the server's `top_k`. Embedded accepts positive integers, capped at `maxResults` (default 20). Omitting it uses that cap. |
 
 For lists, comparisons or passages spanning chunks, consider a larger `limit` from the start. If results repeat, drift off topic or leave gaps, adjust the query, result count or retrieval strategy. The numbers in the examples below are illustrative.
@@ -212,9 +212,11 @@ dsh uses the registered tools to carry out these tasks. Document deletion prompt
 
 ## Embedded mode
 
-Advanced deployments can let dsh manage a Python sidecar running exactly `zleap-sag==0.15.0`. This mode registers only `kg_search` and `kg_read` for the configured namespaces.
+Advanced deployments can let dsh manage a Python sidecar running exactly `aimlab-sag==0.0.1`. This mode registers only `kg_search` and `kg_read` for the configured namespaces.
 
-Prepare Python 3.11+, uv, the engine environment and namespace configuration using the [embedded guide](../packages/dsh-kg/docs/embedded.md).
+Prepare Python 3.11+, uv, the engine environment and namespace configuration using the [embedded guide](../packages/dsh-kg/docs/embedded.md). When upgrading an existing sidecar, rerun `setup-runtime.mjs` and use the returned interpreter for `pythonCommand`. Keep the same `DATA_DIR`, embedding model and dimensions.
+
+To read an existing PostgreSQL + pgvector engine store, add `--postgres` to the setup command and use the separate interpreter it prints. Set `RELATIONAL_PROVIDER=postgres` and `VECTOR_PROVIDER=pgvector` in the sidecar environment file. Supply `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` and `DB_NAME` for relational storage and `PGVECTOR_HOST`, `PGVECTOR_PORT`, `PGVECTOR_USER`, `PGVECTOR_PASSWORD` and `PGVECTOR_DATABASE` for vectors. Both connections need the engine's existing schema.
 
 ## Source installation for development
 

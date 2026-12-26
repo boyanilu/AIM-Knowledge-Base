@@ -3,9 +3,9 @@
 from uuid import uuid4
 
 import pytest
+from aimlab.sag.exceptions import OperationConflictError
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
-from zleap.sag.exceptions import OperationConflictError
 
 from sag_api.core import db
 from sag_api.core.db import SessionLocal, init_db
@@ -92,8 +92,8 @@ async def test_processing_identity_detects_result_configuration_changes(identity
 @pytest.mark.asyncio
 async def test_processing_identity_reads_the_actual_active_entity_contract(identity_target):
     """Hashing config defaults misses an administrator's persisted schema edit."""
-    from zleap.sag.core.adapters import registry
-    from zleap.sag.db import EntityType
+    from aimlab.sag.core.adapters import registry
+    from aimlab.sag.db import EntityType
 
     from sag_api.sag.config_builder import build_engine_config
 
@@ -173,7 +173,7 @@ async def test_processing_identity_uses_public_adapter_identity(identity_target,
     """An adapter formatter update must invalidate the prior processing identity."""
     from dataclasses import replace
 
-    from zleap.sag.core.adapters import registry
+    from aimlab.sag.core.adapters import registry
 
     manager, config, range_id, path = identity_target
     before = await manager.document_processing_identity(range_id, str(path))
@@ -196,7 +196,7 @@ async def test_processing_identity_tracks_public_extraction_prompt(identity_targ
     """A changed extraction template must not retain an earlier confirmation."""
     from dataclasses import replace
 
-    from zleap.sag.modules.extract.prompts import ExtractionPromptRegistry
+    from aimlab.sag.modules.extract.prompts import ExtractionPromptRegistry
 
     manager, _config, range_id, path = identity_target
     before = await manager.document_processing_identity(range_id, str(path))
@@ -724,8 +724,8 @@ async def restart_confirmation_api(published_document, identity_target):
 async def test_normal_resume_checks_saved_raw_identity_before_queueing(
     restart_confirmation_api, identity_target, changed
 ):
-    from zleap.sag.core.adapters import registry
-    from zleap.sag.db import EntityType
+    from aimlab.sag.core.adapters import registry
+    from aimlab.sag.db import EntityType
 
     from sag_api.sag.config_builder import build_engine_config
 
@@ -1289,7 +1289,7 @@ async def test_reprocess_copies_relative_markdown_images_into_candidate(publishe
     """Moving Markdown without its relative assets makes the same input unreadable."""
     from pathlib import Path
 
-    from zleap.sag.modules.load.images import ImageFetcher
+    from aimlab.sag.modules.load.images import ImageFetcher
 
     from sag_api.services.document_service import reprocess_document
 

@@ -3,9 +3,9 @@
 from contextlib import asynccontextmanager
 
 import pytest
-from zleap.sag.exceptions import AIAuthError, AIInvalidRequestError, AITransientError
-from zleap.sag.pipeline import SearchResult
-from zleap.sag.pipeline.errors import SearchStageError
+from aimlab.sag.exceptions import AIAuthError, AIInvalidRequestError, AITransientError
+from aimlab.sag.pipeline import SearchResult
+from aimlab.sag.pipeline.errors import SearchStageError
 
 from sag_api.core.config import Settings
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage

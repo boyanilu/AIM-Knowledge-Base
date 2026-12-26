@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from zleap.sag import DataEngine
+from aimlab.sag import DataEngine
 
 from sag_api.core.config import settings
 from sag_api.runtime import KnowledgeRuntime

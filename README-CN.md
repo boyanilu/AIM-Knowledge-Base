@@ -55,7 +55,7 @@ AIM Knowledge Base 在此基础上提供面向企业、个人与 Agent 的完整
 | 原文溯源 | 每条检索结果和引用都能打开对应的原文块 |
 | 知识图谱 | 查看事件、实体及其可查询的关联关系 |
 | Agent 对话 | 基于指定信源进行多轮问答，并提供可点击引用 |
-| 对外集成 | 自托管 REST/OpenAPI、OpenAI 兼容接口、MCP 与 `zleap-sag` Python 包 |
+| 对外集成 | 自托管 REST/OpenAPI、OpenAI 兼容接口、MCP 与 `aimlab-sag` Python 包 |
 
 产品默认面向本地单用户场景。它使用 SQLite 与 LanceDB 即可启动，不依赖外部数据库，同时保留迁移至 PostgreSQL/pgvector 等生产后端的路径。
 
@@ -304,7 +304,7 @@ docker compose up -d --build
 
 ### 系统边界
 
-SAG 采用 Next.js 前端与 FastAPI 后端分离的架构。后端是基于公开 Python 引擎 `zleap-sag` 制作的参考应用。开发者既可以保留整个后端、制作自己的前端，也可以在自己的 Python 服务中直接嵌入 `zleap-sag`。
+AIM Knowledge Base 使用 Next.js 前端和 FastAPI 后端。开发者可以为现有 API 制作自己的前端，也可以在 Python 服务中直接嵌入 [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine)。
 
 ### 代码库结构
 
@@ -318,7 +318,7 @@ apps/
     │   ├── connectors/     文件/网页信源连接器与注册表
     │   ├── parsing/        MarkItDown 与 MinerU 文档规范化
     │   ├── jobs/           后台 ingest → extract 状态机
-    │   ├── sag/            zleap-sag 适配层，管理引擎生命周期和查询
+    │   ├── sag/            aimlab-sag 适配层，管理引擎生命周期和查询
     │   ├── generation/     检索证据 → 流式带引用回答
     │   ├── mcp/            知识库 MCP Server 与 HTTP 挂载
     │   ├── services/       应用与领域编排
@@ -367,14 +367,16 @@ cd apps/web && npm run build
 
 正式版发布 CLI 和 DSH 包后会自动构建 Windows x64 安装包，内含 Next.js 工作台和本地 FastAPI 后端。请在 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-*-win-x64.exe`。[桌面版指南](apps/desktop/README.md)介绍安装、更新、数据目录和发布失败后的恢复步骤。
 
-### 直接使用 `zleap-sag`
+### 直接使用 AIM Knowledge Engine
 
-[`zleap-sag`](https://pypi.org/project/zleap-sag/) 是 SAG 应用底层持续维护的 Python 引擎。发行包名为 `zleap-sag`，导入路径为 `zleap.sag`，要求 Python 3.11+，采用 MIT 许可。当前应用要求 `zleap-sag==0.15.0`。
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) 沿用 SAG 算法，发行名为 `aimlab-sag`，Python 导入路径为 `aimlab.sag`。引擎从 `0.0.1` 开始独立编号，使用 MIT 许可，支持 Python 3.11 及以上版本。API 和 DSH 内嵌运行时固定到同一份引擎源码并校验 SHA-256。
 
-安装默认的零基础设施版本：
+在平台根目录使用以下命令安装锁定版本。切换现有环境时保留原有的 `--extra` 选项，例如 PostgreSQL 部署使用 `--extra postgres`。包名变更保留 `SAG_` 配置和存储格式，沿用相同模型和向量维度时无需重建索引。
 
 ```bash
-pip install zleap-sag==0.15.0
+cd apps/api
+uv sync --frozen --python 3.12
+uv run --no-sync python -c "import aimlab.sag as sag; print(sag.__version__)"
 ```
 
 准备已有的 `knowledge.md` 和可用的模型凭据后，运行完整的导入 → 抽取 → 检索流程：
@@ -383,9 +385,9 @@ pip install zleap-sag==0.15.0
 import asyncio
 from pathlib import Path
 
-from zleap.sag import DataEngine, EngineConfig
-from zleap.sag.config import EmbeddingConfig, LLMConfig
-from zleap.sag.pipeline import SearchOptions, SearchRequest, SearchScope
+from aimlab.sag import DataEngine, EngineConfig
+from aimlab.sag.config import EmbeddingConfig, LLMConfig
+from aimlab.sag.pipeline import SearchOptions, SearchRequest, SearchScope
 
 
 async def main() -> None:
@@ -442,7 +444,7 @@ export EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B
 ```
 
 ```python
-from zleap.sag import EngineConfig
+from aimlab.sag import EngineConfig
 
 config = EngineConfig.from_env()
 ```
@@ -462,7 +464,7 @@ config = EngineConfig.from_env()
 | `await engine.search(request)` | 使用包含问题、范围、选项的显式 `SearchRequest` 检索，返回带 `chunks`、`events`、`stats` 的 `SearchResult` |
 | `await engine.init_schema()` | 幂等初始化生产数据库结构；默认本地后端不需要调用 |
 
-流水线请求和结果类型位于 `zleap.sag.pipeline`：`ParsedSource`、`ChunkSet`、`ChunkSetRef`、`EventSetRef`、`SearchRequest`、`SearchResult`。所有引擎异常都继承 `zleap.sag.exceptions` 中的 `SagError`，应用边界只需捕获一个基础类型。
+流水线请求和结果类型位于 `aimlab.sag.pipeline`：`ParsedSource`、`ChunkSet`、`ChunkSetRef`、`EventSetRef`、`SearchRequest`、`SearchResult`。所有引擎异常都继承 `aimlab.sag.exceptions` 中的 `SagError`，应用边界只需捕获一个基础类型。
 
 #### 检索模式
 
@@ -473,7 +475,7 @@ config = EngineConfig.from_env()
 | 精确 | `multi` | 结合实体关系与 LLM 精排，结果更完整 |
 | JEV 精排 | `multi_jev` | 召回与图扩展后，通过独立 JEV 服务为候选证据评分 |
 
-这里列出的是应用/API 策略名称；应用将 `multi` 映射到 Python 引擎的 `full_expand`，将 `multi_es_fast` 映射到 `pruned_expand_rff`。可用性取决于存储能力：`multi_es_fast` 需要词法检索支持。
+应用将 `multi` 映射到引擎的 `full_expand`，将 `multi_es_fast` 映射到 `pruned_expand_rff`。两者都依赖词法检索，包括实体抽取结果为空时的召回。单独使用 pgvector 或 OceanBase 向量存储时，平台会对这两种请求采用 `vector`，保留已保存的配置。显式选择 JEV 时仍须使用兼容的存储后端并配置 JEV 服务。
 
 在“设置 → 知识库 → 检索”配置 302.AI、TypeSafe 官方或自定义 JEV 服务（默认 `jev-latest`，独立 API Key），再选择 **JEV 精排**。仅保存服务不会启用；默认限时 30 秒、失败报错，可选择粗排降级。
 
@@ -484,13 +486,15 @@ config = EngineConfig.from_env()
 | 部署方式 | 关系型存储 | 向量存储 | 安装 extra |
 | --- | --- | --- | --- |
 | 本地默认 | SQLite | LanceDB | 无 |
-| 单数据库 | PostgreSQL | pgvector | `zleap-sag[postgres]` |
-| 生产拆分 | MySQL/PostgreSQL/OceanBase | Elasticsearch | `zleap-sag[mysql]`、`[postgres]`、`[es]` |
-| 单数据库 | OceanBase 4.3.3+ | OceanBase vector | `zleap-sag[mysql]` |
+| 单数据库 | PostgreSQL | pgvector | `aimlab-sag[postgres]` |
+| 生产拆分 | MySQL/PostgreSQL/OceanBase | Elasticsearch | `aimlab-sag[mysql]`、`[postgres]`、`[es]` |
+| 单数据库 | OceanBase 4.3.3+ | OceanBase vector | `aimlab-sag[mysql]` |
+
+使用 PostgreSQL 时，向量维度要与模型实际输出一致。pgvector 对不超过 2,000 维的向量保留余弦 HNSW 索引。更高维的向量（包括 Compose 预设的 2,560 维）采用全精度精确检索，大型知识库的查询可能更慢。
 
 只需修改 `EngineConfig` 即可切换后端，导入、抽取和检索代码保持不变。每个 `DataEngine` 实例拥有自己的连接和资源，请通过 `async with` 或 `aclose()` 关闭。
 
-完整配置、可选依赖、示例和更新记录见 [`zleap-sag` 包说明](https://pypi.org/project/zleap-sag/)。
+完整配置、可选依赖、示例和更新记录见 [AIM Knowledge Engine 仓库](https://github.com/boyanilu/AIM-Knowledge-Engine)。
 
 ### 基于 SAG 后端制作自己的前端
 

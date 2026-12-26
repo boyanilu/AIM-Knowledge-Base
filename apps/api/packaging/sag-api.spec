@@ -1,4 +1,7 @@
+import json
 import sys
+import tomllib
+from importlib.metadata import distribution
 from pathlib import Path
 
 from PyInstaller.utils.hooks import (
@@ -9,6 +12,19 @@ from PyInstaller.utils.hooks import (
 )
 
 project_root = Path(SPECPATH).parent
+
+# Different AIM commits can share a version. Check the locked source before
+# collecting modules, including when PyInstaller is invoked without Electron.
+with (project_root / "uv.lock").open("rb") as lock_file:
+    packages = tomllib.load(lock_file)["package"]
+engine_pin, = (pkg for pkg in packages if pkg["name"] == "aimlab-sag")
+engine_dist = distribution("aimlab-sag")
+engine_origin = json.loads(engine_dist.read_text("direct_url.json") or "{}")
+if engine_dist.version != engine_pin["version"] or engine_origin.get("url") != engine_pin["source"]["url"]:
+    raise SystemExit(
+        "The installed aimlab-sag version or source differs from apps/api/uv.lock. "
+        "Run uv sync --frozen --extra desktop in apps/api before packaging."
+    )
 
 # Responses configuration reads this policy file at runtime beside its module.
 datas = [
@@ -34,7 +50,7 @@ for package in (
     "tiktoken",
     "tokenizers",
     "octx",
-    "zleap",
+    "aimlab.sag",
 ):
     package_datas, package_binaries, package_imports = collect_all(
         package,
@@ -75,7 +91,7 @@ for package in (
 for package in (
     "jieba-py",
     "sag-api",
-    "zleap-sag",
+    "aimlab-sag",
     "lancedb",
     "litellm",
     "markitdown",

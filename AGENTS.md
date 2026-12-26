@@ -4,7 +4,7 @@ Follow the [setup instructions](CONTRIBUTING.md#environment) and [branch and PR 
 
 ## Project boundaries
 
-- Prefer [the API adapter](apps/api/sag_api/sag/) for `zleap-sag` calls.
+- Prefer [the API adapter](apps/api/sag_api/sag/) for `aimlab-sag` calls.
 - Keep project guides in [docs/](docs/), including [MinerU setup](docs/mineru-setup.md). Put third-party development references in [references/](references/) and list them in [the index](references/README.md).
 
 ## Checks

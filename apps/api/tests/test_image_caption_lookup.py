@@ -5,9 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from aimlab.sag.db.models import SourceChunk
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateTable
-from zleap.sag.db.models import SourceChunk
 
 from sag_api.parsing.image_captions import FigureCaption, image_captions
 from sag_api.parsing.mineru_artifacts import (

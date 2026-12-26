@@ -10,8 +10,8 @@
 from __future__ import annotations
 
 import pytest
-from zleap.sag.exceptions import SagError, StorageError
-from zleap.sag.pipeline.errors import ExtractionError
+from aimlab.sag.exceptions import SagError, StorageError
+from aimlab.sag.pipeline.errors import ExtractionError
 
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
 from sag_api.core.errors import (

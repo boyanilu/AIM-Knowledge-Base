@@ -54,8 +54,8 @@ class UniverseReader:
     ) -> UniverseSourceStatsInfo:
         """Return aggregate-only statistics; never materialize event/entity rows."""
         await self._access.slot(source_config_id, source)
+        from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
         from sqlalchemy import case, func, select
-        from zleap.sag.db.models import Entity, EventEntity, SourceEvent
 
         buckets = max(1, min(int(bucket_count), 24))
         categories = max(0, min(int(category_limit), 16))
@@ -170,8 +170,8 @@ class UniverseReader:
         """Count factual source events for a batch of entities at one snapshot."""
         if not entity_ids:
             return {}
+        from aimlab.sag.db.models import EventEntity, SourceEvent
         from sqlalchemy import func, select
-        from zleap.sag.db.models import EventEntity, SourceEvent
 
         event_time = func.coalesce(SourceEvent.start_time, SourceEvent.created_time)
         return {
@@ -208,8 +208,8 @@ class UniverseReader:
         entity_limit: int,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Hydrate event rows and their factual entity relations without N+1 reads."""
+        from aimlab.sag.db.models import Entity, EventEntity
         from sqlalchemy import func, select
-        from zleap.sag.db.models import Entity, EventEntity
 
         event_ids = [str(event["id"]) for event in events]
         if not event_ids:
@@ -363,8 +363,8 @@ class UniverseReader:
         selects which adjacent page to read from the supplied boundary cursor.
         """
         await self._access.slot(source_config_id, source)
+        from aimlab.sag.db.models import SourceEvent
         from sqlalchemy import and_, func, or_, select
-        from zleap.sag.db.models import SourceEvent
 
         bounded_limit = max(1, min(int(limit), 24))
         bounded_entities = max(4, min(int(entity_limit), 8))
@@ -678,8 +678,8 @@ class UniverseReader:
     ) -> UniverseExpansionInfo | None:
         """Read one explicit hop with a hard cap and stable keyset cursor."""
         await self._access.slot(source_config_id, source)
+        from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
         from sqlalchemy import and_, func, or_, select
-        from zleap.sag.db.models import Entity, EventEntity, SourceEvent
 
         hard_limit = 8 if node_kind == "event" else 4
         bounded_limit = max(1, min(int(limit), hard_limit))
@@ -1104,8 +1104,8 @@ class UniverseReader:
     ) -> dict[str, Any] | None:
         """Read node metadata only; graph neighborhoods are served by universe_expand."""
         await self._access.slot(source_config_id, source)
+        from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
         from sqlalchemy import select
-        from zleap.sag.db.models import Entity, EventEntity, SourceEvent
 
         sf = await self._access.relational_session_factory(source_config_id)
         async with sf() as session:

@@ -5,8 +5,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
+from aimlab.sag.db.schema import create_missing_relation_tables
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from zleap.sag.db.schema import create_missing_relation_tables
 
 from sag_api.core.paths import storage_id
 
@@ -99,7 +99,7 @@ def test_installation_gc_cannot_collect_a_snapshot_or_another_source(tmp_path):
 async def test_installation_gc_deletes_only_expired_retained_partition(
     gc_sessions, tmp_path, legacy
 ):
-    from zleap.sag.db.models import DataSource
+    from aimlab.sag.db.models import DataSource
 
     from sag_api.db.models import (
         Document,

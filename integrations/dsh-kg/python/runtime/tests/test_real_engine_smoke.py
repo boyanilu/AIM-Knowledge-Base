@@ -2,10 +2,10 @@ import hashlib
 import importlib.metadata
 
 import pytest
-from zleap.sag import DataEngine, EngineConfig
-from zleap.sag.config import EmbeddingConfig, LLMConfig
-from zleap.sag.operations import OperationContext, ProcessSourceRequest
-from zleap.sag.pipeline import ArticleSource, ExtractionOptions, SourceDescriptor
+from aimlab.sag import DataEngine, EngineConfig
+from aimlab.sag.config import EmbeddingConfig, LLMConfig
+from aimlab.sag.operations import OperationContext, ProcessSourceRequest
+from aimlab.sag.pipeline import ArticleSource, ExtractionOptions, SourceDescriptor
 
 from dsh_kg_runtime.engines import EnginePool
 from dsh_kg_runtime.evidence import EvidenceRefCodec
@@ -30,8 +30,8 @@ class FakeEmbedding:
 
 
 @pytest.mark.asyncio
-async def test_real_015_storage_search_read_and_shutdown(monkeypatch, tmp_path) -> None:
-    assert importlib.metadata.version("zleap-sag") == "0.15.0"
+async def test_real_storage_search_read_and_shutdown(monkeypatch, tmp_path) -> None:
+    assert importlib.metadata.version("aimlab-sag") == "0.0.1"
 
     async def get_embedding(_self):
         return FakeEmbedding()
@@ -48,8 +48,8 @@ async def test_real_015_storage_search_read_and_shutdown(monkeypatch, tmp_path) 
             }]},
         }
 
-    monkeypatch.setattr("zleap.sag.core.adapters.defaults.OpenAIEmbeddingAdapter._get", get_embedding)
-    from zleap.sag.core.ai.base import BaseLLMClient, LLMRetryClient
+    monkeypatch.setattr("aimlab.sag.core.adapters.defaults.OpenAIEmbeddingAdapter._get", get_embedding)
+    from aimlab.sag.core.ai.base import BaseLLMClient, LLMRetryClient
     monkeypatch.setattr(BaseLLMClient, "chat_with_schema", extract)
     monkeypatch.setattr(LLMRetryClient, "chat_with_schema", extract)
 

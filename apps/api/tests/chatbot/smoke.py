@@ -104,8 +104,8 @@ async def run():
     app = create_app()
     async with app.router.lifespan_context(app):
         assert rt.manager.loaded and app.state.llm.configured
-        from zleap.sag.config import EmbeddingConfig, LLMConfig
-        from zleap.sag.core.adapters import registry
+        from aimlab.sag.config import EmbeddingConfig, LLMConfig
+        from aimlab.sag.core.adapters import registry
 
         durable = registry.create_llm(
             config=LLMConfig(

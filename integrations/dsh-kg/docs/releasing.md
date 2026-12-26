@@ -12,7 +12,7 @@ Download the packages you want. Run `dsh plugin --profile web add ./<filename>.t
 
 ## Compatibility
 
-`@aim-lab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.5` uses [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) for development and CI. Embedded mode uses zleap-sag `0.15.0`. The application and plugins have independent versions.
+`@aim-lab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.5` uses [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) for development and CI. Embedded mode uses [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) (`aimlab-sag==0.0.1`). The application and plugins have independent versions.
 
 All three archives were tested together in clean Web profiles on DSH `0.3.0-rc.3` and [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4). On both hosts, the KG plugin upgraded from `0.0.4` to `0.0.5` and all 12 tools worked after installation.
 
@@ -50,7 +50,7 @@ pnpm run check:pack --with-web-integrations
 
 The release workflow adds `--pack-destination "$RUNNER_TEMP/packages/dsh"` to keep the exact archives it tested. The CLI is verified separately in `$RUNNER_TEMP/packages/cli`. For a local run, supply a new directory path under an existing parent. A failed check stops publication. The publish job rechecks the tag, filenames and packed manifests before creating the release.
 
-The live acceptance script can exercise the real KG API and published engine with temporary storage, dynamic loopback ports and deterministic local model responses:
+The live acceptance script exercises the real KG API and pinned AIM Knowledge Engine with temporary storage, dynamic loopback ports and deterministic local model responses.
 
 ```sh
 uv sync --project ../../apps/api --frozen --extra dev

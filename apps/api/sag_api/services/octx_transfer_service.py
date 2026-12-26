@@ -109,6 +109,7 @@ logger = logging.getLogger(__name__)
 def default_octx_storage() -> OctxStorage:
     engine = Path(settings.effective_data_dir).expanduser().resolve()
     upgrade_root = engine.parent / ".storage-upgrades"
+    # Existing upgrade directories use this persistent ID across package renames.
     migration_id = "zleap-sag-0.7.1-to-0.8.2"
     return OctxStorage(
         engine / "octx",

@@ -2,6 +2,11 @@
 
 ## @aim-lab/dsh-kg 0.0.5
 
+### Unreleased
+
+- Embedded mode now uses AIM Knowledge Engine (`aimlab-sag==0.0.1`). [Install the new sidecar](docs/embedded.md) and update `pythonCommand` when upgrading from an earlier build. Local mode still connects directly to the KG server.
+- Add `--postgres` during setup to use an existing PostgreSQL + pgvector store. Both search modes use vector search on plain pgvector.
+
 ### Bundled with AIM 0.0.7
 
 - DSH Desktop and Web now render adjacent equations separately and highlight the cited lines even when the passage extends beyond the initially loaded text (#82).

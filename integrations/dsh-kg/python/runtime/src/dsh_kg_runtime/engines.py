@@ -20,7 +20,7 @@ EngineFactory = Callable[[object, str | None], Engine]
 
 
 def _default_factory(config: object, namespace: str | None) -> Engine:
-    from zleap.sag import DataEngine
+    from aimlab.sag import DataEngine
 
     return DataEngine(config, data_source_id=namespace)  # type: ignore[arg-type]
 

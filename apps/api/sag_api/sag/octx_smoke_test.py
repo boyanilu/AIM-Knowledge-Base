@@ -30,7 +30,7 @@ async def smoke_test_installation(
     caller can keep the installation in SHADOW and transition the transfer to
     FAILED — the atomic swap onto ``Source.sag_source_config_id`` is never taken.
     """
-    from zleap.sag.db.models import (
+    from aimlab.sag.db.models import (
         DataSource,
         Entity,
         EventEntity,

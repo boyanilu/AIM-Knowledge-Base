@@ -6,6 +6,12 @@ on:
   pull_request:
   workflow_call:
 
+env:
+  PIP_RETRIES: "6"
+  PIP_TIMEOUT: "60"
+  UV_HTTP_RETRIES: "5"
+  UV_HTTP_TIMEOUT: "60"
+
 jobs:
   release-safety:
     name: 发布流程 · 安全回归
@@ -122,17 +128,7 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     env:
-      SAG_E2E_POSTGRES: "1"
-      SAG_ENVIRONMENT: prod
-      SAG_SECRET_KEY: postgres-e2e-secret-key-at-least-32-bytes
-      SAG_DATABASE_URL: postgresql+asyncpg://sag:sag-e2e-password@127.0.0.1:5432/sag_e2e
-      SAG_SAG_RELATIONAL_PROVIDER: postgres
-      SAG_SAG_VECTOR_PROVIDER: pgvector
-      SAG_SAG_PG_HOST: 127.0.0.1
-      SAG_SAG_PG_PORT: "5432"
-      SAG_SAG_PG_USER: sag
-      SAG_SAG_PG_PASSWORD: sag-e2e-password
-      SAG_SAG_PG_DATABASE: sag_e2e
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
     defaults:
       run:
         working-directory: apps/api
@@ -145,8 +141,31 @@ jobs:
         run: python -m pip install uv==0.13.7
       - name: 安装 PostgreSQL E2E 依赖
         run: uv sync --frozen --python 3.12 --extra dev --extra postgres
-      - name: 测试全新 PostgreSQL 引擎初始化
+      - name: 测试 PostgreSQL 初始化、文档写入和重启后的 pgvector 检索
+        env:
+          SAG_E2E_POSTGRES: "1"
+          SAG_ENVIRONMENT: prod
+          SAG_SECRET_KEY: postgres-e2e-secret-key-at-least-32-bytes
+          SAG_DATABASE_URL: postgresql+asyncpg://sag:sag-e2e-password@127.0.0.1:5432/sag_e2e
+          SAG_SAG_RELATIONAL_PROVIDER: postgres
+          SAG_SAG_VECTOR_PROVIDER: pgvector
+          SAG_SAG_PG_HOST: 127.0.0.1
+          SAG_SAG_PG_PORT: "5432"
+          SAG_SAG_PG_USER: sag
+          SAG_SAG_PG_PASSWORD: sag-e2e-password
+          SAG_SAG_PG_DATABASE: sag_e2e
         run: uv run --no-sync python -m pytest -q -s tests/test_postgres_schema_e2e.py
+      - name: 在独立 PostgreSQL 数据库验证进程中断和失败恢复
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          SAG_DOCUMENT_TEST_PG_PORT: "5432"
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -U sag -d sag_e2e -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE sag_isolation LOGIN CREATEDB PASSWORD 'local-test-only'" \
+            -c "CREATE DATABASE sag_isolation OWNER sag_isolation"
+          uv run --no-sync python -m pytest -q \
+            'tests/integration/test_document_operation_restart.py::test_sigkill_real_queue_restarts_with_manual_gate_and_preserved_chunks[postgres]' \
+            tests/integration/test_document_failed_recovery.py::test_failed_recovery_controls_work_with_postgresql_business_storage
 
   frontend:
     name: 前端 · tsc + next build

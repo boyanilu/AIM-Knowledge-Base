@@ -586,7 +586,7 @@ async def test_worker_commits_retryable_job_and_document_as_waiting(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_worker_does_not_requeue_non_retryable_extraction(monkeypatch):
-    from zleap.sag.pipeline.errors import ExtractionError
+    from aimlab.sag.pipeline.errors import ExtractionError
 
     from sag_api.core.db import SessionLocal, init_db
     from sag_api.core.error_taxonomy import ErrorStage

@@ -71,7 +71,7 @@ def detect_storage(layout: StorageLayout, settings: Settings) -> StorageProbe:
     if "sag_schema_meta" in columns and "data_source" in columns and "data_source_id" in article_columns:
         return StorageProbe(
             StorageVersion.CURRENT,
-            "zleap-sag schema metadata and current columns are present",
+            "aimlab-sag schema metadata and current columns are present",
             columns,
             vectors,
             schema_version,

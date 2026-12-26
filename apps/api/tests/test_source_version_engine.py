@@ -5,9 +5,8 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, insert, select
-from zleap.sag.core.adapters.models import VectorRecord
-from zleap.sag.db.models import (
+from aimlab.sag.core.adapters.models import VectorRecord
+from aimlab.sag.db.models import (
     Article,
     ArticleSection,
     DataSource,
@@ -18,6 +17,7 @@ from zleap.sag.db.models import (
     SourceChunk,
     SourceEvent,
 )
+from sqlalchemy import delete, insert, select
 
 from sag_api.core.config import Settings
 from sag_api.core.errors import ConfigurationError
