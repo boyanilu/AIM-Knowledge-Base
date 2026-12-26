@@ -9,7 +9,7 @@ resolution-markers = [
 [[package]]
 name = "aimlab-sag"
 version = "0.0.2"
-source = { url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/e9d275efbcf1b06f9ec2252933a35b3ba73cf891.tar.gz" }
+source = { url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/dac89b87e78d63d17b7c6d1b21b232b5d6376897.tar.gz" }
 dependencies = [
     { name = "aiohttp" },
     { name = "aiosqlite" },
@@ -29,7 +29,7 @@ dependencies = [
     { name = "tokenizers" },
     { name = "tzdata" },
 ]
-sdist = { hash = "sha256:e9f0b0e68260ff553a92f919ae8d9de368048a8615c6da80aacf43ab91951b44" }
+sdist = { hash = "sha256:5da0dd1d5b00dc4005f010a9b3a3bd778c048c0433f298d01c68260cbbb0d83a" }
 
 [package.optional-dependencies]
 postgres = [
@@ -732,7 +732,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aimlab-sag", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/e9d275efbcf1b06f9ec2252933a35b3ba73cf891.tar.gz" },
+    { name = "aimlab-sag", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/dac89b87e78d63d17b7c6d1b21b232b5d6376897.tar.gz" },
     { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.0.2" },
     { name = "dashscope", specifier = "==2.1.2" },
     { name = "pydantic", specifier = ">=2.5,<3" },
