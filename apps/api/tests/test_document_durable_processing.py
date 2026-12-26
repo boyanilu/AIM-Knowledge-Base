@@ -814,12 +814,17 @@ async def test_legacy_unfinished_checkpoint_does_not_silently_start_a_new_operat
             await session.commit()
 
 
-async def test_installed_wheel_resumes_successful_and_zero_event_chunks_after_processing_b(tmp_path):
+async def test_installed_wheel_resumes_successful_and_zero_event_chunks_after_processing_b(tmp_path, monkeypatch):
     from aimlab.sag import DataEngine, EngineConfig
     from aimlab.sag.config import EmbeddingConfig, LLMConfig
     from aimlab.sag.pipeline import SearchOptions, SearchRequest, SearchScope
     from document_models import local_models
 
+    from sag_api.sag import incremental_processor
+
+    # Pause in the engine's awaited progress callback. The independent
+    # display poll can report the same count while a later request is in flight.
+    monkeypatch.setattr(incremental_processor, "EXTRACTION_PROGRESS_POLL_SECONDS", _WHEEL_PROCESS_TIMEOUT)
     data_source_id = uuid4().hex
     markdown = tmp_path / "a.md"
     markdown.write_text(
@@ -853,22 +858,28 @@ async def test_installed_wheel_resumes_successful_and_zero_event_chunks_after_pr
                     )
                 }
             )
-            pause = False
+            pause_requested = asyncio.Event()
+            pause_observed = asyncio.Event()
 
             async def pause_check():
-                return pause
+                if not pause_requested.is_set():
+                    return False
+                pause_observed.set()
+                return True
 
             async def progress(completed, total):
-                nonlocal pause
                 if completed >= 10:
-                    pause = True
+                    # Hold the single extraction slot until the real pause
+                    # poller has seen the request, before chunk 11 can start.
+                    pause_requested.set()
+                    await pause_observed.wait()
 
             first = await asyncio.wait_for(
                 processor.process(a, should_pause=pause_check, on_progress=progress), _WHEEL_PROCESS_TIMEOUT
             )
             assert first.failure_code == "cancelled"
             successes = set(first.extraction_progress["succeeded_chunk_ids"])
-            assert 0 < len(successes) < first.extraction_progress["chunk_total"]
+            assert len(successes) == 10 < first.extraction_progress["chunk_total"]
             assert first.extraction_progress["chunk_failed"] == 0
             assert len(models.zero_calls) == 1
             a_calls = list(models.calls)
