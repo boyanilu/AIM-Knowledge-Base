@@ -16,7 +16,7 @@ from sag_api.core.errors import ValidationError
 from sag_api.core.paths import long_path, sqlite_file_uri
 from sag_api.db.models import Document
 from sag_api.sag import image_vectors as images
-from sag_api.sag.image_index_store import valid_image_vector
+from sag_api.sag.image_index_store import ImageScope, image_index, valid_image_vector
 
 _CACHE = "image-vectors.sqlite3"
 
@@ -24,21 +24,17 @@ _CACHE = "image-vectors.sqlite3"
 def _source_images(source_id: str, publications: dict[str, str], *, vectors: bool) -> Iterator[dict]:
     if not publications:
         return
-    table = images._open_image_table(settings.effective_data_dir, settings.active_vector_generation)
-    if table is None or table.schema.field("vector").type.list_size != settings.effective_embedding_schema_dimensions:
+    index = image_index(settings)
+    if index.dimensions() != settings.effective_embedding_schema_dimensions:
         return
-    document_ids = ", ".join(images._sql_literal(value) for value in publications)
-    query = table.search().where(f"source_id = {images._sql_literal(source_id)} AND document_id IN ({document_ids})")
-    columns = ["document_id", "image_url", "assets_dir", "image_path"]
-    if "input_fingerprint" in table.schema.names:
-        columns.append("input_fingerprint")
+    scope = ImageScope(source_ids=(source_id,), document_ids=tuple(publications))
+    columns = ["document_id", "image_url", "assets_dir", "image_path", "input_fingerprint"]
     if vectors:
         columns.append("vector")
-    for batch in query.select(columns).to_batches(batch_size=128):
-        for row in batch.to_pylist():
-            publication = parse_qs(urlsplit(row["image_url"] or "").query).get("publication", [None])[0]
-            if publication and publications.get(row["document_id"]) == publication:
-                yield row
+    for row in index.rows(scope, columns=tuple(columns)):
+        publication = parse_qs(urlsplit(row["image_url"] or "").query).get("publication", [None])[0]
+        if publication and publications.get(row["document_id"]) == publication:
+            yield row
 
 
 def _capture(root: Path, source_id: str, publications: dict[str, str], vectors: bool) -> bool:

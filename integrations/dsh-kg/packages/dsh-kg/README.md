@@ -9,7 +9,7 @@ In local mode, connect to a KG server advertising `knowledge.citation_preview`. 
 - Plugin `0.0.5` was tested with DeepSeek Harness `0.3.0-rc.4`. It accepts `>=0.3.0-rc.1 <1.0.0-0`, including prereleases.
 - Use Node.js `^24.22.3` or `>=26.13.1`. This build was tested with Node.js 24.22.3 and pnpm 11.7.0. Keep both `dsh` and `pnpm` on PATH.
 - KG must support the Agent plugin settings and connector API.
-- Embedded mode uses `aimlab-sag==0.0.1`. See [advanced configuration](docs/embedded.md).
+- Embedded mode uses `aimlab-sag==0.0.2`. See [advanced configuration](docs/embedded.md).
 
 ## Quick start
 

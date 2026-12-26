@@ -275,6 +275,8 @@ Default persistence:
 | Local development | SQLite | SQLite + LanceDB | `apps/api/.data/` |
 | PostgreSQL override | PostgreSQL | PostgreSQL + pgvector | `pgdata` and `sagdata` volumes |
 
+Keep both volumes at their original container paths when upgrading to `aimlab-sag 0.0.2`. With pgvector enabled, startup [copies existing image vectors](docs/multimodal-qa.md#升级图片向量存储) into PostgreSQL without calling the embedding model. Original images and parsed files still live in `sagdata`. Local installations continue to use their existing LanceDB image table. Use a [knowledge bundle](docs/multimodal-qa.md#用知识包迁移图片索引) when changing operating systems or upload directories.
+
 `docker compose down` preserves data. **`docker compose down -v` permanently deletes the database, knowledge index, and uploaded files.**
 
 ### Network and production safety

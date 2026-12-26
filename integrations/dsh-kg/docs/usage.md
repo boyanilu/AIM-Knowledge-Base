@@ -212,9 +212,11 @@ dsh uses the registered tools to carry out these tasks. Document deletion prompt
 
 ## Embedded mode
 
-Advanced deployments can let dsh manage a Python sidecar running exactly `aimlab-sag==0.0.1`. This mode registers only `kg_search` and `kg_read` for the configured namespaces.
+Advanced deployments can let dsh manage a Python sidecar running exactly `aimlab-sag==0.0.2`. This mode registers only `kg_search` and `kg_read` for the configured namespaces.
 
 Prepare Python 3.11+, uv, the engine environment and namespace configuration using the [embedded guide](../packages/dsh-kg/docs/embedded.md). When upgrading an existing sidecar, rerun `setup-runtime.mjs` and use the returned interpreter for `pythonCommand`. Keep the same `DATA_DIR`, embedding model and dimensions.
+
+For an index built with `qwen3-vl-embedding`, keep `EMBEDDING_MODEL=qwen3-vl-embedding` and the original embedding endpoint. The engine automatically selects the bundled DashScope client for text queries. Embedded mode still accepts text queries only.
 
 To read an existing PostgreSQL + pgvector engine store, add `--postgres` to the setup command and use the separate interpreter it prints. Set `RELATIONAL_PROVIDER=postgres` and `VECTOR_PROVIDER=pgvector` in the sidecar environment file. Supply `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` and `DB_NAME` for relational storage and `PGVECTOR_HOST`, `PGVECTOR_PORT`, `PGVECTOR_USER`, `PGVECTOR_PASSWORD` and `PGVECTOR_DATABASE` for vectors. Both connections need the engine's existing schema.
 

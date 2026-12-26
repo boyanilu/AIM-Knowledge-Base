@@ -277,6 +277,8 @@ curl -fsS http://localhost:8000/
 | 本地开发 | SQLite | SQLite + LanceDB | `apps/api/.data/` |
 | PostgreSQL 覆盖 | PostgreSQL | PostgreSQL + pgvector | `pgdata` 与 `sagdata` 数据卷 |
 
+升级到 `aimlab-sag 0.0.2` 时请同时保留这两个卷和容器内的原挂载路径。采用 pgvector 的部署会在启动时自动[复制原有图片向量](docs/multimodal-qa.md#升级图片向量存储)，无需调用图片模型。原图和解析文件仍保存在 `sagdata`。本地模式继续直接使用原有 LanceDB 图片表。跨系统或更换上传目录时，请使用[知识包迁移](docs/multimodal-qa.md#用知识包迁移图片索引)。
+
 `docker compose down` 会保留数据。**`docker compose down -v` 会永久删除数据库、知识索引和已上传文件。**
 
 ### 网络与生产安全

@@ -131,6 +131,19 @@ class KnowledgeRuntime:
                 await self._cleanup()
             self._app = app
             try:
+                if getattr(self._settings, "sag_vector_provider", None) == "pgvector":
+                    from sag_api.sag.image_index_store import migrate_legacy_images
+
+                    try:
+                        copied = await asyncio.to_thread(migrate_legacy_images, self._settings)
+                    except Exception as error:
+                        log.error(
+                            "旧图片向量迁移失败，已暂停该代图片索引读写。请检查存储并重启或重建全部向量。类型 %s",
+                            type(error).__name__,
+                        )
+                    else:
+                        if copied:
+                            log.info("已迁移 %d 条图片向量到 PostgreSQL", copied)
                 await self._factory.seed_default_agent()
                 recovery = await self._factory.recover_octx_state()
                 if any(recovery.values()):

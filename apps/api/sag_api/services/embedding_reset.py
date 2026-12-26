@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -27,6 +28,7 @@ from sag_api.db.models import Document, Job, OctxDocumentBinding, Setting, Sourc
 from sag_api.enums import JobStatus, JobType
 from sag_api.sag.document_vector_identity import refresh_source_vector_identity
 from sag_api.sag.embedding_probe import probe_embedding_connection
+from sag_api.sag.image_index_store import register_image_generation, resume_image_generation
 from sag_api.sag.image_vectors import is_image_embedding_enabled
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
 from sag_api.schemas.embedding_reset import (
@@ -375,6 +377,8 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
             if images_only and (patch or not is_image_embedding_enabled(target)):
                 raise ConflictError("当前配置已不支持仅补建图片向量")
             image_generation = generation if images_only else job_id
+            if frozen and not images_only:
+                await asyncio.to_thread(resume_image_generation, target, job_id)
             if is_image_embedding_enabled(target):
                 await checkpoint(stage="scanning")
             images = await plan_images(session, engine_manager, sources, target, image_generation)
@@ -390,10 +394,11 @@ async def run_reset(session: AsyncSession, job: Job, *, engine_manager, job_queu
                 if images.summary.image_failures:
                     raise ConflictError("图片提取不完整，已保留原有向量，请检查图片资源后重试")
                 await _build_corpus(engine_manager, target, inventory, job, checkpoint)
+                await asyncio.to_thread(register_image_generation, target, job_id)
 
             if images.documents:
                 checked_target()
-                # A crash can occur after LanceDB commits and before the batch checkpoint.
+                # A crash can occur after the image store commits and before the batch checkpoint.
                 # The original reusable count distinguishes these writes from pre-existing rows.
                 newly_indexed = images.summary.image_reused - job.payload.get("image_reused", 0)
                 if newly_indexed < 0:

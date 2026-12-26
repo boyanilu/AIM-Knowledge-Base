@@ -163,7 +163,7 @@ async def _prepare(
     if not artifacts.complete or not artifacts.markdown or artifacts.origin == "published":
         raise image_vectors.ImageIndexError(0, 0, "ImageArtifactsUnavailable")
     return await asyncio.to_thread(
-        image_vectors.prepare_image_index, data_dir=settings.effective_data_dir,
+        image_vectors.prepare_image_index, settings=settings, data_dir=settings.effective_data_dir,
         generation=settings.active_vector_generation, source_id=source.id, document_id=doc.id,
         publication_id=doc.sag_source_id, upload_dir=settings.upload_dir, markdown=artifacts.markdown,
         adapter=adapter, published_parent=artifacts.published_parent, expected_assets_dir=artifacts.expected_assets_dir,

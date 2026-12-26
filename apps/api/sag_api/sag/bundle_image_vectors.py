@@ -156,12 +156,9 @@ def export_images(
     adapter = images.build_multimodal_embedding_adapter(settings, prepare_only=True)
     profile = build_image_vector_profile(adapter) if adapter is not None else None
     dimensions = settings.effective_embedding_schema_dimensions
-    table = (
-        store._existing_image_table(settings.effective_data_dir, settings.active_vector_generation)
-        if adapter is not None else None
-    )
-    if table is not None and getattr(table.schema.field("vector").type, "list_size", None) != dimensions:
-        table = None
+    index = store.image_index(settings) if adapter is not None else None
+    if index is not None and index.dimensions() != dimensions:
+        index = None
     count = missing = 0
     with ExitStack() as stack:
         writer = None
@@ -179,9 +176,9 @@ def export_images(
                 raise _invalid()
             if not fingerprints:
                 continue
-            vectors = store.exportable_vectors(
-                table, source_id, document["id"], publication, dimensions, fingerprints, scan.referenced_urls,
-            )
+            vectors = index.exportable_vectors(
+                (source_id, document["id"], publication), dimensions, fingerprints, scan.referenced_urls,
+            ) if index is not None else {}
             missing += len(fingerprints) - len(vectors)
             if not vectors:
                 continue

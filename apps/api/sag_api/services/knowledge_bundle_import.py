@@ -25,6 +25,7 @@ from sag_api.core.errors import (
     BundleImagesIncomplete,
     ConflictError,
     NotFoundError,
+    ServiceUnavailableError,
     ValidationError,
     VectorSchemaConflict,
 )
@@ -529,11 +530,12 @@ async def _check_destination_images(sources: list[dict]) -> None:
         return
     try:
         await asyncio.to_thread(
-            image_index_store.check_image_schema, settings.effective_data_dir,
-            settings.active_vector_generation, settings.effective_embedding_schema_dimensions,
+            image_index_store.image_index(settings).check_dimensions, settings.effective_embedding_schema_dimensions,
         )
     except image_index_store.ImageIndexDimensionMismatch as error:
         raise VectorSchemaConflict(error.actual, error.expected) from error
+    except (image_index_store.DatabaseError, TimeoutError, ConnectionError):
+        raise ServiceUnavailableError("图片向量存储暂时不可用") from None
     except (OSError, RuntimeError, ValueError) as error:
         raise VectorSchemaConflict() from error
 

@@ -30,9 +30,32 @@ class FakeEmbedding:
 
 
 @pytest.mark.asyncio
+async def test_embedded_qwen_uses_dashscope_without_a_platform_adapter(tmp_path) -> None:
+    config = EngineConfig(
+        storage_mode="normal",
+        data_dir=str(tmp_path / "storage"),
+        llm=LLMConfig(api_key="stub", model="stub"),
+        embedding=EmbeddingConfig(
+            model="qwen3-vl-embedding",
+            base_url="https://example.invalid/compatible-mode/v1",
+            schema_dimensions=1024,
+        ),
+    )
+    pool = EnginePool(config, {"product-docs"}, max_read_engines=1)
+    await pool.start()
+    try:
+        engine = await pool.search_engine()
+        identity = engine.resources.embedding.reuse_identity()
+        assert identity.provider == "dashscope"
+        assert identity.endpoint == "https://example.invalid/api/v1"
+    finally:
+        await pool.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("storage_mode", ["normal", "lite"])
 async def test_real_storage_search_read_and_shutdown(monkeypatch, tmp_path, storage_mode: str) -> None:
-    assert importlib.metadata.version("aimlab-sag") == "0.0.1"
+    assert importlib.metadata.version("aimlab-sag") == "0.0.2"
     chat_calls = 0
 
     async def get_embedding(_self):

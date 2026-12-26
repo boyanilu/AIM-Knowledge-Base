@@ -5,7 +5,7 @@
 ### Unreleased
 
 - The package is now `@aimlab/dsh-kg`. [Remove the previous package](README.md#install-the-local-archive) before installing the renamed archive in the same profile.
-- Embedded mode now uses AIM Knowledge Engine (`aimlab-sag==0.0.1`). [Install the new sidecar](docs/embedded.md) and update `pythonCommand` when upgrading from an earlier build. Local mode still connects directly to the KG server.
+- Embedded mode now uses AIM Knowledge Engine (`aimlab-sag==0.0.2`). [Install the new sidecar](docs/embedded.md) and update `pythonCommand` when upgrading from an earlier build. Local mode still connects directly to the KG server.
 - Add `--postgres` during setup to use an existing PostgreSQL + pgvector store. Both search modes use vector search on plain pgvector.
 - Retrieve linked source chunks through event vectors in `lite` stores without changing the storage mode or calling a chat model for vector searches.
 - Give Windows more time to verify the DSH parent process when saving a connection on a cold start. The profile writer lock and ownership checks still apply.

@@ -64,7 +64,9 @@ def _remove_files(source_id: str, document_ids: list[str], targets: list[dict]) 
                 remove(str(target))
     files.remove_restored_files(source_id, document_ids)
     if document_ids:
-        delete_by_documents(settings.effective_data_dir, document_ids, all_generations=True, strict=True)
+        delete_by_documents(
+            settings.effective_data_dir, document_ids, settings=settings, all_generations=True, strict=True,
+        )
         remove_documents_upload_prefix_files(settings.upload_dir, source_id, document_ids)
     for doc_id in document_ids:
         workspace = octx_document_workspace_dir(settings.effective_data_dir, doc_id)

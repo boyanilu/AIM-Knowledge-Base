@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from sag_api.core.config import settings as default_settings
-from sag_api.core.embedding_policy import is_qwen_vl_embedding
+from sag_api.sag.embedding_adapters import is_qwen_vl_embedding
 from sag_api.sag.image_vectors import DEFAULT_IMAGE_TOP_K, ImageSearchHit, is_image_embedding_enabled
 from sag_api.services import image_evidence, image_identity
 from sag_api.services.image_retrieval import (
