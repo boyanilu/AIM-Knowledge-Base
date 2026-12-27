@@ -240,6 +240,85 @@ async def test_managed_version_delete_needs_no_second_sweep(manager, monkeypatch
     assert not await vector.get_many("entity_vectors", ["partial"])
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_version_gc_replays_interrupted_range_delete(manager, monkeypatch, legacy):
+    from lancedb.table import AsyncTable
+
+    from sag_api.core.errors import ConflictError, UpstreamError
+
+    source, _, sessions, vector = await _graph(manager)
+    retired, resource_id = uuid4().hex, uuid4().hex
+    async with sessions.begin() as session:
+        session.add(DataSource(id=retired, name=retired))
+    await vector.upsert("entity_vectors", [
+        VectorRecord(key, {"data_source_id": partition}, {"vector": _VECTOR})
+        for key, partition in (("retired", retired), ("active", source.sag_source_config_id))
+    ])
+    original = AsyncTable.delete
+
+    async def lose_ack(table, predicate):
+        result = await original(table, predicate)
+        if table.name == "entity_vectors":
+            raise OSError("lost vector acknowledgement")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncTable, "delete", lose_ack)
+        with pytest.raises(UpstreamError) as failed:
+            await drop_partition(manager, source, retired, resource_id=None if legacy else resource_id)
+    assert failed.value.retryable
+    await manager.release(retired)
+    async with sessions() as session:
+        assert await session.get(DataSource, retired) is not None
+
+    if not legacy:
+        with pytest.raises(ConflictError, match="快照资源不匹配"):
+            await drop_partition(manager, source, retired, resource_id=uuid4().hex)
+    await drop_partition(manager, source, retired, resource_id=resource_id)
+    async with sessions() as session:
+        assert await session.get(DataSource, retired) is None
+    assert [row.id for row in await vector.get_many("entity_vectors", ["retired", "active"])] == ["active"]
+
+
+async def test_version_gc_recovers_after_relation_commit_without_recreating_owner(manager):
+    from aimlab.sag.db import SAGOperation
+    from aimlab.sag.exceptions import StorageError
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    from sag_api.core.errors import UpstreamError
+
+    source, _, sessions, _ = await _graph(manager)
+    retired, resource = uuid4().hex, uuid4().hex
+    async with sessions.begin() as session:
+        session.add(DataSource(id=retired, name=retired))
+
+    def interrupt_receipt(session, *_):
+        for row in session.dirty:
+            if isinstance(row, SAGOperation) and row.data_source_id == retired and row.checkpoint == "ready":
+                raise StorageError("final receipt unavailable", retryable=True)
+
+    event.listen(Session, "before_flush", interrupt_receipt)
+    try:
+        with pytest.raises(UpstreamError) as failed:
+            await drop_partition(manager, source, retired, resource_id=resource)
+        assert failed.value.retryable
+    finally:
+        event.remove(Session, "before_flush", interrupt_receipt)
+    await manager.release(retired)
+    operations = select(SAGOperation).where(SAGOperation.data_source_id == retired)
+    async with sessions() as session:
+        assert await session.get(DataSource, retired) is None
+        interrupted = (await session.scalars(operations)).one()
+        assert interrupted.checkpoint == "relations_deleted"
+    await drop_partition(manager, source, retired, resource_id=resource)
+    async with sessions() as session:
+        assert await session.get(DataSource, retired) is None
+        completed = (await session.scalars(operations)).one()
+        assert completed.operation_id == interrupted.operation_id
+        assert completed.status == "succeeded" and completed.checkpoint == "ready"
+
+
 async def test_orphan_vector_cleanup_never_provisions_a_retired_partition(manager):
     source, _, sessions, vector = await _graph(manager)
     retired = uuid4().hex

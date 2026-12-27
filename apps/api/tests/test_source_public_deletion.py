@@ -127,6 +127,121 @@ async def test_source_delete_cancels_transfer_and_binds_its_unactivated_range(de
         assert set(job.payload["delete_requests"]) == {range_id, shadow_range}
 
 
+@pytest.mark.parametrize("previous", ["pending", "committed", "other-owner"])
+async def test_source_delete_rebinds_interrupted_retired_partition_before_replay(
+    deleting_source, document_engine_manager, monkeypatch, previous,
+):
+    from aimlab.sag.exceptions import OperationConflictError
+    from lancedb.table import AsyncTable
+
+    from sag_api.core.errors import UpstreamError
+    from sag_api.jobs.tasks import _delete_source_task_unlocked
+    from sag_api.sag.partition import range_delete_request
+    from sag_api.sag.source_version import drop_partition
+    from sag_api.services.source_version_cleanup import retire_partition
+
+    source_id, _, _, primary, raw, upload_dir = deleting_source
+    manager = document_engine_manager
+    retired = uuid4().hex
+    async with SessionLocal() as session:
+        source = await session.get(Source, source_id)
+        resource = retire_partition(session, source_id, retired, [])
+        await session.commit()
+        await manager.provision(retired, source)
+
+        async def fail(*_args):
+            raise OSError("unavailable vector store")
+
+        if previous == "committed":
+            # The worker stopped after the SAG commit, before updating business SQL.
+            await drop_partition(manager, source, retired, resource_id=resource.id)
+        else:
+            with monkeypatch.context() as patch:
+                patch.setattr(AsyncTable, "delete", fail)
+                if previous == "other-owner":
+                    failed = await manager.delete_data(range_delete_request(retired, "foreign"), source=source)
+                    assert failed.status == "failed" and failed.retryable
+                else:
+                    with pytest.raises(UpstreamError) as error:
+                        await drop_partition(manager, source, retired, resource_id=resource.id)
+                    assert error.value.retryable
+        await manager.release(retired)
+        job = await delete_source(session, source_id, upload_dir=str(upload_dir), job_queue=RecordingQueue())
+        initial = dict(job.payload["delete_requests"])
+        if previous == "other-owner":
+            with pytest.raises(OperationConflictError):
+                await _delete_source_task_unlocked(session, job, engine_manager=manager)
+            assert raw.is_file() and job.payload["delete_requests"] == initial
+            return
+        original = manager.delete_data
+        recovered = []
+
+        async def observe(request, **kwargs):
+            if request.data_source_id == retired and request.context.owner_id == "source-version-gc":
+                recovered.append(request)
+                async with SessionLocal() as reader:
+                    persisted = (await reader.get(Job, job.id)).payload["delete_requests"]
+                    assert persisted[retired] == request.model_dump(mode="json")
+                    assert persisted[primary] == initial[primary]
+                if len(recovered) == 1:
+                    raise RuntimeError("stop after rebinding")
+            return await original(request, **kwargs)
+
+        monkeypatch.setattr(manager, "delete_data", observe)
+        with pytest.raises(RuntimeError, match="stop after rebinding"):
+            await _delete_source_task_unlocked(session, job, engine_manager=manager)
+        assert raw.is_file()
+        await session.refresh(job)
+        await _delete_source_task_unlocked(session, job, engine_manager=manager)
+        assert len(recovered) == 2 and recovered[0] == recovered[1]
+        assert not raw.exists() and await session.get(Source, source_id) is None
+
+
+async def test_source_delete_recovers_legacy_orphan_only_while_its_resource_remains_exclusive(
+    deleting_source, document_engine_manager, monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    from sag_api.core.errors import ConflictError
+    from sag_api.jobs.tasks import _delete_source_task_unlocked
+    from sag_api.sag import source_version
+    from sag_api.services.source_version_cleanup import retire_partition
+
+    source_id, _, _, primary, raw, upload_dir = deleting_source
+    manager = document_engine_manager
+    retired = uuid4().hex
+    async with SessionLocal() as session:
+        source = await session.get(Source, source_id)
+        resource = retire_partition(session, source_id, retired, [])
+        await session.commit()
+        await manager.provision(retired, source)
+        await source_version.drop_partition(manager, source, retired)  # pre-upgrade random ID
+        job = await delete_source(session, source_id, upload_dir=str(upload_dir), job_queue=RecordingQueue())
+
+        peer = Source(name="occupied", sag_source_config_id=retired)
+        session.add(peer)
+        await session.commit()
+        try:
+            with pytest.raises(ConflictError, match="当前索引不可回收"):
+                await _delete_source_task_unlocked(session, job, engine_manager=manager)
+        finally:
+            await session.delete(peer)
+            await session.commit()
+
+        # A writer appeared between the initial probe and releasing the handle.
+        with monkeypatch.context() as patch:
+            patch.setattr(source_version, "_has_partition", AsyncMock(side_effect=[False, True]))
+            sweep = AsyncMock()
+            patch.setattr(source_version, "sweep_partition_vectors", sweep)
+            with pytest.raises(ConflictError, match="分区状态已变化"):
+                await _delete_source_task_unlocked(session, job, engine_manager=manager)
+            sweep.assert_not_awaited()
+        assert raw.is_file() and resource.partition_id == retired
+        await _delete_source_task_unlocked(session, job, engine_manager=manager)
+        assert list(job.payload["delete_requests"]) == [primary]
+        assert not raw.exists()
+
+
 async def test_source_delete_reports_committed_tables_per_range_across_retries(deleting_source):
     from aimlab.sag.storage import VectorTableResult
 

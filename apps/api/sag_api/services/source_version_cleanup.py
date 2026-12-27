@@ -74,26 +74,37 @@ def _remove_files(source_id: str, document_ids: list[str], targets: list[dict]) 
             remove_path_strict(workspace)
 
 
+async def retired_documents(session: AsyncSession, source: Source, resource: SnapshotResource) -> list[Document]:
+    """Called under the source lease before any partition or file removal."""
+    if resource.source_id != source.id or resource.cache_for is not None:
+        raise ConflictError("版本资源仍在使用")
+    if resource.partition_id and await session.scalar(
+        select(Source.id).where(Source.sag_source_config_id == resource.partition_id)
+    ):
+        raise ConflictError("当前索引不可回收")
+    ids = list(resource.documents.values())
+    docs = list(await session.scalars(select(Document).where(Document.id.in_(ids)))) if ids else []
+    if any(doc.is_active or doc.source_id != source.id for doc in docs):
+        raise ConflictError("当前文档不可回收")
+    return docs
+
+
 async def collect_resource(session: AsyncSession, source: Source, resource: SnapshotResource, engine_manager) -> None:
     """Caller holds the source lease. The durable row survives any failed cleanup."""
     from sag_api.sag.source_version import drop_partition
     from sag_api.services.document_service import document_cleanup_targets
 
-    if resource.source_id != source.id or resource.cache_for:
-        raise ConflictError("版本资源仍在使用")
+    docs = await retired_documents(session, source, resource)
     if resource.archive_id:
         if await session.get(SourceSnapshot, resource.archive_id):
             raise ConflictError("已发布的快照不可回收")
         await finish_io(asyncio.to_thread(files.remove_snapshot, source.id, resource.archive_id))
     if resource.partition_id or resource.documents:
         ids = list(resource.documents.values())
-        docs = list(await session.scalars(select(Document).where(Document.id.in_(ids))))
-        if any(doc.is_active or doc.source_id != source.id for doc in docs):
-            raise ConflictError("当前文档不可回收")
         if resource.partition_id:
-            if await session.scalar(select(Source.id).where(Source.sag_source_config_id == resource.partition_id)):
-                raise ConflictError("当前索引不可回收")
-            await finish_io(drop_partition(engine_manager, source, resource.partition_id))
+            await finish_io(drop_partition(engine_manager, source, resource.partition_id, resource_id=resource.id))
+            resource.partition_id = None
+            await session.commit()
         jobs = defaultdict(list)
         if docs:
             for job in await session.scalars(select(Job).where(Job.document_id.in_(ids))):

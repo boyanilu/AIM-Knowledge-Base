@@ -946,7 +946,7 @@ async def _delete_document_task_unlocked(
             step_progress = 0.2 + 0.35 * (idx / len(derived_ids))
             await set_delete_progress(round(step_progress, 3), "engine_data")
 
-    runtime_settings = getattr(engine_manager, "_settings", None)
+    runtime_settings = getattr(engine_manager, "settings", None)
     effective_data_dir = (
         runtime_settings.effective_data_dir if runtime_settings is not None else settings.effective_data_dir
     )
@@ -1028,6 +1028,7 @@ async def _delete_source_task_unlocked(
     from sag_api.core.config import settings
     from sag_api.enums import OctxTransferStatus
     from sag_api.sag.image_vectors import delete_by_source
+    from sag_api.sag.source_version import prepare_retired_delete
     from sag_api.services.deletion_cleanup import (
         octx_document_workspace_dir,
         octx_source_workspace_dir,
@@ -1036,6 +1037,7 @@ async def _delete_source_task_unlocked(
         remove_path_strict,
     )
     from sag_api.services.document_service import _document_cleanup_targets
+    from sag_api.services.source_version_cleanup import retired_documents
 
     async def set_delete_progress(progress: float, stage: str) -> None:
         job.progress = max(float(job.progress or 0.0), progress)
@@ -1092,9 +1094,10 @@ async def _delete_source_task_unlocked(
     source_ranges = set(payload.get("source_ranges") or [])
     if source is not None:
         source_ranges.add(source.sag_source_config_id)
-    source_ranges.update(await session.scalars(select(SnapshotResource.partition_id).where(
+    resources = (await session.scalars(select(SnapshotResource).where(
         SnapshotResource.source_id == source_id, SnapshotResource.partition_id.is_not(None),
-    )))
+    ))).all()
+    source_ranges.update(resource.partition_id for resource in resources)
     ranges.update(source_ranges)
     transfers = (await session.scalars(select(OctxTransfer).where(OctxTransfer.target_source_id == source_id))).all()
     cleanup_transfer_ids = set(payload.get("cleanup_transfer_ids") or [])
@@ -1112,6 +1115,23 @@ async def _delete_source_task_unlocked(
     for range_id in ranges:
         if range_id not in bound:
             bound[range_id] = range_delete_request(range_id, job.id).model_dump(mode="json")
+    # Retired snapshots can have an outstanding GC command even when SQL
+    # ownership is already gone. Persist any adopted request before dispatch.
+    for resource in resources:
+        if source is None or resource.cache_for is not None:
+            continue
+        await retired_documents(session, source, resource)
+        range_id = resource.partition_id
+        request = await prepare_retired_delete(
+            engine_manager, source, range_id, resource.id,
+            job_id=job.id, bound=DeleteDataSourceRequest.model_validate(bound[range_id]),
+        )
+        if request is None:
+            resource.partition_id = None
+            source_ranges.discard(range_id)
+            del bound[range_id]
+        else:
+            bound[range_id] = request.model_dump(mode="json")
     job.payload = {
         **payload,
         "artifact_paths": sorted(paths),
@@ -1149,7 +1169,7 @@ async def _delete_source_task_unlocked(
     for range_id in bound:
         await engine_manager.release(range_id)
 
-    runtime_settings = getattr(engine_manager, "_settings", None)
+    runtime_settings = getattr(engine_manager, "settings", None)
     effective_data_dir = (
         runtime_settings.effective_data_dir if runtime_settings is not None else settings.effective_data_dir
     )

@@ -15,17 +15,20 @@ from pathlib import Path
 import aiosqlite
 import orjson
 from aimlab.sag import storage as sag_storage
+from aimlab.sag.operations import DeleteDataSourceRequest
 from aimlab.sag.partitions import PARTITION_KINDS, PublishedPartition, restore_partition
 
+from sag_api.core.errors import ConflictError
 from sag_api.core.paths import long_path, sqlite_file_uri
 from sag_api.db.models import Document, Source
 from sag_api.sag.adapters import build_adapters
 from sag_api.sag.engine_manager import EngineManager
 from sag_api.sag.octx_vector_rebuilder import _effective_reuse_batch_size, rebuild_vectors
 from sag_api.sag.partition import (
-    range_delete_request,
     require_delete_completion,
     sweep_partition_vectors,
+    validate_retired_request,
+    version_delete_request,
 )
 from sag_api.sag.source_version_vectors import OPTIONAL_HEADING, vector_batch
 from sag_api.sag.vector_reset import _CheckedEmbedding
@@ -268,7 +271,67 @@ async def drop_import_partition(manager: EngineManager, partition_id: str) -> No
         await storage.aclose()
 
 
-async def drop_partition(manager: EngineManager, source: Source, partition_id: str) -> None:
+async def prepare_retired_delete(
+    manager: EngineManager, source: Source, partition_id: str, resource_id: str, *,
+    job_id: str, bound: DeleteDataSourceRequest,
+) -> DeleteDataSourceRequest | None:
+    """Under the source lease, keep a bound job or finish the prior GC command."""
+    if not _distinct_partition(source, partition_id):
+        raise ConflictError("当前索引不可回收")
+    validate_retired_request(bound, job_id, source.id, partition_id, resource_id)
+    config = manager._config_for(source)
+    storage = sag_storage.build_storage(config, adapters=build_adapters())
+    try:
+        sessions = storage.relational.session_factory()
+        async with manager.read(partition_id, source) as engine:
+            existing = await engine.get_operation_status(bound.context.operation_id)
+        if existing is not None:
+            if existing.status == "succeeded":
+                require_delete_completion(bound, existing)
+                if await _has_partition(storage.relational, config.relational, partition_id):
+                    raise ConflictError("已删除分区再次被使用")
+            elif bound != await sag_storage.pending_partition_delete(
+                sessions, partition_id, owner_id=bound.context.owner_id, request_digest=bound.context.request_digest,
+            ):
+                raise ConflictError("已绑定的分区删除请求无法恢复")
+            return bound
+        if bound.context.owner_id != job_id:
+            raise ConflictError("已绑定的分区删除操作不存在")
+        request, pending = await version_delete_request(
+            sessions, source.id, partition_id, resource_id,
+        )
+        if pending:
+            return request
+        if await _has_partition(storage.relational, config.relational, partition_id):
+            return bound
+        # A collector may have committed its receipt before updating business SQL.
+        async with manager.read(partition_id, source) as engine:
+            receipt = await engine.get_operation_status(request.context.operation_id)
+        if receipt is not None:
+            require_delete_completion(request, receipt)
+            return request
+        # A legacy terminal command has no discoverable owner or operation ID.
+        # Treat only an independently verified orphan like ordinary snapshot GC.
+        await _sweep_orphan(manager, source, partition_id, resource_id, storage, config)
+        return None
+    finally:
+        await storage.aclose()
+
+
+async def _sweep_orphan(manager, source, partition_id, resource_id, storage, config) -> None:
+    await manager.release(partition_id)
+    _, pending = await version_delete_request(
+        storage.relational.session_factory(), source.id, partition_id, resource_id,
+    )
+    if pending or await _has_partition(storage.relational, config.relational, partition_id):
+        raise ConflictError("回收期间分区状态已变化")
+    if config.vector.provider != "lancedb" or Path(config.vector.path).is_dir():
+        await sweep_partition_vectors(storage.vector, partition_id)
+
+
+async def drop_partition(
+    manager: EngineManager, source: Source, partition_id: str, *, resource_id: str | None = None,
+) -> None:
     """Retire exactly the reserved partition. Replays must never re-create a missing source."""
     if not _distinct_partition(source, partition_id):
         raise ValueError("Refusing to drop the active source version")
@@ -276,13 +339,16 @@ async def drop_partition(manager: EngineManager, source: Source, partition_id: s
     storage = sag_storage.build_storage(config, adapters=build_adapters())
     try:
         managed = await _has_partition(storage.relational, config.relational, partition_id)
-        if managed:
-            request = range_delete_request(partition_id, "source-version-gc")
+        request, pending = await version_delete_request(
+            storage.relational.session_factory(), source.id, partition_id, resource_id,
+        )
+        # The relation commit may already have removed the owner before the
+        # final receipt was written. Only the guarded operation can finish it.
+        if managed or pending:
             require_delete_completion(request, await manager.delete_data(request, source=source))
-        await manager.release(partition_id)
-        # Managed deletes already sweep the partition under the engine's write guard.
+            await manager.release(partition_id)
+            return
         # An interrupted installation can leave vectors without a relational owner.
-        if not managed and (config.vector.provider != "lancedb" or Path(config.vector.path).is_dir()):
-            await sweep_partition_vectors(storage.vector, partition_id)
+        await _sweep_orphan(manager, source, partition_id, resource_id, storage, config)
     finally:
         await storage.aclose()
