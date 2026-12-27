@@ -59,9 +59,9 @@ ES 的两个初始化容器正常结束时退出码为 0。API 只挂载公开 C
 
 ### Search checks / 检索检查
 
-After the first import, check `search_strategies` and `search_strategies_disabled` on `GET /api/v1/system/capabilities`. Reading capabilities does not create tables. A fresh OB database can therefore report only `vector` until the engine initializes its schema. Choose an available mode in Settings or set `SAG_SEARCH_STRATEGY` and recreate the API container. The ES examples default to `multi_es_fast`. An unavailable `multi_jev` request returns an error.
+After the first import, check `search_strategies` and `search_strategies_disabled` on `GET /api/v1/system/capabilities`. Reading capabilities does not create tables. A fresh OB database can therefore report only `vector` until the engine initializes its schema. Choose an available mode in Settings. A saved strategy takes precedence over `SAG_SEARCH_STRATEGY` even after you recreate the API container. The ES examples default to `multi_es_fast`. An unavailable `multi_jev` request returns an error.
 
-第一次导入后，查看 `GET /api/v1/system/capabilities` 返回的 `search_strategies` 与 `search_strategies_disabled`。查询能力不会建表，因此新 OB 库在引擎初始化结构前可能只显示 `vector`。可在设置页切换到已启用的策略，或修改 `SAG_SEARCH_STRATEGY` 后重新创建 API 容器。ES 示例默认使用 `multi_es_fast`。显式请求不可用的 `multi_jev` 会报错。
+第一次导入后，查看 `GET /api/v1/system/capabilities` 返回的 `search_strategies` 与 `search_strategies_disabled`。查询能力不会建表，因此新 OB 库在引擎初始化结构前可能只显示 `vector`。请在设置页选择已启用的策略。重新创建 API 容器后，已保存的策略仍优先于 `SAG_SEARCH_STRATEGY`。ES 示例默认使用 `multi_es_fast`。显式请求不可用的 `multi_jev` 会报错。
 
 For OB, check `SELECT OB_VERSION()`, `SHOW INDEX` and `SHOW CREATE TABLE` in the **active vector database**. Each field below needs its own visible, available `FULLTEXT` index with `WITH PARSER NGRAM` and `ngram_token_size=2`. Single Chinese characters may have no lexical hits.
 
@@ -94,9 +94,13 @@ For existing services, set these variables on the **API process**. In Compose, p
 | `SAG_SAG_ES_VERIFY_CERTS`, `SAG_SAG_ES_CA_CERTS` | `true`, CA file inside the API container / API 容器内的 CA 文件路径 |
 | `SAG_SAG_ES_CLIENT_CERT`, `SAG_SAG_ES_CLIENT_KEY` | Pair for mutual TLS / 双向 TLS 证书和私钥 |
 
-Use dedicated SQL storage and a dedicated ES cluster. Set the five MySQL fields explicitly to avoid legacy PostgreSQL fallback. OceanBase ignores the legacy PostgreSQL variables. A full vector rebuild needs permission to create and retire `aim_vectors_*` databases on OB or generation indexes on ES. The ES role includes `document_images` and the `document_image_generations` alias.
+Use dedicated SQL storage and a dedicated ES cluster. A full vector rebuild needs permission to create and retire `aim_vectors_*` databases on OB or generation indexes on ES. The ES role includes `document_images` and the `document_image_generations` alias.
 
-请使用独立的 ES 集群和数据库。MySQL 应明确填写自己的五项连接参数，避免沿用旧配置。OceanBase 不读取旧的 PostgreSQL 配置。全量向量重建需要在 OB 创建和清理 `aim_vectors_*` 世代库或在 ES 创建和清理世代索引的权限。ES 角色还需覆盖 `document_images` 和 `document_image_generations` 别名。
+请使用独立的 ES 集群和数据库。全量向量重建需要在 OB 创建和清理 `aim_vectors_*` 世代库或在 ES 创建和清理世代索引的权限。ES 角色还需覆盖 `document_images` 和 `document_image_generations` 别名。
+
+Set all five MySQL connection fields together. Setting any one disables fallback to the legacy `SAG_SAG_PG_*` fields. Legacy MySQL configurations retain an explicit port, including 5432, and default to 3306 if omitted. The fallback is disabled when pgvector uses the PostgreSQL settings. OceanBase always uses its own settings.
+
+MySQL 的五项连接参数请一起填写。只要设置了其中一项，就不再沿用旧的 `SAG_SAG_PG_*` 连接参数。旧 MySQL 配置会保留显式填写的端口，包括 5432，未填写时使用 3306。向量后端选用 pgvector 时，MySQL 不会借用 PostgreSQL 配置。OceanBase 始终使用独立配置。
 
 Before OceanBase 4.3.5 BP3, check the tenant’s [vector index memory settings](https://docs.oceanbase.com/oceanbase-database/V4.3.5-vector-search-store-vector-embeddings) before using HNSW. 早于 4.3.5 BP3 的 OceanBase 租户需手动配置 `ob_vector_memory_limit_percentage` 才能建立 HNSW 索引。
 
@@ -122,6 +126,7 @@ Stop all processes sharing the old indexes and [back up the installation](#backu
 
 升级前停止共享旧索引的进程，按下节说明备份，保留旧版本和配套数据以便回退。中文词法命中和排序可能改变。
 
+- **MySQL 8** · Old timeline expression indexes can cause error 3751 when an event has no start time. The engine retains existing indexes. Follow the [read-only checks and migration steps](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/v0.1.0/docs/aim-compatibility.md#图谱查询索引与-mysql-旧库) on a copy before upgrading. 旧时间线表达式索引可能导致开始时间为空的事件写入时报错 3751。引擎会保留已有索引，升级前请在副本上核对索引定义并验证写入。
 - **LanceDB** · On first lexical use of each text column, LanceDB 0.34.0+ replaces the old full-text index with ICU. The first query may take longer. Embeddings are reused. 本地库按列首次检索时自动换用 ICU 分词，首次查询可能较慢，无需重新计算向量。
 - **ES** · Consecutive Chinese characters use `cjk`. Single characters, English and model identifiers use a `standard` subfield. Budget space for both. Old mappings missing either field fail validation. ES 对连续汉字使用 `cjk`，单字、英文及型号使用 `standard` 子字段，需为双份倒排索引预留空间。旧映射缺少其中之一会导致校验失败。
 - **OB** · On supported releases, old tables with missing or incompatible full-text indexes can fail schema initialization even if `vector` is selected. 支持全文检索的版本遇到缺失或不兼容的旧索引时，表结构校验可能失败，选择 `vector` 也无法绕过。
