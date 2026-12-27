@@ -240,6 +240,29 @@ async def test_managed_version_delete_needs_no_second_sweep(manager, monkeypatch
     assert not await vector.get_many("entity_vectors", ["partial"])
 
 
+async def test_version_gc_cannot_follow_a_reset_to_a_different_store(manager, monkeypatch, tmp_path):
+    from aimlab.sag.storage import partition_exists
+
+    from sag_api.core.errors import ConfigurationError
+
+    source, *_ = await _graph(manager)
+    retired = uuid4().hex
+    await manager.provision(retired, source)
+    delete = manager.delete_data
+
+    async def reset_before_admission(request, **kwargs):
+        moved = manager.settings.model_copy(update={"data_dir": str(tmp_path / "other")})
+        await manager.apply_settings(moved, reset_engines=True)
+        await manager.provision(retired, source)
+        return await delete(request, **kwargs)
+
+    monkeypatch.setattr(manager, "delete_data", reset_before_admission)
+    with pytest.raises(ConfigurationError, match="存储配置已变化"):
+        await drop_partition(manager, source, retired, resource_id=uuid4().hex)
+    async with manager.read(retired, source) as current:
+        assert await partition_exists(current.resources.relational.session_factory(), retired)
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 async def test_version_gc_replays_interrupted_range_delete(manager, monkeypatch, legacy):
     from lancedb.table import AsyncTable

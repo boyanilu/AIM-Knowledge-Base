@@ -302,31 +302,46 @@ async def prepare_retired_delete(
         )
         if pending:
             return request
-        if await _has_partition(storage.relational, config.relational, partition_id):
-            return bound
-        # A collector may have committed its receipt before updating business SQL.
+        # A committed receipt can outlive the original owner. Check it before
+        # treating a row at the same key as a fresh delete target.
         async with manager.read(partition_id, source) as engine:
             receipt = await engine.get_operation_status(request.context.operation_id)
+        managed = await _has_partition(storage.relational, config.relational, partition_id)
         if receipt is not None:
             require_delete_completion(request, receipt)
+            if managed:
+                raise ConflictError("已删除分区再次被使用")
             return request
+        if managed:
+            return bound
         # A legacy terminal command has no discoverable owner or operation ID.
         # Treat only an independently verified orphan like ordinary snapshot GC.
-        await _sweep_orphan(manager, source, partition_id, resource_id, storage, config)
+        await _sweep_orphan(manager, source, partition_id, resource_id, config)
         return None
     finally:
         await storage.aclose()
 
 
-async def _sweep_orphan(manager, source, partition_id, resource_id, storage, config) -> None:
+async def _sweep_orphan(manager, source, partition_id, resource_id, config) -> None:
+    if config.vector.provider == "lancedb" and not Path(config.vector.path).is_dir():
+        return
+    # Wait for readers and keep resets out through the final ownership check
+    # and the sweep, without re-registering a retired source.
+    async with manager.maintenance(partition_id, source=source, provision_source=False) as engine:
+        if config != manager._config_for(source):
+            raise ConflictError("回收期间存储配置已变化")
+        resources = engine.resources
+        request, pending = await version_delete_request(
+            resources.relational.session_factory(), source.id, partition_id, resource_id,
+        )
+        if pending or await _has_partition(resources.relational, config.relational, partition_id):
+            raise ConflictError("回收期间分区状态已变化")
+        receipt = await engine.get_operation_status(request.context.operation_id) if resource_id else None
+        if receipt is not None:
+            require_delete_completion(request, receipt)
+        else:
+            await sweep_partition_vectors(resources.vector, partition_id)
     await manager.release(partition_id)
-    _, pending = await version_delete_request(
-        storage.relational.session_factory(), source.id, partition_id, resource_id,
-    )
-    if pending or await _has_partition(storage.relational, config.relational, partition_id):
-        raise ConflictError("回收期间分区状态已变化")
-    if config.vector.provider != "lancedb" or Path(config.vector.path).is_dir():
-        await sweep_partition_vectors(storage.vector, partition_id)
 
 
 async def drop_partition(
@@ -345,10 +360,16 @@ async def drop_partition(
         # The relation commit may already have removed the owner before the
         # final receipt was written. Only the guarded operation can finish it.
         if managed or pending:
-            require_delete_completion(request, await manager.delete_data(request, source=source))
+            if managed and not pending and resource_id:
+                async with manager.read(partition_id, source) as engine:
+                    receipt = await engine.get_operation_status(request.context.operation_id)
+                if receipt is not None and receipt.status == "succeeded":
+                    raise ConflictError("已删除分区再次被使用")
+            result = await manager.delete_data(request, source=source, expected_config=config)
+            require_delete_completion(request, result)
             await manager.release(partition_id)
             return
         # An interrupted installation can leave vectors without a relational owner.
-        await _sweep_orphan(manager, source, partition_id, resource_id, storage, config)
+        await _sweep_orphan(manager, source, partition_id, resource_id, config)
     finally:
         await storage.aclose()

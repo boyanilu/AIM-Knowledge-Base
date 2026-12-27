@@ -718,12 +718,15 @@ class EngineManager:
         *,
         source: Source | None = None,
         on_vector_progress: VectorDeleteCallback | None = None,
+        expected_config: EngineConfig | None = None,
     ) -> OperationResult:
         """Drain the existing runtime, then forward its bound public delete request."""
         source_config_id = request.data_source_id
         # A retry can arrive after the relational delete committed but its
         # receipt was lost. A new owner would survive the idempotent replay.
         async with self.maintenance(source_config_id, source, provision_source=False) as engine:
+            if expected_config is not None and self._config_for(source) != expected_config:
+                raise ConfigurationError("回收期间存储配置已变化")
             with map_sag_errors(stage=ErrorStage.PERSIST):
                 if isinstance(request, DeleteSourceRequest):
                     result = await engine.delete_source(request)
