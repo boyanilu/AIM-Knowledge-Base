@@ -6,6 +6,7 @@ from aimlab.sag import DataEngine, EngineConfig
 from aimlab.sag.config import EmbeddingConfig, LLMConfig
 from aimlab.sag.operations import OperationContext, ProcessSourceRequest
 from aimlab.sag.pipeline import ArticleSource, ExtractionOptions, SourceDescriptor
+from sqlalchemy import text
 
 from dsh_kg_runtime.engines import EnginePool
 from dsh_kg_runtime.evidence import EvidenceRefCodec
@@ -48,6 +49,11 @@ async def test_embedded_qwen_uses_dashscope_without_a_platform_adapter(tmp_path)
         identity = engine.resources.embedding.reuse_identity()
         assert identity.provider == "dashscope"
         assert identity.endpoint == "https://example.invalid/api/v1"
+        async with pool.read_engine("product-docs") as reader:
+            assert reader.resources.embedding is engine.resources.embedding
+            assert reader.resources.vector is engine.resources.vector
+            async with reader.resources.relational.session_factory()() as session:
+                assert await session.scalar(text("SELECT count(*) FROM data_source")) == 0
     finally:
         await pool.aclose()
 
@@ -55,7 +61,7 @@ async def test_embedded_qwen_uses_dashscope_without_a_platform_adapter(tmp_path)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("storage_mode", ["normal", "lite"])
 async def test_real_storage_search_read_and_shutdown(monkeypatch, tmp_path, storage_mode: str) -> None:
-    assert importlib.metadata.version("aimlab-sag") == "0.0.2"
+    assert importlib.metadata.version("aimlab-sag") == "0.1.0"
     chat_calls = 0
 
     async def get_embedding(_self):

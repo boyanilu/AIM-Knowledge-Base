@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from aimlab.sag.core.adapters import Capability, has_capability
+from aimlab.sag import available_strategies
 from aimlab.sag.pipeline import (
     EntityRecallOptions,
     EventRecallOptions,
@@ -25,8 +25,9 @@ MODE_STRATEGY = {"fast": "vector", "precise": "full_expand"}
 
 def _search_options(engine: Any, mode: str, limit: int) -> SearchOptions:
     strategy = MODE_STRATEGY[mode]
-    # Full expansion requires BM25 for entity fallback. Bare pgvector lacks it.
-    if strategy == "full_expand" and not has_capability(engine.resources.vector, Capability.LEXICAL_SEARCH):
+    if strategy == "full_expand" and available_strategies(
+        engine.resources.vector, storage_mode=engine.storage_mode,
+    )[strategy]:
         strategy = "vector"
     if strategy == "vector" and engine.storage_mode == "lite":
         # Lite stores retain event vectors but omit chunk embeddings. Use the

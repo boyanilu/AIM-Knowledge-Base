@@ -19,12 +19,6 @@ class Engine(Protocol):
 EngineFactory = Callable[[object, str | None], Engine]
 
 
-def _default_factory(config: object, namespace: str | None) -> Engine:
-    from aimlab.sag import DataEngine
-
-    return DataEngine(config, data_source_id=namespace)  # type: ignore[arg-type]
-
-
 @dataclass(slots=True)
 class _ReadEntry:
     engine: Engine
@@ -40,13 +34,22 @@ class EnginePool:
         namespaces: set[str] | frozenset[str],
         *,
         max_read_engines: int,
-        factory: EngineFactory = _default_factory,
+        factory: EngineFactory | None = None,
     ) -> None:
         if max_read_engines < 1:
             raise ValueError("max_read_engines must be positive")
         self._config = config
         self._namespaces = frozenset(namespaces)
         self._max_read_engines = max_read_engines
+        if factory is None:
+            from aimlab.sag import EngineRuntime
+
+            runtime = EngineRuntime(config)  # type: ignore[arg-type]
+
+            def bind(_config: object, namespace: str | None) -> Engine:
+                return runtime.bind(namespace)
+
+            factory = bind
         self._factory = factory
         self._condition = asyncio.Condition()
         self._search: Engine | None = None
