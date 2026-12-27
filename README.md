@@ -249,7 +249,7 @@ SAG can connect to Dify's **Connect to an External Knowledge Base** feature thro
 
 ### Operate and update
 
-**Upgrading from 0.0.6 to 0.0.7** requires no file moves or index rebuild. Leave document and snapshot directories under their original names. AIM reads both the old UUID names and the new [Base32 names (Chinese)](docs/document-storage-plan.md#原地升级).
+**Upgrading from 0.0.6 to 0.0.7** requires no file moves or index rebuild. Leave document and snapshot directories under their original names. AIM reads both the old UUID names and the new [Base32 names (Chinese)](docs/document-storage.md#原地升级).
 
 Pause writes and back up the database, uploads and engine data together. Keep the existing `.env`, Compose project name and volumes. These commands assume the default deployment. Keep your original `-f` options if you use PostgreSQL or Dify.
 

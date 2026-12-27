@@ -52,7 +52,7 @@ Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启�
 
 ### 手动测试与补发
 
-需要提前验证打包或为支持 Windows 的旧流程补发时，打开 **[Actions → Desktop Release](https://github.com/boyanilu/AIM-Knowledge-Base/actions/workflows/desktop-release.yml) → Run workflow**。可选的 [Desktop Dependency Cache](../../.github/workflows/desktop-dependency-cache.yml) 在 `main` 预热依赖。
+需要提前验证打包或为支持 Windows 的旧流程补发时，打开 **[Actions → Desktop Release](https://github.com/boyanilu/AIM-Knowledge-Base/actions/workflows/desktop-release.yml) → Run workflow**。可选的 [Desktop Dependency Cache](../../.github/workflows/desktop-dependency-cache.yml) 在 `main` 预热依赖。需要比较缓存和打包耗时时，参见 [Windows 发布性能核对](../../docs/desktop-release-performance.md#核对-windows-构建耗时)。
 
 | 运行来源 | `publish_tag` | 结果 |
 | --- | --- | --- |
@@ -132,7 +132,7 @@ Windows 的桌面和开始菜单快捷方式显示「火箭设计知识库」。
 - 旧版 AIM 已在 `%APPDATA%\AIM Knowledge Base\.data\` 存有知识库、所选目录还没有知识库时，继续从原位置读写，沿用旧版配置和日志目录。所选目录中已有知识库时优先使用它。不会自动导入 SAG、开发环境或远程服务器的数据。
 - 运行密钥、登录状态、工作区连接和本机端口授权仍由 Windows 用户配置 `%APPDATA%\AIM Knowledge Base\` 管理。需要完整备份时，请退出应用并一并备份实际数据目录、配置和用户配置，妥善保管其中的凭据。
 
-从 0.0.6 原地升级到 0.0.7 时，保留原有目录名即可。桌面端会将上传目录的绝对路径传给本机 API。旧文档、历史对话图片和快照仍从原位置读取，新文档和快照使用较短的 Base32 目录名。[两种目录可以共存](../../docs/document-storage-plan.md#原地升级)，无需搬动文件或重建索引。
+从 0.0.6 原地升级到 0.0.7 时，保留原有目录名即可。桌面端会将上传目录的绝对路径传给本机 API。旧文档、历史对话图片和快照仍从原位置读取，新文档和快照使用较短的 Base32 目录名。[两种目录可以共存](../../docs/document-storage.md#原地升级)，无需搬动文件或重建索引。
 
 macOS 继续使用 `~/Library/Application Support/SAG/`。直接运行 Windows 的 `win-unpacked` 仍使用用户配置目录，以免重新打包覆盖数据。
 
