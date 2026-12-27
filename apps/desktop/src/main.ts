@@ -32,7 +32,7 @@ import { RemoteWebBoundary, type RemoteWindowBinding } from "./remote-web-bounda
 import { FnOsHostContext, type HostWindow } from "./fnos-host-context";
 
 const windows = process.platform === "win32";
-const product = "火箭设计智能体";
+const product = "火箭设计知识库";
 const windowIcon = path.join(app.getAppPath(), "assets", "shanghuo.png");
 
 if (!app.isPackaged) {

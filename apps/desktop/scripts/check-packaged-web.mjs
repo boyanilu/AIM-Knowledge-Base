@@ -70,7 +70,8 @@ try {
   assert.equal(ready, true, output);
   for (const locale of ["zh-CN", "en-US"]) {
     const html = await (await fetch(`${origin}/login`, { headers: { "Accept-Language": locale } })).text();
-    assert.match(html, /<title>火箭设计智能体<\/title>/);
+    assert.ok(html.includes(`<html lang="${locale}"`), `Expected the ${locale} login page`);
+    assert.match(html, /<title>火箭设计知识库<\/title>/);
     assert.match(html, /<link rel="icon" href="\/shanghuo-emblem\.png"/);
     assert.doesNotMatch(html, /AIM Knowledge Base|aim-kb\.png|beihang-emblem|sag-icon/);
   }

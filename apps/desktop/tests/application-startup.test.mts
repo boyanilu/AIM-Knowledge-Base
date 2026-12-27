@@ -82,7 +82,7 @@ for (const scenario of ["fresh", "unset", "nas"] as const) test(`${scenario} sta
   const main = windows.find(window => window.url);
   if (scenario === "fresh") {
     const splash = windows.find(window => window.file.endsWith("splash.html"));
-    assert.equal(splash?.options.title, "火箭设计智能体");
+    assert.equal(splash?.options.title, "火箭设计知识库");
     assert.equal(main?.options.title, splash.options.title);
     assert.equal(main.options.icon, path.join(directory, "assets", "shanghuo.png"));
   }
