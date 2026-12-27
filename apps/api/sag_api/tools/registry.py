@@ -12,6 +12,7 @@ from sag_api.tools.builtin import (
     SearchContextTool,
     WebSearchTool,
 )
+from sag_api.tools.pcd import SearchPcdConditionsTool
 
 
 class ToolRegistry:
@@ -46,6 +47,7 @@ class ToolRegistry:
 
 registry = ToolRegistry()
 registry.register(SearchContextTool())
+registry.register(SearchPcdConditionsTool())
 registry.register(ReadFormulaImageTool())
 registry.register(GetEntityTool())
 registry.register(GetTimeTool())

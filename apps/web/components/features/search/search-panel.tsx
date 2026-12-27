@@ -9,6 +9,7 @@ import {
   ImagePlus,
   Library,
   List,
+  ScanLine,
   Search as SearchIcon,
   Sparkles,
   Waypoints,
@@ -50,6 +51,7 @@ import {
   sectionCitation,
 } from "@/components/features/search/search-panel-sections";
 import { SearchStrategyControl } from "@/components/features/search-strategy-control";
+import { PcdSearch } from "./pcd-search";
 import { EmptyState } from "@/components/features/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toggle } from "@/components/ui/toggle";
@@ -125,6 +127,8 @@ export function SearchPanel({
   className,
 }: SearchPanelProps) {
   const t = useTranslations("Search");
+  const pcd = useTranslations("Pcd");
+  const [showPcd, setShowPcd] = React.useState(false);
   const searchStrategies = useTranslations("SearchStrategies");
   const search = useSearchWorkspace();
   const { capabilities } = useApp();
@@ -368,6 +372,26 @@ export function SearchPanel({
     next: nextViewLabel,
   });
 
+  function openPcd() {
+    search.cancel();
+    setMentionOpen(false);
+    setShowPcd(true);
+  }
+
+  if (showPcd) {
+    return (
+      <div ref={rootRef} className={cn("h-full min-h-0 overflow-y-auto p-4 sm:p-6", className)}>
+        <PcdSearch
+          key={activityScopeKey}
+          initialIdentifier={search.query}
+          scope={search.scoped}
+          sources={search.sources}
+          onBack={() => setShowPcd(false)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       ref={rootRef}
@@ -588,6 +612,7 @@ export function SearchPanel({
                 </button>
               )}
               <SearchStrategyControl
+                onPcdSearch={showContentSwitcher ? openPcd : undefined}
                 value={search.strategy}
                 defaultValue={search.defaultStrategy}
                 onValueChange={changeStrategy}
@@ -650,7 +675,7 @@ export function SearchPanel({
       </form>
 
       {showRecentActivity && showContentSwitcher && (
-        <div className="mx-auto flex w-full max-w-3xl items-center px-1">
+        <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-1">
           <ToggleGroup
             type="single"
             variant="outline"
@@ -678,6 +703,14 @@ export function SearchPanel({
               {t("recentActivity")}
             </ToggleGroupItem>
           </ToggleGroup>
+          <button
+            type="button"
+            onClick={openPcd}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium hover:bg-muted"
+          >
+            <ScanLine className="size-3.5" />
+            {pcd("title")}
+          </button>
         </div>
       )}
 

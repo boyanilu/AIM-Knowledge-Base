@@ -34,6 +34,7 @@ from sag_api.sag.octx_vector_protocol import configured_embedding_identity
 from sag_api.services.document_image_artifacts import image_checkpoint_matches
 from sag_api.services.document_image_artifacts import published_asset_image as published_asset_image
 from sag_api.services.document_images import image_checkpoint, owns_image_phase, vector_target
+from sag_api.services.pcd_service import prepare_pcd_index, replace_pcd_index
 from sag_api.services.settings_service import document_vector_publication
 from sag_api.services.source_operation_service import touch_source_revision
 from sag_api.services.source_version_files import copy_markdown_images
@@ -976,6 +977,7 @@ async def reconcile_document_receipt(
 
     from sag_api.services.universe_service import universe_refresh_transaction
 
+    pcd = await prepare_pcd_index(document, job)
     async with document_vector_publication(session, admitted_writer=lease_lost is not None):
         bound = job.payload.get("vector_target")
         runtime = getattr(engine_manager, "settings", None) or getattr(engine_manager, "_settings", None)
@@ -999,6 +1001,8 @@ async def reconcile_document_receipt(
             ):
                 await session.rollback()
                 return DocumentReceipt.STALE
+            if pcd is not None:
+                await replace_pcd_index(session, source, document, pcd)
             if lease_lost is not None and lease_lost.is_set():
                 raise JobPaused()
     # Startup will dispatch persisted refresh jobs in its normal queue scan.
