@@ -83,6 +83,10 @@ For existing services, set these variables on the **API process**. In Compose, p
 
 连接已有服务时，把变量传给 **API 进程**。使用 Compose 时在自定义覆盖文件的 `api.environment` 中明确传入，只读挂载证书。示例中写死的值不会因修改环境文件而变化。原生安装在 `apps/api` 下执行 `uv sync --frozen`，按首表每个依赖组各传一个 `--extra`，如 `--extra mysql --extra es`。Docker 用逗号分隔的 `SAG_API_EXTRAS` 构建参数。
 
+Docker exports the selected API dependencies from `apps/api/uv.lock` and verifies their hashes during installation. Keep the lock file in the build context. If the project metadata changes, run `uv lock` in `apps/api` and review the changes before rebuilding. The export fails if the lock is stale or an extra is unknown.
+
+Docker 从 `apps/api/uv.lock` 导出所选 API 依赖，安装时校验哈希。构建上下文需包含锁文件。项目依赖变更后，在 `apps/api` 下执行 `uv lock` 并检查变更。锁文件与依赖声明不一致或依赖组名称有误时，构建会在导出阶段失败。
+
 | API variable / 变量 | Value / 取值 |
 | --- | --- |
 | `SAG_DATABASE_URL` | AIM metadata only / 仅用于平台元数据 |
