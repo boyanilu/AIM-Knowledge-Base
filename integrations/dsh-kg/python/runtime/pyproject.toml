@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 dependencies = [
   "pydantic>=2.5,<3",
   "dashscope==2.1.2",
-  "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/c5e1bd54519e3d7b10bcff1dec38b34cef48c948.tar.gz#sha256=02da8ac17db324b856458f4ba6893f1f294c3375b1eb5ae5e114782e10108741",
+  "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/1b80ba49f239fc52bc01d64798d6c894ad9b3138.tar.gz#sha256=1de685d3c969ec4eb45805b01a830223b9a2ccad73790b27b0ba527c2ea76afb",
 ]
 
 [project.optional-dependencies]
