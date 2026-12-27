@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from aimlab.sag.operations import ProcessSourceRequest
-from aimlab.sag.pipeline.events import StageEvent, StageEventType, StageName
+from aimlab.sag.pipeline import StageEvent, StageEventType, StageName
 from document_requests import document_receipt, document_request
 
 from sag_api.sag.incremental_processor import IncrementalDocumentProcessor

@@ -140,7 +140,7 @@ async def test_public_observer_display_errors_do_not_change_a_completed_receipt(
 
 
 async def test_public_engine_failure_propagates_without_fabricating_a_checkpoint():
-    from aimlab.sag.pipeline.errors import PipelineError
+    from aimlab.sag.pipeline import PipelineError
     from document_requests import document_request
 
     from sag_api.sag.incremental_processor import IncrementalDocumentProcessor

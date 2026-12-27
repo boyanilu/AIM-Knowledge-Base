@@ -88,6 +88,18 @@ def test_engine_imports_and_adapter_direction():
                     assert adapter and module in _PUBLIC, (path, module)
 
 
+def test_embedded_dsh_uses_the_same_public_engine_api():
+    dsh = _API.parents[1] / "integrations" / "dsh-kg"
+    for runtime in (dsh / "python", dsh / "packages" / "dsh-kg"):
+        src = runtime / "runtime" / "src"
+        assert (src / "dsh_kg_runtime" / "engines.py").is_file()
+        for path in src.rglob("*.py"):
+            package = ".".join(path.relative_to(src).parent.parts)
+            for module in _imports(path.read_text(encoding="utf-8-sig"), package):
+                if module == "aimlab.sag" or module.startswith("aimlab.sag."):
+                    assert module in _PUBLIC, (path, module)
+
+
 def test_module_aliases_obey_the_same_boundary():
     for source in (
         "import aimlab.sag as sdk\nsdk.core.adapters.defaults.OpenAILLMAdapter",

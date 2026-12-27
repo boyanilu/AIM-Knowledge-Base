@@ -625,8 +625,8 @@ def test_reset_changes_only_the_vector_destination(tmp_path, provider):
 
 async def test_vector_reset_isolated_generation_rebuilds_published_records(tmp_path: Path, monkeypatch) -> None:
     from aimlab.sag import DataEngine
-    from aimlab.sag.core.adapters.models import VectorQuery
     from aimlab.sag.db.models import SourceChunk
+    from aimlab.sag.storage import VectorQuery
     from sqlalchemy import select
 
     from sag_api.core.config import Settings
@@ -1011,7 +1011,7 @@ async def test_import_reuses_declared_roles_and_rebuilds_undeclared_roles(tmp_pa
             self.records: dict[str, list[Any]] = {}
 
         async def upsert(self, collection, records):
-            from aimlab.sag.core.adapters.models import BulkResult
+            from aimlab.sag.storage import BulkResult
 
             assert all(record.payload["data_source_id"] == "shadow-partial-roles" for record in records)
             self.collections.append(collection)
@@ -1110,7 +1110,7 @@ async def test_rebuild_vectors_falls_back_to_generation_when_reuse_preparation_f
             self.collections: list[str] = []
 
         async def upsert(self, collection, records):
-            from aimlab.sag.core.adapters.models import BulkResult
+            from aimlab.sag.storage import BulkResult
 
             self.collections.append(collection)
             return BulkResult(succeeded_ids=tuple(record.id for record in records))
@@ -1529,7 +1529,7 @@ async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: 
     assert fallback_embedding.calls == [["A"]]
 
     from aimlab.sag import DataEngine
-    from aimlab.sag.core.adapters.models import Filter, VectorQuery
+    from aimlab.sag.storage import Filter, VectorQuery
 
     from sag_api.core.config import Settings
     from sag_api.sag.config_builder import build_engine_config

@@ -1835,7 +1835,6 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
 ):
     from decimal import Decimal
 
-    from aimlab.sag.core.adapters.models import BulkResult
     from aimlab.sag.db.models import (
         Article,
         ArticleParseStatus,
@@ -1848,6 +1847,7 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
         SourceEvent,
     )
     from aimlab.sag.db.schema import create_missing_relation_tables
+    from aimlab.sag.storage import BulkResult
     from octx import open_octx
 
     from sag_api.core.config import Settings
@@ -2588,7 +2588,10 @@ async def test_update_import_collects_replaced_partition_documents_and_files(
     from sag_api.services import source_version_cleanup as cleanup
 
     manager = document_engine_manager
-    monkeypatch.setattr(import_service.settings, "data_dir", manager.settings.data_dir)
+    # A prior app lifespan may have activated a different directory on the
+    # process-wide settings. Bind both services to this test's isolated runtime.
+    monkeypatch.setattr(import_service, "settings", manager.settings)
+    monkeypatch.setattr(export_service, "settings", manager.settings)
 
     async def fake_snapshot(_source, documents, workspace, **kwargs):
         root = Path(workspace)

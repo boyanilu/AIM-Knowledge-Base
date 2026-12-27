@@ -877,7 +877,7 @@ async def test_vector_rebuilder_requires_all_four_partition_indexes(tmp_path):
         published: tuple[str, ...] = ()
 
         async def upsert(self, collection, records):
-            from aimlab.sag.core.adapters.models import BulkResult
+            from aimlab.sag.storage import BulkResult
 
             self.indexes.append(collection)
             assert all(record.payload["data_source_id"] == scid for record in records)

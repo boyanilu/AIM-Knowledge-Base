@@ -27,9 +27,7 @@ from tests.helpers import corpus  # noqa: E402
 async def check_spreadsheet(work: Path) -> None:
     import hashlib
 
-    from aimlab.sag.pipeline import ChunkOptions, DocumentSource, FileSource
-    from aimlab.sag.pipeline.chunk import ChunkStage
-    from aimlab.sag.pipeline.parse import ParseStage
+    from aimlab.sag.pipeline import ChunkOptions, ChunkStage, DocumentSource, FileSource, ParseStage
 
     from sag_api.core.config import Settings
     from sag_api.parsing import prepare_document

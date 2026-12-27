@@ -931,7 +931,7 @@ async def test_export_transfer_builds_immutable_fully_validated_release(
                     published: tuple[str, ...] = ()
 
                     async def upsert(self, collection, records):
-                        from aimlab.sag.core.adapters.models import BulkResult
+                        from aimlab.sag.storage import BulkResult
 
                         self.indexes.append(collection)
                         assert all(record.payload["data_source_id"] == "src_roundtrip" for record in records)
@@ -2532,7 +2532,6 @@ async def test_octx_export_import_reexport_records_the_active_vector_identity(
 
     from aimlab.sag.config import LanceDBVectorConfig
     from aimlab.sag.core.adapters.defaults import LanceDBVectorStore
-    from aimlab.sag.core.adapters.models import VectorQuery
     from aimlab.sag.core.storage.lancedb_store import LanceDBStore
     from aimlab.sag.db.models import (
         Article,
@@ -2544,6 +2543,7 @@ async def test_octx_export_import_reexport_records_the_active_vector_identity(
         SourceChunk,
         SourceEvent,
     )
+    from aimlab.sag.storage import VectorQuery
     from octx import open_octx, validate_octx
 
     from sag_api.core.config import Settings, settings
