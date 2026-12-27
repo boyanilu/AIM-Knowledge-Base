@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl";
 
 import { useKnowledgeWorkspace } from "@/components/features/knowledge-provider";
 import { api, ApiError } from "@/lib/api";
+import { notifySourceProvisioned } from "@/lib/document-events";
 import { OctxImportTaskManager } from "@/lib/octx-import-manager";
 import { generateUuidV4 } from "@/lib/uuid";
 import {
@@ -68,6 +69,7 @@ export function OctxImportProvider({ children }: { children: React.ReactNode }) 
     for (const task of tasks) {
       if (task.transfer.status !== "ready" || task.completionNotified || completedRef.current.has(task.transferId)) continue;
       completedRef.current.add(task.transferId);
+      notifySourceProvisioned();
       toast.success(t("importReady"));
       void refresh();
       managerRef.current?.acknowledgeCompletion(task.transferId);

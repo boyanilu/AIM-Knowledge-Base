@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { toolArgumentsPreview } from "@/lib/agent-run-activity";
 import { api } from "@/lib/api";
 import { getDiagnosticsStore } from "@/lib/diagnostics";
+import { notifySourceProvisioned } from "@/lib/document-events";
 import type { ConversationMessage } from "@/lib/conversation-runtime";
 import { parsePetDraft, PET_DRAFT_EVENT, PET_DRAFT_KEY } from "@/lib/pet-events";
 import { formatTokenCount, relativeTime } from "@/lib/format";
@@ -523,6 +524,7 @@ export function ConversationPanel({
           name: t("chatUploads"),
           description: t("chatUploadsDescription"),
         });
+        notifySourceProvisioned();
         setSources((p) => [...p, src!]);
       }
       await api.uploadDocument(src.id, f);

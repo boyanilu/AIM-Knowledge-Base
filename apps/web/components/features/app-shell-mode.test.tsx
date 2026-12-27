@@ -8,8 +8,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, ApiError } from "@/lib/api";
 import { APP_INITIALIZATION_STORAGE_KEYS } from "@/lib/app-initialization";
 import { clearToken, setToken } from "@/lib/auth";
+import type { Capabilities } from "@/lib/types";
 import messages from "@/messages/zh-CN.json";
-import { AppShell } from "./app-shell";
+import { AppShell, useApp } from "./app-shell";
+import { useSearchWorkspace } from "./search/search-provider";
+import { SourceCreateForm } from "./source-create-form";
 
 const router = { push: vi.fn(), replace: vi.fn(), refresh: vi.fn() };
 vi.mock("next/navigation", () => ({
@@ -22,6 +25,11 @@ vi.mock("@/components/features/pet", () => ({ PetWithPreference: () => null }));
 
 let root: Root;
 let container: HTMLDivElement;
+const baseCapabilities: Capabilities = {
+  llm_configured: true, llm_provider: "openai", llm_model: "model", embedding_model: "embed",
+  vector_provider: "lancedb", language: "zh", search_strategy: "vector", document_parser: "auto",
+  effective_document_parser: "markitdown", mineru_configured: false, max_upload_mb: 25, timezone: "Asia/Shanghai",
+};
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -33,11 +41,7 @@ beforeEach(() => {
   const timestamp = "2026-01-01T00:00:00Z";
   vi.spyOn(api, "me").mockResolvedValue({ id: "user", name: "User", email: "user@example.test", created_at: timestamp });
   vi.spyOn(api, "getDefaultAgent").mockResolvedValue({ id: "agent", name: "Agent", avatar: "AI", persona: {}, created_at: timestamp, updated_at: timestamp });
-  vi.spyOn(api, "capabilities").mockResolvedValue({
-    llm_configured: true, llm_provider: "openai", llm_model: "model", embedding_model: "embed",
-    vector_provider: "lancedb", language: "zh", search_strategy: "vector", document_parser: "auto",
-    effective_document_parser: "markitdown", mineru_configured: false, max_upload_mb: 25, timezone: "Asia/Shanghai",
-  });
+  vi.spyOn(api, "capabilities").mockResolvedValue(baseCapabilities);
   vi.spyOn(api, "modelSetupStatus").mockResolvedValue({ required: false, environment_configured: true, database_configured: false });
   vi.spyOn(api, "listThreads").mockResolvedValue([]);
   container = document.createElement("div");
@@ -54,12 +58,12 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function visit(url: string) {
+async function visit(url: string, children?: React.ReactNode) {
   window.history.replaceState(null, "", url);
   await act(async () => root.render(
     <React.StrictMode>
       <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
-        <AppShell><main>{window.location.pathname}</main></AppShell>
+        <AppShell><main>{children ?? window.location.pathname}</main></AppShell>
       </NextIntlClientProvider>
     </React.StrictMode>,
   ));
@@ -110,4 +114,116 @@ it("reveals settings on navigation from an exploring workspace", async () => {
   expect(button(messages.AppShell.exitExplore)).toBeNull();
   expect(container.querySelector("main")?.closest('[aria-hidden="true"]')).toBeNull();
   expect(localStorage.getItem(APP_INITIALIZATION_STORAGE_KEYS.appMode)).toBe("normal");
+});
+
+const missing = { reason: "vector_provider_lacks_lexical", message: "Missing index" };
+const emptyOceanBase: Capabilities = {
+  ...baseCapabilities, vector_provider: "oceanbase", search_strategy: "multi",
+  search_strategies: ["vector"],
+  search_strategies_disabled: { multi: missing, multi_es_fast: missing, multi_jev: missing },
+};
+const indexed: Capabilities = {
+  ...emptyOceanBase, search_strategies: ["vector", "multi", "multi_es_fast", "multi_jev"],
+  search_strategies_disabled: {},
+};
+const unconfigured: Capabilities = {
+  ...indexed, search_strategies: ["vector", "multi", "multi_es_fast"],
+  search_strategies_disabled: { multi_jev: { reason: "jev_not_configured", message: "Configure JEV" } },
+};
+
+function SourceAndSearch() {
+  const { capabilities, refreshCapabilities } = useApp();
+  const { strategy, setStrategy } = useSearchWorkspace();
+  return <>
+    <SourceCreateForm onCreated={() => {}} />
+    <button onClick={refreshCapabilities} aria-label="reload" />
+    <button onClick={() => setStrategy("vector")} aria-label="choose vector" />
+    <output>{strategy}/{capabilities?.search_strategies_disabled?.multi_jev?.reason ?? "enabled"}</output>
+  </>;
+}
+
+async function openLibrary(initial: Capabilities) {
+  vi.spyOn(api, "createSource").mockResolvedValue({
+    id: "source", name: "Test", description: "", source_type: "document", connector_kind: "file_upload",
+    status: "active", document_count: 0, chunk_count: 0, event_count: 0, created_at: "", updated_at: "",
+  });
+  vi.mocked(api.capabilities).mockResolvedValue(initial);
+  await visit("/knowledge", <SourceAndSearch />);
+  return vi.mocked(api.capabilities).mockClear();
+}
+
+async function submitSource() {
+  const input = container.querySelector<HTMLInputElement>("form input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Test");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click());
+}
+
+it("checks OceanBase after provisioning and restores the saved mode only when the server enables it", async () => {
+  const read = await openLibrary(emptyOceanBase);
+  const pending = Promise.withResolvers<Capabilities>();
+  read.mockReturnValueOnce(pending.promise);
+  const status = () => container.querySelector("output")?.textContent;
+  expect(status()).toBe("vector/vector_provider_lacks_lexical");
+  await submitSource();
+  await submitSource();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(status()).toBe("vector/vector_provider_lacks_lexical");
+  await act(async () => pending.resolve(unconfigured));
+  expect(status()).toBe("multi/jev_not_configured");
+  await submitSource();
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it.each([baseCapabilities, { ...emptyOceanBase, vector_provider: "pgvector" }, { ...baseCapabilities, vector_provider: "oceanbase" }])(
+  "skips extra reads for static or legacy $vector_provider reports", async initial => {
+    const read = await openLibrary(initial);
+    await submitSource();
+    expect(read).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps the last report on failure and retries only after another write", async () => {
+  const read = await openLibrary({ ...emptyOceanBase, search_strategy: "vector" });
+  read.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(indexed);
+  await submitSource();
+  await visit("/search", <SourceAndSearch />);
+  await visit("/settings?tab=knowledge", <SourceAndSearch />);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(container.querySelector("output")?.textContent).toBe("vector/vector_provider_lacks_lexical");
+  await submitSource();
+  expect(container.querySelector("output")?.textContent).toBe("vector/enabled");
+});
+
+it("rechecks once when writes overtake a negative report", async () => {
+  const read = await openLibrary(emptyOceanBase);
+  const pending = Promise.withResolvers<Capabilities>();
+  read.mockReturnValueOnce(pending.promise).mockResolvedValue(indexed);
+  await submitSource();
+  await submitSource();
+  await submitSource();
+  expect(read).toHaveBeenCalledTimes(1);
+  await act(async () => pending.resolve(emptyOceanBase));
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(container.querySelector("output")?.textContent).toBe("multi/enabled");
+});
+
+it("does not replace a newer saved strategy with a late provisioning response", async () => {
+  const read = await openLibrary(emptyOceanBase);
+  const pending = Promise.withResolvers<Capabilities>();
+  read.mockReturnValueOnce(pending.promise).mockResolvedValue({ ...unconfigured, search_strategy: "vector" });
+  await submitSource();
+  await act(async () => button("reload")!.click());
+  await act(async () => pending.resolve(indexed));
+  expect(container.querySelector("output")?.textContent).toBe("vector/jev_not_configured");
+});
+
+it("leaves an explicit vector selection in place when the saved expansion mode becomes available", async () => {
+  const read = await openLibrary(emptyOceanBase);
+  read.mockResolvedValue(indexed);
+  await act(async () => button("choose vector")!.click());
+  await submitSource();
+  expect(container.querySelector("output")?.textContent).toBe("vector/enabled");
 });
