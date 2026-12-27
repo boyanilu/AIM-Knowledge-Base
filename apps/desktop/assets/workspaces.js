@@ -46,14 +46,14 @@ function edit(profile) {
   element("deployment").value = profile?.deployment || "fnos";
   element("advanced").open = false;
   element("form-title").textContent = profile ? "编辑连接" : "添加连接";
-  element("connections").hidden = true; element("add").hidden = true; element("editor").hidden = false;
+  element("connections").hidden = true; element("list-header").hidden = true; element("editor").hidden = false;
   message(""); focus("web-url");
 }
 function closeEditor() {
   element("connection-form").reset(); element("profile-id").value = ""; element("advanced").open = false;
-  element("editor").hidden = true; element("connections").hidden = false; element("add").hidden = false;
+  element("editor").hidden = true; element("connections").hidden = false; element("list-header").hidden = false;
   element("mineru").hidden = !hasMineru;
-  focus("add");
+  message(""); focus("add");
 }
 let hasMineru = false;
 async function load() {

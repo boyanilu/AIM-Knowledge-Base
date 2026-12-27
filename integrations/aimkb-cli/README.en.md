@@ -2,10 +2,10 @@
 
 [简体中文](README.md) · [Personal queries and document operations in Chinese](docs/aimkb-personal-agent.zh-CN.md)
 
-Codex and Claude Code can run `aimkb` in a terminal and read its JSON output. With Node.js 24 and npm, download `aim-lab-aimkb-cli-*.tgz` from a [GitHub Release](https://github.com/boyanilu/AIM-Knowledge-Base/releases) that includes it. Use the command in that release's notes from the download directory. For example, for CLI 0.11.0 run
+Codex and Claude Code can run `aimkb` in a terminal and read its JSON output. With Node.js 24 and npm, download `aimlab-aimkb-cli-*.tgz` from a [GitHub Release](https://github.com/boyanilu/AIM-Knowledge-Base/releases) that includes it. If you installed `@aim-lab/aimkb-cli` globally, run `npm uninstall -g @aim-lab/aimkb-cli` first so the new package can install the same `aimkb` command. From the download directory, run the command in the release notes. For CLI 0.11.0 run
 
 ```sh
-npm install -g --ignore-scripts ./aim-lab-aimkb-cli-0.11.0.tgz
+npm install -g --ignore-scripts ./aimlab-aimkb-cli-0.11.0.tgz
 aimkb --json version
 aimkb --json auth status
 ```
@@ -14,7 +14,7 @@ Check that `data.name` is `aimkb` and `data.version` matches the archive. The CL
 
 When upgrading, replace `sag` with `aimkb` in scripts. Subcommands and arguments stay the same. The CLI keeps the existing config directory, `SAG_CLI_CONFIG`, profiles and operation journals.
 
-The system keychain service is now `@aim-lab/aimkb-cli`. On first use of a connection or profile, the CLI prefers an existing entry there. If it is missing, the CLI migrates the matching login from `@zleap-ai/sag-cli` and verifies the new entry before removing the old one. Running `auth logout` clears the selected login under both service names and leaves other profiles alone. Explicit session files and `SAG_TOKEN` bypass migration.
+The CLI uses the `@aimlab/aimkb-cli` keychain service. If a login is missing, it checks `@aim-lab/aimkb-cli` first, then `@zleap-ai/sag-cli`. It reads back the new entry before removing the matching old one. Running `auth logout` clears that login under all three names and leaves other profiles alone. Explicit session files and `SAG_TOKEN` bypass migration.
 
 Update the skill and any scripts that check `schema`. The value is now `aimkb.cli.v1` for `--json` and `aimkb.skill.ndjson.v1` for each `--output ndjson` record.
 
@@ -56,6 +56,6 @@ Ask the agent to read `skills/aimkb-cli/SKILL.md` from the repository root. The 
 | `npm test` | Run the personal CLI suite, including evidence compatibility with the sibling `dsh-kg` source |
 | `npm run test:pack` | Install the archive in a temporary project and verify the executable, skill and mock knowledge workflow |
 
-In another project, run `npm install --no-save --ignore-scripts <local-archive-path>` and use `node ./node_modules/@aim-lab/aimkb-cli/dist/cli.js`. Building and testing leave global commands untouched.
+In another project, run `npm install --no-save --ignore-scripts <local-archive-path>` and use `node ./node_modules/@aimlab/aimkb-cli/dist/cli.js`. Building and testing leave global commands untouched.
 
 This component derives from the source map shipped in `@zleap-ai/sag-cli@0.11.0` and retains the [upstream MIT license](LICENSE). The lockfile pins the SDK.

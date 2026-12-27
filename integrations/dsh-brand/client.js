@@ -1,5 +1,5 @@
 /**
- * Browser half of the aim-lab-brand bundle.
+ * Browser half of the aimlab-brand bundle.
  *
  * Occupies the same slots the official brand package fills, which is the
  * supported way to replace the product identity (see ui-brand-official's
@@ -9,7 +9,7 @@
  * DSH renders the headline beside the hero brand slot in HeroShell.
  */
 window.__ModuleLoader__.load({
-  id: '@aim-lab/dsh-brand',
+  id: '@aimlab/dsh-brand',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -102,15 +102,15 @@ window.__ModuleLoader__.load({
       inject: ['slots'],
       apply(ctx) {
         ctx.slots.inject('sidebar.brand.mark', () =>
-          ctx.slots.register({ name: 'sidebar.brand.mark', id: 'aim-lab-brand-mark' }, Emblem),
+          ctx.slots.register({ name: 'sidebar.brand.mark', id: 'aimlab-brand-mark' }, Emblem),
         );
         ctx.slots.inject('sidebar.brand.name', () =>
-          ctx.slots.register({ name: 'sidebar.brand.name', id: 'aim-lab-brand-name' }, BrandName),
+          ctx.slots.register({ name: 'sidebar.brand.name', id: 'aimlab-brand-name' }, BrandName),
         );
         // 首页大标题旁不再展示标识；仍占住槽位，避免回落到官方鲸鱼标。
         ctx.slots.inject('conversation.hero.brand.mark', () =>
           ctx.slots.register(
-            { name: 'conversation.hero.brand.mark', id: 'aim-lab-brand-hero' },
+            { name: 'conversation.hero.brand.mark', id: 'aimlab-brand-hero' },
             HeroSlogan,
           ),
         );

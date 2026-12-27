@@ -37,5 +37,5 @@ Allow the agent to run Node.js and reach the selected AIM Knowledge Base instanc
 ## Use an archive in another project
 
 1. Run `npm --prefix integrations/aimkb-cli run pack` here. Find the local `.tgz` under `integrations/aimkb-cli/artifacts/`.
-2. In your project run `npm install --no-save --ignore-scripts <local-archive-path>`. Check the entry with `node ./node_modules/@aim-lab/aimkb-cli/dist/cli.js --json version`.
-3. Copy the skill from `node_modules/@aim-lab/aimkb-cli/dist/skills/aimkb-cli/`. Check the identity with the same executable before using `--json source list`, `--json search "labels" --source A` and `--json read-chunk --evidence-ref REF`. Replace A and REF with the verified source ID and the reference returned by search.
+2. In your project run `npm install --no-save --ignore-scripts <local-archive-path>`. Check the entry with `node ./node_modules/@aimlab/aimkb-cli/dist/cli.js --json version`.
+3. Copy the skill from `node_modules/@aimlab/aimkb-cli/dist/skills/aimkb-cli/`. Check the identity with the same executable before using `--json source list`, `--json search "labels" --source A` and `--json read-chunk --evidence-ref REF`. Replace A and REF with the verified source ID and the reference returned by search.

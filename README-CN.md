@@ -216,12 +216,12 @@ Agent 会在本轮知识范围内检索、流式生成回答，并附上可点�
 
 ### 在 DeepSeek Harness 中使用 KG
 
-通过 `@aim-lab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.5** 已在 **DeepSeek Harness 0.3.0-rc.4** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
+通过 `@aimlab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.5** 已在 **DeepSeek Harness 0.3.0-rc.4** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
 
-启动知识库，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载插件，或按[打包说明](integrations/dsh-kg/docs/releasing.md)自行构建。**要使用 AIM 0.0.7 修复的公式显示和引用定位功能，已安装插件 0.0.5 的用户也需换用本次随附的安装包。** 文件名未变，请把新包保存到新目录，在该目录为[使用中的各个 profile](integrations/dsh-kg/docs/usage.zh.md#安装并启动) 执行 `add`，然后重启 DSH。
+启动知识库，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载对应安装包，或按[打包说明](integrations/dsh-kg/docs/releasing.md)自行构建。若 Web 已安装 `@aim-lab/dsh-kg`，请先执行 `dsh plugin --profile web remove @aim-lab/dsh-kg`。在[使用中的各个 profile](integrations/dsh-kg/docs/usage.zh.md#安装并启动) 安装新包，然后重启 DSH。安装历史版本时请使用对应发行说明中的文件名。
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -276,6 +276,8 @@ curl -fsS http://localhost:8000/
 | Docker 默认 | SQLite | SQLite + LanceDB | Docker 数据卷 `sagdata` |
 | 本地开发 | SQLite | SQLite + LanceDB | `apps/api/.data/` |
 | PostgreSQL 覆盖 | PostgreSQL | PostgreSQL + pgvector | `pgdata` 与 `sagdata` 数据卷 |
+
+升级到 `aimlab-sag 0.0.2` 时请同时保留这两个卷和容器内的原挂载路径。采用 pgvector 的部署会在启动时自动[复制原有图片向量](docs/multimodal-qa.md#升级图片向量存储)，无需调用图片模型。原图和解析文件仍保存在 `sagdata`。本地模式继续直接使用原有 LanceDB 图片表。跨系统或更换上传目录时，请使用[知识包迁移](docs/multimodal-qa.md#用知识包迁移图片索引)。
 
 `docker compose down` 会保留数据。**`docker compose down -v` 会永久删除数据库、知识索引和已上传文件。**
 

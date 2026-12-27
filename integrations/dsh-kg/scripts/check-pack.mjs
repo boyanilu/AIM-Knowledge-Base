@@ -25,7 +25,7 @@ if (output) await mkdir(destination)
 runPnpm(['run', 'build'], { stdio: 'inherit' })
 execFileSync(process.execPath, ['--check', 'packages/dsh-kg/lib/dsh-kg-cli.js'], { stdio: 'inherit' })
 execFileSync(process.execPath, ['--check', 'packages/dsh-kg/lib/client.js'], { stdio: 'inherit' })
-runPnpm(['--filter', '@aim-lab/dsh-kg', 'pack', '--pack-destination', destination], { stdio: 'inherit' })
+runPnpm(['--filter', '@aimlab/dsh-kg', 'pack', '--pack-destination', destination], { stdio: 'inherit' })
 const archive = (await readdir(destination)).find(file => file.endsWith('.tgz'))
 if (!archive) throw new Error('package archive was not created')
 // GNU tar interprets a Windows drive letter in its archive argument as a remote host.
@@ -207,7 +207,7 @@ if (!doctorOutput.includes('KG 未就绪') && !doctorOutput.includes('KG 检查�
 }
 const setupRuntime = spawnSync(process.execPath, [
   dsh, 'plugin', '--profile', 'web', 'exec', 'node',
-  'node_modules/@aim-lab/dsh-kg/scripts/setup-runtime.mjs', '--help',
+  'node_modules/@aimlab/dsh-kg/scripts/setup-runtime.mjs', '--help',
 ], {
   cwd: installation,
   encoding: 'utf8',
@@ -232,7 +232,7 @@ const savedPatch = await readFile(join(profileDir, 'cordis.patch.yml'), 'utf8')
 if (savedPatch.includes('kg_local_pack_smoke') || !savedPatch.includes('127.0.0.1:65534')) {
   throw new Error('saved profile omitted endpoints or leaked the bearer token')
 }
-const installedManifestPath = join(profileDir, 'node_modules', '@aim-lab', 'dsh-kg', 'package.json')
+const installedManifestPath = join(profileDir, 'node_modules', '@aimlab', 'dsh-kg', 'package.json')
 // pnpm can hard-link this file to its store and other profiles. Only replace our directory entry.
 const originalManifestPath = `${installedManifestPath}.original`
 await rename(installedManifestPath, originalManifestPath)
@@ -339,17 +339,17 @@ async function checkWebProfile(expectInvalidMode) {
 const { composeEntries, createRuntimeResolution, loadProfileDirectory } = await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-app-boot')).href)
 if (withWebIntegrations) {
   const brand = JSON.parse(await readFile('../dsh-brand/package.json', 'utf8'))
-  const brandArchive = `aim-lab-dsh-brand-${brand.version}.tgz`
+  const brandArchive = `aimlab-dsh-brand-${brand.version}.tgz`
   await copyFile(join('../dsh-brand/artifacts', brandArchive), join(destination, brandArchive))
   installBundle(join(destination, brandArchive))
   const preset = JSON.parse(await readFile('../dsh-no-web-search-preset/package.json', 'utf8'))
   runPnpm(['--dir', '../dsh-no-web-search-preset', 'pack', '--pack-destination', destination], { stdio: 'inherit' })
-  installBundle(join(destination, `local-dsh-no-web-search-preset-${preset.version}.tgz`))
+  installBundle(join(destination, `aimlab-dsh-no-web-search-preset-${preset.version}.tgz`))
 }
 const loadedProfile = loadProfileDirectory('dsh-kg-pack', profileDir, host.anchor)
 assert.deepEqual(loadedProfile.skippedBundles, [], 'The host skipped a bundle in the clean Web profile')
 if (withWebIntegrations) {
-  for (const name of ['@aim-lab/dsh-brand', '@local/dsh-no-web-search-preset']) {
+  for (const name of ['@aimlab/dsh-brand', '@aimlab/dsh-no-web-search-preset']) {
     const layer = loadedProfile.layers.find(entry => entry.packageName === name)
     assert.ok(layer, `Missing Web bundle ${name}`)
     const installed = JSON.parse(await readFile(join(layer.packageDir, 'package.json'), 'utf8'))
@@ -357,7 +357,7 @@ if (withWebIntegrations) {
   }
   const rows = composeEntries([...loadedProfile.layers.map(layer => layer.patches), loadedProfile.patches])
   const row = id => rows.find(entry => entry.id === id)
-  assert.equal(row('dsh-brand').name, '@aim-lab/dsh-brand')
+  assert.equal(row('dsh-brand').name, '@aimlab/dsh-brand')
   assert.ok(!row('dsh-brand').disabled)
   assert.equal(row('ui-brand-official').disabled, true)
   assert.equal(row('agent-preset-registry').config.default, 'standard')

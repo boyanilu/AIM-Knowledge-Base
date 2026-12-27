@@ -4,16 +4,18 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dsh-kg-runtime"
+authors = [{ name = "aimlab" }]
 version = "0.1.0"
 description = "Managed KG engine sidecar for the dsh-kg plugin"
 requires-python = ">=3.11"
 dependencies = [
   "pydantic>=2.5,<3",
-  "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/6cc4f2ad567169f920d140fa1645e5e0edda0d92.tar.gz#sha256=d17474693b129016ed475f3fa162374afa53bed0149c4cb636280d6e2c9866d5",
+  "dashscope==2.1.2",
+  "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/1ea1a000884b32ddecb6014d574e3618501a5c53.tar.gz#sha256=ebfce406d5ca93aed6b5c1a11140f883bfc53771df9b2a723bb441f4b09fef7b",
 ]
 
 [project.optional-dependencies]
-postgres = ["aimlab-sag[postgres]==0.0.1"]
+postgres = ["aimlab-sag[postgres]==0.0.2"]
 
 [project.scripts]
 dsh-kg-runtime = "dsh_kg_runtime.__main__:main"

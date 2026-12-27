@@ -2,7 +2,7 @@
 
 [简体中文](usage.zh.md) · [Integration overview](../README.md)
 
-`@aim-lab/dsh-kg` lets DeepSeek Harness search and read your KG knowledge base, upload files, save text, and manage sources and documents. This KG build is distributed as a local package archive.
+`@aimlab/dsh-kg` lets DeepSeek Harness search and read your KG knowledge base, upload files, save text, and manage sources and documents. This KG build is distributed as a local package archive.
 
 The default `local` mode connects to a running KG application. It uses KG REST operations and checks retrieval capabilities through MCP; no Python runtime is needed in dsh.
 
@@ -20,17 +20,17 @@ Start KG first. If you need to install dsh, run the following command.
 npm install --global @deepseek-ai/dsh@0.3.0-rc.4
 ```
 
-To get the equation and citation fixes in AIM 0.0.7, save the bundled archive in a new directory. Its filename is the same as in AIM 0.0.5 and 0.0.6. Run `add` there for each active profile and restart DSH.
+When moving from `@aim-lab/dsh-kg`, run `dsh plugin --profile web remove @aim-lab/dsh-kg` before installing the new archive. Keep the same `DSH_HOME` and change any explicit package names in `cordis.patch.yml` to `@aimlab/dsh-kg`. Repeat for each active profile. For Desktop, use its bundled CLI and replace `web` with `desktop`.
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 Once `doctor` reports `KG 已连接`, use KG in the dsh conversation. Local discovery usually connects automatically without manual credentials.
 
-For DSH Desktop, open the app once to initialize its profile, then quit it completely, including the tray process. Use the CLI bundled with the app to run `dsh plugin --profile desktop add ./aim-lab-dsh-kg-0.0.5.tgz` and reopen the app. Keep the archive in a stable location. The Web and Desktop profiles have separate plugin lists.
+For DSH Desktop, open the app once to initialize its profile, then quit it completely, including the tray process. Use the CLI bundled with the app to run `dsh plugin --profile desktop add ./aimlab-dsh-kg-0.0.5.tgz` and reopen the app. Keep the archive in a stable location. The Web and Desktop profiles have separate plugin lists.
 
 ## Save a connection
 
@@ -219,9 +219,11 @@ dsh uses the registered tools to carry out these tasks. Document deletion prompt
 
 ## Embedded mode
 
-Advanced deployments can let dsh manage a Python sidecar running exactly `aimlab-sag==0.0.1`. This mode registers only `kg_search` and `kg_read` for the configured namespaces.
+Advanced deployments can let dsh manage a Python sidecar running exactly `aimlab-sag==0.0.2`. This mode registers only `kg_search` and `kg_read` for the configured namespaces.
 
 Prepare Python 3.11+, uv, the engine environment and namespace configuration using the [embedded guide](../packages/dsh-kg/docs/embedded.md). When upgrading an existing sidecar, rerun `setup-runtime.mjs` and use the returned interpreter for `pythonCommand`. Keep the same `DATA_DIR`, embedding model and dimensions.
+
+For an index built with `qwen3-vl-embedding`, keep `EMBEDDING_MODEL=qwen3-vl-embedding` and the original embedding endpoint. The engine automatically selects the bundled DashScope client for text queries. Embedded mode still accepts text queries only.
 
 To read an existing PostgreSQL + pgvector engine store, add `--postgres` to the setup command and use the separate interpreter it prints. Set `RELATIONAL_PROVIDER=postgres` and `VECTOR_PROVIDER=pgvector` in the sidecar environment file. Supply `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` and `DB_NAME` for relational storage and `PGVECTOR_HOST`, `PGVECTOR_PORT`, `PGVECTOR_USER`, `PGVECTOR_PASSWORD` and `PGVECTOR_DATABASE` for vectors. Both connections need the engine's existing schema.
 
@@ -232,7 +234,7 @@ To develop or debug plugin changes, build a local package from the plugin worksp
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.5.tgz
 ```
 
 Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that profile.

@@ -8,6 +8,7 @@ import runpy
 
 import pyarrow as pa
 import pytest
+from aimlab.sag.multimodal import fingerprints
 
 from sag_api.core.config import Settings
 from sag_api.core.errors import ValidationError
@@ -19,7 +20,7 @@ from sag_api.sag.image_vector_compatibility import build_image_vector_profile, p
 
 def test_unregistered_extensions_keep_legacy_mime_fallbacks(monkeypatch):
     monkeypatch.setattr(mimetypes, "guess_type", lambda name: (None, None))
-    legacy = images._legacy_image_mimes()
+    legacy = fingerprints.legacy_image_mimes()
     assert legacy[".webp"] == "image/webp"
     assert legacy[".png"] == legacy[".jpg"] == "image/jpeg"
 
@@ -30,8 +31,8 @@ def test_denied_mime_registry_allows_startup_without_assuming_legacy_types(monke
 
     monkeypatch.setattr(mimetypes, "guess_type", denied)
     # Execute the import-time snapshot without replacing the process-wide module.
-    fingerprint = runpy.run_path(images.__file__)["_local_fingerprint"]
-    for suffix, mime in images.IMAGE_MIME_TYPES.items():
+    fingerprint = runpy.run_path(fingerprints.__file__)["local_fingerprint"]
+    for suffix, mime in fingerprints.IMAGE_MIME_TYPES.items():
         recipe = json.dumps(["image.v2", "caption", "digest", mime])
         assert fingerprint("caption", "digest", "file" + suffix) == hashlib.sha256(recipe.encode()).hexdigest()
 
@@ -58,12 +59,12 @@ def test_same_input_across_gateways_and_token_limits(tmp_path, monkeypatch):
         assert local == images.image_fingerprints(scan, adapter)
         return local, build_image_vector_profile(adapter), portable
 
-    monkeypatch.setitem(images._LEGACY_IMAGE_MIMES, ".jpg", "image/jpeg")
+    monkeypatch.setitem(fingerprints.LEGACY_IMAGE_MIMES, ".jpg", "image/jpeg")
     local, profile, inputs = identify(source)
     monkeypatch.setitem(mimetypes.types_map, ".jpg", "image/pjpeg")
     assert images.image_file_to_data_uri(str(file)).startswith("data:image/jpeg;base64,")
     assert identify(source)[0] == local
-    monkeypatch.setitem(images._LEGACY_IMAGE_MIMES, ".jpg", "image/pjpeg")
+    monkeypatch.setitem(fingerprints.LEGACY_IMAGE_MIMES, ".jpg", "image/pjpeg")
     corrected, _, corrected_inputs = identify(source)
     assert corrected != local and corrected_inputs == inputs
     other, target_profile, other_inputs = identify(target)

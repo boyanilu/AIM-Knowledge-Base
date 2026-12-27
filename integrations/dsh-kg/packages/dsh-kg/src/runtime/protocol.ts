@@ -3,7 +3,7 @@ import type { KgEvidenceRef, KgNamespaceId } from '../brand.ts'
 
 export const RPC_PROTOCOL_VERSION = '1.0' as const
 export const REQUIRED_ENGINE_DISTRIBUTION = 'aimlab-sag' as const
-export const REQUIRED_ENGINE_VERSION = '0.0.1' as const
+export const REQUIRED_ENGINE_VERSION = '0.0.2' as const
 export const MAX_FRAME_BYTES = 8 * 1024 * 1024
 
 export type RpcId = number

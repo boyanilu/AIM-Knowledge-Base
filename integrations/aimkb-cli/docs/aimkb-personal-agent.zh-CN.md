@@ -1,6 +1,6 @@
 # 使用 AIM-KB 个人版 CLI 检索与管理文档
 
-Codex 和 Claude Code 在终端中运行同一组命令。下文用 `aimkb` 表示[已核对的入口](../README.md)。在仓库根目录使用 `node ./integrations/aimkb-cli/dist/cli.js`，在独立安装的项目中使用 `node ./node_modules/@aim-lab/aimkb-cli/dist/cli.js`。
+Codex 和 Claude Code 在终端中运行同一组命令。下文用 `aimkb` 表示[已核对的入口](../README.md)。在仓库根目录使用 `node ./integrations/aimkb-cli/dist/cli.js`，在独立安装的项目中使用 `node ./node_modules/@aimlab/aimkb-cli/dist/cli.js`。
 
 ## 身份与范围
 

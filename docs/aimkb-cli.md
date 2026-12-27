@@ -37,5 +37,5 @@ node ./integrations/aimkb-cli/dist/cli.js --json auth status
 ## 在其他项目中使用
 
 1. 在本仓库运行 `npm --prefix integrations/aimkb-cli run pack`，取得 `integrations/aimkb-cli/artifacts/` 下的本地 `.tgz`。
-2. 在目标项目运行 `npm install --no-save --ignore-scripts <安装包路径>`，用 `node ./node_modules/@aim-lab/aimkb-cli/dist/cli.js --json version` 核对入口。
-3. 从 `node_modules/@aim-lab/aimkb-cli/dist/skills/aimkb-cli/` 复制上述 Skill。用相同入口检查登录，再按[个人版操作指南](../integrations/aimkb-cli/docs/aimkb-personal-agent.zh-CN.md)检索和核对引用。
+2. 在目标项目运行 `npm install --no-save --ignore-scripts <安装包路径>`，用 `node ./node_modules/@aimlab/aimkb-cli/dist/cli.js --json version` 核对入口。
+3. 从 `node_modules/@aimlab/aimkb-cli/dist/skills/aimkb-cli/` 复制上述 Skill。用相同入口检查登录，再按[个人版操作指南](../integrations/aimkb-cli/docs/aimkb-personal-agent.zh-CN.md)检索和核对引用。

@@ -107,10 +107,10 @@ await rename(standaloneModules, packagedModules);
 await mkdir(path.join(webTarget, ".next"), { recursive: true });
 await cp(staticSource, path.join(webTarget, ".next", "static"), { recursive: true });
 if (await exists(publicSource)) {
-  const webBrandAssets = new Set(["shanghuo-emblem.png", "beihang-emblem.png", "sag-icon.png"]);
+  const unusedBrandAssets = new Set(["aim-kb.png", "beihang-emblem.png", "sag-icon.png"]);
   await cp(publicSource, path.join(webTarget, "public"), {
     recursive: true,
-    filter: file => process.platform !== "win32" || !webBrandAssets.has(path.basename(file)),
+    filter: file => !unusedBrandAssets.has(path.basename(file)),
   });
 }
 await mkdir(backendTarget, { recursive: true });

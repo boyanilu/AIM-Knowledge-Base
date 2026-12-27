@@ -2,7 +2,7 @@
 
 [English](usage.md) · [集成概览](../README.md)
 
-`@aim-lab/dsh-kg` 让 DeepSeek Harness 检索和阅读 KG 知识库，上传文件、保存文本，并管理知识库与文档。此 KG 版本作为本地安装包分发。
+`@aimlab/dsh-kg` 让 DeepSeek Harness 检索和阅读 KG 知识库，上传文件、保存文本，并管理知识库与文档。此 KG 版本作为本地安装包分发。
 
 默认 `local` 模式连接已经运行的 KG 应用，通过 KG REST 执行操作，并通过 MCP 检查检索能力。dsh 无需准备 Python 运行时。
 
@@ -20,17 +20,17 @@
 npm install --global @deepseek-ai/dsh@0.3.0-rc.4
 ```
 
-AIM 0.0.7 随附的插件修复了相邻公式显示和引用定位问题。安装包和 AIM 0.0.5、0.0.6 中的文件同名，请把新包保存到新目录，在该目录为各个使用中的 profile 执行 `add` 并重启 DSH。
+从 `@aim-lab/dsh-kg` 升级时，请先执行 `dsh plugin --profile web remove @aim-lab/dsh-kg`，再安装新包。保留原有 `DSH_HOME`，将 `cordis.patch.yml` 中显式指定的旧包名改为 `@aimlab/dsh-kg`。各个使用中的 profile 需分别操作。桌面版使用自带 CLI，将 `web` 换成 `desktop`。
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 `doctor` 显示 `KG 已连接` 后，即可在 dsh 对话中使用 KG。本机通常会自动连接，无需手工填写密钥。
 
-使用 DSH 桌面应用时，先打开一次应用以初始化配置，再从托盘完全退出。用桌面应用自带的 CLI 执行 `dsh plugin --profile desktop add ./aim-lab-dsh-kg-0.0.5.tgz`，安装后重新打开应用。请保留安装包的存放位置。Web 和桌面应用各自管理插件列表。
+使用 DSH 桌面应用时，先打开一次应用以初始化配置，再从托盘完全退出。用桌面应用自带的 CLI 执行 `dsh plugin --profile desktop add ./aimlab-dsh-kg-0.0.5.tgz`，安装后重新打开应用。请保留安装包的存放位置。Web 和桌面应用各自管理插件列表。
 
 ## 保存连接
 
@@ -213,9 +213,11 @@ dsh 会使用已注册的工具执行这些任务。删除文档时会请求用�
 
 ## embedded 模式
 
-高级部署可以让 dsh 管理 Python 侧车，运行精确版本 `aimlab-sag==0.0.1`。该模式只为已配置的 namespace 注册 `kg_search` 和 `kg_read`。
+高级部署可以让 dsh 管理 Python 侧车，运行精确版本 `aimlab-sag==0.0.2`。该模式只为已配置的 namespace 注册 `kg_search` 和 `kg_read`。
 
 参阅 [embedded 指南](../packages/dsh-kg/docs/embedded.md)，准备 Python 3.11+、uv、引擎环境和 namespace 配置。已有侧车升级时，重新运行 `setup-runtime.mjs`，将 `pythonCommand` 指向输出的解释器，沿用原来的 `DATA_DIR`、向量模型和维度。
+
+如果建库时使用 `qwen3-vl-embedding`，请保留 `EMBEDDING_MODEL=qwen3-vl-embedding` 和原有向量服务端点。引擎会自动选择随侧车安装的 DashScope 客户端。embedded 模式仍只接受文本查询。
 
 要读取已有的 [PostgreSQL + pgvector 引擎库](../packages/dsh-kg/docs/embedded.md#postgresql--pgvector)，请在安装命令中加上 `--postgres`，使用输出的独立解释器。
 
@@ -226,7 +228,7 @@ dsh 会使用已注册的工具执行这些任务。删除文档时会请求用�
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.5.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。

@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@aim-lab/dsh-kg',
+  id: '@aimlab/dsh-kg',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -47,8 +47,8 @@ window.__ModuleLoader__.load({
     }
 
     const NS = 'aimCitation'
-    const CITATION = '@aim-lab/dsh-kg/citation'
-    const MARKDOWN = '@aim-lab/dsh-kg/markdown'
+    const CITATION = '@aimlab/dsh-kg/citation'
+    const MARKDOWN = '@aimlab/dsh-kg/markdown'
     const messages = {
       zh: {
         formula: '查看公式原图', hideFormula: '收起公式原图', selectFormula: '选择本片段中的公式',

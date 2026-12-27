@@ -1,5 +1,6 @@
 {
   "name": "sag-web",
+  "author": "aimlab",
   "private": true,
   "version": "0.0.7",
   "packageManager": "npm@10.9.2",
