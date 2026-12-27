@@ -10,9 +10,13 @@ Use a new Compose project and disposable inputs. These backends are **experiment
 | MySQL + ES | SQLite | MySQL 8.0.39 | Elasticsearch 8.11.3 | `mysql,es` |
 | OB | SQLite | OceanBase CE 4.3.5 BP6 | Same tenant | `mysql` |
 
+**OceanBase requires the engine schema fix.** The currently pinned 0.0.2 engine can reject valid OceanBase tables during initialization. The example and manual workflow are for integration testing until the platform upgrades its pin. See [Engine PR #6](https://github.com/boyanilu/AIM-Knowledge-Engine/pull/6).
+
 Elasticsearch supports `vector`, `multi`, `multi_es_fast` and `multi_jev`. JEV also needs its ranking endpoint. Use `vector` with the OceanBase example. Check `search_strategies` and `search_strategies_disabled` on `GET /api/v1/system/capabilities` before changing modes. The API stores original files and the local image index in `sagdata`. DSH local mode can connect to this API. These examples add no drivers to desktop or DSH embedded mode.
 
 ## 中文
+
+**OceanBase 需要先升级引擎。** 当前锁定的 0.0.2 可能在初始化时误判 OceanBase 表结构。平台更新依赖前，OceanBase 示例和手动工作流仅用于联调。详见[引擎 PR #6](https://github.com/boyanilu/AIM-Knowledge-Engine/pull/6)。
 
 请另建 Compose 项目，使用可重新导入的测试资料。Elasticsearch 和 OceanBase 仍在**试用**，索引或存储位置改变后可能需要从空库重建。切换后端不会迁移已有知识库。示例使用密码登录，仅 Web 和 API 映射宿主机端口，默认只监听本机。
 
