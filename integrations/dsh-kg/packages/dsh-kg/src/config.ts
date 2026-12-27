@@ -77,7 +77,8 @@ export const Config = z.object({
   maxSnippetChars: z.number().default(1200),
   maxReadChars: z.number().default(40_000),
   maxReadEngines: z.number().default(4),
-  requestTimeoutMs: z.number().default(30_000),
+  // An explicit timeout applies even to first-source storage initialization.
+  requestTimeoutMs: z.number(),
   shutdownGraceMs: z.number().default(5_000),
   allowDegraded: z.boolean().default(false),
   maxUploadBytes: z.number().default(DEFAULT_MAX_UPLOAD_BYTES),
@@ -93,6 +94,7 @@ export interface ResolvedLocalConfig {
   readonly mode: 'local'
   readonly discoveryUrls: readonly string[]
   readonly requestTimeoutMs: number
+  readonly createSourceTimeoutMs: number
   readonly maxUploadBytes: number
   readonly maxReadChars: number
   readonly connectionCacheTtlMs: number
@@ -147,6 +149,7 @@ function resolveLocalConfig(config: LocalConfig): ResolvedLocalConfig {
     mode: 'local',
     discoveryUrls: discoveryUrls.map((url, index) => normalizeHttpUrl(`discoveryUrls[${index}]`, url)),
     requestTimeoutMs: integer('requestTimeoutMs', config.requestTimeoutMs ?? 30_000, 2_147_483_647),
+    createSourceTimeoutMs: config.requestTimeoutMs ?? 300_000,
     maxUploadBytes: integer('maxUploadBytes', config.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES, 2_147_483_647),
     maxReadChars: integer('maxReadChars', config.maxReadChars ?? 40_000, 200_000),
     connectionCacheTtlMs: integer('connectionCacheTtlMs', config.connectionCacheTtlMs ?? 5_000, 2_147_483_647),

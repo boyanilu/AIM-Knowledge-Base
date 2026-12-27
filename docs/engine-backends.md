@@ -16,6 +16,8 @@ ES supports `vector`, `multi`, `multi_es_fast` and `multi_jev`. OceanBase in MyS
 
 On OceanBase CE 4.3.3.1 and 4.3.4.1 the engine uses exact cosine distance when it cannot create a cosine index. CE 4.3.5.0 can create cosine indexes but still needs the compatibility path for reading raw vectors. Exports and rebuilds can take longer on these versions. See the [engine's OceanBase checks](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/v0.1.0/docs/oceanbase.md).
 
+The first source in an empty OceanBase database can take several minutes to create while the engine builds tables and indexes. Web and DSH local mode allow five minutes for this request by default. An explicit DSH `requestTimeoutMs` overrides this limit. Allow enough time at any reverse proxy, too. If the request times out, refresh the source list before retrying. Web checks available search modes again after the first successful write in the same session. A saved strategy or an explicit choice of vector search is preserved.
+
 ## 中文
 
 请另建 Compose 项目，使用可重新导入的测试资料。Elasticsearch 和 OceanBase 仍在**试用**，索引或存储位置改变后可能需要从空库重建。切换后端不会迁移已有知识库。示例使用密码登录，仅 Web 和 API 映射宿主机端口，默认只监听本机。
@@ -25,6 +27,8 @@ On OceanBase CE 4.3.3.1 and 4.3.4.1 the engine uses exact cosine distance when i
 ES 支持 `vector`、`multi`、`multi_es_fast` 和 `multi_jev`。OceanBase 的 MySQL 模式需确认版本达到 4.3.5.1（BP1）且全部 7 个 NGRAM(2) 全文索引通过校验，才支持这四种模式。JEV 还需配置精排服务。OB 示例默认使用 `vector`，尚未确认或版本过低时仅提供 `vector`。
 
 实测 OceanBase CE 4.3.3.1 和 4.3.4.1 无法建立余弦索引时，引擎会精确计算余弦距离。4.3.5.0 可以建立余弦索引，读取原始向量仍需使用兼容路径。这些版本导出和重建向量可能较慢。详见[引擎的 OceanBase 检查说明](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/v0.1.0/docs/oceanbase.md)。
+
+OceanBase 空库首次创建信源时，引擎需要建表和索引，可能要等几分钟。Web 和 DSH 本地模式默认给这次请求 5 分钟，DSH 显式配置的 `requestTimeoutMs` 优先。使用反向代理时也请留足时间。若超时，先刷新信源列表，确认未创建再重试。首次写入成功后，Web 会在同一会话内重新检查可用的检索模式，并保留已保存的策略或用户主动选择的向量检索。
 
 ## Compose
 
