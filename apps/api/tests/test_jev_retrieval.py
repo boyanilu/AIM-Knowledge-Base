@@ -78,7 +78,7 @@ async def test_jev_native_request_keeps_scope_and_overrides_only_ranking_budget(
                 ), stats={"ranking": {"method": "jev", "fallback_reason": fallback_reason}})
         yield Engine()
 
-    monkeypatch.setattr(manager, "use", use)
+    monkeypatch.setattr(manager, "read", use)
     result = await manager.search("cfg-1", "q", strategy="multi_jev", top_k=2,
                                   source_ids=("published",), include_ranked_candidates=True)
     request = captured[0]
@@ -267,7 +267,7 @@ async def test_jev_outer_deadline_is_retryable_error_and_cancels_work(monkeypatc
         finally:
             stopped.set()
 
-    monkeypatch.setattr(manager, "use", use)
+    monkeypatch.setattr(manager, "read", use)
     with pytest.raises(ServiceUnavailableError) as error:
         await manager.search("cfg-1", "q", strategy="multi_jev")
     assert error.value.layer.value == "engine"

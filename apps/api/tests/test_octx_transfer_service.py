@@ -395,7 +395,7 @@ async def test_structured_import_activates_source_only_after_shadow_is_ready(tra
                 dimensions=2,
             )
 
-        async def _vector_store(self, *_args, **_kwargs):
+        async def get_vector_store(self, *_args, **_kwargs):
             from types import SimpleNamespace
 
             return SimpleNamespace()
@@ -545,7 +545,7 @@ async def test_export_transfer_builds_immutable_fully_validated_release(
                 dimensions=2,
             )
 
-        async def _vector_store(self, *_args, **_kwargs):
+        async def get_vector_store(self, *_args, **_kwargs):
             from types import SimpleNamespace
 
             return SimpleNamespace()
@@ -1017,7 +1017,7 @@ async def test_smoke_test_installation_rejects_missing_shadow_partition(tmp_path
                 dimensions=2,
             )
 
-        async def _vector_store(self, *_args, **_kwargs):
+        async def get_vector_store(self, *_args, **_kwargs):
             from types import SimpleNamespace
 
             return SimpleNamespace()
@@ -1069,7 +1069,7 @@ async def test_smoke_test_installation_rejects_row_count_mismatch(tmp_path):
                 dimensions=2,
             )
 
-        async def _vector_store(self, *_args, **_kwargs):
+        async def get_vector_store(self, *_args, **_kwargs):
             from types import SimpleNamespace
 
             return SimpleNamespace()
@@ -1121,7 +1121,7 @@ async def test_smoke_test_installation_wraps_engine_search_failure(tmp_path):
                 dimensions=2,
             )
 
-        async def _vector_store(self, *_args, **_kwargs):
+        async def get_vector_store(self, *_args, **_kwargs):
             from types import SimpleNamespace
 
             return SimpleNamespace()
@@ -1210,7 +1210,7 @@ async def test_structured_import_reports_validation_error_when_smoke_test_fails(
                 dimensions=2,
             )
 
-        async def _vector_store(self, *_args, **_kwargs):
+        async def get_vector_store(self, *_args, **_kwargs):
             from types import SimpleNamespace
 
             return SimpleNamespace()
@@ -1395,7 +1395,7 @@ async def test_structured_import_persists_and_resumes_vector_checkpoint(transfer
                 dimensions=2,
             )
 
-        async def _vector_store(self, *_args, **_kwargs):
+        async def get_vector_store(self, *_args, **_kwargs):
             from types import SimpleNamespace
 
             return SimpleNamespace()
@@ -1544,7 +1544,7 @@ async def test_knowledge_import_persists_nested_document_progress(transfer_sessi
                 dimensions=2,
             )
 
-        async def _vector_store(self, *_args, **_kwargs):
+        async def get_vector_store(self, *_args, **_kwargs):
             from types import SimpleNamespace
 
             return SimpleNamespace()
@@ -1652,7 +1652,7 @@ async def test_knowledge_import_activates_documents_with_foreign_keys_enabled(tr
                 dimensions=2,
             )
 
-        async def _vector_store(self, *_args, **_kwargs):
+        async def get_vector_store(self, *_args, **_kwargs):
             from types import SimpleNamespace
 
             return SimpleNamespace()
@@ -2852,7 +2852,7 @@ async def test_octx_export_import_reexport_records_the_active_vector_identity(
                 async def get_sag_embedding(self, source_config_id):
                     return consumer_embedding
 
-                async def _vector_store(self, source_config_id):
+                async def get_vector_store(self, source_config_id):
                     return shadow_vectors
 
                 async def provision(self, source_config_id):

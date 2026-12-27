@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 from sqlalchemy import exists, select, update
@@ -206,7 +207,7 @@ async def _cached(session, source, snapshot, manager, inventory, *, legacy):
             # An incomplete image index can be repaired without rematerializing the text partition.
             await finish_io(restore_images(
                 root, source.id, cache.documents, docs, parsed,
-                reuse_vectors=reusable(snapshot), parked_digest=snapshot.digest,
+                reuse_vectors=reusable(snapshot), verify_cache=partial(files.verify, root, snapshot.digest),
             ))
             await finish_io(asyncio.to_thread(
                 verify_cached_images, root, source.id, docs, document_ids=cache.documents,

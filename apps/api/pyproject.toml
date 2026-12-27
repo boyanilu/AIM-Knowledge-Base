@@ -41,6 +41,8 @@ postgres = [
     "asyncpg>=0.29",
     "aimlab-sag[postgres]==0.0.2",
 ]
+es = ["aimlab-sag[es]==0.0.2"]
+mysql = ["aimlab-sag[mysql]==0.0.2"]
 dev = [
     "pytest>=8.2",
     "pytest-asyncio>=0.23",

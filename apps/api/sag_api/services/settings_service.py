@@ -450,7 +450,7 @@ async def apply_startup_overrides(session_factory: async_sessionmaker) -> None:
                 "Invalid saved Responses configuration; repair the model settings before startup"
             ) from None
 
-    from sag_api.services.chatbot_service import manager
+    from sag_api.core.chatbot_runtime import manager
 
     await manager.load(session_factory)
 

@@ -54,7 +54,7 @@ async def test_reader_classifies_wrapped_timeout_by_actual_request_strategy(monk
                 raise wrapped_timeout(nested=nested)
         yield Engine()
 
-    monkeypatch.setattr(manager, "use", use)
+    monkeypatch.setattr(manager, "read", use)
     expected = ServiceUnavailableError if strategy == "multi_jev" else UpstreamError
     with pytest.raises(expected) as raised:
         await manager._search_raw("cfg", "q", source=None, strategy=strategy, top_k=2)
@@ -112,7 +112,7 @@ async def test_non_jev_timeout_still_uses_existing_vector_fallback(monkeypatch, 
                 return SearchResult(query=request.query, original_query=request.query, chunks=())
         yield Engine()
 
-    monkeypatch.setattr(manager, "use", use)
+    monkeypatch.setattr(manager, "read", use)
     outcome = await manager.search("cfg", "q", strategy=strategy)
     assert outcome.stats["requested_strategy"] == strategy
     assert outcome.stats["effective_strategy"] == "vector"

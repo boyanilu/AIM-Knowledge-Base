@@ -164,7 +164,7 @@ def _dsh_connection_descriptor(
 
 
 def _capabilities(*, current: bool = False) -> dict:
-    from sag_api.services.chatbot_service import manager, operation
+    from sag_api.core.chatbot_runtime import manager, operation
 
     snapshot = None if current else operation.get()
     active = (snapshot or manager.snapshot()).settings

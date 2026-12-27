@@ -8,17 +8,27 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_RETRIES=6 \
     PIP_TIMEOUT=60
 
-# 默认镜像只安装本地 SQLite/LanceDB 所需依赖；生产覆盖传 postgres。
-ARG SAG_API_EXTRAS=""
-
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential curl \
  && rm -rf /var/lib/apt/lists/*
 
-# 先装第三方依赖；业务代码变化不会让这一层失效。
+# 默认使用 SQLite/LanceDB。按需传入多个依赖组，例如 postgres,es 或 mysql,es。
+ARG SAG_API_EXTRAS=""
 COPY pyproject.toml ./
+RUN python - <<'PY'
+import os
+import tomllib
+from pathlib import Path
+
+project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]
+dependencies = project["dependencies"]
+for extra in dict.fromkeys(os.environ.get("SAG_API_EXTRAS", "").replace(",", " ").split()):
+    if extra not in project["optional-dependencies"]:
+        raise SystemExit(f"Unknown SAG_API_EXTRAS group: {extra}")
+    dependencies.extend(project["optional-dependencies"][extra])
+Path("/tmp/requirements.txt").write_text("\n".join(dependencies), encoding="utf-8")
+PY
 RUN pip install --upgrade pip hatchling \
- && python -c 'import os, tomllib; p=tomllib.load(open("pyproject.toml", "rb")); deps=list(p["project"]["dependencies"]); deps += p["project"]["optional-dependencies"].get(os.environ.get("SAG_API_EXTRAS", ""), []); print("\n".join(deps))' > /tmp/requirements.txt \
  && pip install -r /tmp/requirements.txt
 
 # 再安装本项目本身（无依赖解析，保持快速重建）。

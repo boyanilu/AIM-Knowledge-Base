@@ -60,6 +60,7 @@ from sag_api.sag.octx_smoke_test import smoke_test_installation
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity, replace_vector_identity_record
 from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
 from sag_api.sag.octx_vector_reuse import VectorRoleCompatibility, inspect_vector_compatibility
+from sag_api.sag.partition import delete_source_partition
 from sag_api.services.knowledge_bundle_export import (
     BUNDLE_FORMAT,
     BUNDLE_VERSION,
@@ -83,7 +84,7 @@ from sag_api.services.knowledge_bundle_resume import (
     resume_offer,
 )
 from sag_api.services.octx_checkpoint import merge_checkpoint
-from sag_api.services.octx_gc_service import collect_bundle_documents, delete_source_partition
+from sag_api.services.octx_gc_service import collect_bundle_documents
 from sag_api.services.octx_transfer_common import _claim_pending_decision, _create_job, _ensure_transfer_active
 from sag_api.services.octx_transfer_service import deactivate_import_target
 from sag_api.services.source_operation_service import touch_source_revision
@@ -1153,7 +1154,7 @@ async def execute_import(
             on_checkpoint=progress.vector_callback(sum(expected.values())),
             session_factory=item["session_factory"],
             embedding_client=await engine_manager.get_sag_embedding(target["source_config_id"]),
-            vector_store=await engine_manager._vector_store(target["source_config_id"]),
+            vector_store=await engine_manager.get_vector_store(target["source_config_id"]),
             package_path=item["knowledge_path"],
             plan_path=vector_plan,
             prevalidated_vector_valid=bool(bundle_source_by_id[target["source_id"]].get("vector_valid")),
@@ -1376,7 +1377,7 @@ async def _collect_replaced_sources(
             await delete_source_partition(
                 partition_id,
                 sag_session_factory=await engine_manager.get_sag_session_factory(partition_id),
-                vector_client=await engine_manager._vector_store(partition_id),
+                vector_client=await engine_manager.get_vector_store(partition_id),
             )
         except Exception:
             logger.warning(

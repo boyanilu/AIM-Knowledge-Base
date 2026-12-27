@@ -34,7 +34,7 @@ async def _graph(manager):
     source = Source(id="demo", name="资料", sag_source_config_id=uuid4().hex)
     config = source.sag_source_config_id
     sessions = await manager.get_sag_session_factory(config, source)
-    vector = await manager._vector_store(config, source)
+    vector = await manager.get_vector_store(config, source)
     docs = [
         Document(
             source_id=source.id, sag_source_id=key, is_active=True, status=DocumentStatus.READY,
@@ -229,14 +229,14 @@ async def test_sweep_finds_partial_bulk_writes_after_refresh():
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from sag_api.sag.source_version import _sweep_orphans
+    from sag_api.sag.partition import sweep_partition_vectors
 
     vector = AsyncMock()
     vector.schema_object_names.return_value = {"source_chunks"}
     hit = SimpleNamespace(id="partial", payload={"data_source_id": "failed"})
     vector.query.side_effect = lambda *_: [hit] if vector.publish.await_count and not vector.delete.await_count else []
-    vector.delete.return_value = SimpleNamespace(success_count=1, failure_count=0)
-    await _sweep_orphans(vector, "failed")
+    vector.delete.return_value = SimpleNamespace(succeeded_ids=("partial",), failure_count=0)
+    await sweep_partition_vectors(vector, "failed")
     vector.delete.assert_awaited_once_with("source_chunks", ("partial",))
 
 

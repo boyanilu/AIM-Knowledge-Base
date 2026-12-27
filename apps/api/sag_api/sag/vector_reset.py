@@ -8,14 +8,15 @@ from aimlab.sag import DataEngine
 from aimlab.sag.core.resources import build_container, build_storage
 from aimlab.sag.core.storage.repositories.bundle import build_repository_bundle
 from aimlab.sag.core.storage.schema import prepare_vector_schema
-from aimlab.sag.db.models import Entity, EventEntity, SAGDataSourceManifest, SAGSourceManifest, SourceChunk, SourceEvent
+from aimlab.sag.db.models import Entity, EventEntity, SourceChunk, SourceEvent
 from aimlab.sag.modules.extract.saver import EventSaver
-from sqlalchemy import String, and_, bindparam, func, or_, select
+from sqlalchemy import String, and_, bindparam, func, select
 from sqlalchemy.orm import selectinload
 
 from sag_api.sag.octx_vector_protocol import _fetch_vector_fields, _float_vector
 from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
 from sag_api.sag.vector_generation import prepare_sql_destination
+from sag_api.sag.visibility import visible_generation
 
 
 def vector_count(counts: dict) -> int:
@@ -27,35 +28,9 @@ def vector_count(counts: dict) -> int:
 
 
 def _published_rows(model, source_id, document_ids):
-    # An unmanaged legacy/OCTX record is visible only in the absence of a managed publication.
-    manifest = (
-        select(SAGSourceManifest.source_id)
-        .where(
-            SAGSourceManifest.data_source_id == model.data_source_id,
-            SAGSourceManifest.source_id == model.source_id,
-        )
-        .correlate(model)
-    )
-    active = manifest.where(
-        SAGSourceManifest.active_generation_id == model.generation_id,
-        SAGSourceManifest.status == "ready",
-    ).exists()
-    inactive_source = (
-        select(SAGDataSourceManifest.data_source_id)
-        .where(
-            SAGDataSourceManifest.data_source_id == source_id,
-            SAGDataSourceManifest.active.is_(False),
-        )
-        .exists()
-    )
     # SQLAlchemy quotes the IDs as typed strings. This also avoids SQLite's bind parameter limit.
     ids = bindparam("published_ids", value=list(document_ids), expanding=True, literal_execute=True, type_=String())
-    return and_(
-        model.data_source_id == source_id,
-        model.source_id.in_(ids),
-        ~inactive_source,
-        or_(active, and_(model.generation_id.is_(None), ~manifest.exists())),
-    )
+    return and_(model.data_source_id == source_id, model.source_id.in_(ids), visible_generation(model))
 
 
 def published_queries(source_id, document_ids):

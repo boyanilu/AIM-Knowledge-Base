@@ -2,11 +2,7 @@
 
 含事件-实体图构建（`graph_for_sections` / `source_graph`）、实体列举与上下文、
 以及分块标题、文档 Markdown、分块检索与单块读取。经由 `_EngineAccess` 取引擎
-槽与关系会话工厂。
-
-按读取路径设计，唯一例外是 `source_graph`：当引擎里的事件数证明旧版断点抽取
-把先前的块隐藏了时，它会就地修复这些事件的可见状态（该修复逻辑在拆分前即存在
-于 `EngineManager`，此处原样保留）。
+槽与关系会话工厂。只读查询统一尊重已发布世代及删除状态。
 """
 
 from __future__ import annotations
@@ -16,7 +12,6 @@ import re
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import quote
 
-from sag_api.core.logging import get_logger
 from sag_api.sag.dto import (
     ChunkInfo,
     EntityInfo,
@@ -25,12 +20,11 @@ from sag_api.sag.dto import (
     RetrievedSection,
     SourceGraphInfo,
 )
+from sag_api.sag.visibility import visible_events, visible_generation
 
 if TYPE_CHECKING:
     from sag_api.db.models import Source
     from sag_api.sag.engine_access import EngineAccess
-
-log = get_logger("sag")
 
 _IMAGE_REFERENCE_LIMIT = 64
 
@@ -41,7 +35,7 @@ class ImageReferenceChunks(NamedTuple):
 
 
 class ContentReader:
-    """图谱与分块内容的查询（唯一写入路径见 `source_graph` 的就地修复）。"""
+    """图谱与分块内容的只读查询。"""
 
     def __init__(self, access: EngineAccess) -> None:
         self._access = access
@@ -153,7 +147,8 @@ class ContentReader:
             )
             .where(
                 or_(*candidate_filters),
-                (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
+                SourceEvent.not_deleted(),
+                visible_generation(SourceEvent),
             )
             .subquery()
         )
@@ -233,6 +228,7 @@ class ContentReader:
                 event_rows.append(row)
                 if len(event_rows) >= bounded_event_limit:
                     break
+            event_ids = {row["id"] for row in event_rows}
             events = [
                 GraphEventInfo(
                     id=row["id"],
@@ -243,7 +239,7 @@ class ContentReader:
                     content=str(row["content"] or "")[:4000],
                     category=row["category"] or "",
                     rank=int(row["rank"] or 0),
-                    parent_id=row["parent_id"],
+                    parent_id=row["parent_id"] if row["parent_id"] in event_ids else None,
                     chunk_id=row["chunk_id"],
                     start_time=row["start_time"],
                     score=direct_event_scores.get(
@@ -256,7 +252,6 @@ class ContentReader:
                 )
                 for row in event_rows
             ]
-            event_ids = [event.id for event in events]
             if not event_ids:
                 return SourceGraphInfo(events=events)
 
@@ -276,9 +271,10 @@ class ContentReader:
                         Entity.description.label("entity_description"),
                     )
                     .join(Entity, Entity.id == EventEntity.entity_id)
+                    .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
                     .where(
                         EventEntity.event_id.in_(event_ids),
-                        Entity.data_source_id.in_(requested_config_ids),
+                        Entity.data_source_id == SourceEvent.data_source_id,
                     )
                     .order_by(EventEntity.weight.desc(), EventEntity.created_time.asc())
                     .limit(association_limit)
@@ -346,9 +342,7 @@ class ContentReader:
         heat = func.count(EventEntity.id)
         conds = [
             Entity.data_source_id == source_config_id,
-            SourceEvent.data_source_id == source_config_id,
-            SourceEvent.source_id.in_(source_ids),
-            SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED"),
+            visible_events(source_config_id, source_ids),
         ]
         if types:
             conds.append(Entity.type.in_(list(types)))
@@ -389,48 +383,18 @@ class ContentReader:
 
         图谱只读取本次展示文档对应的引擎 source_id。事件使用窗口排名轮询各文档，
         避免单篇长文占满配额；关联边覆盖优先并限制密度，避免高基数图谱拖垮浏览器。
+        保留 expected_event_count 兼容旧调用方。文档计数无法证明已删除事件属于当前世代。
         """
         await self._access.slot(source_config_id, source)
         from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
-        from sqlalchemy import func, select, update
+        from sqlalchemy import func, select
 
         sf = await self._access.relational_session_factory(source_config_id)
         async with sf() as s:
             if not source_ids:
                 return SourceGraphInfo()
 
-            event_scope = (
-                SourceEvent.data_source_id == source_config_id,
-                SourceEvent.source_id.in_(source_ids),
-            )
-            visible_event = SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")
-
-            # 旧版断点抽取逐块保存，上游却把每次保存都视为整篇替换，导致先前块被隐藏。
-            # 只有 Web 完成数能证明引擎中的全部事件属于本次抽取时才修复，避免恢复旧版本。
-            if expected_event_count and expected_event_count > 0:
-                total_event_count, visible_event_count = (
-                    await s.execute(
-                        select(
-                            func.count(SourceEvent.id),
-                            func.count(SourceEvent.id).filter(visible_event),
-                        ).where(*event_scope)
-                    )
-                ).one()
-                if (
-                    int(visible_event_count or 0) < expected_event_count
-                    and int(total_event_count or 0) == expected_event_count
-                ):
-                    repaired = await s.execute(
-                        update(SourceEvent)
-                        .where(*event_scope, SourceEvent.status == "DELETED")
-                        .values(status="COMPLETED")
-                    )
-                    await s.commit()
-                    log.warning(
-                        "已恢复分块抽取中被上游隐藏的事件 source_config_id=%s count=%d",
-                        source_config_id,
-                        int(repaired.rowcount or 0),
-                    )
+            event_scope = visible_events(source_config_id, source_ids)
 
             # 实体总量必须与当前文档范围一致；否则单文档筛选会把整个信源的
             # 实体数当成分母，错误显示为“已截断”。
@@ -439,7 +403,8 @@ class ContentReader:
                     await s.execute(
                         select(func.count(func.distinct(EventEntity.entity_id)))
                         .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                        .where(*event_scope, visible_event)
+                        .join(Entity, Entity.id == EventEntity.entity_id)
+                        .where(event_scope, Entity.data_source_id == source_config_id)
                     )
                 ).scalar_one()
                 or 0
@@ -468,10 +433,7 @@ class ContentReader:
                     SourceEvent.created_time.label("created_time"),
                     source_rank,
                 )
-                .where(
-                    *event_scope,
-                    visible_event,
-                )
+                .where(event_scope)
                 .subquery()
             )
             event_rows = (
@@ -485,6 +447,7 @@ class ContentReader:
                 .mappings()
                 .all()
             )
+            event_ids = {row["id"] for row in event_rows}
             events = [
                 GraphEventInfo(
                     id=row["id"],
@@ -494,13 +457,12 @@ class ContentReader:
                     summary=str(row["summary"] or "")[:800],
                     category=row["category"] or "",
                     rank=int(row["rank"] or 0),
-                    parent_id=row["parent_id"],
+                    parent_id=row["parent_id"] if row["parent_id"] in event_ids else None,
                     chunk_id=row["chunk_id"],
                     start_time=row["start_time"],
                 )
                 for row in event_rows
             ]
-            event_ids = [event.id for event in events]
             if not event_ids:
                 return SourceGraphInfo(events=events, total_entities=total_entities)
 
@@ -598,17 +560,17 @@ class ContentReader:
     ) -> list[str]:
         """某实体关联事件的文本片段（用于生成人格）。"""
         await self._access.slot(source_config_id, source)
-        from aimlab.sag.db.models import EventEntity, SourceEvent
+        from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
         from sqlalchemy import select
 
         stmt = (
             select(SourceEvent.title, SourceEvent.summary, SourceEvent.content)
             .join(EventEntity, EventEntity.event_id == SourceEvent.id)
+            .join(Entity, Entity.id == EventEntity.entity_id)
             .where(
                 EventEntity.entity_id == entity_id,
-                SourceEvent.data_source_id == source_config_id,
-                SourceEvent.source_id.in_(source_ids),
-                SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED"),
+                Entity.data_source_id == source_config_id,
+                visible_events(source_config_id, source_ids),
             )
             .limit(limit)
         )
@@ -634,7 +596,7 @@ class ContentReader:
         from aimlab.sag.db.models import SourceChunk
         from sqlalchemy import select
 
-        conds = [SourceChunk.data_source_id == source_config_id]
+        conds = [SourceChunk.data_source_id == source_config_id, visible_generation(SourceChunk)]
         if doc_sag_id:
             conds.append(SourceChunk.source_id == doc_sag_id)
         stmt = (
@@ -666,6 +628,7 @@ class ContentReader:
                 select(Article.content).where(
                     Article.id == article_id,
                     Article.data_source_id == source_config_id,
+                    visible_generation(Article),
                 )
             )
         return str(content) if content else None
@@ -689,6 +652,7 @@ class ContentReader:
         needle = pattern.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         conditions = [
             SourceChunk.data_source_id == source_config_id,
+            visible_generation(SourceChunk),
             SourceChunk.content.ilike(f"%{needle}%", escape="\\"),
         ]
         if source_ids is not None:
@@ -793,6 +757,7 @@ class ContentReader:
             .where(
                 SourceChunk.data_source_id == source_config_id,
                 SourceChunk.source_id == publication_id,
+                visible_generation(SourceChunk),
                 possible,
             )
             .order_by(case((mentions(paths), 0), else_=1), SourceChunk.rank, SourceChunk.id)
@@ -824,7 +789,9 @@ class ContentReader:
         from aimlab.sag.db.models import SourceChunk
         from sqlalchemy import select
 
-        conditions = [SourceChunk.id == chunk_id, SourceChunk.data_source_id == source_config_id]
+        conditions = [
+            SourceChunk.id == chunk_id, SourceChunk.data_source_id == source_config_id, visible_generation(SourceChunk),
+        ]
         if source_ids is not None:
             conditions.append(SourceChunk.source_id.in_(source_ids))
         sf = await self._access.relational_session_factory(source_config_id)
@@ -845,7 +812,11 @@ class ContentReader:
 
                 sections = await s.execute(
                     select(ArticleSection.raw_content, ArticleSection.extra_data)
-                    .where(ArticleSection.article_id == row.source_id, ArticleSection.id.in_(row.references))
+                    .where(
+                        ArticleSection.article_id == row.source_id,
+                        ArticleSection.generation_id == row.generation_id,
+                        ArticleSection.id.in_(row.references),
+                    )
                     .order_by(ArticleSection.order_index)
                 )
                 rows = []

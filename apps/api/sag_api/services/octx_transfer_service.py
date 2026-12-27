@@ -534,7 +534,7 @@ async def execute_structured_import(
             enable_vector_reuse=settings.octx_arrow_vector_reuse_enabled,
             session_factory=sag_session_factory,
             embedding_client=await engine_manager.get_sag_embedding(source_config_id),
-            vector_store=await engine_manager._vector_store(source_config_id),
+            vector_store=await engine_manager.get_vector_store(source_config_id),
             on_checkpoint=save_vector_checkpoint,
             package_path=package_path,
             plan_path=plan_path,

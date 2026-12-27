@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ColumnElement, and_, delete, or_, select, text, update
+from sqlalchemy import ColumnElement, and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import load_only
 
@@ -18,18 +18,12 @@ from sag_api.db.models import Document, Job, OctxInstallation, OctxTransfer, Sna
 from sag_api.db.models.octx import transition_installation
 from sag_api.enums import JobStatus, JobType, OctxInstallationStatus, OctxTransferDirection, OctxTransferStatus
 from sag_api.octx.storage import OctxStorage
+from sag_api.sag.partition import delete_source_partition
 from sag_api.services.deletion_cleanup import remove_path_strict
 
 if TYPE_CHECKING:
     from sag_api.sag import EngineManager
     from sag_api.services.knowledge_bundle_export import KnowledgeBundleStorage
-
-_VECTOR_INDEXES = (
-    "source_chunks",
-    "event_vectors_wide",
-    "event_entity_vectors",
-    "entity_vectors",
-)
 
 logger = logging.getLogger(__name__)
 _TERMINAL_TRANSFER_STATUSES = {
@@ -38,86 +32,6 @@ _TERMINAL_TRANSFER_STATUSES = {
     OctxTransferStatus.CANCELLED,
     OctxTransferStatus.EXPIRED,
 }
-
-
-def _literal(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
-
-
-async def _delete_vector_partition(
-    client: Any, index: str, source_config_id: str
-) -> None:
-    """按 data_source_id 删除一个分区:优先 0.8.2 VectorStore(query+delete),
-    兼容测试/遗留客户端形态(_open_table / delete_by_query / _engine)。"""
-    from aimlab.sag.core.adapters.models import Filter, VectorQuery
-
-    if callable(getattr(client, "query", None)):
-        hits = await client.query(
-            index,
-            VectorQuery(filters=Filter.eq("data_source_id", source_config_id), limit=100_000),
-        )
-        if hits:
-            await client.delete(index, tuple(str(hit.id) for hit in hits))
-        return
-
-    open_table = getattr(client, "_open_table", None)
-    if callable(open_table):
-        table = await open_table(index)
-        if table is not None:
-            await table.delete(f"data_source_id = {_literal(source_config_id)}")
-        return
-
-    raw_client = getattr(client, "client", client)
-    delete_by_query = getattr(raw_client, "delete_by_query", None)
-    if callable(delete_by_query):
-        await delete_by_query(
-            index=index,
-            query={"term": {"data_source_id": source_config_id}},
-            conflicts="proceed",
-            refresh=True,
-        )
-        return
-
-    engine_factory = getattr(client, "_engine", None)
-    if callable(engine_factory):
-        quote = "`" if client.__class__.__name__ == "OceanBaseVectorStore" else '"'
-        statement = text(
-            f"DELETE FROM {quote}{index}{quote} "
-            "WHERE data_source_id = :data_source_id"
-        )
-        async with engine_factory().begin() as connection:
-            await connection.execute(
-                statement, {"data_source_id": source_config_id}
-            )
-        return
-
-    raise RuntimeError(
-        f"vector backend cannot delete OCTX partition from index {index}"
-    )
-
-
-async def delete_source_partition(
-    source_config_id: str,
-    *,
-    sag_session_factory: Any = None,
-    vector_client: Any = None,
-) -> None:
-    """Idempotently delete one exact aimlab-sag relational/vector partition."""
-    if sag_session_factory is None or vector_client is None:
-        raise RuntimeError(
-            "0.8.2 无全局会话工厂/向量客户端:delete_source_partition 必须注入引擎级资源"
-        )
-
-    for index in _VECTOR_INDEXES:
-        await _delete_vector_partition(vector_client, index, source_config_id)
-
-    from aimlab.sag.db.models import DataSource
-
-    async with sag_session_factory() as sag_session:
-        await sag_session.execute(
-            delete(DataSource).where(DataSource.id == source_config_id)
-        )
-        await sag_session.commit()
 
 
 def _controlled_document_path(
@@ -185,7 +99,7 @@ async def gc_installation(
             installation.sag_source_config_id
         )
     if vector_client is None and engine_manager is not None:
-        vector_client = await engine_manager._vector_store(installation.sag_source_config_id)
+        vector_client = await engine_manager.get_vector_store(installation.sag_source_config_id)
     await delete_source_partition(
         installation.sag_source_config_id,
         sag_session_factory=sag_session_factory,

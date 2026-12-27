@@ -126,17 +126,27 @@ async def test_installation_gc_deletes_only_expired_retained_partition(
         sag_session.add(DataSource(id="src_retained", name="Old"))
         await sag_session.commit()
 
-    deleted: list[tuple[str, str]] = []
+    from aimlab.sag.core.adapters import BulkResult, Filter, VectorHit
 
-    class Table:
-        async def delete(self, expression: str) -> None:
-            deleted.append((self.name, expression))
+    deleted: set[str] = set()
 
     class VectorClient:
-        async def _open_table(self, index: str):
-            table = Table()
-            table.name = index
-            return table
+        async def schema_object_names(self):
+            return {"source_chunks", "event_vectors_wide", "event_entity_vectors", "entity_vectors"}
+
+        async def publish(self, indexes):
+            pass
+
+        async def query(self, index, request):
+            assert request.filters == Filter.eq("data_source_id", "src_retained")
+            if index in deleted:
+                return []
+            return [VectorHit(index, 1.0, {"data_source_id": "src_retained"})]
+
+        async def delete(self, index, ids):
+            assert ids == (index,)
+            deleted.add(index)
+            return BulkResult(succeeded_ids=ids)
 
     try:
         async with gc_sessions() as session:
@@ -203,18 +213,67 @@ async def test_installation_gc_deletes_only_expired_retained_partition(
             assert not controlled.exists()
         async with sag_sessions() as sag_session:
             assert await sag_session.get(DataSource, "src_retained") is None
-        assert {index for index, _ in deleted} == {
+        assert deleted == {
             "source_chunks",
             "event_vectors_wide",
             "event_entity_vectors",
             "entity_vectors",
         }
-        assert all(
-            expression == "data_source_id = 'src_retained'"
-            for _, expression in deleted
-        )
     finally:
         await sag_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_partition_sweep_stops_before_sql_cleanup_then_retries(tmp_path):
+    from aimlab.sag.core.adapters import BulkResult, VectorHit
+    from aimlab.sag.db.models import DataSource
+
+    from sag_api.sag.partition import delete_source_partition
+
+    db = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'partition.db'}")
+    sessions = async_sessionmaker(db, expire_on_commit=False)
+    await create_missing_relation_tables(db, "normal")
+    async with sessions.begin() as session:
+        session.add_all([DataSource(id=key, name=key) for key in ("retired", "live")])
+
+    class Pages:
+        fail = True
+        pending = None
+        rows = {str(i) for i in range(1_025)}
+
+        async def schema_object_names(self):
+            return {"source_chunks"}
+
+        async def query(self, collection, request):
+            assert request.limit <= 10_000
+            return [VectorHit(i, 0, {"data_source_id": "retired"}) for i in sorted(self.rows)[:request.limit]]
+
+        async def delete(self, collection, ids):
+            if self.fail and len(self.rows) < 1_025:
+                return BulkResult(succeeded_ids=ids[:-1])
+            self.pending = ids
+            return BulkResult(succeeded_ids=ids)
+
+        async def publish(self, collections):
+            if self.pending:
+                self.rows.difference_update(self.pending)
+                self.pending = None
+
+    pages = Pages()
+    try:
+        with pytest.raises(RuntimeError, match="Incomplete"):
+            await delete_source_partition("retired", sag_session_factory=sessions, vector_client=pages)
+        assert 0 < len(pages.rows) < 1_025
+        async with sessions() as session:
+            assert await session.get(DataSource, "retired") is not None
+        pages.fail = False
+        await delete_source_partition("retired", sag_session_factory=sessions, vector_client=pages)
+        assert not pages.rows
+        async with sessions() as session:
+            assert await session.get(DataSource, "retired") is None
+            assert await session.get(DataSource, "live") is not None
+    finally:
+        await db.dispose()
 
 
 @pytest.mark.asyncio

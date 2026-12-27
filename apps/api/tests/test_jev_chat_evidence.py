@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
+from aimlab.sag.db.models import Entity, EventEntity, SAGDataSourceManifest, SAGSourceManifest, SourceEvent
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateTable
 
@@ -18,7 +18,7 @@ from sag_api.tools.base import ToolContext
 async def chat_runtime(monkeypatch):
     database = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with database.begin() as connection:
-        for model in (SourceEvent, Entity, EventEntity):
+        for model in (SourceEvent, Entity, EventEntity, SAGDataSourceManifest, SAGSourceManifest):
             await connection.execute(CreateTable(model.__table__))
     sessions = async_sessionmaker(database, expire_on_commit=False)
 

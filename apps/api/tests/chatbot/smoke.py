@@ -63,9 +63,10 @@ import litellm
 from openai import AsyncOpenAI
 
 from sag_api.api.v1.system import _capabilities
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core.config import settings
 from sag_api.main import create_app
-from sag_api.services import chatbot_service as rt
+from sag_api.sag.query_adapters import ScopedAdapter
 
 requests = []
 clients = []
@@ -121,7 +122,7 @@ async def run():
                 schema_dimensions=3,
             )
         )
-        assert isinstance(durable, rt.ScopedAdapter)
+        assert isinstance(durable, ScopedAdapter)
         assert durable.original._model_config["api_key"] == "stock-key"
         assert embedding.original._config.api_key == "stock-embedding-key"
         if mode == "disabled":

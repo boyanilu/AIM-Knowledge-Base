@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import struct
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from itertools import chain
 from pathlib import Path
@@ -128,7 +128,7 @@ async def restore_images(
     parsed_paths: dict[str, str],
     *,
     reuse_vectors: bool,
-    parked_digest: str | None = None,
+    verify_cache: Callable[[], None] | None = None,
 ) -> None:
     """Prepare images for fresh or parked IDs before the source switches to them."""
     if not parsed_paths or not images.is_image_embedding_enabled(settings):
@@ -158,12 +158,10 @@ async def restore_images(
                 continue
             cached, fingerprints = {}, {}
             if cache is not None and plan.pending:
-                if parked_digest is not None:
+                if verify_cache is not None:
                     # Verify the archive on first use of a sealed vector during a hot switch.
-                    from sag_api.services.source_version_files import verify
-
-                    await asyncio.to_thread(verify, root, parked_digest)
-                    parked_digest = None
+                    await asyncio.to_thread(verify_cache)
+                    verify_cache = None
                 cached, fingerprints = await asyncio.to_thread(_load_images, cache, old_id)
             await images.index_document_images(
                 **inputs, plan=plan, cached_vectors=cached, cached_fingerprints=fingerprints,

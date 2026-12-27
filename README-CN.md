@@ -253,7 +253,7 @@ SAG 可以通过专用兼容端点接入 Dify 的“连接外部知识库”，�
 
 **从 0.0.6 升级到 0.0.7** 无需移动文件或重建索引。请保留原有文档和快照的目录名，系统可同时读取旧 UUID 目录和新的 [Base32 短目录](docs/document-storage.md#原地升级)。
 
-升级前暂停写入，一起备份数据库、上传文件和引擎数据。保留原来的 `.env`、Compose 项目名和数据卷。默认部署可用以下命令更新。使用 PostgreSQL 或 Dify 时，请继续带上原来的 `-f` 参数。
+升级前暂停写入，一起备份数据库、上传文件和引擎数据。保留原来的 `.env`、Compose 项目名和数据卷。默认部署可用以下命令更新。其他部署请继续带上原来的 Compose 参数。[试用后端](docs/engine-backends.md#中文)还需单独备份引擎数据，升级后可能要重建索引。
 
 ```bash
 docker compose ps                  # api 和 web 应显示 healthy
@@ -491,8 +491,11 @@ config = EngineConfig.from_env()
 | --- | --- | --- | --- |
 | 本地默认 | SQLite | LanceDB | 无 |
 | 单数据库 | PostgreSQL | pgvector | `aimlab-sag[postgres]` |
-| 生产拆分 | MySQL/PostgreSQL/OceanBase | Elasticsearch | `aimlab-sag[mysql]`、`[postgres]`、`[es]` |
-| 单数据库 | OceanBase 4.3.3+ | OceanBase vector | `aimlab-sag[mysql]` |
+| 分离部署（试用） | PostgreSQL | Elasticsearch 8.x | `aimlab-sag[postgres,es]` |
+| 分离部署（试用） | MySQL 或 OceanBase | Elasticsearch 8.x | `aimlab-sag[mysql,es]` |
+| 引擎单库（试用） | OceanBase | OceanBase vector | `aimlab-sag[mysql]` |
+
+上表仅列出引擎存储，平台另需元数据库和上传文件。Compose 示例、API 依赖、检索限制和备份方法见 [Elasticsearch 与 OceanBase 试用部署](docs/engine-backends.md#中文)。
 
 使用 PostgreSQL 时，向量维度要与模型实际输出一致。pgvector 对不超过 2,000 维的向量保留余弦 HNSW 索引。更高维的向量（包括 Compose 预设的 2,560 维）采用全精度精确检索，大型知识库的查询可能更慢。
 
@@ -577,14 +580,14 @@ curl -s -X POST "$BASE/sources/$SOURCE_ID/search" \
 
 ### PostgreSQL/pgvector 部署
 
-可选的生产覆盖会将应用元数据与知识引擎迁移到 PostgreSQL/pgvector：
+以下配置使用 PostgreSQL 保存应用元数据和引擎数据，使用 pgvector 存储向量。切换配置不会自动搬迁本地数据。
 
 ```bash
 cp .env.example .env
 openssl rand -hex 32   # 填入 SAG_SECRET_KEY
 openssl rand -hex 24   # 填入 POSTGRES_PASSWORD
 
-docker compose -f compose.yaml -f compose.postgres.yaml config
+docker compose -f compose.yaml -f compose.postgres.yaml config -q
 docker compose -f compose.yaml -f compose.postgres.yaml up -d --build
 ```
 

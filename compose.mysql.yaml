@@ -1,0 +1,38 @@
+# Trial overlay for compose.yaml + compose.elasticsearch.yaml. AIM metadata stays in SQLite.
+services:
+  mysql:
+    image: mysql:8.0.39
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set the MySQL root password}
+      MYSQL_DATABASE: aim
+      MYSQL_USER: aim
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set a separate AIM database password}
+    volumes:
+      - mysqldata:/var/lib/mysql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$${MYSQL_PASSWORD}" mysql -h 127.0.0.1 -u aim -D aim -e 'SELECT 1' >/dev/null
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  api:
+    build:
+      args:
+        SAG_API_EXTRAS: mysql,es
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      SAG_SAG_RELATIONAL_PROVIDER: mysql
+      SAG_SAG_MYSQL_HOST: mysql
+      SAG_SAG_MYSQL_PORT: "3306"
+      SAG_SAG_MYSQL_USER: aim
+      SAG_SAG_MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set a separate AIM database password}
+      SAG_SAG_MYSQL_DATABASE: aim
+
+volumes:
+  mysqldata:

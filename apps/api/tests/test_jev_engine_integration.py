@@ -11,10 +11,10 @@ from aimlab.sag import DataEngine
 from litellm import ModelResponse
 from openai import AsyncOpenAI
 
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core.chatbot_config import Environment
 from sag_api.core.config import Settings
 from sag_api.sag.engine_manager import EngineManager
-from sag_api.services import chatbot_service as rt
 from sag_api.services.retrieval_service import retrieve_relevant_sections
 from tests.document_requests import process_test_input
 

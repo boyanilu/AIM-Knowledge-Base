@@ -1,0 +1,109 @@
+# Trial overlay for compose.yaml + compose.postgres.yaml. For MySQL, see docs/engine-backends.md.
+services:
+  es-certs:
+    image: elasticsearch:8.11.3
+    user: "0"
+    network_mode: none
+    volumes:
+      - esnode:/node
+      - esca:/public
+    tmpfs:
+      - /keys
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        if test -s /node/es.key && test -s /node/es.crt && test -s /public/ca.crt; then
+          exit 0
+        fi
+        bin/elasticsearch-certutil ca --silent --pem --out /keys/ca.zip
+        unzip -q /keys/ca.zip -d /keys
+        bin/elasticsearch-certutil cert --silent --pem --name es --dns es,localhost \
+          --ca-cert /keys/ca/ca.crt --ca-key /keys/ca/ca.key --out /keys/node.zip
+        unzip -q /keys/node.zip -d /keys
+        install -o 1000 -m 600 /keys/es/es.key /node/es.key
+        install -m 644 /keys/es/es.crt /node/es.crt
+        install -m 644 /keys/ca/ca.crt /public/ca.crt
+
+  es:
+    image: elasticsearch:8.11.3
+    depends_on:
+      es-certs:
+        condition: service_completed_successfully
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "true"
+      xpack.security.http.ssl.key: certs/es.key
+      xpack.security.http.ssl.certificate: certs/es.crt
+      ingest.geoip.downloader.enabled: "false"
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?Set the Elasticsearch bootstrap password}
+    mem_limit: 2g
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+      - esnode:/usr/share/elasticsearch/config/certs:ro
+      - esca:/public:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          printf 'user = "elastic:%s"\n' "$${ELASTIC_PASSWORD}" |
+          curl -K - --noproxy '*' -fsS --cacert /public/ca.crt
+          'https://localhost:9200/_cluster/health?wait_for_status=yellow'
+          -o /dev/null
+      interval: 10s
+      timeout: 8s
+      retries: 24
+    restart: unless-stopped
+
+  es-user:
+    image: python:3.12-slim
+    depends_on:
+      es:
+        condition: service_healthy
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?Set the Elasticsearch bootstrap password}
+      AIM_ES_PASSWORD: ${AIM_ES_PASSWORD:?Set a separate AIM index password}
+    volumes:
+      - esca:/public:ro
+    command:
+      - python
+      - -c
+      - |
+        import base64, http.client, json, os, ssl
+        auth = base64.b64encode(("elastic:" + os.environ["ELASTIC_PASSWORD"]).encode()).decode()
+        conn = http.client.HTTPSConnection("es", 9200, timeout=30, context=ssl.create_default_context(cafile="/public/ca.crt"))
+        def put(path, body):
+            conn.request("PUT", "/_security/" + path, json.dumps(body),
+                         {"Authorization": "Basic " + auth, "Content-Type": "application/json"})
+            result = conn.getresponse()
+            result.read()
+            if result.status != 200:
+                raise RuntimeError(f"{path} returned HTTP {result.status}")
+        names = ["entity_vectors", "event_vectors_wide", "event_entity_vectors", "source_chunks", "aim_vectors_*-*"]
+        put("role/aim", {"cluster": ["monitor"], "indices": [{"names": names, "privileges": ["all"]}]})
+        put("user/aim", {"roles": ["aim"], "password": os.environ["AIM_ES_PASSWORD"]})
+
+  api:
+    build:
+      args:
+        SAG_API_EXTRAS: postgres,es
+    depends_on:
+      es-user:
+        condition: service_completed_successfully
+    environment:
+      SAG_ENVIRONMENT: prod
+      SAG_SECRET_KEY: ${SAG_SECRET_KEY:?Set SAG_SECRET_KEY}
+      SAG_AUTH_MODE: password
+      SAG_SAG_VECTOR_PROVIDER: es
+      SAG_SAG_ES_HOSTS: https://es:9200
+      SAG_SAG_ES_USERNAME: aim
+      SAG_SAG_ES_PASSWORD: ${AIM_ES_PASSWORD:?Set a separate AIM index password}
+      SAG_SAG_ES_VERIFY_CERTS: "true"
+      SAG_SAG_ES_CA_CERTS: /public/ca.crt
+    volumes:
+      - esca:/public:ro
+
+volumes:
+  esdata:
+  esnode:
+  esca:

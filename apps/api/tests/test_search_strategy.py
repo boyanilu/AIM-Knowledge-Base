@@ -364,7 +364,7 @@ async def test_single_source_timeout_includes_lock_queue(monkeypatch):
         await asyncio.Event().wait()
         yield  # pragma: no cover - timeout must happen before acquisition
 
-    monkeypatch.setattr(manager, "use", blocked_use)
+    monkeypatch.setattr(manager, "read", blocked_use)
     started = time.monotonic()
     with pytest.raises(TimeoutError):
         await manager._search_raw(
@@ -464,7 +464,7 @@ async def test_multi_es_fast_uses_typed_engine_search_contract(monkeypatch):
 
         yield _Engine()
 
-    monkeypatch.setattr(manager, "use", fake_use)
+    monkeypatch.setattr(manager, "read", fake_use)
 
     outcome = await manager.search(
         "cfg-1",

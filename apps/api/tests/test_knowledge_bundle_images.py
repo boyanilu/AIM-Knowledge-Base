@@ -122,7 +122,7 @@ async def library(bundle_sessions, tmp_path, monkeypatch, request):
                     heading="Manual", content=markdown, raw_content=markdown, rank=0, chunk_length=len(markdown),
                 ))
             await rebuild_vectors(
-                partition, {}, session_factory=sessions, vector_store=await engine._vector_store(partition, source),
+                partition, {}, session_factory=sessions, vector_store=await engine.get_vector_store(partition, source),
                 embedding_client=await engine.get_sag_embedding(partition, source),
             )
             adapter = image_vectors.build_multimodal_embedding_adapter(config)

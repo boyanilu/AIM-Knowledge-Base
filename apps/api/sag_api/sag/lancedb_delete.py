@@ -6,8 +6,7 @@ from dataclasses import dataclass
 from time import perf_counter
 
 from aimlab.sag import DataEngine
-from aimlab.sag.core.adapters import defaults, registry
-from aimlab.sag.core.adapters.models import BulkResult, VectorRecord
+from aimlab.sag.core.adapters import BulkResult, VectorRecord, defaults, registry
 from aimlab.sag.core.storage.index_schemas import MODE_INDEX_NAMES
 from aimlab.sag.exceptions import StateError, VectorSyncError
 from aimlab.sag.operations import DeleteDataSourceRequest, OperationResult

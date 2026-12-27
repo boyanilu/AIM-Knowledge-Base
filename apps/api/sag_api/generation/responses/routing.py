@@ -19,8 +19,8 @@ class NativeResponsesProvider(CustomLLM):
         self.sync_transport = sync_transport
 
     def handler(self):
+        from sag_api.core.chatbot_runtime import operation, query_scope
         from sag_api.core.config import settings
-        from sag_api.services.chatbot_service import operation, query_scope
 
         active = request_settings.get()
         snapshot = operation.get()

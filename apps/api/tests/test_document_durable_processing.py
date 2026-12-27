@@ -81,11 +81,11 @@ async def never_pause():
 
 async def test_manager_factory_and_model_use_the_actual_admitted_configuration(tmp_path):
     """A fresh config reconstruction or live policy read mixes targets within one operation."""
+    from sag_api.core.chatbot_runtime import SettingsView
     from sag_api.core.config import Settings
     from sag_api.core.litellm_policy import install_litellm_policy, uninstall_litellm_policy
     from sag_api.db.models import Source
     from sag_api.sag import EngineManager
-    from sag_api.services.chatbot_service import SettingsView
     from tests.document_models import local_models
 
     path = tmp_path / "snapshot.md"

@@ -31,6 +31,7 @@ from sag_api.sag.universe_cursor import (
     utc_time,
     weight,
 )
+from sag_api.sag.visibility import visible_events
 
 if TYPE_CHECKING:
     from sag_api.db.models import Source
@@ -60,7 +61,7 @@ class UniverseReader:
         buckets = max(1, min(int(bucket_count), 24))
         categories = max(0, min(int(category_limit), 16))
         event_time = func.coalesce(SourceEvent.start_time, SourceEvent.created_time)
-        active_event = SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")
+        active_event = visible_events(source_config_id, source_ids)
         sf = await self._access.relational_session_factory(source_config_id)
         async with sf() as session:
             event_count, min_time, max_time = (
@@ -69,23 +70,14 @@ class UniverseReader:
                         func.count(SourceEvent.id),
                         func.min(event_time),
                         func.max(event_time),
-                    ).where(
-                        SourceEvent.data_source_id == source_config_id,
-                        SourceEvent.source_id.in_(source_ids),
-                        active_event,
-                    )
+                    ).where(active_event)
                 )
             ).one()
             unique_relation_rows = (
                 select(EventEntity.event_id, EventEntity.entity_id)
                 .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
                 .join(Entity, Entity.id == EventEntity.entity_id)
-                .where(
-                    SourceEvent.data_source_id == source_config_id,
-                    SourceEvent.source_id.in_(source_ids),
-                    Entity.data_source_id == source_config_id,
-                    active_event,
-                )
+                .where(Entity.data_source_id == source_config_id, active_event)
                 .distinct()
                 .subquery()
             )
@@ -101,11 +93,7 @@ class UniverseReader:
                 category_rows = (
                     await session.execute(
                         select(category, func.count(SourceEvent.id).label("count"))
-                        .where(
-                            SourceEvent.data_source_id == source_config_id,
-                            SourceEvent.source_id.in_(source_ids),
-                            active_event,
-                        )
+                        .where(active_event)
                         .group_by(category)
                         .order_by(func.count(SourceEvent.id).desc(), category.asc())
                         .limit(categories)
@@ -132,15 +120,7 @@ class UniverseReader:
                         condition = event_time >= lower
                         condition &= event_time <= upper if index == buckets - 1 else event_time < upper
                         count_columns.append(func.sum(case((condition, 1), else_=0)).label(f"bucket_{index}"))
-                    bucket_values = (
-                        await session.execute(
-                            select(*count_columns).where(
-                                SourceEvent.data_source_id == source_config_id,
-                                SourceEvent.source_id.in_(source_ids),
-                                active_event,
-                            )
-                        )
-                    ).one()
+                    bucket_values = (await session.execute(select(*count_columns).where(active_event))).one()
                     time_buckets = [
                         UniverseTimeBucketInfo(
                             start=boundaries[index],
@@ -186,11 +166,9 @@ class UniverseReader:
                     .where(
                         EventEntity.entity_id.in_(entity_ids),
                         EventEntity.created_time <= as_of_db,
-                        SourceEvent.data_source_id == source_config_id,
-                        SourceEvent.source_id.in_(source_ids),
+                        visible_events(source_config_id, source_ids),
                         event_time <= as_of_db,
                         SourceEvent.created_time <= as_of_db,
-                        (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
                     )
                     .group_by(EventEntity.entity_id)
                 )
@@ -415,13 +393,12 @@ class UniverseReader:
         )
         as_of_db = database_time(as_of)
         event_time = func.coalesce(SourceEvent.start_time, SourceEvent.created_time)
-        filters = [
-            SourceEvent.data_source_id == source_config_id,
-            SourceEvent.source_id.in_(source_ids),
-            (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
+        base_filters = [
+            visible_events(source_config_id, source_ids),
             event_time <= as_of_db,
             SourceEvent.created_time <= as_of_db,
         ]
+        filters = list(base_filters)
 
         def stored_event_time(event_id: str):
             # Compare the same value used by ORDER BY. SQLite server defaults
@@ -429,11 +406,7 @@ class UniverseReader:
             # makes equal instants compare unequal, repeating a page boundary.
             return (
                 select(event_time)
-                .where(
-                    SourceEvent.data_source_id == source_config_id,
-                    SourceEvent.source_id.in_(source_ids),
-                    SourceEvent.id == event_id,
-                )
+                .where(*base_filters, SourceEvent.id == event_id)
                 .correlate(None)
                 .scalar_subquery()
             )
@@ -506,13 +479,6 @@ class UniverseReader:
             # Ordinals anchor the client's counting axis: within this snapshot,
             # an event's depth is its position in the canonical order. One count
             # for the page head; the page itself is contiguous in that order.
-            base_filters = [
-                SourceEvent.data_source_id == source_config_id,
-                SourceEvent.source_id.in_(source_ids),
-                (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
-                event_time <= as_of_db,
-                SourceEvent.created_time <= as_of_db,
-            ]
             total_events = int(
                 await session.scalar(select(func.count()).select_from(SourceEvent).where(*base_filters)) or 0
             )
@@ -746,9 +712,7 @@ class UniverseReader:
                             SourceEvent.start_time,
                         ).where(
                             SourceEvent.id == node_id,
-                            SourceEvent.data_source_id == source_config_id,
-                            SourceEvent.source_id.in_(source_ids),
-                            (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
+                            visible_events(source_config_id, source_ids),
                             event_time <= as_of_db,
                             SourceEvent.created_time <= as_of_db,
                         )
@@ -903,9 +867,7 @@ class UniverseReader:
                         )
                         .where(
                             EventEntity.entity_id == Entity.id,
-                            SourceEvent.data_source_id == source_config_id,
-                            SourceEvent.source_id.in_(source_ids),
-                            SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED"),
+                            visible_events(source_config_id, source_ids),
                             EventEntity.created_time <= as_of_db,
                             SourceEvent.created_time <= as_of_db,
                             func.coalesce(SourceEvent.start_time, SourceEvent.created_time) <= as_of_db,
@@ -934,9 +896,7 @@ class UniverseReader:
             )
             effective_after = after
             base_filters = [
-                SourceEvent.data_source_id == source_config_id,
-                SourceEvent.source_id.in_(source_ids),
-                (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
+                visible_events(source_config_id, source_ids),
                 event_time <= as_of_db,
                 SourceEvent.created_time <= as_of_db,
             ]
@@ -1123,9 +1083,7 @@ class UniverseReader:
                             SourceEvent.start_time,
                         ).where(
                             SourceEvent.id == node_id,
-                            SourceEvent.data_source_id == source_config_id,
-                            SourceEvent.source_id.in_(source_ids),
-                            (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
+                            visible_events(source_config_id, source_ids),
                         )
                     )
                 ).one_or_none()
@@ -1161,9 +1119,7 @@ class UniverseReader:
                         )
                         .where(
                             EventEntity.entity_id == Entity.id,
-                            SourceEvent.data_source_id == source_config_id,
-                            SourceEvent.source_id.in_(source_ids),
-                            SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED"),
+                            visible_events(source_config_id, source_ids),
                         )
                         .exists(),
                     )

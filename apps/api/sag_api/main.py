@@ -14,13 +14,14 @@ from sag_api.api.v1 import api_router
 from sag_api.api.v1.knowledge_bundle import KNOWLEDGE_BUNDLE_IMPORT_PATH
 from sag_api.branding import PRODUCT_NAME
 from sag_api.core.body_limit import RequestBodyLimitMiddleware
+from sag_api.core.chatbot_runtime import CaptureMiddleware
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal, dispose_db, init_db
 from sag_api.core.error_taxonomy import ErrorCode, ErrorLayer, ErrorStage
 from sag_api.core.errors import ApiError
 from sag_api.core.logging import RequestContextMiddleware, configure_logging, get_logger
 from sag_api.core.paths import long_path
-from sag_api.services.chatbot_service import CaptureMiddleware
+from sag_api.sag.config_builder import require_storage_drivers
 
 # [storage-bootstrap] 知识库重建与活动数据目录的统一入口
 from sag_api.upgrades.integration import bind_storage_bootstrap, install_storage_bootstrap_middleware
@@ -43,6 +44,7 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(
             "生产环境禁止使用默认 SAG_SECRET_KEY。请设置强随机值（≥32 字节），例如：openssl rand -hex 32"
         )
+    require_storage_drivers(settings)
     os.makedirs(settings.data_dir, exist_ok=True)
     long_path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
 

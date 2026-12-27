@@ -36,7 +36,6 @@ from sag_api.core.errors import (
     ConflictError,
     DocumentRestartRequiredError,
     NotFoundError,
-    UpstreamError,
     ValidationError,
 )
 from sag_api.core.logging import get_logger
@@ -64,6 +63,7 @@ from sag_api.sag.document_identity import (
 from sag_api.sag.document_vector_identity import refresh_source_vector_identity
 from sag_api.sag.dto import extraction_display_percent
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
+from sag_api.sag.partition import range_delete_request, require_delete_completion
 from sag_api.services.document_images import advance_document_images, vector_target
 from sag_api.services.embedding_reset import run_reset
 from sag_api.services.source_operation_service import (
@@ -942,7 +942,7 @@ async def _delete_document_task_unlocked(
         for idx, derived_source_id in enumerate(derived_ids, start=1):
             request = DeleteSourceRequest.model_validate(bound[derived_source_id])
             result = await engine_manager.delete_data(request, source=source)
-            _require_delete_completion(request, result)
+            require_delete_completion(request, result)
             step_progress = 0.2 + 0.35 * (idx / len(derived_ids))
             await set_delete_progress(round(step_progress, 3), "engine_data")
 
@@ -1007,33 +1007,6 @@ async def _delete_document_task_unlocked(
             await session.rollback()
 
 
-def _require_delete_completion(
-    request: DeleteSourceRequest | DeleteDataSourceRequest, result: OperationResult,
-) -> None:
-    """Only the bound public receipt may authorize application file cleanup."""
-    input_delete = isinstance(request, DeleteSourceRequest)
-    operation_type = "delete_source" if input_delete else "delete_data_source"
-    input_id = request.source_id if input_delete else None
-    if (
-        not isinstance(result, OperationResult)
-        or result.operation_id != request.context.operation_id
-        or result.idempotency_key != request.context.idempotency_key
-        or result.request_digest != request.context.request_digest
-        or result.operation_type != operation_type
-        or result.data_source_id != request.data_source_id
-        or result.source_id != input_id
-        or result.fence_token != request.context.fence_token
-    ):
-        raise ConflictError("删除回执与请求不匹配", layer=ErrorLayer.ENGINE, stage=ErrorStage.PERSIST)
-    if result.status != "succeeded" or result.checkpoint != "ready":
-        raise UpstreamError(
-            result.failure_message or "持久删除尚未完成", layer=ErrorLayer.ENGINE, stage=ErrorStage.PERSIST,
-            retryable=bool(result.retryable) if result.status == "failed" else True,
-        )
-    if (result.result or {}).get("target") != ("source" if input_delete else "data_source"):
-        raise ConflictError("删除回执缺少完成目标", layer=ErrorLayer.ENGINE, stage=ErrorStage.PERSIST)
-
-
 async def delete_source_task(session: AsyncSession, job: Job, *, engine_manager: EngineManager, job_queue=None) -> None:
     source_id = str((job.payload or {}).get("target_source_id") or "")
     if not source_id:
@@ -1063,7 +1036,6 @@ async def _delete_source_task_unlocked(
         remove_path_strict,
     )
     from sag_api.services.document_service import _document_cleanup_targets
-    from sag_api.services.source_service import _range_delete_request
 
     async def set_delete_progress(progress: float, stage: str) -> None:
         job.progress = max(float(job.progress or 0.0), progress)
@@ -1139,7 +1111,7 @@ async def _delete_source_task_unlocked(
             cleanup_transfer_ids.add(transfer.id)
     for range_id in ranges:
         if range_id not in bound:
-            bound[range_id] = _range_delete_request(range_id, job.id).model_dump(mode="json")
+            bound[range_id] = range_delete_request(range_id, job.id).model_dump(mode="json")
     job.payload = {
         **payload,
         "artifact_paths": sorted(paths),
@@ -1170,7 +1142,7 @@ async def _delete_source_task_unlocked(
         result = await engine_manager.delete_data(
             request, source=runtime_source, on_vector_progress=record_vector_table,
         )
-        _require_delete_completion(request, result)
+        require_delete_completion(request, result)
         partitions[idx - 1]["completed"] = True
         step_progress = 0.2 + 0.35 * (idx / len(bound))
         await set_delete_progress(round(step_progress, 3), "engine_data")

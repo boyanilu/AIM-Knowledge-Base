@@ -7,6 +7,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core.chatbot_config import Environment
 from sag_api.core.config import Settings
 from sag_api.core.errors import ConfigurationError
@@ -14,7 +15,6 @@ from sag_api.db.models import OctxOperationLease, Setting
 from sag_api.generation.chatbot import QueryLLM
 from sag_api.generation.llm import LLMClient
 from sag_api.generation.responses.routing import register
-from sag_api.services import chatbot_service as rt
 from sag_api.services import settings_service
 
 

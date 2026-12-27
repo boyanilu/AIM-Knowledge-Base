@@ -130,7 +130,7 @@ async def test_source_delete_cancels_transfer_and_binds_its_unactivated_range(de
 async def test_source_delete_reports_committed_tables_per_range_across_retries(deleting_source):
     from sag_api.jobs.tasks import _delete_source_task_unlocked
     from sag_api.sag.lancedb_delete import VectorTableResult
-    from sag_api.services.source_service import _range_delete_request
+    from sag_api.sag.partition import range_delete_request
 
     source_id, _, _, primary, raw, upload_dir = deleting_source
     legacy = upload_dir / source_id / ".versions" / "old"
@@ -170,7 +170,7 @@ async def test_source_delete_reports_committed_tables_per_range_across_retries(d
 
         # A new range may appear before the existing one after a restart.
         job.payload = {**job.payload, "delete_requests": {
-            shadow: _range_delete_request(shadow, job.id).model_dump(mode="json"),
+            shadow: range_delete_request(shadow, job.id).model_dump(mode="json"),
             **job.payload["delete_requests"],
         }}
         await session.commit()
@@ -599,12 +599,12 @@ async def test_upload_binds_the_initialized_document_control_revision(deleting_s
 async def test_source_delete_sweeps_orphan_vectors_without_graph_rows(document_engine_manager):
     from aimlab.sag.core.adapters.models import VectorRecord
 
-    from sag_api.services.source_service import _range_delete_request
+    from sag_api.sag.partition import range_delete_request
 
     manager = document_engine_manager
     target, peer = uuid4().hex, uuid4().hex
     orphan_id, keep_id = uuid4().hex, uuid4().hex
-    store = await manager._vector_store(target)
+    store = await manager.get_vector_store(target)
     collections = {
         "entity_vectors": "vector",
         "event_vectors_wide": "content_vector",
@@ -624,7 +624,7 @@ async def test_source_delete_sweeps_orphan_vectors_without_graph_rows(document_e
         if result is not None:
             receipts.append((kinds[result.position], result.deleted_rows))
 
-    result = await manager.delete_data(_range_delete_request(target, uuid4().hex), on_vector_progress=record)
+    result = await manager.delete_data(range_delete_request(target, uuid4().hex), on_vector_progress=record)
     assert result.status == "succeeded" and result.checkpoint == "ready"
     for name in collections:
         assert [row.id for row in await store.get_many(name, [orphan_id, keep_id])] == [keep_id]
@@ -636,12 +636,12 @@ async def test_empty_graph_sweep_failure_retries_even_with_ready_receipt(documen
     from lancedb.table import AsyncTable
 
     from sag_api.core.errors import UpstreamError
-    from sag_api.services.source_service import _range_delete_request
+    from sag_api.sag.partition import range_delete_request
 
     manager = document_engine_manager
     target = uuid4().hex
-    request = _range_delete_request(target, uuid4().hex)
-    store = await manager._vector_store(target)
+    request = range_delete_request(target, uuid4().hex)
+    store = await manager.get_vector_store(target)
     await store.upsert("source_chunks", [
         VectorRecord("orphan", {"data_source_id": target}, {"content_vector": [1.0, 0.0]}),
     ])
@@ -664,12 +664,12 @@ async def test_source_vector_batch_replays_after_lost_write_acknowledgement(docu
     from aimlab.sag.db.models import SourceChunk
     from lancedb.table import AsyncTable
 
-    from sag_api.services.source_service import _range_delete_request
+    from sag_api.sag.partition import range_delete_request
 
     manager = document_engine_manager
     target, peer = uuid4().hex, uuid4().hex
     sessions = await manager.get_sag_session_factory(target)
-    store = await manager._vector_store(target)
+    store = await manager.get_vector_store(target)
     # Span two SAG batches, with absent vectors and one ID routed to a peer.
     ids = sorted(uuid4().hex for _ in range(501))
     async with sessions() as session:
@@ -702,7 +702,7 @@ async def test_source_vector_batch_replays_after_lost_write_acknowledgement(docu
         return result
 
     monkeypatch.setattr(AsyncTable, "delete", lose_first_ack)
-    request = _range_delete_request(target, uuid4().hex)
+    request = range_delete_request(target, uuid4().hex)
     failed = await manager.delete_data(request)
     assert failed.status == "failed" and failed.retryable
     async with sessions() as session:

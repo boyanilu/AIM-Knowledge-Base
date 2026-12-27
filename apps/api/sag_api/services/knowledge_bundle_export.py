@@ -794,7 +794,7 @@ async def _build_export(
         vector_store = None
         if include_vectors:
             try:
-                vector_store = await engine_manager._vector_store(source.sag_source_config_id, source)
+                vector_store = await engine_manager.get_vector_store(source.sag_source_config_id, source)
             except Exception:
                 logger.warning("knowledge bundle vector storage unavailable source=%s", source.id, exc_info=True)
                 warnings.append({"source_id": source.id, "code": "vectors_unavailable"})

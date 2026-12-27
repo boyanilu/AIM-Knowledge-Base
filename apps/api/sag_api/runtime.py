@@ -36,7 +36,7 @@ class _RuntimeFactory:
             return await recover_octx_state(session)
 
     def install_litellm_policy(self) -> Any:
-        from sag_api.services.chatbot_service import SettingsView
+        from sag_api.core.chatbot_runtime import SettingsView
 
         return install_litellm_policy(SettingsView(self.settings))
 

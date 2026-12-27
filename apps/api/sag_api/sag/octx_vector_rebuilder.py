@@ -117,7 +117,7 @@ async def _write(
     *,
     native: bool = False,
 ) -> int:
-    from aimlab.sag.core.adapters.models import VectorRecord
+    from aimlab.sag.core.adapters import VectorRecord
 
     from sag_api.sag.source_version_vectors import SnapshotVectorBatch
 

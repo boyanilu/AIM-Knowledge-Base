@@ -1,7 +1,7 @@
 """EngineManager —— 管理 aimlab-sag `DataEngine` 的生命周期与调用。
 
 SAG 为每个业务信源缓存一个 `DataEngine`，向引擎传入通用存储范围标识。
-引擎按需构造并缓存；每源一把锁串行化该源上的读写。生命周期读写闸门允许
+引擎按需构造并缓存；同源检索可并行，删除和维护独占该源。生命周期读写闸门允许
 已构造引擎跨源并发；文档处理使用公开持久操作与请求级控制。创建、逐出或
 关闭引擎时会等待所有在途操作结束。
 """
@@ -99,44 +99,6 @@ def _decode_universe_cursor(value: str, secret: str) -> dict[str, Any]:
     return decode_universe_cursor(value, secret)
 
 
-@dataclass
-class _Slot:
-    engine: DataEngine
-    config: EngineConfig
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    state_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    idle: asyncio.Event = field(default_factory=asyncio.Event)
-    concurrent_allowed: asyncio.Event = field(default_factory=asyncio.Event)
-    concurrent_users: int = 0
-    maintenance_requests: int = 0
-    last_used: float = field(default_factory=time.monotonic)
-    closing: bool = False
-
-    def __post_init__(self) -> None:
-        self.idle.set()
-        self.concurrent_allowed.set()
-
-    @asynccontextmanager
-    async def try_concurrent(self):
-        """Caller holds a lifecycle read lease. Never wait for maintenance here."""
-        async with self.state_lock:
-            admitted = not self.closing and self.concurrent_allowed.is_set()
-            if admitted:
-                self.concurrent_users += 1
-                self.idle.clear()
-                self.last_used = time.monotonic()
-        if not admitted:
-            yield None
-            return
-        try:
-            yield self.engine
-        finally:
-            async with self.state_lock:
-                self.concurrent_users -= 1
-                if self.concurrent_users == 0:
-                    self.idle.set()
-
-
 class _EngineLifecycleGate:
     """Writer-preferring async gate around aimlab-sag's shared runtime reset."""
 
@@ -145,6 +107,9 @@ class _EngineLifecycleGate:
         self._readers = 0
         self._writer = False
         self._waiting_writers = 0
+
+    def locked(self) -> bool:
+        return bool(self._writer or self._readers or self._waiting_writers)
 
     @asynccontextmanager
     async def read(self, *, timeout: float | None = None):
@@ -183,17 +148,58 @@ class _EngineLifecycleGate:
                 self._condition.notify_all()
 
 
+@dataclass
+class _Slot:
+    engine: DataEngine
+    config: EngineConfig
+    lock: _EngineLifecycleGate = field(default_factory=_EngineLifecycleGate)
+    state_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    idle: asyncio.Event = field(default_factory=asyncio.Event)
+    concurrent_allowed: asyncio.Event = field(default_factory=asyncio.Event)
+    concurrent_users: int = 0
+    maintenance_requests: int = 0
+    last_used: float = field(default_factory=time.monotonic)
+    closing: bool = False
+
+    def __post_init__(self) -> None:
+        self.idle.set()
+        self.concurrent_allowed.set()
+
+    @asynccontextmanager
+    async def try_concurrent(self):
+        """Caller holds a lifecycle read lease. Never wait for maintenance here."""
+        async with self.state_lock:
+            admitted = not self.closing and self.concurrent_allowed.is_set()
+            if admitted:
+                self.concurrent_users += 1
+                self.idle.clear()
+                self.last_used = time.monotonic()
+        if not admitted:
+            yield None
+            return
+        try:
+            yield self.engine
+        finally:
+            async with self.state_lock:
+                self.concurrent_users -= 1
+                if self.concurrent_users == 0:
+                    self.idle.set()
+
+    async def finish_maintenance(self) -> None:
+        async with self.state_lock:
+            self.maintenance_requests = max(0, self.maintenance_requests - 1)
+            if not self.maintenance_requests and not self.closing:
+                self.concurrent_allowed.set()
+
+
 class EngineManager:
     def __init__(self, settings: Settings):
-        from sag_api.services.chatbot_service import install_query_adapters
+        from sag_api.sag.query_adapters import install_query_adapters
 
         install_query_adapters()
         self._settings = settings
         self._slots: dict[str, _Slot] = {}
         self._create_lock = asyncio.Lock()
-        # SQLite permits one writer at a time.  Keep local document mutations
-        # serialized across source slots; server databases retain full concurrency.
-        self._sqlite_document_mutation_lock = asyncio.Lock()
         self._lifecycle_gate = _EngineLifecycleGate()
         # Freeze settings across a complete fan-out, including queued sources.
         # Lock order: search configuration -> create lock -> lifecycle gate.
@@ -272,7 +278,7 @@ class EngineManager:
         slot = await self._slot(source_config_id, source)
         return slot.engine.resources.relational.session_factory()
 
-    async def _vector_store(self, source_config_id: str, source: Source | None = None) -> Any:
+    async def get_vector_store(self, source_config_id: str, source: Source | None = None) -> Any:
         """0.8.2 起向量访问经引擎注入的 VectorStore(替代 get_vector_client)。"""
         slot = await self._slot(source_config_id, source)
         return slot.engine.resources.vector
@@ -289,7 +295,7 @@ class EngineManager:
         self._universe_indexes_ready = True
         try:
             from aimlab.sag.db.models import EventEntity, SourceEvent
-            from sqlalchemy import Index, func
+            from sqlalchemy import inspect
 
             specs = (
                 (
@@ -356,33 +362,16 @@ class EngineManager:
                             f"CREATE INDEX IF NOT EXISTS {quote(name)} ON {table} ({columns})"
                         )
                 else:
-                    tables = {SourceEvent.__table__, EventEntity.__table__}
+                    # MySQL 8 can reject valid SourceEvent inserts with error 3751 on
+                    # a COALESCE(datetime, timestamp) functional index. Do not attach
+                    # dialect-specific Index objects to the global engine metadata.
+                    inspector = inspect(sync_connection)
+                    quote = sync_connection.dialect.identifier_preparer.quote
                     for name, *columns in specs:
-                        index = next(
-                            (candidate for table in tables for candidate in table.indexes if candidate.name == name),
-                            None,
-                        )
-                        if index is None:
-                            index = Index(name, *columns)
-                        index.create(sync_connection, checkfirst=True)
-
-                    event_time = func.coalesce(
-                        SourceEvent.start_time,
-                        SourceEvent.created_time,
-                    )
-                    Index(
-                        "idx_universe_event_effective_timeline",
-                        SourceEvent.data_source_id,
-                        event_time,
-                        SourceEvent.id,
-                    ).create(sync_connection, checkfirst=True)
-                    Index(
-                        "idx_universe_event_category_effective_timeline",
-                        SourceEvent.data_source_id,
-                        SourceEvent.category,
-                        event_time,
-                        SourceEvent.id,
-                    ).create(sync_connection, checkfirst=True)
+                        table = columns[0].table.name
+                        if not inspector.has_index(table, name):
+                            fields = ", ".join(quote(column.name) for column in columns)
+                            sync_connection.exec_driver_sql(f"CREATE INDEX {quote(name)} ON {quote(table)} ({fields})")
 
             async with engine.resources.relational.engine().begin() as connection:
                 await connection.run_sync(create_missing)
@@ -707,7 +696,7 @@ class EngineManager:
             slot.closing = True
             try:
                 await slot.idle.wait()
-                async with slot.lock:
+                async with slot.lock.write():
                     await slot.engine.aclose()
                 log.info("LRU 逐出引擎 source_config_id=%s（缓存上限 %d）", victim, self._cache_size)
             except Exception as e:  # noqa: BLE001
@@ -715,20 +704,23 @@ class EngineManager:
 
     @asynccontextmanager
     async def use(self, source_config_id: str, source: Source | None = None):
-        """取得该源的引擎并持有其锁（串行化本源上的操作）。"""
+        """Serialize mutations with other mutations and all searches on this source."""
         while True:
             slot = await self._slot(source_config_id, source)
-            async with self._lifecycle_gate.read():
-                await slot.lock.acquire()
-                if slot.closing:
-                    slot.lock.release()
-                    continue
-                try:
-                    slot.last_used = time.monotonic()
+            async with self._lifecycle_gate.read(), slot.lock.write():
+                if not slot.closing:
                     yield slot.engine
-                finally:
-                    slot.lock.release()
-                return
+                    return
+
+    @asynccontextmanager
+    async def read(self, source_config_id: str, source: Source | None = None):
+        """Search readers stay independent from document admission while maintenance drains."""
+        while True:
+            slot = await self._slot(source_config_id, source)
+            async with self._lifecycle_gate.read(), slot.lock.read():
+                if not slot.closing:
+                    yield slot.engine
+                    return
 
     @asynccontextmanager
     async def use_concurrently(
@@ -796,28 +788,21 @@ class EngineManager:
     @asynccontextmanager
     async def maintenance(self, source_config_id: str, source: Source | None = None):
         """Drain document processors and hold an exclusive OCTX mutation window."""
-        await self.begin_document_maintenance(source_config_id, source)
-        try:
-            while True:
-                slot = await self._slot(source_config_id, source)
-                async with self._lifecycle_gate.read():
-                    await slot.lock.acquire()
-                    if slot.closing:
-                        slot.lock.release()
-                        continue
-                    try:
+        while True:
+            slot = await self.begin_document_maintenance(source_config_id, source)
+            try:
+                async with self._lifecycle_gate.read(), slot.lock.write():
+                    if not slot.closing:
                         yield slot.engine
-                    finally:
-                        slot.lock.release()
-                    return
-        finally:
-            await self.end_document_maintenance(source_config_id, source)
+                        return
+            finally:
+                await slot.finish_maintenance()
 
     async def begin_document_maintenance(
         self,
         source_config_id: str,
         source: Source | None = None,
-    ) -> None:
+    ) -> _Slot:
         """Stop admitting processors and wait until existing users drain.
 
         The wait deliberately happens outside the job worker pool. The caller
@@ -825,26 +810,19 @@ class EngineManager:
         """
         while True:
             slot = await self._slot(source_config_id, source)
-            registered = False
-            try:
-                async with slot.state_lock:
-                    if slot.closing:
-                        continue
-                    slot.maintenance_requests += 1
-                    slot.concurrent_allowed.clear()
-                    registered = True
-                await slot.idle.wait()
+            async with slot.state_lock:
                 if slot.closing:
-                    await self.end_document_maintenance(source_config_id)
                     continue
-                return
+                slot.maintenance_requests += 1
+                slot.concurrent_allowed.clear()
+            try:
+                await slot.idle.wait()
             except BaseException:
-                if registered:
-                    async with slot.state_lock:
-                        slot.maintenance_requests = max(0, slot.maintenance_requests - 1)
-                        if slot.maintenance_requests == 0:
-                            slot.concurrent_allowed.set()
+                await slot.finish_maintenance()
                 raise
+            if not slot.closing:
+                return slot
+            await slot.finish_maintenance()
 
     async def end_document_maintenance(
         self,
@@ -853,12 +831,8 @@ class EngineManager:
     ) -> None:
         """Release one source-maintenance request and resume admission."""
         slot = self._slots.get(source_config_id)
-        if slot is None:
-            return
-        async with slot.state_lock:
-            slot.maintenance_requests = max(0, slot.maintenance_requests - 1)
-            if slot.maintenance_requests == 0 and not slot.closing:
-                slot.concurrent_allowed.set()
+        if slot is not None:
+            await slot.finish_maintenance()
 
     async def delete_data(
         self,
@@ -869,31 +843,12 @@ class EngineManager:
     ) -> OperationResult:
         """Drain the existing runtime, then forward its bound public delete request."""
         source_config_id = request.data_source_id
-
-        while True:
-            slot = await self._slot(source_config_id, source)
-            async with self._lifecycle_gate.read():
-                await slot.lock.acquire()
-                try:
-                    if slot.closing:
-                        continue
-                    # Searches already share ``slot.lock``. Pause admission of new
-                    # concurrent document processors, then drain processors that
-                    # entered before this maintenance window.
-                    async with slot.state_lock:
-                        slot.concurrent_allowed.clear()
-                    await slot.idle.wait()
-                    with map_sag_errors(stage=ErrorStage.PERSIST):
-                        if isinstance(request, DeleteSourceRequest):
-                            result = await slot.engine.delete_source(request)
-                        else:
-                            result = await delete_data_source(slot.engine, request, on_vector_progress)
-                finally:
-                    async with slot.state_lock:
-                        if slot.maintenance_requests == 0:
-                            slot.concurrent_allowed.set()
-                    slot.lock.release()
-                break
+        async with self.maintenance(source_config_id, source) as engine:
+            with map_sag_errors(stage=ErrorStage.PERSIST):
+                if isinstance(request, DeleteSourceRequest):
+                    result = await engine.delete_source(request)
+                else:
+                    result = await delete_data_source(engine, request, on_vector_progress)
         log.info(
             "删除操作返回 source_config_id=%s operation=%s status=%s checkpoint=%s",
             source_config_id,
@@ -1317,7 +1272,7 @@ class EngineManager:
                 slot.closing = True
                 try:
                     await slot.idle.wait()
-                    async with slot.lock:  # 等待在途操作结束
+                    async with slot.lock.write():  # 等待在途操作结束
                         await slot.engine.aclose()
                 except Exception as e:  # noqa: BLE001
                     log.warning("释放引擎失败 %s: %s", source_config_id, e)
@@ -1351,7 +1306,7 @@ class EngineManager:
         for scid, slot in slots:
             try:
                 await slot.idle.wait()
-                async with slot.lock:
+                async with slot.lock.write():
                     await slot.engine.aclose()
             except Exception as e:  # noqa: BLE001
                 log.warning("关闭引擎失败 %s: %s", scid, e)

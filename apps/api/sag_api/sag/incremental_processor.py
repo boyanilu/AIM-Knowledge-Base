@@ -19,8 +19,10 @@ from aimlab.sag.pipeline import (
     FileSource,
     SourceDescriptor,
     SourceType,
+    StageEvent,
+    StageEventType,
+    StageName,
 )
-from aimlab.sag.pipeline.events import StageEvent, StageEventType, StageName
 
 from sag_api.core.logging import get_logger
 from sag_api.core.paths import long_path

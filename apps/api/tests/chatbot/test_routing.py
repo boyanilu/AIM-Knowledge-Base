@@ -6,11 +6,12 @@ import httpx
 import pytest
 from litellm import ModelResponse
 
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core.chatbot_config import KEYLESS_API_KEY, Environment
 from sag_api.core.errors import ConfigurationError
 from sag_api.generation.chatbot import QueryLLM
+from sag_api.sag.query_adapters import ScopedAdapter
 from sag_api.sag.search_reader import SearchReader
-from sag_api.services import chatbot_service as rt
 from tests.document_requests import process_test_input
 
 
@@ -195,7 +196,7 @@ async def test_bad_query_vectors_rejected(isolate, vector):
     async with isolate.scope(query=True) as snapshot:
         snapshot.adapters["embedding"] = Adapter()
         with pytest.raises(ConfigurationError):
-            await rt.ScopedAdapter(Adapter(), "embedding").generate("q")
+            await ScopedAdapter(Adapter(), "embedding").generate("q")
 
 
 async def test_search_reader_scope_covers_raw_bulk_and_event_entries(isolate):
@@ -221,7 +222,7 @@ async def test_search_reader_scope_covers_raw_bulk_and_event_entries(isolate):
         settings = isolate.stock
 
         @asynccontextmanager
-        async def use(self, *args):
+        async def read(self, *args):
             yield engine
 
         def engine_strategy(self, strategy):
@@ -572,7 +573,7 @@ async def test_keyless_embedding_batch_retry_order_and_sdk_cleanup(isolate, monk
     monkeypatch.setenv("OPENAI_API_KEY", "unrelated-sdk-key")
     monkeypatch.setattr("openai.AsyncOpenAI", sdk)
     async with isolate.scope(query=True):
-        adapter = rt.ScopedAdapter(None, "embedding")
+        adapter = ScopedAdapter(None, "embedding")
         if duplicate_indices:
             with pytest.raises(ConfigurationError, match="indices"):
                 await adapter.batch_generate(["first", "second"])

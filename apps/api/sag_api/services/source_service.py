@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import json
-from hashlib import sha256
 from pathlib import Path
 
-from aimlab.sag.operations import DeleteDataSourceRequest, OperationContext
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,23 +28,10 @@ from sag_api.jobs import JobQueue
 from sag_api.jobs.scheduling import DELETE_PRIORITY, set_scheduler
 from sag_api.sag import EngineManager
 from sag_api.sag.octx_vector_protocol import initialize_vector_identity_state
+from sag_api.sag.partition import range_delete_request
 from sag_api.schemas.source import SourceCreate, SourceUpdate
 
 log = get_logger("services.source")
-
-
-def _range_delete_request(range_id: str, owner_id: str) -> DeleteDataSourceRequest:
-    operation_id = new_id()
-    digest = sha256(json.dumps(
-        {"operation_type": "delete_data_source", "data_source_id": range_id},
-        sort_keys=True, separators=(",", ":"),
-    ).encode()).hexdigest()
-    return DeleteDataSourceRequest(
-        context=OperationContext(
-            operation_id=operation_id, idempotency_key=operation_id, request_digest=digest,
-            fence_scope=range_id, fence_token=1, owner_id=owner_id, isolation="input",
-        ), data_source_id=range_id,
-    )
 
 
 async def list_sources(session: AsyncSession) -> list[Source]:
@@ -273,7 +257,7 @@ async def delete_source(
     await session.flush()
     requests = {}
     for range_id in sorted(range_ids):
-        requests[range_id] = _range_delete_request(range_id, job.id).model_dump(mode="json")
+        requests[range_id] = range_delete_request(range_id, job.id).model_dump(mode="json")
     job.payload = set_scheduler({
         "target_source_id": source_id, "delete_requests": requests,
         "source_ranges": sorted(source_ranges),

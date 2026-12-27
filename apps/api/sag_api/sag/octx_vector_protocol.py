@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from aimlab.sag.multimodal.embedding import is_qwen_vl_embedding
+from aimlab.sag.multimodal import is_qwen_vl_embedding
 from octx import vector_profile_fingerprint
 
 logger = logging.getLogger(__name__)

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -32,9 +33,25 @@ from sag_api.core.config import Settings
 # 真正的 ingest / extract / search 会在运行时因缺少凭证而报错（服务层已前置守卫）。
 _PLACEHOLDER = "not-configured"
 
-# SAG 的向量后端取值 → 引擎的 VectorConfig 构造。lancedb 由 EngineConfig 从
-# data_dir 自动派生（vector=None），其余需显式连接配置。
-_VECTOR_PROVIDERS = frozenset({"lancedb", "es", "pgvector", "oceanbase"})
+
+def require_storage_drivers(settings: Settings) -> None:
+    """Check enabled backends at startup without importing optional drivers on offline paths."""
+    relational, vector = settings.sag_relational_provider, settings.sag_vector_provider
+    metadata_postgres = settings.database_url.startswith("postgresql+asyncpg:")
+    drivers = {
+        "es": ("elasticsearch", vector == "es"),
+        "mysql": ("aiomysql", relational in {"mysql", "oceanbase"} or vector == "oceanbase"),
+        "postgres": ("asyncpg", metadata_postgres or relational == "postgres" or vector == "pgvector"),
+    }
+    extras = [extra for extra, (_, enabled) in drivers.items() if enabled]
+    missing = [module for module, enabled in drivers.values() if enabled and find_spec(module) is None]
+    if missing:
+        # uv sync removes previously installed extras unless they are requested again.
+        flags = " ".join(f"--extra {extra}" for extra in extras)
+        raise RuntimeError(
+            f"缺少引擎存储驱动 {', '.join(missing)}，请在 apps/api 执行 uv sync --frozen {flags}，"
+            f"或使用 SAG_API_EXTRAS={','.join(extras)} 重新构建 API 镜像"
+        )
 
 
 def _build_vector(settings: Settings, data_dir: str) -> Any:
@@ -55,12 +72,19 @@ def _build_vector(settings: Settings, data_dir: str) -> Any:
             return LanceDBVectorConfig(path=str(Path(data_dir) / "vector-generations" / namespace))
         return None  # EngineConfig 派生 data_dir/lancedb
     if provider == "es":
+        connection = {
+            "hosts": settings.sag_es_hosts,
+            "username": settings.sag_es_username,
+            "password": settings.sag_es_password,
+            "verify_certs": settings.sag_es_verify_certs,
+            "ca_certs": settings.sag_es_ca_certs,
+            "client_cert": settings.sag_es_client_cert,
+            "client_key": settings.sag_es_client_key,
+        }
         if namespace:
             install_es_generation_store()
-            return GenerationElasticsearchConfig(hosts=["http://localhost:9200"], namespace=namespace)
-        # 0.8.2 要求 hosts;SAG 未提供 ES 地址配置时退回本地默认。
-        # TODO(REQ-7/配置):新增 SAG_ES_HOSTS 设置项,生产显式配置。
-        return ElasticsearchVectorConfig(hosts=["http://localhost:9200"])
+            return GenerationElasticsearchConfig(**connection, namespace=namespace)
+        return ElasticsearchVectorConfig(**connection)
     if provider == "pgvector":
         return PgVectorConfig(
             connection=PostgresConnectionConfig(
@@ -72,13 +96,24 @@ def _build_vector(settings: Settings, data_dir: str) -> Any:
             )
         )
     if provider == "oceanbase":
+        host = settings.sag_oceanbase_vector_host or settings.sag_oceanbase_host
+        port = settings.sag_oceanbase_vector_port or (
+            settings.sag_oceanbase_port if host == settings.sag_oceanbase_host else 2881
+        )
+        user = settings.sag_oceanbase_vector_user or settings.sag_oceanbase_user
+        password = settings.sag_oceanbase_vector_password
+        # Only the same login at the same endpoint may inherit the relational secret.
+        if password is None and (host, port, user) == (
+            settings.sag_oceanbase_host, settings.sag_oceanbase_port, settings.sag_oceanbase_user,
+        ):
+            password = settings.sag_oceanbase_password
         return OceanBaseVectorConfig(
             connection=OceanBaseConnectionConfig(
-                host=settings.sag_pg_host,
-                port=2881,
-                user=settings.sag_pg_user,
-                password=settings.sag_pg_password,
-                database=namespace or settings.sag_pg_database,
+                host=host,
+                port=port,
+                user=user,
+                password=password or "",
+                database=namespace or settings.sag_oceanbase_vector_database or settings.sag_oceanbase_database,
             )
         )
     raise ValueError(f"不支持的向量后端: {provider}")
@@ -88,8 +123,26 @@ def _build_relational(settings: Settings) -> RelationalConfig | None:
     provider = settings.sag_relational_provider
     if not provider or provider == "sqlite":
         return None  # EngineConfig 从 data_dir 派生 SQLite
+    if provider == "oceanbase":
+        return RelationalConfig(
+            provider=provider,
+            host=settings.sag_oceanbase_host,
+            port=settings.sag_oceanbase_port,
+            user=settings.sag_oceanbase_user,
+            password=settings.sag_oceanbase_password,
+            database=settings.sag_oceanbase_database,
+        )
+    if provider == "mysql":
+        return RelationalConfig(
+            provider=provider,
+            host=settings.sag_mysql_host,
+            port=settings.sag_mysql_port,
+            user=settings.sag_mysql_user,
+            password=settings.sag_mysql_password,
+            database=settings.sag_mysql_database,
+        )
     return RelationalConfig(
-        provider=provider,  # postgres / mysql / oceanbase
+        provider=provider,
         host=settings.sag_pg_host,
         port=settings.sag_pg_port,
         user=settings.sag_pg_user,

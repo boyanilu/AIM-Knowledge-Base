@@ -15,9 +15,8 @@ def access():
     config = build_engine_config(settings)
     factory = object()
     slot = SimpleNamespace(
-        closing=False, last_used=0,
+        closing=False, last_used=0, config=config,
         engine=SimpleNamespace(
-            _config=config,
             resources=SimpleNamespace(relational=SimpleNamespace(session_factory=lambda: factory)),
         ),
     )
@@ -63,7 +62,7 @@ async def test_stock_path_preserved_without_a_reusable_slot(access, state):
 @pytest.mark.asyncio
 async def test_different_storage_or_embedding_identity_never_reused(access, kind):
     reader, shared, _ = access
-    wanted = shared.engine._config.model_copy(deep=True)
+    wanted = shared.config.model_copy(deep=True)
     if kind == "embedding":
         wanted.embedding.model = "different-weights"
     else:

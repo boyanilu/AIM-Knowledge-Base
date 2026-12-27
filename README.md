@@ -251,7 +251,7 @@ SAG can connect to Dify's **Connect to an External Knowledge Base** feature thro
 
 **Upgrading from 0.0.6 to 0.0.7** requires no file moves or index rebuild. Leave document and snapshot directories under their original names. AIM reads both the old UUID names and the new [Base32 names (Chinese)](docs/document-storage.md#原地升级).
 
-Pause writes and back up the database, uploads and engine data together. Keep the existing `.env`, Compose project name and volumes. These commands assume the default deployment. Keep your original `-f` options if you use PostgreSQL or Dify.
+Pause writes and back up the database, uploads and engine data together. Keep the existing `.env`, Compose project name and volumes. These commands assume the default deployment. Keep all original Compose options for other deployments. The [trial backends](docs/engine-backends.md) have additional backup requirements and may need a fresh index after an upgrade.
 
 ```bash
 docker compose ps                  # api and web should be healthy
@@ -489,8 +489,11 @@ JEV supports LanceDB and Elasticsearch. Support for pgvector is currently unavai
 | --- | --- | --- | --- |
 | Local default | SQLite | LanceDB | none |
 | Single database | PostgreSQL | pgvector | `aimlab-sag[postgres]` |
-| Production split | MySQL/PostgreSQL/OceanBase | Elasticsearch | `aimlab-sag[mysql]`, `[postgres]`, `[es]` |
-| Single database | OceanBase 4.3.3+ | OceanBase vector | `aimlab-sag[mysql]` |
+| Split storage (trial) | PostgreSQL | Elasticsearch 8.x | `aimlab-sag[postgres,es]` |
+| Split storage (trial) | MySQL or OceanBase | Elasticsearch 8.x | `aimlab-sag[mysql,es]` |
+| Single engine database (trial) | OceanBase | OceanBase vector | `aimlab-sag[mysql]` |
+
+See [Elasticsearch and OceanBase trials](docs/engine-backends.md) for Compose examples, API drivers, search limits and backups. The table describes engine storage. The API also needs its metadata database and uploaded files.
 
 For PostgreSQL, set the embedding dimensions to match the model. pgvector keeps its cosine HNSW indexes for up to 2,000 dimensions. Wider vectors, including the 2,560-dimensional Compose preset, use full-precision exact search and may take longer on large collections.
 
@@ -575,14 +578,14 @@ For a frontend served from another origin, add it to `SAG_CORS_ORIGINS`. If the 
 
 ### PostgreSQL/pgvector deployment
 
-The optional production override moves application metadata and engine storage to PostgreSQL/pgvector:
+The optional override configures PostgreSQL for application metadata and engine storage, with pgvector for vectors. It does not copy data from a local deployment.
 
 ```bash
 cp .env.example .env
 openssl rand -hex 32   # set SAG_SECRET_KEY
 openssl rand -hex 24   # set POSTGRES_PASSWORD
 
-docker compose -f compose.yaml -f compose.postgres.yaml config
+docker compose -f compose.yaml -f compose.postgres.yaml config -q
 docker compose -f compose.yaml -f compose.postgres.yaml up -d --build
 ```
 

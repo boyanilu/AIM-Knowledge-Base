@@ -604,7 +604,7 @@ async def execute_export(
         stored_vector_identity = None
     if vector_store is None and engine_manager is not None:
         try:
-            vector_store = await engine_manager._vector_store(source.sag_source_config_id, source)
+            vector_store = await engine_manager.get_vector_store(source.sag_source_config_id, source)
         except Exception:
             # Missing vector storage must not block a valid structured export,
             # but the degradation must stay diagnosable in task logs.

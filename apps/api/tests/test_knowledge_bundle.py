@@ -209,7 +209,7 @@ class ExportEngine:
     async def get_sag_session_factory(self, *_args):
         return object()
 
-    async def _vector_store(self, *_args):
+    async def get_vector_store(self, *_args):
         self.vector_calls += 1
         return object()
 
@@ -1702,7 +1702,7 @@ async def _retry_bundle_after_expired_staging(session, transfer, storage, runner
     job = await session.scalar(select(Job).where(
         Job.type == JobType.OCTX_IMPORT, Job.payload["transfer_id"].as_string() == previous_id,
     ))
-    vectors = await engine._vector_store(targets[0]["source_config_id"])
+    vectors = await engine.get_vector_store(targets[0]["source_config_id"])
     with monkeypatch.context() as patch:
         patch.setattr(knowledge_bundle_export, "default_knowledge_bundle_storage", lambda: storage)
         patch.setattr(octx_tasks.settings, "job_max_attempts", 2)
@@ -1834,7 +1834,7 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
                     Article.data_source_id == source_config_id, Article.id == article_id,
                 ))
 
-        async def _vector_store(self, source_config_id, *_args):
+        async def get_vector_store(self, source_config_id, *_args):
             return producer_vectors if source_config_id == producer_id else restored_vectors
 
         async def get_sag_embedding(self, *_args):

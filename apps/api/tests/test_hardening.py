@@ -263,13 +263,10 @@ async def test_engine_lru_eviction():
         mgr._slots[f"s{i}"] = _Slot(engine=eng, last_used=float(i), config=processing_parameters()[0])
 
     # s0 最久未用，但先把它锁住 → 应跳过它，逐出次久的 s1
-    await mgr._slots["s0"].lock.acquire()
-    try:
+    async with mgr._slots["s0"].lock.write():
         newest = FakeEngine()
         mgr._slots["s_new"] = _Slot(engine=newest, last_used=100.0, config=processing_parameters()[0])  # 现在 4 个 > 3
         await mgr._evict_lru(keep="s_new")
-    finally:
-        mgr._slots["s0"].lock.release()
 
     assert "s1" not in mgr._slots and engines["s1"].closed is True
     assert "s0" in mgr._slots  # 持锁被跳过
@@ -308,6 +305,57 @@ async def test_engine_close_all_waits_for_inflight_use():
     await use_task
     await close_task
     assert engine.closed is True
+
+
+@pytest.mark.asyncio
+async def test_searches_overlap_during_document_drain_and_yield_to_waiting_writer():
+    from types import SimpleNamespace
+
+    from sag_api.core.config import settings
+    from sag_api.sag.engine_manager import EngineManager, _Slot
+
+    manager = EngineManager(settings)
+    both_entered, release_reads = asyncio.Event(), asyncio.Event()
+    writing, release_write = asyncio.Event(), asyncio.Event()
+    running = 0
+
+    async def search(request):
+        nonlocal running
+        running += 1
+        if running == 2:
+            both_entered.set()
+        try:
+            await release_reads.wait()
+        finally:
+            running -= 1
+        return SimpleNamespace(query=request.query)
+
+    async def maintain():
+        async with manager.maintenance("source"):
+            assert running == 0
+            writing.set()
+            await release_write.wait()
+
+    async def read():
+        return await manager._search_raw("source", "查询", source=None, strategy="vector", top_k=1)
+
+    slot = manager._slots["source"] = _Slot(engine=SimpleNamespace(search=search), config=processing_parameters()[0])
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        async with manager.use_concurrently("source"):
+            group.create_task(maintain())
+            while slot.concurrent_allowed.is_set():
+                await asyncio.sleep(0)
+            for _ in range(2):
+                group.create_task(read())
+            await both_entered.wait()
+        while not slot.lock._waiting_writers:
+            await asyncio.sleep(0)
+        late = group.create_task(read())
+        release_reads.set()
+        await writing.wait()
+        assert not late.done()
+        release_write.set()
+    assert late.result().query == "查询" and slot.concurrent_allowed.is_set()
 
 
 @pytest.mark.asyncio

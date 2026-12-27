@@ -4,7 +4,7 @@
 只持有这个接缝；接缝本身持有管理器并**惰性**转发属性查找。
 
 为什么惰性而非构造时绑定：既有测试与调用方用
-``monkeypatch.setattr(manager, "use", fake)`` / ``manager._search_raw`` 等方式
+``monkeypatch.setattr(manager, "read", fake)`` / ``manager._search_raw`` 等方式
 在实例上打桩。若在构造时把方法对象绑定进接缝，打桩就再也影响不到读侧代码
 （属性查找发生在构造那一刻）。用属性动态取值可保持原有打桩语义不变，
 同时读侧依旧只依赖接缝，不出现 `manager -> reader -> manager` 的回环依赖。
@@ -13,11 +13,23 @@
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncIterator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
+from sag_api.core.errors import ConfigurationError
+
 if TYPE_CHECKING:
+    from aimlab.sag import DataEngine, EngineConfig
+
     from sag_api.core.config import Settings
-    from sag_api.sag.engine_manager import EngineManager
+    from sag_api.db.models import Source
+    from sag_api.sag.engine_manager import EngineManager, _Slot
+
+
+def _read_identity(config: EngineConfig) -> tuple[Any, ...]:
+    """Vector readers must share storage, embedding space and admission limits."""
+    return config.storage_mode, config.relational, config.vector, config.embedding, config.runtime_limits
 
 
 class EngineAccess:
@@ -38,14 +50,11 @@ class EngineAccess:
         existing = manager._slots.get(source_config_id)
         if existing is not None and not existing.closing:
             return None
-        wanted = manager._config_for(source)
+        wanted = _read_identity(manager._config_for(source))
         for slot in manager._slots.values():
             if slot.closing:
                 continue
-            actual = slot.engine._config
-            if (actual.relational, actual.vector, actual.embedding) == (
-                wanted.relational, wanted.vector, wanted.embedding,
-            ):
+            if _read_identity(slot.config) == wanted:
                 slot.last_used = time.monotonic()
                 return slot
         return None
@@ -65,8 +74,51 @@ class EngineAccess:
     async def ensure_read_runtime(self, sources_by_config: dict[str, Any]) -> None:
         await self._manager._ensure_read_runtime(sources_by_config)
 
-    def use(self, source_config_id: str, source: Any = None) -> Any:
-        return self._manager.use(source_config_id, source)
+    def read(self, source_config_id: str, source: Any = None) -> Any:
+        return self._manager.read(source_config_id, source)
+
+    def _batch_slots(self, targets: list[tuple[str, Source | None]]) -> list[_Slot]:
+        """Caller owns the lifecycle read gate and has sorted the targets by ID."""
+        manager = self._manager
+        first, source = targets[0]
+        wanted = _read_identity(manager._config_for(source))
+        slots = []
+        for scid, source in targets:
+            if scid != first and _read_identity(manager._config_for(source)) != wanted:
+                raise ConfigurationError("批量检索的信源使用了不兼容的存储、向量模型或并发配置")
+            slot = manager._slots.get(scid)
+            if slot is not None and not slot.closing:
+                if _read_identity(slot.config) != wanted:
+                    raise ConfigurationError("信源引擎配置已变化，请刷新后重试")
+                slots.append(slot)
+        if slots:
+            return slots
+        # A cold partition cannot be provisioned for mutation until the lifecycle
+        # lease ends. One compatible runtime can search all of these partitions.
+        for _, slot in sorted(manager._slots.items()):
+            if not slot.closing and _read_identity(slot.config) == wanted:
+                return [slot]
+        return []
+
+    @asynccontextmanager
+    async def read_batch(self, sources_by_config: Mapping[str, Source | None]) -> AsyncIterator[DataEngine]:
+        """Pin one runtime and protect every warm target against maintenance."""
+        targets = sorted(sources_by_config.items())
+        if not targets or any(not scid.strip() for scid, _ in targets):
+            raise ValueError("批量检索需要非空的信源 ID")
+        while True:
+            async with self._manager._lifecycle_gate.read():
+                slots = self._batch_slots(targets)
+                if slots:
+                    async with AsyncExitStack() as stack:
+                        for slot in slots:
+                            await stack.enter_async_context(slot.lock.read())
+                            slot.last_used = time.monotonic()
+                        yield slots[0].engine
+                        return
+            # Provisioning needs the lifecycle writer. Re-check after it returns
+            # because a settings reset or eviction may win the next admission.
+            await self._manager._slot(*targets[0])
 
     # --- 配置 ---
 

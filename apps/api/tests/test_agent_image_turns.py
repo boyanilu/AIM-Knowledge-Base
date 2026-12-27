@@ -263,9 +263,9 @@ async def test_formula_verification_sends_only_requested_crop_to_model(chat, pub
 
 @pytest.mark.parametrize("separate", [False, True])
 async def test_model_refusal_survives_provider_sanitization(chat, monkeypatch, caplog, separate):
+    from sag_api.core import chatbot_runtime as rt
     from sag_api.core.chatbot_config import Environment
     from sag_api.generation.chatbot import QueryLLM
-    from sag_api.services import chatbot_service as rt
 
     stock = settings.model_copy(update={"llm_model": "stock-model", "llm_api_key": "stock-key"})
     environment = Environment({

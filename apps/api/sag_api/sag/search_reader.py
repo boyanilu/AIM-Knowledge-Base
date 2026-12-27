@@ -15,14 +15,12 @@ from typing import TYPE_CHECKING, Any
 
 from aimlab.sag.pipeline import RankingOptions, SearchOptions, SearchOutputOptions, SearchRequest, SearchScope
 
+from sag_api.core.chatbot_runtime import query_operation
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
 from sag_api.core.errors import ServiceUnavailableError
 from sag_api.core.logging import get_logger
-from sag_api.sag._timings_probe import capture_scope as _timings_capture_scope
-from sag_api.sag._timings_probe import release_scope as _timings_release_scope
 from sag_api.sag.dto import RetrievedSection, SearchOutcome
 from sag_api.sag.errors import map_sag_errors
-from sag_api.services.chatbot_service import query_operation
 
 if TYPE_CHECKING:
     from sag_api.core.config import Settings
@@ -49,7 +47,7 @@ def _jev_sort_key(section: RetrievedSection) -> tuple[int, float]:
 
 def _input_scope_filter(data_source_ids: list[str], source_ids_by_config: dict[str, tuple[str, ...]] | None):
     """Keep each input allowlist bound to its storage range before vector limits."""
-    from aimlab.sag.core.adapters.models import Filter
+    from aimlab.sag.core.adapters import Filter
 
     if source_ids_by_config is None:
         return Filter.one_of("data_source_id", tuple(data_source_ids))
@@ -96,7 +94,7 @@ class SearchReader:
             # The timeout must include waiting for the per-source lock. Otherwise
             # concurrent searches can queue forever before the timed region starts.
             with map_sag_errors(stage=ErrorStage.RETRIEVE, search_strategy=strategy):
-                async with self._access.use(source_config_id, source) as engine:
+                async with self._access.read(source_config_id, source) as engine:
                     return await engine.search(
                         SearchRequest(
                             query=query,
@@ -113,8 +111,6 @@ class SearchReader:
                         )
                     )
 
-        # 开一个 timings 桶,捕获 SAG 检索链内部的每 step 耗时(见 _timings_probe)。
-        bucket, token = _timings_capture_scope()
         try:
             result = await asyncio.wait_for(run(), timeout)
         except TimeoutError as error:
@@ -123,8 +119,6 @@ class SearchReader:
                     "JEV 检索超时，请稍后重试", layer=ErrorLayer.ENGINE, stage=ErrorStage.RETRIEVE,
                 ) from error
             raise
-        finally:
-            _timings_release_scope(token)
         outcome = SearchOutcome.from_result(result)
         if strategy == "multi_jev":
             ranking = outcome.stats.get("ranking") or {}
@@ -136,10 +130,6 @@ class SearchReader:
                     section.metadata["score_source"] = "jev" if ranked else "event_score"
                 else:
                     section.metadata["score_source"] = "unknown"
-        if bucket:
-            merged_stats = dict(outcome.stats)
-            merged_stats["engine_timings"] = dict(bucket)
-            outcome = SearchOutcome(query=outcome.query, sections=outcome.sections, stats=merged_stats)
         return outcome
 
     @query_operation
@@ -420,7 +410,7 @@ class SearchReader:
         if not source_config_ids:
             return SearchOutcome(query=query, sections=[], stats={"candidates": 0})
         await self._access.ensure_read_runtime(sources_by_config)
-        from aimlab.sag.core.adapters.models import VectorQuery
+        from aimlab.sag.core.adapters import VectorQuery
 
         async def recall() -> tuple[list[Any], dict[str, float]]:
             timings: dict[str, float] = {}
@@ -515,7 +505,7 @@ class SearchReader:
         if not source_config_ids:
             return SearchOutcome(query=query_label, sections=[], stats={"candidates": 0})
         await self._access.ensure_read_runtime(sources_by_config)
-        from aimlab.sag.core.adapters.models import VectorQuery
+        from aimlab.sag.core.adapters import VectorQuery
 
         async def recall() -> list[Any]:
             primary_config_id = source_config_ids[0]
@@ -614,7 +604,7 @@ class SearchReader:
         candidate_limit = min(200, max(bounded_limit * 4, 24))
 
         await self._access.ensure_read_runtime(sources_by_config)
-        from aimlab.sag.core.adapters.models import VectorQuery
+        from aimlab.sag.core.adapters import VectorQuery
 
         async def recall_vectors() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             slot = await self._access.slot(source_config_ids[0], sources_by_config[source_config_ids[0]])
