@@ -87,10 +87,10 @@ async def delete_partition_rows(sessions: Any, partition: str) -> None:
         def matches(column):
             # Keep the indexed comparison and check the bytes as well on case-insensitive stores.
             if session.get_bind().dialect.name == "mysql":
-                from sqlalchemy import cast
+                from sqlalchemy import cast, literal
                 from sqlalchemy.dialects.mysql import BINARY
 
-                return and_(column == partition, cast(column, BINARY) == partition.encode())
+                return and_(column == partition, cast(column, BINARY) == cast(literal(partition), BINARY))
             return column == partition
 
         # MySQL collations can match a different case or a trailing space.
