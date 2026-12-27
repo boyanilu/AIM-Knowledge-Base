@@ -160,17 +160,16 @@ class LLMClient:
 
     async def probe_structured(self) -> None:
         """Exercise the extraction format contract and validate locally in every mode."""
-        from aimlab.sag.core.ai.structured import build_response_format
         from jsonschema import validate
 
-        from sag_api.sag.config_builder import _structured_output_mode
+        from sag_api.sag.config_builder import structured_response_format
 
         schema = {"type": "object", "properties": {"ok": {"type": "boolean", "const": True}},
                   "required": ["ok"], "additionalProperties": False}
         try:
             response = await self._create_completion(
                 [{"role": "user", "content": 'Return only this JSON object: {"ok": true}'}],
-                response_format=build_response_format(_structured_output_mode(self._settings), schema),
+                response_format=structured_response_format(self._settings, schema),
             )
             choices = _attr(response, "choices", []) or []
             content = _attr(_attr(choices[0], "message", {}), "content", "") if choices else ""

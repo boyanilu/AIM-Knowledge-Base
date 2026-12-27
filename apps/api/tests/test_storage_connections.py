@@ -1,5 +1,7 @@
 """Deployment settings must reach both ordinary and generation-specific stores."""
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -25,7 +27,8 @@ def test_es_connection_survives_generation_switch(monkeypatch):
     assert (base.client_cert, base.client_key) == ("client.pem", "client.key")
     assert "test-secret" not in repr(settings) + repr(base)
     target = build_engine_config(settings.model_copy(update={"active_vector_generation": "f" * 32})).vector
-    assert target.model_dump(exclude={"namespace"}) == base.model_dump()
+    assert base.namespace is None
+    assert target.model_dump() == {**base.model_dump(), "namespace": "aim_vectors_" + "f" * 32}
 
 
 @pytest.mark.parametrize(
@@ -114,6 +117,31 @@ def test_oceanbase_uses_shared_or_independent_endpoints_without_pg_credentials()
         "vectors",
     )
     assert target.relational == base.relational
+
+
+def test_sql_tls_defaults_and_oceanbase_vector_identity(monkeypatch):
+    monkeypatch.setenv("SAG_SAG_MYSQL_TLS", '{"ca_file":"ca.pem"}')
+    config = build_engine_config(Settings(_env_file=None, sag_relational_provider="mysql"))
+    assert config.relational.tls.mode == "verify-full" and config.relational.tls.ca_file == "ca.pem"
+    same = Settings(
+        _env_file=None, sag_relational_provider="oceanbase", sag_vector_provider="oceanbase",
+        sag_oceanbase_tls={"ca_file": "db.pem", "client_cert_file": "client.pem", "client_key_file": "client.key"},
+    )
+    config = build_engine_config(same)
+    assert config.relational.tls == config.vector.connection.tls
+    remote = same.model_copy(update={"sag_oceanbase_vector_host": "separate"})
+    with pytest.raises(ValueError, match="SAG_SAG_OCEANBASE_VECTOR_TLS"):
+        build_engine_config(remote)
+    config = build_engine_config(remote.model_copy(update={"sag_oceanbase_vector_tls": {"ca_file": "vector.pem"}}))
+    assert config.vector.connection.tls.ca_file == "vector.pem"
+    assert config.vector.connection.tls.client_key_file is None
+
+
+def test_sqlite_options_follow_source_directory(tmp_path):
+    config = build_engine_config(Settings(_env_file=None), overrides={"data_dir": str(tmp_path)})
+    assert Path(config.relational.path) == tmp_path / "sag.db"
+    assert config.relational.sqlite_busy_timeout_ms == 30_000
+    assert config.relational.sqlite_wal
 
 
 def test_storage_driver_hint_at_startup_preserves_installed_extras(monkeypatch):

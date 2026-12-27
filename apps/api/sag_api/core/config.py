@@ -199,6 +199,7 @@ class Settings(BaseSettings):
     sag_mysql_user: str = Field(default="sag", min_length=1)
     sag_mysql_password: str = Field(default="", repr=False)
     sag_mysql_database: str = Field(default="sag", min_length=1)
+    sag_mysql_tls: dict[str, str] | None = Field(default=None, repr=False)
 
     # OceanBase 单库默认共用连接配置。向量存储可覆盖地址、凭据和数据库。
     sag_oceanbase_host: str = Field(default="localhost", min_length=1)
@@ -211,6 +212,8 @@ class Settings(BaseSettings):
     sag_oceanbase_vector_user: str | None = Field(default=None, min_length=1)
     sag_oceanbase_vector_password: str | None = Field(default=None, repr=False)
     sag_oceanbase_vector_database: str | None = Field(default=None, min_length=1)
+    sag_oceanbase_tls: dict[str, str] | None = Field(default=None, repr=False)
+    sag_oceanbase_vector_tls: dict[str, str] | None = Field(default=None, repr=False)
 
     sag_es_hosts: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:9200"], min_length=1,

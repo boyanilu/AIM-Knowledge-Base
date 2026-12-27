@@ -26,6 +26,18 @@ def _warm(manager, scid):
     return slot
 
 
+async def test_empty_or_missing_publication_scope_skips_all_vector_channels(manager):
+    targets = [("empty", None), ("missing", None)]
+    scope = {"empty": (), "unselected": ("doc",)}
+    text = await manager.search_many(targets, "text", strategy="vector", source_ids_by_config=scope)
+    image = await manager.search_chunk_vectors_by_vector(
+        targets, [1.0] * 16, top_k=2, requested_sources=2, source_ids_by_config=scope,
+    )
+    events = await manager.search_event_scores("event", dict(targets), source_ids_by_config=scope)
+    assert not text.sections and not image.sections and not events
+    assert not manager._slots
+
+
 async def test_cold_batch_opens_one_engine_and_reuses_it_without_aliasing(manager):
     async with asyncio.timeout(60):
         async with manager._access.read_batch({"z": None, "a": None}) as first:
@@ -98,3 +110,58 @@ async def test_cancelling_a_partial_batch_unwinds_earlier_readers_in_id_order(ma
             assert not a.lock.locked()
     assert not manager._lifecycle_gate.locked()
     assert not z.lock.locked()
+
+
+async def test_stale_slot_cannot_answer_by_falling_back_to_a_single_source(manager, tmp_path):
+    slot = _warm(manager, "source")
+    slot.engine.search = AsyncMock()
+    slot.engine.recall_vectors = AsyncMock()
+    moved = SimpleNamespace(config={"engine": {"data_dir": str(tmp_path / "moved")}})
+    for ranked in (False, True):
+        with pytest.raises(ConfigurationError):
+            await manager.search_many(
+                [("source", moved)], "query", strategy="vector", include_ranked_candidates=ranked,
+            )
+    slot.engine.search.assert_not_awaited()
+    slot.engine.recall_vectors.assert_not_awaited()
+    assert not manager._lifecycle_gate.locked()
+    assert not slot.lock.locked()
+
+
+async def test_separate_stores_recall_only_their_partitions_and_rank_together(manager, tmp_path, monkeypatch):
+    from aimlab.sag.core.adapters import VectorRecord
+
+    separate = SimpleNamespace(config={"engine": {"data_dir": str(tmp_path / "another")}})
+    targets = [("a", None), ("b", None), ("c", separate)]
+    published = {scid: (f"doc-{scid}",) for scid, _ in targets}
+    query = [1.0, 0.0] * 8
+    weaker = [0.8, 0.6] * 8
+    embeds = []
+    for owner, source in (targets[0], targets[2]):
+        await manager.provision(owner, source)
+        resources = manager._slots[owner].engine.resources
+        embed = AsyncMock(return_value=query)
+        monkeypatch.setattr(resources.embedding, "generate", embed)
+        embeds.append(embed)
+        for collection in ("source_chunks", "event_vectors_wide"):
+            records = []
+            # Both stores contain matching IDs. A global allowlist on either store would leak rows.
+            for scid in published:
+                payload = {"data_source_id": scid, "source_id": f"doc-{scid}"}
+                vector = weaker if scid == "b" else query
+                vectors = {"content_vector": vector}
+                if collection == "event_vectors_wide":
+                    vectors["title_vector"] = vector
+                records.append(VectorRecord(f"{owner}-{scid}", payload, vectors))
+            assert (await resources.vector.upsert(collection, records)).failure_count == 0
+
+    text = await manager.search_many(targets, "text", strategy="vector", top_k=2, source_ids_by_config=published)
+    image = await manager.search_chunk_vectors_by_vector(
+        targets, query, top_k=3, requested_sources=3, source_ids_by_config=published,
+    )
+    scores = await manager.search_event_scores("event", dict(targets), source_ids_by_config=published)
+    assert [s.chunk_id for s in text.sections] == ["a-a", "c-c"]
+    assert [s.chunk_id for s in image.sections] == ["a-a", "c-c", "a-b"]
+    assert set(scores) == {("a", "a-a"), ("b", "a-b"), ("c", "c-c")}
+    assert [embed.await_count for embed in embeds] == [2, 2]
+    assert set(manager._slots) == {"a", "c"}

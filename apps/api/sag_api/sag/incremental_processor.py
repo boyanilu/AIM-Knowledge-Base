@@ -34,10 +34,6 @@ ProgressCallback = Callable[[int, int], Awaitable[None]]
 
 log = get_logger("sag.incremental")
 
-# The engine only reports extraction progress every 10th chunk; its durable
-# per-chunk checkpoint is read at this cadence to fill the gaps for display.
-EXTRACTION_PROGRESS_POLL_SECONDS = 1.0
-
 _KNOWLEDGE_EVENT_REQUIREMENTS = {
     "zh": (
         '对于书籍、报告、论文等非新闻文档，"事项"也包括可独立理解的观点、事实、定义、\n'
@@ -209,11 +205,8 @@ class IncrementalDocumentProcessor:
                 await asyncio.sleep(0.2)
 
         reported_chunks = -1
-        extraction_poller: asyncio.Task[None] | None = None
 
         async def report_progress(completed: int, total: int) -> None:
-            # Engine reports and checkpoint polls interleave; forward only counts
-            # that advance (the display write is independently monotonic).
             nonlocal reported_chunks
             if on_progress is None or total <= 0 or completed <= reported_chunks:
                 return
@@ -223,32 +216,7 @@ class IncrementalDocumentProcessor:
             except Exception as exc:  # noqa: BLE001 - display is best effort
                 log.warning("抽取进度更新失败 error_type=%s", type(exc).__name__)
 
-        async def poll_extraction_progress(total: int) -> None:
-            operation_id = request.context.operation_id
-            while reported_chunks < total:
-                await asyncio.sleep(EXTRACTION_PROGRESS_POLL_SECONDS)
-                try:
-                    status = await self._engine.get_operation_status(operation_id)
-                except Exception as exc:  # noqa: BLE001 - display is best effort
-                    log.warning("抽取进度读取失败 error_type=%s", type(exc).__name__)
-                    continue
-                summary = status.extraction_progress if status is not None else None
-                # A checkpoint for a different chunk set says nothing about this run.
-                if not isinstance(summary, dict) or summary.get("chunk_total") != total:
-                    continue
-                succeeded = summary.get("chunk_succeeded")
-                if isinstance(succeeded, int) and 0 <= succeeded <= total:
-                    await report_progress(succeeded, total)
-
-        async def stop_extraction_poller() -> None:
-            nonlocal extraction_poller
-            if extraction_poller is not None:
-                extraction_poller.cancel()
-                await asyncio.gather(extraction_poller, return_exceptions=True)
-                extraction_poller = None
-
         async def observer(event: StageEvent) -> None:
-            nonlocal extraction_poller
             stages = {
                 StageName.PARSE: "parsing",
                 StageName.CHUNK: "chunking",
@@ -258,19 +226,20 @@ class IncrementalDocumentProcessor:
             if event.type == StageEventType.STARTED and event.stage in stages:
                 await _report_stage(on_stage, stages[event.stage])
                 if event.stage == StageName.EXTRACT and event.total:
-                    # The start event already carries the chunk total: publish 0/N
-                    # now rather than waiting for the engine's first (10th-chunk) report.
                     await report_progress(event.completed or 0, event.total)
-                    if on_progress is not None and extraction_poller is None:
-                        extraction_poller = asyncio.create_task(poll_extraction_progress(event.total))
             elif event.stage == StageName.EXTRACT and event.type == StageEventType.PROGRESS:
                 await report_progress(event.completed or 0, event.total or 0)
             elif event.stage == StageName.EXTRACT and event.type == StageEventType.SUCCEEDED:
-                await stop_extraction_poller()
                 await _report_stage(on_stage, "finalizing")
-            elif event.stage == StageName.EXTRACT and event.type == StageEventType.FAILED:
-                await stop_extraction_poller()
 
+        if on_progress is not None:
+            # Observer cadence is excluded from durable requests. Reapply it on
+            # every run, including requests persisted before per-chunk callbacks.
+            options = request.extraction_options
+            execution = options.execution.model_copy(update={"progress_interval": 1})
+            request = request.model_copy(
+                update={"extraction_options": options.model_copy(update={"execution": execution})}
+            )
         poller = asyncio.create_task(poll_pause())
         try:
             result = await self._engine.process_source(request, observer=observer, cancellation=cancellation)
@@ -281,7 +250,6 @@ class IncrementalDocumentProcessor:
         finally:
             poller.cancel()
             await asyncio.gather(poller, return_exceptions=True)
-            await stop_extraction_poller()
         if control_error is not None and (result is None or result.status != "succeeded"):
             raise control_error
         return result

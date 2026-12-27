@@ -210,6 +210,35 @@ async def admitted_document_task(tmp_path):
                 await session.commit()
 
 
+async def test_transient_event_embedding_failure_replays_without_extraction(admitted_document_task, monkeypatch):
+    from aimlab.sag.exceptions import AITransientError
+
+    _, manager, _, models, source, _, _, path = admitted_document_task
+    source_id = source.sag_source_config_id
+    async with manager.use_concurrently(source_id, source) as engine:
+        processor = IncrementalDocumentProcessor(engine, source_id, max_concurrency=1)
+        request = await processor.build_request(path, context=context(source_id), input_id=uuid4().hex)
+        embedding = engine.resources.embedding
+        batch, single = embedding.batch_generate, embedding.generate
+
+        async def unavailable_for_events(inputs):
+            texts = [inputs] if isinstance(inputs, str) else inputs
+            if any(text.startswith("Acme project ") for text in texts):
+                raise AITransientError("rate limited")
+            return await (single if isinstance(inputs, str) else batch)(inputs)
+
+        with monkeypatch.context() as provider:
+            provider.setattr(embedding, "batch_generate", unavailable_for_events)
+            provider.setattr(embedding, "generate", unavailable_for_events)
+            failed = await processor.process(request, should_pause=never_pause)
+        assert failed.status == "failed" and failed.checkpoint == "extract_prepared" and failed.retryable
+        before = list(models.calls)
+        replay = ProcessSourceRequest.model_validate_json(request.model_dump_json())
+        resumed = await processor.process(replay, should_pause=never_pause)
+        assert resumed.status == "succeeded" and resumed.checkpoint == "ready"
+        assert before and models.calls == before
+
+
 async def test_job_persists_raw_identity_with_bound_request_before_first_model_call(admitted_document_task):
     from sag_api.core.db import SessionLocal
     from sag_api.db.models import Job
@@ -814,17 +843,12 @@ async def test_legacy_unfinished_checkpoint_does_not_silently_start_a_new_operat
             await session.commit()
 
 
-async def test_installed_wheel_resumes_successful_and_zero_event_chunks_after_processing_b(tmp_path, monkeypatch):
+async def test_installed_wheel_resumes_successful_and_zero_event_chunks_after_processing_b(tmp_path):
     from aimlab.sag import DataEngine, EngineConfig
     from aimlab.sag.config import EmbeddingConfig, LLMConfig
     from aimlab.sag.pipeline import SearchOptions, SearchRequest, SearchScope
     from document_models import local_models
 
-    from sag_api.sag import incremental_processor
-
-    # Pause in the engine's awaited progress callback. The independent
-    # display poll can report the same count while a later request is in flight.
-    monkeypatch.setattr(incremental_processor, "EXTRACTION_PROGRESS_POLL_SECONDS", _WHEEL_PROCESS_TIMEOUT)
     data_source_id = uuid4().hex
     markdown = tmp_path / "a.md"
     markdown.write_text(
@@ -868,9 +892,9 @@ async def test_installed_wheel_resumes_successful_and_zero_event_chunks_after_pr
                 return True
 
             async def progress(completed, total):
-                if completed >= 10:
+                if completed >= 3:
                     # Hold the single extraction slot until the real pause
-                    # poller has seen the request, before chunk 11 can start.
+                    # poller sees the request, before chunk 4 can start.
                     pause_requested.set()
                     await pause_observed.wait()
 
@@ -879,7 +903,7 @@ async def test_installed_wheel_resumes_successful_and_zero_event_chunks_after_pr
             )
             assert first.failure_code == "cancelled"
             successes = set(first.extraction_progress["succeeded_chunk_ids"])
-            assert len(successes) == 10 < first.extraction_progress["chunk_total"]
+            assert len(successes) == 3 < first.extraction_progress["chunk_total"]
             assert first.extraction_progress["chunk_failed"] == 0
             assert len(models.zero_calls) == 1
             a_calls = list(models.calls)

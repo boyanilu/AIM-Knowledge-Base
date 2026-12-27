@@ -1,4 +1,4 @@
-"""Guard local empty-index changes against publications, imports and other writers."""
+"""Inspect active indexes and guard local empty-index changes against other writers."""
 
 from __future__ import annotations
 
@@ -49,7 +49,6 @@ async def repair_pending(session: AsyncSession) -> bool:
 
 
 async def _writer_active(session: AsyncSession, owner: str | None) -> bool:
-    from sag_api.services.document_images import owns_image_phase
     from sag_api.services.embedding_reset import pending_target
     from sag_api.services.settings_service import EMBEDDING_WRITER_JOBS
 
@@ -66,8 +65,11 @@ async def _writer_active(session: AsyncSession, owner: str | None) -> bool:
         select(Job, Document).outerjoin(Document, Document.id == Job.document_id)
         .where(writers, Job.status == JobStatus.PAUSED).execution_options(populate_existing=True)
     )
-    if any(doc is None or not owns_image_phase(doc, job) for job, doc in paused):
-        return True
+    for job, doc in paused:
+        from sag_api.services.document_images import owns_image_phase
+
+        if doc is None or not owns_image_phase(doc, job):
+            return True
     active = select(OctxOperationLease.owner_token).where(
         OctxOperationLease.expires_at > datetime.now(UTC),
     )
@@ -107,37 +109,43 @@ async def inspect(
     session: AsyncSession, target: Settings, *, owner: str | None = None,
 ) -> tuple[VectorSchemaStatus, tuple[str, ...]]:
     expected = target.effective_embedding_schema_dimensions
-    result = VectorSchemaStatus(status="unsupported", expected_dimensions=expected, index_dimensions=[])
-    if target.sag_vector_provider != "lancedb" or target.sag_relational_provider not in (None, "sqlite"):
-        return result, ()
+    result = VectorSchemaStatus(status="unknown", expected_dimensions=expected, index_dimensions=[])
     try:
-        roots = {Path(target.effective_data_dir).absolute()}
-        for config in await session.scalars(select(Source.config)):
-            custom = ((config or {}).get("engine") or {}).get("data_dir")
-            if custom:
-                roots.add(Path(custom).absolute())
-        data_dirs = tuple(sorted(map(str, roots)))
-        physical = await asyncio.to_thread(vector_schema.inspect_lancedb, data_dirs, target.active_vector_generation)
-        result.index_dimensions = sorted(physical.dimensions)
-        if not physical.dimensions:
+        data_dirs: tuple[str, ...] = ()
+        local = None
+        if target.sag_vector_provider == "lancedb":
+            roots = {Path(target.effective_data_dir).absolute()}
+            for config in await session.scalars(select(Source.config)):
+                custom = ((config or {}).get("engine") or {}).get("data_dir")
+                if custom:
+                    roots.add(Path(custom).absolute())
+            data_dirs = tuple(sorted(map(str, roots)))
+            local = await asyncio.to_thread(vector_schema.inspect_lancedb, data_dirs, target.active_vector_generation)
+            widths = local.dimensions
+        else:
+            widths = await vector_schema.inspect_server_dimensions(target)
+        result.index_dimensions = sorted(widths)
+        if not widths:
             result.status = "missing"
-        elif physical.dimensions == {expected}:
+        elif widths == {expected}:
             result.status = "compatible"
         elif await _writer_active(session, owner):
             result.status = "busy"
         elif await session.scalar(select(Document.id).where(Document.has_publication).limit(1)):
             result.status = "rebuild_required"
-        elif (
-            physical.populated or await _protected_content(session)
-            or await asyncio.to_thread(vector_schema.has_relational_content, data_dirs)
-        ):
+        elif (local is not None and local.populated) or await _protected_content(session):
+            result.status = "protected"
+        elif local is None or target.sag_relational_provider not in (None, "sqlite"):
+            # A remote store cannot be proven empty from local metadata. Require
+            # an explicit full rebuild and never offer local empty-index repair.
+            result.status = "rebuild_required"
+        elif await asyncio.to_thread(vector_schema.has_relational_content, data_dirs):
             result.status = "protected"
         else:
             result.status = "repairable"
         return result, data_dirs
     except Exception as exc:
         log.warning("无法检查向量索引 error_type=%s", type(exc).__name__)
-        result.status = "unknown"
         return result, ()
 
 

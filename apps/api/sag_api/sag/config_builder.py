@@ -24,8 +24,9 @@ from aimlab.sag.config import (
     PostgresConnectionConfig,
     RelationalConfig,
     RuntimeLimits,
+    SQLTLSConfig,
 )
-from aimlab.sag.core.ai.structured import StructuredOutputMode
+from aimlab.sag.core.adapters import build_response_format
 
 from sag_api.core.config import Settings
 
@@ -55,19 +56,12 @@ def require_storage_drivers(settings: Settings) -> None:
 
 
 def _build_vector(settings: Settings, data_dir: str) -> Any:
-    from sag_api.sag.vector_generation import (
-        GenerationElasticsearchConfig,
-        generation_name,
-        install_es_generation_store,
-    )
+    from sag_api.sag.vector_generation import generation_name
 
     generation = getattr(settings, "active_vector_generation", None)
     namespace = generation_name(generation) if generation else None
     provider = settings.sag_vector_provider
     if provider == "lancedb":
-        from sag_api.sag.lancedb_delete import install_lancedb_batch_delete
-
-        install_lancedb_batch_delete()
         if namespace:
             return LanceDBVectorConfig(path=str(Path(data_dir) / "vector-generations" / namespace))
         return None  # EngineConfig 派生 data_dir/lancedb
@@ -81,10 +75,7 @@ def _build_vector(settings: Settings, data_dir: str) -> Any:
             "client_cert": settings.sag_es_client_cert,
             "client_key": settings.sag_es_client_key,
         }
-        if namespace:
-            install_es_generation_store()
-            return GenerationElasticsearchConfig(**connection, namespace=namespace)
-        return ElasticsearchVectorConfig(**connection)
+        return ElasticsearchVectorConfig(**connection, namespace=namespace)
     if provider == "pgvector":
         return PgVectorConfig(
             connection=PostgresConnectionConfig(
@@ -103,26 +94,39 @@ def _build_vector(settings: Settings, data_dir: str) -> Any:
         user = settings.sag_oceanbase_vector_user or settings.sag_oceanbase_user
         password = settings.sag_oceanbase_vector_password
         # Only the same login at the same endpoint may inherit the relational secret.
-        if password is None and (host, port, user) == (
+        tls = settings.sag_oceanbase_vector_tls
+        if (host, port, user) == (
             settings.sag_oceanbase_host, settings.sag_oceanbase_port, settings.sag_oceanbase_user,
         ):
-            password = settings.sag_oceanbase_password
+            if password is None:
+                password = settings.sag_oceanbase_password
+            if tls is None:
+                tls = settings.sag_oceanbase_tls
+        elif settings.sag_oceanbase_tls is not None and tls is None:
+            raise ValueError("分开部署 OceanBase 时，请单独设置 SAG_SAG_OCEANBASE_VECTOR_TLS")
         return OceanBaseVectorConfig(
             connection=OceanBaseConnectionConfig(
                 host=host,
                 port=port,
                 user=user,
                 password=password or "",
+                tls=_sql_tls(tls),
                 database=namespace or settings.sag_oceanbase_vector_database or settings.sag_oceanbase_database,
             )
         )
     raise ValueError(f"不支持的向量后端: {provider}")
 
 
-def _build_relational(settings: Settings) -> RelationalConfig | None:
+def _sql_tls(options: dict[str, str] | None) -> SQLTLSConfig | None:
+    return SQLTLSConfig.model_validate(options) if options is not None else None
+
+
+def _build_relational(settings: Settings, data_dir: str) -> RelationalConfig:
     provider = settings.sag_relational_provider
     if not provider or provider == "sqlite":
-        return None  # EngineConfig 从 data_dir 派生 SQLite
+        return RelationalConfig(
+            provider="sqlite", path=str(Path(data_dir) / "sag.db"), sqlite_busy_timeout_ms=30_000, sqlite_wal=True,
+        )
     if provider == "oceanbase":
         return RelationalConfig(
             provider=provider,
@@ -131,6 +135,7 @@ def _build_relational(settings: Settings) -> RelationalConfig | None:
             user=settings.sag_oceanbase_user,
             password=settings.sag_oceanbase_password,
             database=settings.sag_oceanbase_database,
+            tls=_sql_tls(settings.sag_oceanbase_tls),
         )
     if provider == "mysql":
         return RelationalConfig(
@@ -140,6 +145,7 @@ def _build_relational(settings: Settings) -> RelationalConfig | None:
             user=settings.sag_mysql_user,
             password=settings.sag_mysql_password,
             database=settings.sag_mysql_database,
+            tls=_sql_tls(settings.sag_mysql_tls),
         )
     return RelationalConfig(
         provider=provider,
@@ -151,12 +157,15 @@ def _build_relational(settings: Settings) -> RelationalConfig | None:
     )
 
 
-def _structured_output_mode(settings: Settings) -> StructuredOutputMode:
+def _structured_output_mode(settings: Settings) -> str:
     """映射显式模式；auto 由 SAG LiteLLM seam 首选 schema 并按能力降级。"""
     mode = settings.llm_structured_output_mode
-    if mode == "auto":
-        return StructuredOutputMode.JSON_SCHEMA
-    return StructuredOutputMode(mode)
+    return "json_schema" if mode == "auto" else mode
+
+
+def structured_response_format(settings: Settings, schema: dict[str, Any]) -> dict[str, Any] | None:
+    """Use the extraction model's format selection for the settings probe."""
+    return build_response_format(_structured_output_mode(settings), schema)
 
 
 def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None = None) -> EngineConfig:
@@ -196,7 +205,7 @@ def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None 
             if settings.jev_endpoint
             else None
         ),
-        relational=_build_relational(settings),
+        relational=_build_relational(settings, data_dir),
         vector=_build_vector(settings, data_dir),
         data_dir=data_dir,
         language=overrides.get("language", settings.sag_language),

@@ -153,7 +153,7 @@ async def create_agent(session: AsyncSession, *, name: str, avatar: str = "", pe
     if not name:
         raise ValidationError("Agent 名称不能为空")
     if persona is not None and persona.get("search_strategy") == "multi_jev":
-        EngineManager.require_jev_capabilities(settings)
+        await EngineManager.require_jev_capabilities(settings)
     agent = Agent(name=name, avatar=avatar or name[:1], persona=persona or {})
     session.add(agent)
     await session.commit()
@@ -171,7 +171,7 @@ async def update_agent(
 ) -> Agent:
     agent = await get_agent(session, agent_id)
     if persona is not None and persona.get("search_strategy") == "multi_jev":
-        EngineManager.require_jev_capabilities(settings)
+        await EngineManager.require_jev_capabilities(settings)
     if name is not None:
         agent.name = name
     if avatar is not None:

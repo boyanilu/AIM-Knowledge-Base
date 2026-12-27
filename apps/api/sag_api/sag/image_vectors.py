@@ -16,15 +16,16 @@ from urllib.parse import urlsplit
 
 from aimlab.sag.multimodal import (
     ImageScope,
+    dashscope_base_url,
     embedding_input,
     encode_image_batch,
+    fingerprint_matcher,
     image_data_uri,
     image_hint,
     image_mime,
+    is_qwen_vl_embedding,
 )
 from aimlab.sag.multimodal import image_fingerprints as fingerprint_image
-from aimlab.sag.multimodal.embedding import dashscope_base_url, is_qwen_vl_embedding
-from aimlab.sag.multimodal.fingerprints import fingerprint_matcher
 
 from sag_api.core.config import Settings
 from sag_api.core.errors import ValidationError

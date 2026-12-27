@@ -6,12 +6,10 @@ from cryptography.fernet import Fernet
 from sag_api.core import chatbot_runtime as rt
 from sag_api.core.chatbot_config import Environment
 from sag_api.core.config import settings
-from sag_api.sag.query_adapters import install_query_adapters
 
 
 @pytest.fixture(autouse=True)
 def isolate(monkeypatch):
-    install_query_adapters()
     stock = settings.model_copy(deep=True)
     stock.llm_api_key = "stock-key"
     stock.llm_model = "stock-model"

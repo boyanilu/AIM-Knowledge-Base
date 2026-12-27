@@ -10,7 +10,8 @@ from __future__ import annotations
 import math
 import re
 from typing import TYPE_CHECKING, Any, NamedTuple
-from urllib.parse import quote
+
+from aimlab.sag.readers import ContentQueries, GraphQueries
 
 from sag_api.sag.dto import (
     ChunkInfo,
@@ -20,7 +21,6 @@ from sag_api.sag.dto import (
     RetrievedSection,
     SourceGraphInfo,
 )
-from sag_api.sag.visibility import visible_events, visible_generation
 
 if TYPE_CHECKING:
     from sag_api.db.models import Source
@@ -89,26 +89,6 @@ class ContentReader:
             {source_config_id: sources_by_config.get(source_config_id) for source_config_id in requested_config_ids}
         )
 
-        from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
-        from sqlalchemy import and_, func, or_, select
-
-        section_filters = [
-            and_(
-                SourceEvent.data_source_id == source_config_id,
-                SourceEvent.source_id.in_(source_ids_by_config.get(source_config_id, ())),
-                SourceEvent.chunk_id.in_(chunk_ids),
-            )
-            for source_config_id, chunk_ids in chunk_ids_by_config.items()
-        ]
-        event_filters = [
-            and_(
-                SourceEvent.data_source_id == source_config_id,
-                SourceEvent.source_id.in_(source_ids_by_config.get(source_config_id, ())),
-                SourceEvent.id.in_(event_ids),
-            )
-            for source_config_id, event_ids in direct_event_ids_by_config.items()
-        ]
-        candidate_filters = [*section_filters, *event_filters]
         candidate_limit = min(
             200,
             max(
@@ -122,77 +102,31 @@ class ContentReader:
             1,
             min(8, math.ceil(candidate_limit / max(1, len(chunk_scores)))),
         )
-        chunk_rank = (
-            func.row_number()
-            .over(
-                partition_by=(SourceEvent.data_source_id, SourceEvent.chunk_id),
-                order_by=(SourceEvent.rank.asc(), SourceEvent.id.asc()),
-            )
-            .label("chunk_rank")
-        )
-        ranked_events = (
-            select(
-                SourceEvent.id.label("id"),
-                SourceEvent.data_source_id.label("source_config_id"),
-                SourceEvent.source_id.label("source_id"),
-                SourceEvent.title.label("title"),
-                SourceEvent.summary.label("summary"),
-                SourceEvent.content.label("content"),
-                SourceEvent.category.label("category"),
-                SourceEvent.rank.label("rank"),
-                SourceEvent.parent_id.label("parent_id"),
-                SourceEvent.chunk_id.label("chunk_id"),
-                SourceEvent.start_time.label("start_time"),
-                chunk_rank,
-            )
-            .where(
-                or_(*candidate_filters),
-                SourceEvent.not_deleted(),
-                visible_generation(SourceEvent),
-            )
-            .subquery()
-        )
-        direct_event_ids = {event_id for _source_config_id, event_id in direct_event_scores}
-        rank_condition = ranked_events.c.chunk_rank <= per_chunk_limit
-        if direct_event_ids:
-            rank_condition = or_(
-                rank_condition,
-                ranked_events.c.id.in_(direct_event_ids),
-            )
         sf = await self._access.relational_session_factory(source_config_id)
         async with sf() as session:
-            event_rows = (
-                (
-                    await session.execute(
-                        select(ranked_events)
-                        .where(rank_condition)
-                        .order_by(
-                            ranked_events.c.chunk_rank.asc(),
-                            ranked_events.c.rank.asc(),
-                            ranked_events.c.id.asc(),
-                        )
-                        .limit(candidate_limit)
-                    )
-                )
-                .mappings()
-                .all()
+            queries = GraphQueries(session, source_ids_by_config)
+            event_rows = await queries.candidates(
+                chunks=chunk_ids_by_config,
+                events=direct_event_ids_by_config,
+                limit=candidate_limit,
+                per_chunk=per_chunk_limit,
             )
             events_by_chunk: dict[tuple[str, str], list[Any]] = {}
             for row in event_rows:
-                key = (row["source_config_id"], row["chunk_id"] or "")
+                key = (row.data_source_id, row.chunk_id or "")
                 events_by_chunk.setdefault(key, []).append(row)
             for rows in events_by_chunk.values():
-                rows.sort(key=lambda row: (int(row["rank"] or 0), row["id"]))
+                rows.sort(key=lambda row: (int(row.rank or 0), row.id))
 
             direct_rows = sorted(
-                (row for row in event_rows if (row["source_config_id"], row["id"]) in direct_event_scores),
+                (row for row in event_rows if (row.data_source_id, row.id) in direct_event_scores),
                 key=lambda row: (
-                    -direct_event_scores[(row["source_config_id"], row["id"])],
-                    int(row["rank"] or 0),
-                    row["id"],
+                    -direct_event_scores[(row.data_source_id, row.id)],
+                    int(row.rank or 0),
+                    row.id,
                 ),
             )
-            selected_direct_keys = {(row["source_config_id"], row["id"]) for row in direct_rows}
+            selected_direct_keys = {(row.data_source_id, row.id) for row in direct_rows}
 
             # 每个高相关分块先贡献一个事件，再进入下一轮，避免单个长分块占满结果。
             ordered_chunk_keys = sorted(
@@ -218,34 +152,34 @@ class ContentReader:
             event_rows = []
             for row in [
                 *direct_rows,
-                *(row for row in balanced_rows if (row["source_config_id"], row["id"]) not in selected_direct_keys),
+                *(row for row in balanced_rows if (row.data_source_id, row.id) not in selected_direct_keys),
             ]:
-                normalized_title = re.sub(r"\s+", "", str(row["title"] or "")).casefold()
-                title_key = (row["source_config_id"], normalized_title or row["id"])
+                normalized_title = re.sub(r"\s+", "", str(row.title or "")).casefold()
+                title_key = (row.data_source_id, normalized_title or row.id)
                 if title_key in seen_titles:
                     continue
                 seen_titles.add(title_key)
                 event_rows.append(row)
                 if len(event_rows) >= bounded_event_limit:
                     break
-            event_ids = {row["id"] for row in event_rows}
+            event_ids = {row.id for row in event_rows}
             events = [
                 GraphEventInfo(
-                    id=row["id"],
-                    source_config_id=row["source_config_id"],
-                    source_id=row["source_id"],
-                    title=row["title"] or "未命名事件",
-                    summary=str(row["summary"] or "")[:800],
-                    content=str(row["content"] or "")[:4000],
-                    category=row["category"] or "",
-                    rank=int(row["rank"] or 0),
-                    parent_id=row["parent_id"] if row["parent_id"] in event_ids else None,
-                    chunk_id=row["chunk_id"],
-                    start_time=row["start_time"],
+                    id=row.id,
+                    source_config_id=row.data_source_id,
+                    source_id=row.source_id,
+                    title=row.title or "未命名事件",
+                    summary=str(row.summary or "")[:800],
+                    content=str(row.content or "")[:4000],
+                    category=row.category or "",
+                    rank=int(row.rank or 0),
+                    parent_id=row.parent_id if row.parent_id in event_ids else None,
+                    chunk_id=row.chunk_id,
+                    start_time=row.start_time,
                     score=direct_event_scores.get(
-                        (row["source_config_id"], row["id"]),
+                        (row.data_source_id, row.id),
                         chunk_scores.get(
-                            (row["source_config_id"], row["chunk_id"] or ""),
+                            (row.data_source_id, row.chunk_id or ""),
                             0.0,
                         ),
                     ),
@@ -259,27 +193,7 @@ class ContentReader:
                 bounded_edge_limit,
                 max(bounded_event_limit * 4, bounded_entity_limit * 3),
             )
-            association_rows = (
-                await session.execute(
-                    select(
-                        EventEntity.event_id,
-                        EventEntity.entity_id,
-                        EventEntity.weight,
-                        EventEntity.description,
-                        Entity.name,
-                        Entity.type,
-                        Entity.description.label("entity_description"),
-                    )
-                    .join(Entity, Entity.id == EventEntity.entity_id)
-                    .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                    .where(
-                        EventEntity.event_id.in_(event_ids),
-                        Entity.data_source_id == SourceEvent.data_source_id,
-                    )
-                    .order_by(EventEntity.weight.desc(), EventEntity.created_time.asc())
-                    .limit(association_limit)
-                )
-            ).all()
+            association_rows = await queries.associations(event_ids, limit=association_limit)
 
         heat: dict[str, int] = {}
         entity_rows: dict[str, tuple[str, str, str]] = {}
@@ -336,37 +250,18 @@ class ContentReader:
     ) -> list[EntityInfo]:
         """读取该源的事件—实体图谱，按热度（关联事件数）排序。extract 后才有数据。"""
         await self._access.slot(source_config_id, source)  # 确保引擎 / DB 已初始化
-        from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
-        from sqlalchemy import func, select
-
-        heat = func.count(EventEntity.id)
-        conds = [
-            Entity.data_source_id == source_config_id,
-            visible_events(source_config_id, source_ids),
-        ]
-        if types:
-            conds.append(Entity.type.in_(list(types)))
-        stmt = (
-            select(Entity, heat.label("heat"))
-            .join(EventEntity, EventEntity.entity_id == Entity.id)
-            .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-            .where(*conds)
-            .group_by(Entity.id)
-            .order_by(heat.desc(), Entity.name, Entity.id)
-            .limit(limit)
-        )
         sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as s:
-            rows = (await s.execute(stmt)).all()
+        async with sf() as session:
+            rows = await GraphQueries(session, {source_config_id: source_ids}).entities(types=types, limit=limit)
         return [
             EntityInfo(
                 id=e.id,
                 name=e.name or "",
                 type=e.type or "",
                 description=e.description or "",
-                heat=int(h or 0),
+                heat=int(e.heat or 0),
             )
-            for e, h in rows
+            for e in rows
         ]
 
     async def source_graph(
@@ -386,80 +281,25 @@ class ContentReader:
         保留 expected_event_count 兼容旧调用方。文档计数无法证明已删除事件属于当前世代。
         """
         await self._access.slot(source_config_id, source)
-        from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
-        from sqlalchemy import func, select
-
+        if not source_ids:
+            return SourceGraphInfo()
         sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as s:
-            if not source_ids:
-                return SourceGraphInfo()
-
-            event_scope = visible_events(source_config_id, source_ids)
-
-            # 实体总量必须与当前文档范围一致；否则单文档筛选会把整个信源的
-            # 实体数当成分母，错误显示为“已截断”。
-            total_entities = int(
-                (
-                    await s.execute(
-                        select(func.count(func.distinct(EventEntity.entity_id)))
-                        .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                        .join(Entity, Entity.id == EventEntity.entity_id)
-                        .where(event_scope, Entity.data_source_id == source_config_id)
-                    )
-                ).scalar_one()
-                or 0
-            )
-
-            # 每个文档先取 rank 较小的事件，再在文档之间轮询，兼顾层级根节点与覆盖面。
-            source_rank = (
-                func.row_number()
-                .over(
-                    partition_by=SourceEvent.source_id,
-                    order_by=(SourceEvent.rank.asc(), SourceEvent.created_time.desc()),
-                )
-                .label("source_rank")
-            )
-            ranked = (
-                select(
-                    SourceEvent.id.label("id"),
-                    SourceEvent.source_id.label("source_id"),
-                    SourceEvent.title.label("title"),
-                    SourceEvent.summary.label("summary"),
-                    SourceEvent.category.label("category"),
-                    SourceEvent.rank.label("rank"),
-                    SourceEvent.parent_id.label("parent_id"),
-                    SourceEvent.chunk_id.label("chunk_id"),
-                    SourceEvent.start_time.label("start_time"),
-                    SourceEvent.created_time.label("created_time"),
-                    source_rank,
-                )
-                .where(event_scope)
-                .subquery()
-            )
-            event_rows = (
-                (
-                    await s.execute(
-                        select(ranked)
-                        .order_by(ranked.c.source_rank.asc(), ranked.c.created_time.desc())
-                        .limit(event_limit)
-                    )
-                )
-                .mappings()
-                .all()
-            )
-            event_ids = {row["id"] for row in event_rows}
+        async with sf() as session:
+            queries = GraphQueries(session, {source_config_id: source_ids})
+            total_entities, event_rows = await queries.events_by_input(limit=event_limit)
+            event_ids = {row.id for row in event_rows}
             events = [
                 GraphEventInfo(
-                    id=row["id"],
+                    id=row.id,
                     source_config_id=source_config_id,
-                    source_id=row["source_id"],
-                    title=row["title"] or "未命名事件",
-                    summary=str(row["summary"] or "")[:800],
-                    category=row["category"] or "",
-                    rank=int(row["rank"] or 0),
-                    parent_id=row["parent_id"] if row["parent_id"] in event_ids else None,
-                    chunk_id=row["chunk_id"],
-                    start_time=row["start_time"],
+                    source_id=row.source_id,
+                    title=row.title or "未命名事件",
+                    summary=str(row.summary or "")[:800],
+                    category=row.category or "",
+                    rank=int(row.rank or 0),
+                    parent_id=row.parent_id if row.parent_id in event_ids else None,
+                    chunk_id=row.chunk_id,
+                    start_time=row.start_time,
                 )
                 for row in event_rows
             ]
@@ -468,26 +308,7 @@ class ContentReader:
 
             relation_limit = min(12_000, max(300, event_limit * 2, entity_limit * 2))
             association_limit = min(24_000, relation_limit * 4)
-            association_rows = (
-                await s.execute(
-                    select(
-                        EventEntity.event_id,
-                        EventEntity.entity_id,
-                        EventEntity.weight,
-                        EventEntity.description,
-                        Entity.name,
-                        Entity.type,
-                        Entity.description.label("entity_description"),
-                    )
-                    .join(Entity, Entity.id == EventEntity.entity_id)
-                    .where(
-                        EventEntity.event_id.in_(event_ids),
-                        Entity.data_source_id == source_config_id,
-                    )
-                    .order_by(EventEntity.weight.desc(), EventEntity.created_time.asc())
-                    .limit(association_limit)
-                )
-            ).all()
+            association_rows = await queries.associations(event_ids, limit=association_limit)
 
         # 热度在当前图谱切片中计算；优先保留跨事件出现的实体。
         heat: dict[str, int] = {}
@@ -560,27 +381,14 @@ class ContentReader:
     ) -> list[str]:
         """某实体关联事件的文本片段（用于生成人格）。"""
         await self._access.slot(source_config_id, source)
-        from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
-        from sqlalchemy import select
-
-        stmt = (
-            select(SourceEvent.title, SourceEvent.summary, SourceEvent.content)
-            .join(EventEntity, EventEntity.event_id == SourceEvent.id)
-            .join(Entity, Entity.id == EventEntity.entity_id)
-            .where(
-                EventEntity.entity_id == entity_id,
-                Entity.data_source_id == source_config_id,
-                visible_events(source_config_id, source_ids),
-            )
-            .limit(limit)
-        )
         sf = await self._access.relational_session_factory(source_config_id)
+        async with sf() as session:
+            rows = await GraphQueries(session, {source_config_id: source_ids}).context(entity_id, limit=limit)
         snippets: list[str] = []
-        async with sf() as s:
-            for title, summary, content in (await s.execute(stmt)).all():
-                text = summary or content or title
-                if text:
-                    snippets.append(str(text)[:500])
+        for title, summary, content in rows:
+            text = summary or content or title
+            if text:
+                snippets.append(str(text)[:500])
         return snippets
 
     async def list_chunk_headings(
@@ -593,21 +401,10 @@ class ContentReader:
     ) -> list[dict]:
         """分块大纲：heading + rank（可限定单文档），供 MCP outline。"""
         await self._access.slot(source_config_id, source)
-        from aimlab.sag.db.models import SourceChunk
-        from sqlalchemy import select
-
-        conds = [SourceChunk.data_source_id == source_config_id, visible_generation(SourceChunk)]
-        if doc_sag_id:
-            conds.append(SourceChunk.source_id == doc_sag_id)
-        stmt = (
-            select(SourceChunk.id, SourceChunk.heading, SourceChunk.rank)
-            .where(*conds)
-            .order_by(SourceChunk.rank)
-            .limit(limit)
-        )
         sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as s:
-            rows = (await s.execute(stmt)).all()
+        async with sf() as session:
+            ids = (doc_sag_id,) if doc_sag_id else None
+            rows = await ContentQueries(session, {source_config_id: ids}).headings(limit=limit)
         return [{"chunk_id": cid, "heading": (h or "").strip(), "rank": int(r or 0)} for cid, h, r in rows]
 
     async def get_document_markdown(
@@ -619,18 +416,9 @@ class ContentReader:
     ) -> str | None:
         """读取成功入库时保存的整篇 Markdown；不存在或内容为空时返回 None。"""
         await self._access.slot(source_config_id, source)
-        from aimlab.sag.db.models import Article
-        from sqlalchemy import select
-
         sf = await self._access.relational_session_factory(source_config_id)
         async with sf() as session:
-            content = await session.scalar(
-                select(Article.content).where(
-                    Article.id == article_id,
-                    Article.data_source_id == source_config_id,
-                    visible_generation(Article),
-                )
-            )
+            content = await ContentQueries(session, {source_config_id: (article_id,)}).article(article_id)
         return str(content) if content else None
 
     async def grep_chunks(
@@ -646,31 +434,9 @@ class ContentReader:
         if source_ids is not None and not source_ids:
             return []
         await self._access.ensure_read_runtime({source_config_id: source})
-        from aimlab.sag.db.models import SourceChunk
-        from sqlalchemy import select
-
-        needle = pattern.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        conditions = [
-            SourceChunk.data_source_id == source_config_id,
-            visible_generation(SourceChunk),
-            SourceChunk.content.ilike(f"%{needle}%", escape="\\"),
-        ]
-        if source_ids is not None:
-            conditions.append(SourceChunk.source_id.in_(source_ids))
-        stmt = (
-            select(
-                SourceChunk.id,
-                SourceChunk.heading,
-                SourceChunk.content,
-                SourceChunk.source_id,
-            )
-            .where(*conditions)
-            .order_by(SourceChunk.rank)
-            .limit(limit)
-        )
         sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as s:
-            rows = (await s.execute(stmt)).all()
+        async with sf() as session:
+            rows = await ContentQueries(session, {source_config_id: source_ids}).grep(pattern, limit=limit)
         out = []
         for cid, heading, content, document_source_id in rows:
             text = content or ""
@@ -728,44 +494,16 @@ class ContentReader:
         source: Source,
     ) -> ImageReferenceChunks:
         """Return one bounded page and whether it covers all possible references."""
-        from aimlab.sag.db.models import SourceChunk
-        from sqlalchemy import case, or_, select
-
         paths = {path for path in image_paths if path}
         if not paths or not publication_id:
             return ImageReferenceChunks([], True)
         await self._access.ensure_read_runtime({source_config_id: source})
 
-        columns = (SourceChunk.content, SourceChunk.raw_content)
-
-        def mentions(values: set[str]):
-            terms = {spelling for value in values for spelling in (value, quote(value, safe="/"))}
-            return or_(*(
-                column.contains(term, autoescape=True) for column in columns for term in sorted(terms)
-            ))
-
-        # A partially percent-encoded filename may match neither spelling.
-        # HTML can also use character references, even in the /images/ separator.
-        # Only the Markdown parser in the caller can prove an exact reference.
-        possible = or_(
-            mentions({path.rsplit("/", 1)[-1] for path in paths}),
-            *(column.like("%/images/%!%%", escape="!") for column in columns),
-            *(column.ilike("%<img%&%") for column in columns),
-        )
-        stmt = (
-            select(SourceChunk.id, SourceChunk.heading, SourceChunk.content, SourceChunk.raw_content, SourceChunk.rank)
-            .where(
-                SourceChunk.data_source_id == source_config_id,
-                SourceChunk.source_id == publication_id,
-                visible_generation(SourceChunk),
-                possible,
-            )
-            .order_by(case((mentions(paths), 0), else_=1), SourceChunk.rank, SourceChunk.id)
-            .limit(_IMAGE_REFERENCE_LIMIT + 1)
-        )
         factory = await self._access.relational_session_factory(source_config_id)
         async with factory() as session:
-            rows = (await session.execute(stmt)).all()
+            rows = await ContentQueries(session, {source_config_id: (publication_id,)}).image_references(
+                paths, limit=_IMAGE_REFERENCE_LIMIT + 1,
+            )
         chunks = [
             ChunkInfo(
                 chunk_id=row.id, publication_id=publication_id, heading=row.heading or "",
@@ -786,49 +524,25 @@ class ContentReader:
         """读取某分块的完整原文（引用/搜索溯源）。不存在返回 None。"""
 
         await self._access.slot(source_config_id, source)
-        from aimlab.sag.db.models import SourceChunk
-        from sqlalchemy import select
-
-        conditions = [
-            SourceChunk.id == chunk_id, SourceChunk.data_source_id == source_config_id, visible_generation(SourceChunk),
-        ]
-        if source_ids is not None:
-            conditions.append(SourceChunk.source_id.in_(source_ids))
         sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as s:
-            row = (await s.execute(select(SourceChunk).where(*conditions))).scalar_one_or_none()
-            if row is None:
-                return None
-            raw = row.raw_content or ""
-            span = None
-            # A split table repeats its header. Only the data rows are contiguous
-            # in the published Markdown. Keep the original offsets when available.
-            metadata = row.extra_data if isinstance(row.extra_data, dict) else {}
-            if (
-                metadata.get("header_repeated") and isinstance(row.references, list)
-                and all(isinstance(ref, str) for ref in row.references)
-            ):
-                from aimlab.sag.db.models import ArticleSection
-
-                sections = await s.execute(
-                    select(ArticleSection.raw_content, ArticleSection.extra_data)
-                    .where(
-                        ArticleSection.article_id == row.source_id,
-                        ArticleSection.generation_id == row.generation_id,
-                        ArticleSection.id.in_(row.references),
-                    )
-                    .order_by(ArticleSection.order_index)
-                )
-                rows = []
-                for text, extra in sections:
-                    info = extra.get("section_metadata") if isinstance(extra, dict) else None
-                    if text and isinstance(info, dict) and info.get("role") == "table_row":
-                        rows.append((text, info))
-                if rows:
-                    raw = "".join(text for text, _ in rows)
-                    start, end = rows[0][1].get("start_index"), rows[-1][1].get("end_index")
-                    if type(start) is int and type(end) is int:
-                        span = (start, end)
+        async with sf() as session:
+            row = await ContentQueries(session, {source_config_id: source_ids}).chunk(chunk_id)
+        if row is None:
+            return None
+        raw = row.raw_content or ""
+        span = None
+        # A split table repeats its header. Only the data rows are contiguous
+        # in the published Markdown. Keep the original offsets when available.
+        rows = []
+        for text, extra in row.repeated_header_sections:
+            info = extra.get("section_metadata") if isinstance(extra, dict) else None
+            if text and isinstance(info, dict) and info.get("role") == "table_row":
+                rows.append((text, info))
+        if rows:
+            raw = "".join(text for text, _ in rows)
+            start, end = rows[0][1].get("start_index"), rows[-1][1].get("end_index")
+            if type(start) is int and type(end) is int:
+                span = (start, end)
         return ChunkInfo(
             chunk_id=row.id,
             publication_id=row.source_id,

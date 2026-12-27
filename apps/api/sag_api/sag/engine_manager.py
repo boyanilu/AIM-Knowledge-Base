@@ -16,8 +16,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from aimlab.sag import DataEngine, EngineConfig
+from aimlab.sag import DataEngine, EngineConfig, EngineRuntime
 from aimlab.sag.operations import DeleteDataSourceRequest, DeleteSourceRequest, OperationResult, ProcessSourceRequest
+from aimlab.sag.storage import VectorDeleteCallback
 
 from sag_api.core.config import Settings
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
@@ -25,9 +26,9 @@ from sag_api.core.errors import ConfigurationError, ServiceUnavailableError, Vec
 from sag_api.core.logging import get_logger
 from sag_api.enums import (
     SEARCH_STRATEGIES,
-    SEARCH_STRATEGY_REQUIREMENTS,
     normalize_search_strategy,
 )
+from sag_api.sag.adapters import build_adapters
 from sag_api.sag.config_builder import build_engine_config
 from sag_api.sag.content_reader import ContentReader, ImageReferenceChunks
 from sag_api.sag.dto import (
@@ -42,9 +43,7 @@ from sag_api.sag.dto import (
 )
 from sag_api.sag.engine_access import EngineAccess
 from sag_api.sag.errors import map_sag_errors
-from sag_api.sag.event_embeddings import install_event_embedding_recovery
 from sag_api.sag.incremental_processor import IncrementalDocumentProcessor, ProgressCallback
-from sag_api.sag.lancedb_delete import VectorDeleteCallback, delete_data_source
 from sag_api.sag.search_reader import SearchReader, search_source_timeout_seconds
 from sag_api.sag.universe_cursor import (
     decode_universe_cursor,
@@ -60,31 +59,6 @@ log = get_logger("sag")
 StageCallback = Callable[[str], Awaitable[None]]
 RequestFactory = Callable[[IncrementalDocumentProcessor, EngineConfig, Settings], Awaitable[ProcessSourceRequest]]
 PauseCheck = Callable[[], Awaitable[bool]]
-
-_SQLITE_LOCK_RETRIES = 4
-
-
-async def _commit_with_sqlite_lock_retry(session: Any, pending: Any | None = None) -> None:
-    """Commit one SQLite write through short-lived writer contention.
-
-    PostgreSQL and non-lock failures are never retried. After a failed commit,
-    SQLAlchemy rolls pending inserts out of the unit of work, so callers may pass
-    the row that must be re-added before the next attempt.
-    """
-    from sqlalchemy.exc import OperationalError
-
-    for attempt in range(_SQLITE_LOCK_RETRIES):
-        try:
-            await session.commit()
-            return
-        except OperationalError as error:
-            locked = "database is locked" in str(error).lower()
-            if not locked or attempt == _SQLITE_LOCK_RETRIES - 1:
-                raise
-            await session.rollback()
-            if pending is not None:
-                session.add(pending)
-            await asyncio.sleep(0.08 * (2**attempt))
 
 
 class _DocumentAdmissionYielded(Exception):
@@ -152,6 +126,7 @@ class _EngineLifecycleGate:
 class _Slot:
     engine: DataEngine
     config: EngineConfig
+    runtime: EngineRuntime | None = None
     lock: _EngineLifecycleGate = field(default_factory=_EngineLifecycleGate)
     state_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     idle: asyncio.Event = field(default_factory=asyncio.Event)
@@ -194,9 +169,7 @@ class _Slot:
 
 class EngineManager:
     def __init__(self, settings: Settings):
-        from sag_api.sag.query_adapters import install_query_adapters
-
-        install_query_adapters()
+        self._adapters = build_adapters()
         self._settings = settings
         self._slots: dict[str, _Slot] = {}
         self._create_lock = asyncio.Lock()
@@ -207,7 +180,6 @@ class EngineManager:
         self._search_configuration_gate = _EngineLifecycleGate()
         self._cache_size = max(1, settings.engine_cache_size)
         self._schema_ready = False
-        self._universe_indexes_ready = False
         # 读侧协作者只依赖 EngineAccess 暴露的四个能力，不反向引用本管理器。
         self._access = EngineAccess(self)
         self._universe = UniverseReader(self._access)
@@ -271,7 +243,7 @@ class EngineManager:
             raise ValueError("Cannot remove the active vector generation")
         base = build_engine_config(self._settings.model_copy(update={"active_vector_generation": None}))
         data_dirs = {base.data_dir, *(self._config_for(source).data_dir for source in sources)}
-        await discard_destination(base, generation, data_dirs)
+        await discard_destination(base, generation, data_dirs, active_generation=active)
 
     async def _relational_session_factory(self, source_config_id: str, source: Source | None = None) -> Any:
         """0.8.2 起 引擎无全局会话工厂;经引擎注入的 RelationalStore 访问关系库。"""
@@ -288,96 +260,6 @@ class EngineManager:
         slot = await self._slot(source_config_id, source)
         return slot.engine.resources.embedding
 
-    async def _ensure_universe_query_indexes(self, engine: Any) -> None:
-        """Best-effort composite indexes for bounded timeline and neighbor reads."""
-        if self._universe_indexes_ready:
-            return
-        self._universe_indexes_ready = True
-        try:
-            from aimlab.sag.db.models import EventEntity, SourceEvent
-            from sqlalchemy import inspect
-
-            specs = (
-                (
-                    "idx_universe_event_timeline",
-                    SourceEvent.data_source_id,
-                    SourceEvent.start_time,
-                    SourceEvent.created_time,
-                    SourceEvent.id,
-                ),
-                (
-                    "idx_universe_event_category_timeline",
-                    SourceEvent.data_source_id,
-                    SourceEvent.category,
-                    SourceEvent.start_time,
-                    SourceEvent.created_time,
-                    SourceEvent.id,
-                ),
-                (
-                    "idx_universe_entity_event_timeline",
-                    EventEntity.entity_id,
-                    EventEntity.created_time,
-                    EventEntity.weight,
-                    EventEntity.event_id,
-                ),
-                (
-                    "idx_universe_event_entity_weight",
-                    EventEntity.event_id,
-                    EventEntity.weight,
-                    EventEntity.entity_id,
-                ),
-            )
-
-            def create_missing(sync_connection) -> None:  # noqa: ANN001
-                dialect = sync_connection.dialect.name
-                if dialect in {"sqlite", "postgresql"}:
-                    preparer = sync_connection.dialect.identifier_preparer
-                    quote = preparer.quote
-                    for name, *columns in specs:
-                        table = preparer.format_table(columns[0].table)
-                        column_names = ", ".join(quote(column.name) for column in columns)
-                        sync_connection.exec_driver_sql(
-                            f"CREATE INDEX IF NOT EXISTS {quote(name)} ON {table} ({column_names})"
-                        )
-
-                    table = quote(SourceEvent.__table__.name)
-                    source = quote(SourceEvent.data_source_id.name)
-                    category = quote(SourceEvent.category.name)
-                    start = quote(SourceEvent.start_time.name)
-                    created = quote(SourceEvent.created_time.name)
-                    event_id = quote(SourceEvent.id.name)
-                    effective_time = f"COALESCE({start}, {created})"
-                    expression_indexes = (
-                        (
-                            "idx_universe_event_effective_timeline",
-                            f"{source}, {effective_time}, {event_id}",
-                        ),
-                        (
-                            "idx_universe_event_category_effective_timeline",
-                            f"{source}, {category}, {effective_time}, {event_id}",
-                        ),
-                    )
-                    for name, columns in expression_indexes:
-                        sync_connection.exec_driver_sql(
-                            f"CREATE INDEX IF NOT EXISTS {quote(name)} ON {table} ({columns})"
-                        )
-                else:
-                    # MySQL 8 can reject valid SourceEvent inserts with error 3751 on
-                    # a COALESCE(datetime, timestamp) functional index. Do not attach
-                    # dialect-specific Index objects to the global engine metadata.
-                    inspector = inspect(sync_connection)
-                    quote = sync_connection.dialect.identifier_preparer.quote
-                    for name, *columns in specs:
-                        table = columns[0].table.name
-                        if not inspector.has_index(table, name):
-                            fields = ", ".join(quote(column.name) for column in columns)
-                            sync_connection.exec_driver_sql(f"CREATE INDEX {quote(name)} ON {quote(table)} ({fields})")
-
-            async with engine.resources.relational.engine().begin() as connection:
-                await connection.run_sync(create_missing)
-        except Exception:  # noqa: BLE001 - indexes are an optimization, never availability
-            log.exception("创建知识宇宙查询索引失败，继续使用现有索引")
-
     # 门面策略(sag_api 对外) → SAG 引擎实际接收的策略名。
     # 门面提供更细粒度的可选项(如 multi_es_fast/precise),而引擎 mode
     # 默认已经是 fast;此处保留翻译点是为了给后续 precise 变体和 telemetry 区分留位置。
@@ -388,110 +270,90 @@ class EngineManager:
         "multi_jev": "pruned_expand_jev",
     }
 
-    _VECTOR_PROVIDER_LEXICAL_SUPPORT: dict[str, bool] = {
-        "lancedb": True,
-        "es": True,
-        "pgvector": False,
-        "oceanbase": False,
-    }
-
-    def _vector_provider_supports_lexical(self) -> bool:
-        return self._VECTOR_PROVIDER_LEXICAL_SUPPORT.get(self._settings.sag_vector_provider, False)
-
-    def _strategy_missing_capabilities(self, strategy: str) -> tuple[str, ...]:
-        requirements = SEARCH_STRATEGY_REQUIREMENTS.get(strategy, frozenset())
-        missing: list[str] = []
-        for capability in requirements:
-            if capability == "lexical_search" and not self._vector_provider_supports_lexical():
-                missing.append(capability)
-            elif capability == "jev" and not self._settings.jev_endpoint:
-                missing.append(capability)
-        return tuple(missing)
-
-    def _effective_search_strategy(self, requested: str | None) -> str:
+    def _effective_search_strategy(self, requested: str | None, *, vector: Any = None) -> str:
         """校验请求的门面策略。未识别或能力不满足时按配置策略回退,再兜底 vector。"""
         raw = requested or self._settings.search_strategy
         strategy = normalize_search_strategy(raw)
-        if strategy == "multi_jev":
-            missing = self._strategy_missing_capabilities(strategy)
-            if missing:
-                # Explicit/default JEV selection must never silently change mode.
-                capability = "lexical_search" if "lexical_search" in missing else "jev"
-                reason, message = self._capability_disabled_reason(capability, self._settings.sag_vector_provider)
-                raise ConfigurationError(message, code=reason, stage=ErrorStage.RETRIEVE)
+        report = self.strategies_capability_report(self._settings, vector=vector)
+        if strategy in report["enabled"]:
+            if strategy != raw:
+                log.info("旧检索策略 %s 已按精确模式 multi 执行", raw)
             return strategy
-        if strategy in SEARCH_STRATEGIES:
-            missing = self._strategy_missing_capabilities(strategy)
-            if not missing:
-                if strategy != raw:
-                    log.info("旧检索策略 %s 已按精确模式 multi 执行", raw)
-                return strategy
-            log.warning(
-                "策略 %s 所需能力缺失(%s, provider=%s),按后台默认策略回退",
-                strategy,
-                ",".join(missing),
-                self._settings.sag_vector_provider,
-            )
+        unavailable = report["disabled"].get(strategy)
+        if unavailable:
+            if strategy == "multi_jev":
+                # Explicit/default JEV selection must never silently change mode.
+                raise ConfigurationError(unavailable["message"], code=unavailable["reason"], stage=ErrorStage.RETRIEVE)
+            log.warning("策略 %s 不可用 (%s)，按后台默认策略回退", strategy, unavailable["message"])
         else:
             log.warning("忽略不支持的检索策略 %s", raw)
         fallback = normalize_search_strategy(self._settings.search_strategy)
-        if fallback not in SEARCH_STRATEGIES or self._strategy_missing_capabilities(fallback):
-            fallback = "vector"
-        return fallback
+        return fallback if fallback in report["enabled"] else "vector"
 
     def _engine_strategy(self, facade_strategy: str) -> str:
         """把门面策略翻译成 DataEngine.search 认识的名字。"""
         return self._FACADE_TO_ENGINE_STRATEGY.get(facade_strategy, facade_strategy)
 
     @classmethod
-    def _capability_disabled_reason(cls, capability: str, provider: str) -> tuple[str, str] | None:
-        """给定缺失的能力名 + 当前 provider,产出 (reason_code, 用户可读文案)。"""
-        if capability == "lexical_search":
-            return (
-                "vector_provider_lacks_lexical",
-                f"当前向量存储 ({provider}) 不支持 BM25 词法检索，无法启用该检索模式。",
-            )
-        if capability == "jev":
-            return ("jev_not_configured", "尚未配置 JEV 精排服务，请先保存服务地址。")
-        return None
+    def strategies_capability_report(cls, settings: Settings, *, vector: Any = None) -> dict[str, Any]:
+        """Translate engine capabilities into the public mode names and disabled messages."""
+        from aimlab.sag import available_strategies
 
-    @classmethod
-    def strategies_capability_report(cls, settings: Settings) -> dict[str, Any]:
-        """探测每个门面策略在当前部署下是否可用,供 /capabilities 直接透传给前端。
-
-        无需持有 EngineManager 实例——所有判据只来自 settings。
-        """
         provider = settings.sag_vector_provider
-        supports_lexical = cls._VECTOR_PROVIDER_LEXICAL_SUPPORT.get(provider, False)
+        availability = available_strategies(provider if vector is None else vector, jev=bool(settings.jev_endpoint))
         enabled: list[str] = []
         disabled: dict[str, dict[str, str]] = {}
         for strategy in sorted(SEARCH_STRATEGIES):
-            requirements = SEARCH_STRATEGY_REQUIREMENTS.get(strategy, frozenset())
-            missing: list[tuple[str, str]] = []
-            for capability in sorted(requirements, key=lambda value: value != "lexical_search"):
-                if (
-                    capability == "lexical_search" and not supports_lexical
-                    or capability == "jev" and not settings.jev_endpoint
-                ):
-                    reason = cls._capability_disabled_reason(capability, provider)
-                    if reason is not None:
-                        missing.append(reason)
-            if missing:
-                # 只呈现第一个原因即可满足 UI 灰置 + tooltip 展示。
-                reason_code, message = missing[0]
-                disabled[strategy] = {"reason": reason_code, "message": message}
-            else:
+            missing = availability[cls._FACADE_TO_ENGINE_STRATEGY[strategy]]
+            if not missing:
                 enabled.append(strategy)
+                continue
+            if "lexical_search" in missing:
+                reason = "vector_provider_lacks_lexical"
+                message = f"当前向量存储 ({provider}) 不支持 BM25 词法检索，无法启用该检索模式。"
+                if provider == "oceanbase":
+                    message = {
+                        "oceanbase_requires_4.3.5.1": "OceanBase 词法检索要求 V4.3.5 BP1 或更高版本。",
+                        "oceanbase_fts_incomplete": "OceanBase 全文索引缺失或配置不匹配，请检查索引。",
+                    }.get(
+                        getattr(vector, "lexical_unavailable_reason", None),
+                        "尚未确认 OceanBase 全文索引可用，请稍后重试。",
+                    )
+            elif "jev" in missing:
+                reason, message = "jev_not_configured", "尚未配置 JEV 精排服务，请先保存服务地址。"
+            else:
+                reason, message = "missing_search_capability", f"检索缺少所需能力 {', '.join(missing)}。"
+            disabled[strategy] = {"reason": reason, "message": message}
         return {"enabled": enabled, "disabled": disabled}
 
     @classmethod
-    def require_jev_capabilities(cls, settings: Settings) -> None:
+    async def inspect_strategies(cls, settings: Settings) -> dict[str, Any]:
+        """Settings reads must never initialize the engine or create vector tables."""
+        if settings.sag_vector_provider != "oceanbase":
+            return cls.strategies_capability_report(settings)
+        from sag_api.sag.config_builder import _build_vector
+
+        try:
+            config = _build_vector(settings, settings.data_dir)
+            vector = build_adapters().create_vector_store("oceanbase", config=config)
+            try:
+                async with asyncio.timeout(5):
+                    await vector.detect_lexical_support()
+                return cls.strategies_capability_report(settings, vector=vector)
+            finally:
+                await vector.close()
+        except Exception as exc:
+            log.warning("无法确认 OceanBase 全文索引状态 (%s)", type(exc).__name__)
+            return cls.strategies_capability_report(settings)
+
+    @classmethod
+    async def require_jev_capabilities(cls, settings: Settings) -> None:
         """Reject explicit JEV activation before publishing incompatible settings."""
-        unavailable = cls.strategies_capability_report(settings)["disabled"].get("multi_jev")
+        unavailable = (await cls.inspect_strategies(settings))["disabled"].get("multi_jev")
         if unavailable is not None:
             raise ConfigurationError(unavailable["message"], code=unavailable["reason"])
 
-    def _config_for(self, source: Source | None) -> Any:
+    def _config_for(self, source: Source | None) -> EngineConfig:
         overrides = None
         if source is not None and source.config:
             overrides = source.config.get("engine")
@@ -551,70 +413,6 @@ class EngineManager:
         if shared:
             self._schema_ready = True
 
-    async def _ensure_source_config(
-        self,
-        source_config_id: str,
-        source: Source | None = None,
-        engine: Any | None = None,
-    ) -> None:
-        """Ensure the aimlab-sag parent row exists before derived data is written.
-
-        0.8.2 把 0.7.1 的 ``SourceConfig`` 换成 ``DataSource``,且无全局会话工厂;
-        这里经注入的 engine 访问关系库。SAG 专属的 octx 向量复用元数据
-        (原 target_config)改存 SAG 元库 ``Source.config``,不再写入引擎库
-        (迁移注记:向量复用信任暂降级为关闭,导出走向量重建的安全路径)。
-        """
-        from aimlab.sag.db import DataSource
-        from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-
-        effective_engine = engine
-        if effective_engine is None:
-            slot = await self._slot(source_config_id, source)
-            effective_engine = slot.engine
-
-        name = str(getattr(source, "name", "") or f"sag-{source_config_id[-8:]}")[:100]
-        description = str(getattr(source, "description", "") or "created by sag EngineManager")[:255]
-        try:
-            session_factory = effective_engine.resources.relational.session_factory()
-            async with session_factory() as session:
-                existing = await session.get(DataSource, source_config_id)
-                if existing is not None:
-                    return
-                data_source = DataSource(
-                    id=source_config_id,
-                    name=name,
-                    description=description,
-                )
-                session.add(data_source)
-                try:
-                    await _commit_with_sqlite_lock_retry(session, data_source)
-                except IntegrityError:
-                    # Another process may have provisioned the same source between
-                    # our read and insert. Treat that race as success only when the
-                    # parent row is now present.
-                    await session.rollback()
-                    if await session.get(DataSource, source_config_id) is None:
-                        raise
-        except SQLAlchemyError as error:
-            from sag_api.core.errors import UpstreamError
-
-            log.exception("信源父记录初始化失败 source_config_id=%s", source_config_id)
-            raise UpstreamError(
-                "信源引擎初始化失败，请稍后重试",
-                layer=ErrorLayer.STORE,
-                stage=ErrorStage.PERSIST,
-            ) from error
-
-    async def _configure_sqlite_document_store(self, engine: Any) -> None:
-        """Apply bounded writer contention settings to the engine's SQLite store."""
-        if self._settings.sag_relational_provider not in (None, "sqlite"):
-            return
-        from sqlalchemy import text
-
-        async with engine.resources.relational.session_factory()() as session:
-            await session.execute(text("PRAGMA journal_mode=WAL"))
-            await session.execute(text("PRAGMA busy_timeout=30000"))
-
     async def _slot(self, source_config_id: str, source: Source | None = None) -> _Slot:
         slot = self._slots.get(source_config_id)
         if slot is not None and not slot.closing:
@@ -626,23 +424,27 @@ class EngineManager:
                 async with self._lifecycle_gate.write():
                     log.info("构造引擎 source_config_id=%s", source_config_id)
                     config = self._config_for(source)
-                    engine = DataEngine(
-                        config,
-                        data_source_id=source_config_id,
-                        health_check=False,
+                    # A live slot owns one handle. Its last sibling releases the shared clients.
+                    runtime = next(
+                        (
+                            item.runtime
+                            for item in self._slots.values()
+                            if not item.closing and item.runtime is not None and item.runtime.matches(config)
+                        ),
+                        None,
                     )
-                    with map_sag_errors(stage=ErrorStage.CONFIG):
-                        # 0.8.2:pgvector/oceanbase 等向量后端在 start() 前必须先
-                        # init_schema() 显式创建关系表与向量模式对象,否则 start()
-                        # 抛 StorageInitializationRequiredError。
-                        await self._ensure_engine_schema(engine, data_dir=config.data_dir)
-                        await engine.start()
-                        await self._configure_sqlite_document_store(engine)
+                    if runtime is None:
+                        runtime = EngineRuntime(config, adapters=self._adapters)
+                    engine = runtime.bind(source_config_id, language=config.language, health_check=False)
                     try:
-                        install_event_embedding_recovery(engine)
-                        await self._ensure_source_config(source_config_id, source, engine)
-                        await self._ensure_universe_query_indexes(engine)
-                    except Exception:
+                        with map_sag_errors(stage=ErrorStage.CONFIG):
+                            await self._ensure_engine_schema(engine, data_dir=config.data_dir)
+                            await engine.start()
+                        with map_sag_errors(stage=ErrorStage.PERSIST):
+                            name = str(getattr(source, "name", "") or "").strip() or f"sag-{source_config_id[-8:]}"
+                            description = str(getattr(source, "description", "") or "created by sag EngineManager")
+                            await engine.ensure_data_source(name[:100], description[:255])
+                    except BaseException:
                         try:
                             await engine.aclose()
                         except Exception:  # noqa: BLE001 - preserve provisioning error
@@ -651,7 +453,7 @@ class EngineManager:
                                 source_config_id,
                             )
                         raise
-                    slot = _Slot(engine=engine, config=config)
+                    slot = _Slot(engine=engine, config=config, runtime=runtime)
                     self._slots[source_config_id] = slot
                     await self._evict_lru(keep=source_config_id)
         return slot
@@ -848,7 +650,7 @@ class EngineManager:
                 if isinstance(request, DeleteSourceRequest):
                     result = await engine.delete_source(request)
                 else:
-                    result = await delete_data_source(engine, request, on_vector_progress)
+                    result = await engine.delete_data_source(request, on_vector_progress=on_vector_progress)
         log.info(
             "删除操作返回 source_config_id=%s operation=%s status=%s checkpoint=%s",
             source_config_id,

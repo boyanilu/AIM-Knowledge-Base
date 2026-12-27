@@ -1,10 +1,12 @@
 """Exercise the API's real engine adapter against disposable CI databases and a local model."""
 
+import asyncio
 import os
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from aimlab.sag.core.adapters import Filter, VectorQuery
+from aimlab.sag.storage import Filter, VectorQuery
 
 from sag_api.core.config import Settings
 from sag_api.sag import EngineManager
@@ -68,11 +70,68 @@ def _settings(backend, models, tmp_path):
     return settings
 
 
+def _stored_images(settings, source):
+    """Read the dedicated physical destination independently of ImageIndex."""
+    if settings.sag_vector_provider == "es":
+        from elasticsearch import Elasticsearch
+
+        assert settings.active_vector_generation
+        name = f"aim_vectors_{settings.active_vector_generation}-document_images"
+        with Elasticsearch(settings.sag_es_hosts) as client:
+            hits = client.search(index=name, source=["source_id", "id"], size=2)["hits"]["hits"]
+        return [(hit["_source"]["source_id"], hit["_source"]["id"]) for hit in hits]
+
+    import pymysql
+
+    with (
+        pymysql.connect(
+            host=settings.sag_oceanbase_host,
+            port=settings.sag_oceanbase_port,
+            user=settings.sag_oceanbase_user,
+            password=settings.sag_oceanbase_password,
+            database=settings.sag_oceanbase_database,
+        ) as connection,
+        connection.cursor() as cursor,
+    ):
+        cursor.execute("SELECT source_id, id FROM document_images WHERE source_id = %s", (source,))
+        return list(cursor.fetchall())
+
+
+def _check_image_publication(settings, source):
+    from sag_api.sag.image_index_store import ImageScope, image_index
+
+    publication = (source, "image-doc", "revision")
+    width = settings.effective_embedding_schema_dimensions
+    vector = [1.0] + [0.0] * (width - 1)
+    row = {
+        "source_id": source,
+        "document_id": publication[1],
+        "id": "image-doc:1",
+        "assets_dir": "book.assets",
+        "image_path": "a.png",
+        "image_url": "/a.png?publication=revision",
+        "input_fingerprint": "a",
+        "vector": vector,
+    }
+    image_index(settings).merge(publication, width, [row])
+    assert _stored_images(settings, source) == [(source, row["id"])]
+    reopened = image_index(settings)
+    scope = ImageScope(publication=publication)
+    found = reopened.search(vector, scope=scope)
+    assert found and found[0]["id"] == row["id"] and found[0]["score"] == pytest.approx(1.0)
+    assert not list(Path(settings.effective_data_dir).rglob("document_images.lance"))
+    reopened.delete_source(source)
+    assert not list(reopened.rows(scope))
+    assert not _stored_images(settings, source)
+
+
 @pytest.mark.parametrize("backend", _BACKENDS)
 async def test_published_document_survives_restart_then_deletes(backend, tmp_path):
     source = uuid4().hex
     path = tmp_path / "migration.md"
-    path.write_text("# Acme\nAcme Corporation completed the database migration.", encoding="utf-8")
+    path.write_text(
+        "# Acme\nAcme Corporation completed the database migration. 滑油泵检修记录已迁移。", encoding="utf-8"
+    )
     with local_models() as models:
         settings = _settings(backend, models, tmp_path)
         manager = EngineManager(settings)
@@ -87,8 +146,9 @@ async def test_published_document_survives_restart_then_deletes(backend, tmp_pat
         manager = EngineManager(settings)
         try:
             await manager.provision(source)
-            strategies = ("vector", "multi_es_fast") if backend != "oceanbase" else ("vector",)
-            for strategy in strategies:
+            capabilities = await manager.inspect_strategies(settings)
+            assert "multi_es_fast" in capabilities["enabled"], capabilities
+            for strategy in ("vector", "multi_es_fast"):
                 result = await manager.search(
                     source,
                     "Acme database migration",
@@ -101,13 +161,20 @@ async def test_published_document_survives_restart_then_deletes(backend, tmp_pat
             hidden = await manager.search(source, "Acme", strategy="vector", source_ids=(uuid4().hex,))
             assert not hidden.sections
 
-            # A manifest can hide live rows, so verify physical deletion after refresh as well.
+            # A hybrid search can still return vector hits when lexical recall is broken.
             vector = await manager.get_vector_store(source)
+            filters = Filter.eq("data_source_id", source)
+            lexical = VectorQuery(text="油泵", text_fields=("content",), filters=filters, limit=1)
+            [hit] = await vector.query("source_chunks", lexical)
+            assert hit.id and hit.score > 0 and "滑油泵" in hit.payload["content"]
+            await asyncio.to_thread(_check_image_publication, settings, source)
+
+            # A manifest can hide live rows, so verify physical deletion after refresh as well.
             request = range_delete_request(source, "backend-e2e")
             require_delete_completion(request, await manager.delete_data(request))
             collections = ("source_chunks", "event_vectors_wide", "event_entity_vectors", "entity_vectors")
             await vector.publish(collections)
-            query = VectorQuery(filters=Filter.eq("data_source_id", source), limit=1)
+            query = VectorQuery(filters=filters, limit=1)
             for collection in collections:
                 assert not await vector.query(collection, query), collection
         finally:

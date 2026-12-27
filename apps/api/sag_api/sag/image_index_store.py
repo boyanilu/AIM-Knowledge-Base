@@ -6,7 +6,7 @@ from pathlib import Path
 from types import EllipsisType
 from uuid import UUID
 
-from aimlab.sag.config import LanceDBVectorConfig, PgVectorConfig
+from aimlab.sag.config import ElasticsearchVectorConfig, LanceDBVectorConfig, OceanBaseVectorConfig, PgVectorConfig
 from aimlab.sag.exceptions import DatabaseError
 from aimlab.sag.multimodal import (
     IMAGE_BATCH_SIZE,
@@ -17,12 +17,13 @@ from aimlab.sag.multimodal import (
     ImageScope,
     valid_image_vector,
 )
-from aimlab.sag.multimodal.lance import LanceImageStore, image_table_dimensions, image_table_schema
-from aimlab.sag.multimodal.postgres import PgImageStore
 
 from sag_api.core.config import Settings
 from sag_api.sag.config_builder import _build_vector
 from sag_api.sag.vector_generation import generation_name
+
+image_table_schema = ImageIndex.lance_table_schema
+image_table_dimensions = ImageIndex.lance_table_dimensions
 
 # A failed import must not allow an ordinary write to create an empty migration
 # marker. Keep other databases, text search and a full rebuild available.
@@ -42,11 +43,11 @@ def _lancedb_dir(data_dir: str, generation: str | None = None) -> Path:
 
 
 def _open_lancedb(data_dir: str, generation: str | None = None):
-    return LanceImageStore(_lancedb_dir(data_dir, generation)).connect()
+    return ImageIndex.connect_lance(_lancedb_dir(data_dir, generation))
 
 
 def _open_image_table(data_dir: str, generation: str | None = None):
-    return LanceImageStore(_lancedb_dir(data_dir, generation)).open_table()
+    return ImageIndex.open_lance_table(_lancedb_dir(data_dir, generation))
 
 
 def _postgres(settings: Settings | None) -> bool:
@@ -63,6 +64,18 @@ def _pg_config(settings: Settings, generation: str | None) -> PgVectorConfig:
     return config
 
 
+def _server_index(settings: Settings, generation: str | None) -> ImageIndex:
+    if _postgres(settings):
+        return ImageIndex.open(_pg_config(settings, generation))
+    # Always keep the owner database separate from the generation name. This
+    # lets the engine identify interrupted rebuilds owned by this deployment.
+    base = settings.model_copy(update={"active_vector_generation": None})
+    config = _build_vector(base, settings.effective_data_dir)
+    if not isinstance(config, (ElasticsearchVectorConfig, OceanBaseVectorConfig)):
+        raise ValueError("Expected an Elasticsearch or OceanBase image destination")
+    return ImageIndex.open(config, generation=generation_name(generation) if generation else None)
+
+
 def image_index(
     settings: Settings | None = None, *, data_dir: str | None = None, generation: str | None | EllipsisType = ...,
 ) -> ImageIndex:
@@ -77,6 +90,8 @@ def image_index(
             if (db.host, db.port, db.database) in _blocked:
                 raise DatabaseError("旧图片向量迁移未完成，请检查存储后重启或重建全部向量")
             return ImageIndex.open(config)
+        if getattr(settings, "sag_vector_provider", None) in {"es", "oceanbase"}:
+            return _server_index(settings, generation)
     if not data_dir:
         raise ValueError("Missing image index directory")
     return ImageIndex.open(LanceDBVectorConfig(path=str(_lancedb_dir(data_dir, generation))))
@@ -84,7 +99,7 @@ def image_index(
 
 def register_image_generation(settings: Settings, generation: str) -> None:
     if _postgres(settings):
-        base = PgImageStore(_pg_config(settings, None).connection)
+        base = _server_index(settings, None)
         if not base.register_generation(generation_name(generation)):
             raise DatabaseError("图片向量目标库不存在")
 
@@ -127,10 +142,11 @@ def resume_image_generation(settings: Settings, generation: str) -> None:
 
 def generation_exists(settings: Settings, generation: str | None) -> bool:
     """A full reset previews a new database before its creation. Do not create it on read."""
-    if not _postgres(settings) or not generation or generation == settings.active_vector_generation:
+    if not generation or generation == settings.active_vector_generation:
         return True
-    base = PgImageStore(_pg_config(settings, None).connection)
-    return base.database_exists(generation_name(generation))
+    if getattr(settings, "sag_vector_provider", None) in {"pgvector", "oceanbase"}:
+        return _server_index(settings, None).database_exists(generation_name(generation))
+    return True
 
 
 def _local_generations(data_dir: str, generation: str | None):
@@ -155,23 +171,28 @@ def _local_generations(data_dir: str, generation: str | None):
 def deletion_indexes(
     settings: Settings | None, data_dir: str, generation: str | None, *, all_generations: bool,
 ):
-    """Clean the owned PG destination and legacy local generations, including parked assets."""
-    if settings is not None and _postgres(settings):
+    """Clean owned generations, including parked assets and interrupted rebuilds."""
+    if settings is not None and getattr(settings, "sag_vector_provider", None) in {"pgvector", "es", "oceanbase"}:
         active = generation or settings.active_vector_generation
-        yield ImageIndex.open(_pg_config(settings, active))
+        yield _server_index(settings, active)
         if not all_generations:
             return
         # Retiring a generation may have been interrupted by a restart or
         # another reader. Never scan unrelated databases by name prefix.
-        base = _pg_config(settings, None)
+        base = _server_index(settings, None)
         if active:
-            yield ImageIndex.open(base)
-        for name in PgImageStore(base.connection).generation_databases():
+            yield base
+        for name in base.generation_names():
             if not name.startswith("aim_vectors_") or (active and name == generation_name(active)):
                 continue
-            candidate = name.removeprefix("aim_vectors_")
+            try:
+                candidate = UUID(name.removeprefix("aim_vectors_")).hex
+            except ValueError:
+                continue
             if generation_name(candidate) == name:
-                yield ImageIndex.open(_pg_config(settings, candidate))
+                yield _server_index(settings, candidate)
+        if not _postgres(settings):
+            return
     generations = _local_generations(data_dir, generation) if all_generations else (generation,)
     for local in generations:
         yield image_index(data_dir=data_dir, generation=local)

@@ -163,12 +163,12 @@ def _dsh_connection_descriptor(
     )
 
 
-def _capabilities(*, current: bool = False) -> dict:
+async def _capabilities(*, current: bool = False) -> dict:
     from sag_api.core.chatbot_runtime import manager, operation
 
     snapshot = None if current else operation.get()
     active = (snapshot or manager.snapshot()).settings
-    strategy_report = EngineManager.strategies_capability_report(settings)
+    strategy_report = await EngineManager.inspect_strategies(settings)
     return {
         "llm_configured": active.llm_configured,
         "llm_provider": active.llm_provider,
@@ -280,7 +280,7 @@ async def ready(request: Request) -> JSONResponse:
 @router.get("/capabilities")
 async def capabilities() -> dict:
     """能力探测：供前端判断是否已配置 LLM、当前引擎后端等。"""
-    return _capabilities()
+    return await _capabilities()
 
 
 @router.get("/dsh", response_model=DshCapabilityDescriptor)
@@ -462,7 +462,7 @@ async def quick_setup_302(
         session, body.api_key, body.embedding_api_key or body.api_key, body.embedding_provider,
         runtime=request.app.state.knowledge_runtime,
     )
-    return {"config": config, "capabilities": _capabilities(current=True)}
+    return {"config": config, "capabilities": await _capabilities(current=True)}
 
 
 @router.post("/model-setup/deepseek")
@@ -483,7 +483,7 @@ async def quick_setup_deepseek(
         session, body.api_key, body.embedding_api_key, body.embedding_provider,
         runtime=request.app.state.knowledge_runtime,
     )
-    return {"config": config, "capabilities": _capabilities(current=True)}
+    return {"config": config, "capabilities": await _capabilities(current=True)}
 
 
 @_model_config_router.put("/model-config")
@@ -496,7 +496,7 @@ async def update_model_config(
     """保存运行期配置；仅在模型/向量配置实际变化时安全重建引擎。"""
     patch = body.model_dump(exclude_unset=True)
     config = await settings_service.save_model_config(session, patch, runtime=request.app.state.knowledge_runtime)
-    return {"config": config, "capabilities": _capabilities(current=True)}
+    return {"config": config, "capabilities": await _capabilities(current=True)}
 
 
 @router.post("/model-config/mineru/302")
@@ -508,7 +508,7 @@ async def configure_302_mineru(
     """已有 302 LLM/Embedding 用户一键复用服务端保存的 Key 启用 MinerU。"""
     config = await settings_service.save_302_mineru_setup(session)
     await request.app.state.knowledge_runtime.apply_settings(settings, reset_engines=False)
-    return {"config": config, "capabilities": _capabilities(current=True)}
+    return {"config": config, "capabilities": await _capabilities(current=True)}
 
 
 @_model_config_router.post("/model-config/test")

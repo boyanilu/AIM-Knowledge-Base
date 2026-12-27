@@ -173,12 +173,12 @@ async def test_processing_identity_uses_public_adapter_identity(identity_target,
     """An adapter formatter update must invalidate the prior processing identity."""
     from dataclasses import replace
 
-    from aimlab.sag.core.adapters import registry
+    from aimlab.sag.core.adapters import AdapterRegistry
 
     manager, config, range_id, path = identity_target
     before = await manager.document_processing_identity(range_id, str(path))
     name = "create_llm" if kind == "llm" else "create_embedding"
-    original = getattr(registry, name)
+    original = getattr(AdapterRegistry, name)
 
     def updated_adapter(*args, **kwargs):
         client = original(*args, **kwargs)
@@ -186,7 +186,7 @@ async def test_processing_identity_uses_public_adapter_identity(identity_target,
         client.reuse_identity = lambda: replace(identity(), formatter_version="test-new-formatter")
         return client
 
-    monkeypatch.setattr(registry, name, updated_adapter)
+    monkeypatch.setattr(AdapterRegistry, name, updated_adapter)
     after = await manager.document_processing_identity(range_id, str(path))
     assert before["configuration_digest"] != after["configuration_digest"]
 

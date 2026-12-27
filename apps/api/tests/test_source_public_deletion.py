@@ -128,8 +128,9 @@ async def test_source_delete_cancels_transfer_and_binds_its_unactivated_range(de
 
 
 async def test_source_delete_reports_committed_tables_per_range_across_retries(deleting_source):
+    from aimlab.sag.storage import VectorTableResult
+
     from sag_api.jobs.tasks import _delete_source_task_unlocked
-    from sag_api.sag.lancedb_delete import VectorTableResult
     from sag_api.sag.partition import range_delete_request
 
     source_id, _, _, primary, raw, upload_dir = deleting_source
@@ -597,7 +598,7 @@ async def test_upload_binds_the_initialized_document_control_revision(deleting_s
 
 
 async def test_source_delete_sweeps_orphan_vectors_without_graph_rows(document_engine_manager):
-    from aimlab.sag.core.adapters.models import VectorRecord
+    from aimlab.sag.storage import VectorRecord
 
     from sag_api.sag.partition import range_delete_request
 
@@ -631,11 +632,10 @@ async def test_source_delete_sweeps_orphan_vectors_without_graph_rows(document_e
     assert receipts == [("entities", 1), ("events", 1), ("associations", 1), ("chunks", 1)]
 
 
-async def test_empty_graph_sweep_failure_retries_even_with_ready_receipt(document_engine_manager, monkeypatch):
-    from aimlab.sag.core.adapters.models import VectorRecord
+async def test_empty_graph_sweep_failure_retries_before_ready(document_engine_manager, monkeypatch):
+    from aimlab.sag.storage import VectorRecord
     from lancedb.table import AsyncTable
 
-    from sag_api.core.errors import UpstreamError
     from sag_api.sag.partition import range_delete_request
 
     manager = document_engine_manager
@@ -651,17 +651,16 @@ async def test_empty_graph_sweep_failure_retries_even_with_ready_receipt(documen
 
     with monkeypatch.context() as patch:
         patch.setattr(AsyncTable, "delete", fail)
-        with pytest.raises(UpstreamError) as error:
-            await manager.delete_data(request)
-        assert error.value.retryable
+        failed = await manager.delete_data(request)
+        assert failed.status == "failed" and failed.retryable and failed.checkpoint == "delete_hidden"
     assert await store.get_many("source_chunks", ["orphan"])
     assert (await manager.delete_data(request)).status == "succeeded"
     assert not await store.get_many("source_chunks", ["orphan"])
 
 
 async def test_source_vector_batch_replays_after_lost_write_acknowledgement(document_engine_manager, monkeypatch):
-    from aimlab.sag.core.adapters.models import VectorRecord
     from aimlab.sag.db.models import SourceChunk
+    from aimlab.sag.storage import VectorRecord
     from lancedb.table import AsyncTable
 
     from sag_api.sag.partition import range_delete_request
@@ -755,12 +754,12 @@ async def test_actual_source_delete_removes_owned_inputs_and_preserves_another_r
         original_delete = DataEngine.delete_data_source
         fail_once = lost_response
 
-        async def observed_delete(self, request):
+        async def observed_delete(self, request, *, on_vector_progress=None):
             calls.append(request)
             async with SessionLocal() as reader:
                 visible = await reader.get(Job, deleting_job_id)
                 visible_bindings.append((dict(visible.payload["delete_requests"]), raw_a.is_file()))
-            result = await original_delete(self, request)
+            result = await original_delete(self, request, on_vector_progress=on_vector_progress)
             if fail_once:
                 raise RuntimeError("injected response loss after public ready")
             return result

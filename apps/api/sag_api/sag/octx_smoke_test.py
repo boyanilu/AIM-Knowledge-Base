@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from sqlalchemy import func, select
+from aimlab.sag.partitions import inspect_imported_partition
 
 from sag_api.core.error_taxonomy import ErrorCode, ErrorLayer, ErrorStage
 from sag_api.core.errors import ValidationError
@@ -30,14 +30,6 @@ async def smoke_test_installation(
     caller can keep the installation in SHADOW and transition the transfer to
     FAILED — the atomic swap onto ``Source.sag_source_config_id`` is never taken.
     """
-    from aimlab.sag.db.models import (
-        DataSource,
-        Entity,
-        EventEntity,
-        SourceChunk,
-        SourceEvent,
-    )
-
     if sag_session_factory is None:
         raise RuntimeError("0.8.2 无全局会话工厂:smoke test 必须注入 sag_session_factory")
     sessions = sag_session_factory
@@ -52,47 +44,14 @@ async def smoke_test_installation(
         )
 
     async with sessions() as session:
-        if await session.get(DataSource, source_config_id) is None:
-            raise _fail(f"shadow SAG partition missing: {source_config_id}")
-        actual = {
-            "chunks": await session.scalar(
-                select(func.count())
-                .select_from(SourceChunk)
-                .where(SourceChunk.data_source_id == source_config_id)
-            ),
-            "events": await session.scalar(
-                select(func.count())
-                .select_from(SourceEvent)
-                .where(SourceEvent.data_source_id == source_config_id)
-            ),
-            "entities": await session.scalar(
-                select(func.count())
-                .select_from(Entity)
-                .where(Entity.data_source_id == source_config_id)
-            ),
-            "event_entities": await session.scalar(
-                select(func.count())
-                .select_from(EventEntity)
-                .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                .where(SourceEvent.data_source_id == source_config_id)
-            ),
-        }
-        for kind, expected in expected_counts.items():
-            got = int(actual.get(kind) or 0)
-            if got != int(expected):
-                raise _fail(
-                    f"shadow SAG row count mismatch for {kind}: "
-                    f"expected={expected} actual={got}"
-                )
-
-        sample_chunk_id = None
-        if actual.get("chunks"):
-            sample_chunk_id = await session.scalar(
-                select(SourceChunk.id)
-                .where(SourceChunk.data_source_id == source_config_id)
-                .order_by(SourceChunk.id)
-                .limit(1)
-            )
+        inspected = await inspect_imported_partition(session, source_config_id)
+    if inspected is None:
+        raise _fail(f"shadow SAG partition missing: {source_config_id}")
+    actual, sample_chunk_id = inspected
+    for kind, expected in expected_counts.items():
+        got = int(actual.get(kind) or 0)
+        if got != int(expected):
+            raise _fail(f"shadow SAG row count mismatch for {kind}: expected={expected} actual={got}")
 
     if sample_chunk_id is not None:
         try:

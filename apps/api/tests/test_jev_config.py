@@ -232,7 +232,7 @@ async def test_jev_service_rejects_invalid_explicit_fields_before_persisting(jev
     ],
 )
 async def test_enabling_unavailable_jev_rejects_the_entire_save_without_runtime_changes(
-    jev_config_client, relational_provider, vector_provider, endpoint, expected_code,
+    jev_config_client, relational_provider, vector_provider, endpoint, expected_code, monkeypatch,
 ):
     from sag_api.core.db import SessionLocal
     from sag_api.db.models import Setting
@@ -241,6 +241,15 @@ async def test_enabling_unavailable_jev_rejects_the_entire_save_without_runtime_
     client, headers, resets = jev_config_client
     settings.sag_relational_provider = relational_provider
     settings.sag_vector_provider = vector_provider
+    if vector_provider == "oceanbase":
+        from unittest.mock import AsyncMock
+
+        from aimlab.sag.core.adapters import AdapterRegistry
+
+        # No connection to a local database in settings unit tests.
+        adapter = AdapterRegistry().create_vector_store("oceanbase")
+        monkeypatch.setattr(adapter, "detect_lexical_support", AsyncMock(return_value=False), raising=False)
+        monkeypatch.setattr(AdapterRegistry, "create_vector_store", lambda *args, **kwargs: adapter)
     settings.jev_endpoint = None
     response = await client.put(
         "/api/v1/system/model-config", headers=headers,

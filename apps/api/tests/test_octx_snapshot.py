@@ -18,6 +18,7 @@ async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_
         Entity,
         EntityType,
         EventEntity,
+        SAGSourceManifest,
         SourceChunk,
         SourceEvent,
     )
@@ -34,11 +35,20 @@ async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_
     entity_type_id = str(uuid.uuid4())
     relation_id = str(uuid.uuid4())
     original_event_title = "Full imported OCTX title " + ("x" * 300)
+    retired_chunk_id = str(uuid.uuid4())
+    retired_event_id = str(uuid.uuid4())
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'engine.db'}")
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     await create_missing_relation_tables(engine, "normal")
     async with sessions() as session:
         session.add(DataSource(id=source_config_id, name="Snapshot"))
+        session.add(
+            SAGSourceManifest(
+                data_source_id=source_config_id, source_id=article_id, source_type="ARTICLE",
+                operation_id="test", fence_scope="test", fence_token=1,
+                active_generation_id="published", status="ready", chunk_count=1, event_count=1,
+            )
+        )
         session.add(
             Article(
                 id=article_id,
@@ -65,6 +75,7 @@ async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_
         session.add(
             SourceChunk(
                 id=chunk_id,
+                generation_id="published",
                 data_source_id=source_config_id,
                 source_type="ARTICLE",
                 source_id=article_id,
@@ -73,6 +84,12 @@ async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_
                 raw_content="A production export.",
                 rank=0,
                 chunk_length=20,
+            )
+        )
+        session.add(
+            SourceChunk(
+                id=retired_chunk_id, generation_id="retired", data_source_id=source_config_id,
+                source_type="ARTICLE", source_id=article_id, article_id=article_id, content="private draft",
             )
         )
         session.add(
@@ -87,7 +104,18 @@ async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_
         )
         session.add(
             SourceEvent(
+                id=retired_event_id, generation_id="retired", data_source_id=source_config_id,
+                source_type="ARTICLE", source_id=article_id, article_id=article_id,
+                title="private draft", content="draft", summary="", chunk_id=retired_chunk_id,
+            )
+        )
+        await session.flush()
+        session.add(EventEntity(id=str(uuid.uuid4()), event_id=retired_event_id, entity_id=entity_id))
+        session.add(
+            SourceEvent(
                 id=event_id,
+                generation_id="published",
+                parent_id=retired_event_id,
                 data_source_id=source_config_id,
                 source_type="ARTICLE",
                 source_id=article_id,
@@ -180,6 +208,7 @@ async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_
         exported_events = list(package.iter_events())
         assert len(exported_events) == 1
         assert exported_events[0]["title"] == original_event_title
+        assert not exported_events[0].get("parent_id")
         assert exported_events[0]["content"] == "Exported event"
         assert len(list(package.iter_entities())) == 1
 

@@ -1,6 +1,6 @@
 """Image profile and cache compatibility shared by AIM knowledge bundles and SAG."""
 
-from aimlab.sag.multimodal.fingerprints import (
+from aimlab.sag.multimodal import (
     build_image_vector_profile,
     portable_image_fingerprint,
     profile_mismatch,

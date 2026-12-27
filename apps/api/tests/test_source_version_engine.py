@@ -5,7 +5,6 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from aimlab.sag.core.adapters.models import VectorRecord
 from aimlab.sag.db.models import (
     Article,
     ArticleSection,
@@ -17,6 +16,7 @@ from aimlab.sag.db.models import (
     SourceChunk,
     SourceEvent,
 )
+from aimlab.sag.storage import VectorRecord
 from sqlalchemy import delete, insert, select
 
 from sag_api.core.config import Settings
@@ -26,7 +26,6 @@ from sag_api.enums import DocumentStatus
 from sag_api.sag import EngineManager
 from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
 from sag_api.sag.source_version import capture, drop_partition, materialize, verify_partition
-from sag_api.sag.source_version_vectors import SnapshotVectorBatch
 from tests.test_document_durable_processing import admitted_document_task as admitted_document_task
 
 
@@ -185,8 +184,8 @@ async def test_native_version_reuses_vectors_and_restores_only_visible_records(
             assert records[new].payload["data_source_id"] == target
     # Even on an ID collision the fast path may never overwrite live entries.
     legacy.vectors["content_vector"] = _VECTOR
-    with pytest.raises(ValueError, match="batch insert"):
-        await vector.upsert("source_chunks", SnapshotVectorBatch([legacy]))
+    receipt = await vector.insert_many("source_chunks", [legacy])
+    assert receipt.failure_count == 1 and not receipt.succeeded_ids
     unchanged, = await vector.get_many("source_chunks", ["c-legacy"])
     assert unchanged.vectors["content_vector"] == _VECTOR[::-1]
     del record.vectors["content_vector"]
@@ -225,19 +224,20 @@ async def test_missing_vectors_require_rebuild_and_incomplete_graph_is_rejected(
     await verify_partition(manager, source, target, {mapping["new"]: (1, 2), mapping["legacy"]: (1, 0)})
 
 
-async def test_sweep_finds_partial_bulk_writes_after_refresh():
-    from types import SimpleNamespace
+async def test_managed_version_delete_needs_no_second_sweep(manager, monkeypatch):
     from unittest.mock import AsyncMock
 
-    from sag_api.sag.partition import sweep_partition_vectors
-
-    vector = AsyncMock()
-    vector.schema_object_names.return_value = {"source_chunks"}
-    hit = SimpleNamespace(id="partial", payload={"data_source_id": "failed"})
-    vector.query.side_effect = lambda *_: [hit] if vector.publish.await_count and not vector.delete.await_count else []
-    vector.delete.return_value = SimpleNamespace(succeeded_ids=("partial",), failure_count=0)
-    await sweep_partition_vectors(vector, "failed")
-    vector.delete.assert_awaited_once_with("source_chunks", ("partial",))
+    source, _, sessions, vector = await _graph(manager)
+    retired = uuid4().hex
+    async with sessions.begin() as session:
+        session.add(DataSource(id=retired, name=retired))
+    record = VectorRecord("partial", {"data_source_id": retired}, {"vector": _VECTOR})
+    assert (await vector.upsert("entity_vectors", [record])).success_count == 1
+    extra_sweep = AsyncMock()
+    monkeypatch.setattr("sag_api.sag.source_version.sweep_partition_vectors", extra_sweep)
+    await drop_partition(manager, source, retired)
+    extra_sweep.assert_not_awaited()
+    assert not await vector.get_many("entity_vectors", ["partial"])
 
 
 async def test_orphan_vector_cleanup_never_provisions_a_retired_partition(manager):
@@ -322,7 +322,8 @@ async def test_version_holding_source_lease_can_finish_during_delete_maintenance
     assert slot.concurrent_allowed.is_set() and slot.maintenance_requests == 0
 
 
-async def test_invalid_publication_and_dangling_links_never_become_versions(tmp_path, manager):
+@pytest.mark.parametrize("chunk_id", ["c-old", "c-legacy"])
+async def test_invalid_publication_and_dangling_links_never_become_versions(tmp_path, manager, chunk_id):
     source, docs, sessions, _ = await _graph(manager)
     docs[0].control_revision = 0
     with pytest.raises(ValueError, match="inputs"):
@@ -330,7 +331,7 @@ async def test_invalid_publication_and_dangling_links_never_become_versions(tmp_
     docs[0].control_revision = 1
     async with sessions.begin() as session:
         event = await session.get(SourceEvent, "child")
-        event.chunk_id = "c-old"
+        event.chunk_id = chunk_id
     with pytest.raises(ValueError, match="reference"):
         await capture(manager, source, docs, tmp_path, include_vectors=False)
 

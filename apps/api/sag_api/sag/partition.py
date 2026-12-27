@@ -4,15 +4,12 @@ import json
 from hashlib import sha256
 from typing import Any
 
-from aimlab.sag.core.adapters import Filter, VectorQuery
-from aimlab.sag.db.models import DataSource, Entity, KBDocument, SourceEvent
 from aimlab.sag.operations import DeleteDataSourceRequest, DeleteSourceRequest, OperationContext, OperationResult
-from sqlalchemy import and_, delete, select
+from aimlab.sag.storage import VectorTableResult, delete_unpublished_partition_rows
 
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
 from sag_api.core.errors import ConflictError, UpstreamError
 from sag_api.db.base import new_id
-from sag_api.sag.octx_vector_protocol import ROLE_STORAGE
 
 
 def range_delete_request(range_id: str, owner_id: str) -> DeleteDataSourceRequest:
@@ -57,50 +54,20 @@ def require_delete_completion(
 
 
 async def sweep_partition_vectors(vector: Any, partition: str) -> None:
-    """Drain the first page repeatedly. Never skip rows by advancing an offset after deletion."""
-    if not partition or not partition.strip():
-        raise ValueError("A source partition is required")
-    names = await vector.schema_object_names()
-    collections = sorted({collection for collection, _ in ROLE_STORAGE.values()} & names)
-    if not collections:
-        return
-    # A partial Elasticsearch write may not be searchable yet.
-    await vector.publish(collections)
-    request = VectorQuery(filters=Filter.eq("data_source_id", partition), limit=512)
-    for collection in collections:
-        previous: set[str] = set()
-        while hits := await vector.query(collection, request):
-            ids = tuple(hit.id for hit in hits)
-            if any(not hit.id or hit.payload.get("data_source_id") != partition for hit in hits):
-                raise RuntimeError("Out-of-scope partition vector")
-            if len(set(ids)) != len(ids) or previous.intersection(ids):
-                raise RuntimeError("Partition vector sweep did not converge")
-            result = await vector.delete(collection, ids)
-            if result.failure_count or len(result.succeeded_ids) != len(ids) or set(result.succeeded_ids) != set(ids):
-                raise RuntimeError("Incomplete partition vector deletion")
-            await vector.publish((collection,))
-            previous = set(ids)
+    """For unpublished partitions, require every announced table before removing SQL rows."""
+    expected = 0
 
+    async def record_plan(kinds: tuple[str, ...], result: VectorTableResult | None) -> None:
+        nonlocal expected
+        if result is None:
+            expected = len(kinds)
 
-async def delete_partition_rows(sessions: Any, partition: str) -> None:
-    async with sessions.begin() as session:
-        def matches(column):
-            # Keep the indexed comparison and check the bytes as well on case-insensitive stores.
-            if session.get_bind().dialect.name == "mysql":
-                from sqlalchemy import cast
-                from sqlalchemy.dialects.mysql import BINARY
-
-                return and_(column == partition, cast(column, BINARY) == partition.encode())
-            return column == partition
-
-        # MySQL collations can match a different case or a trailing space.
-        found = await session.scalar(select(DataSource.id).where(DataSource.id == partition))
-        if found is not None and found != partition:
-            raise ValueError("Ambiguous source partition")
-        # Events and entities restrict parent deletion. KBDocument has no FK.
-        for model in (SourceEvent, Entity, KBDocument):
-            await session.execute(delete(model).where(matches(model.data_source_id)))
-        await session.execute(delete(DataSource).where(matches(DataSource.id)))
+    receipts = await vector.delete_partition(partition, on_progress=record_plan)
+    if (
+        not expected or not isinstance(receipts, tuple) or len(receipts) != expected
+        or any(not isinstance(item, VectorTableResult) or item.position != i for i, item in enumerate(receipts))
+    ):
+        raise RuntimeError("Incomplete partition vector deletion")
 
 
 async def delete_source_partition(
@@ -110,4 +77,4 @@ async def delete_source_partition(
     if sag_session_factory is None or vector_client is None:
         raise RuntimeError("Missing partition storage")
     await sweep_partition_vectors(vector_client, source_config_id)
-    await delete_partition_rows(sag_session_factory, source_config_id)
+    await delete_unpublished_partition_rows(sag_session_factory, source_config_id)

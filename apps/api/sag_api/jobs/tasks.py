@@ -18,14 +18,6 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from aimlab.sag.operations import (
-    DeleteDataSourceRequest,
-    DeleteSourceRequest,
-    OperationContext,
-    OperationResult,
-    ProcessSourceRequest,
-)
-from aimlab.sag.pipeline import ChunkSetRef, EventSetRef
 from sqlalchemy import ColumnElement, case, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -63,6 +55,15 @@ from sag_api.sag.document_identity import (
 from sag_api.sag.document_vector_identity import refresh_source_vector_identity
 from sag_api.sag.dto import extraction_display_percent
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
+from sag_api.sag.operations import (
+    DeleteDataSourceRequest,
+    DeleteSourceRequest,
+    OperationContext,
+    OperationResult,
+    ProcessSourceRequest,
+    VectorTableResult,
+    document_references,
+)
 from sag_api.sag.partition import range_delete_request, require_delete_completion
 from sag_api.services.document_images import advance_document_images, vector_target
 from sag_api.services.embedding_reset import run_reset
@@ -754,8 +755,7 @@ async def _process_document_unlocked(
             from sag_api.sag.errors import operation_failure
 
             raise operation_failure(result, stage=ErrorStage.EXTRACT)
-        chunks = ChunkSetRef.model_validate(result.result["chunk_ref"])
-        events = EventSetRef.model_validate(result.result["event_ref"])
+        chunks, events = document_references(result)
         if request is None or result.source_id != request.source.descriptor.source_id:
             raise RuntimeError("文档完成结果与持久请求不一致")
         token_usage = int(((result.extraction_progress or {}).get("token_usage") or {}).get("total_tokens") or 0)
@@ -1024,10 +1024,10 @@ async def delete_source_task(session: AsyncSession, job: Job, *, engine_manager:
 async def _delete_source_task_unlocked(
     session: AsyncSession, job: Job, *, engine_manager: EngineManager, job_queue=None,
 ) -> None:
+
     from sag_api.core.config import settings
     from sag_api.enums import OctxTransferStatus
     from sag_api.sag.image_vectors import delete_by_source
-    from sag_api.sag.lancedb_delete import VectorTableResult
     from sag_api.services.deletion_cleanup import (
         octx_document_workspace_dir,
         octx_source_workspace_dir,

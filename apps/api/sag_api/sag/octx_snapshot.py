@@ -11,9 +11,8 @@ from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from sqlalchemy import and_, exists, func, select
+from aimlab.sag.partitions import PublishedPartition
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import aliased
 
 from sag_api.sag.octx_ids import ProducerIdMap
 from sag_api.sag.octx_importer import extraction_model_metadata
@@ -95,12 +94,12 @@ def _octx_extra(value: object) -> dict[str, Any] | None:
     return sanitized if isinstance(sanitized, dict) else None
 
 
-def _event_export_title(event: Any) -> str:
+def _event_export_title(title: str, extra_data: Any) -> str:
     """Restore a complete OCTX title when SAG stores only its display prefix."""
-    extra = _octx_extra(event.extra_data) or {}
+    extra = _octx_extra(extra_data) or {}
     octx = extra.get("octx")
     original = octx.get("original_title") if isinstance(octx, dict) else None
-    return original if isinstance(original, str) and original.strip() else str(event.title)
+    return original if isinstance(original, str) and original.strip() else str(title)
 
 
 async def export_snapshot(
@@ -126,8 +125,6 @@ async def export_snapshot(
     Events without any Entity relation are not exported (OCTX cannot represent
     them); their number is reported as ``SnapshotStats.skipped_events``.
     """
-    from aimlab.sag.db.models import Article, Entity, EventEntity, SourceChunk, SourceEvent
-
     root = Path(workspace)
     if root.exists():
         raise FileExistsError(f"OCTX snapshot workspace already exists: {root}")
@@ -189,25 +186,21 @@ async def export_snapshot(
             )
 
     with ProducerIdMap(producer_state_path) as ids, VectorExportManifest(vector_manifest_path) as vector_manifest:
-        with (knowledge / "index.md").open("x", encoding="utf-8") as index:
-            index.write('---\nokf_version: "1.0"\n---\n# ' + str(source.name) + "\n\n")
-            async with sessions() as session:
-                articles = await session.stream_scalars(
-                    select(Article)
-                    .where(
-                        Article.data_source_id == source_config_id,
-                        Article.id.in_(selected_ids),
+        async with sessions() as session:
+            view = PublishedPartition(session, source_config_id, selected_ids, linked_events_only=True)
+            await view.validate()
+            with (knowledge / "index.md").open("x", encoding="utf-8") as index:
+                index.write('---\nokf_version: "1.0"\n---\n# ' + str(source.name) + "\n\n")
+                async for article in view.rows("articles"):
+                    document_id = ids.exchange_id(
+                        "document", article["id"], extra_data=_octx_extra(article["extra_data"])
                     )
-                    .order_by(Article.id)
-                )
-                async for article in articles:
-                    document_id = ids.exchange_id("document", article.id, extra_data=_octx_extra(article.extra_data))
-                    title = str(article.title or filenames.get(article.id) or "Document")
+                    title = str(article["title"] or filenames.get(article["id"]) or "Document")
                     logical_name = f"{_slug(title)}-{document_id[-8:]}.md"
                     index.write(f"- [{title}](documents/{logical_name})\n")
-                    body = str(article.content or "")
+                    body = str(article["content"] or "")
                     with (concepts / logical_name).open("x", encoding="utf-8") as output:
-                        sag_metadata = document_metadata.get(article.id, {})
+                        sag_metadata = document_metadata.get(article["id"], {})
                         filename = PurePosixPath(
                             str(sag_metadata.get("filename") or logical_name).replace("\\", "/")
                         ).name[:512]
@@ -231,43 +224,27 @@ async def export_snapshot(
                     counts["documents"] += 1
                     await report("documents", counts["documents"], len(selected_ids))
 
-        async with sessions() as session:
-            chunk_total = int(
-                await session.scalar(
-                    select(func.count(SourceChunk.id)).where(
-                        SourceChunk.data_source_id == source_config_id,
-                        SourceChunk.article_id.in_(selected_ids),
-                    )
-                )
-                or 0
-            )
+            chunk_total = await view.count("chunks")
             with (data / "chunks.jsonl").open("x", encoding="utf-8") as output:
-                rows = await session.stream_scalars(
-                    select(SourceChunk)
-                    .where(
-                        SourceChunk.data_source_id == source_config_id,
-                        SourceChunk.article_id.in_(selected_ids),
+                async for chunk in view.rows("chunks"):
+                    if not chunk["article_id"]:
+                        raise ValueError(f"OCTX export does not support unbound chunk: {chunk['id']}")
+                    chunk_exchange_id = ids.exchange_id(
+                        "chunk", chunk["id"], extra_data=_octx_extra(chunk["extra_data"])
                     )
-                    .order_by(SourceChunk.article_id, SourceChunk.rank, SourceChunk.id)
-                    .execution_options(yield_per=500)
-                )
-                async for chunk in rows:
-                    if not chunk.article_id:
-                        raise ValueError(f"OCTX export does not support unbound chunk: {chunk.id}")
-                    chunk_exchange_id = ids.exchange_id("chunk", chunk.id, extra_data=_octx_extra(chunk.extra_data))
                     record = {
                         "id": chunk_exchange_id,
-                        "document_id": ids.exchange_id("document", chunk.article_id),
-                        "ordinal": int(chunk.rank),
-                        "text": str(chunk.content or chunk.raw_content or ""),
+                        "document_id": ids.exchange_id("document", chunk["article_id"]),
+                        "ordinal": int(chunk["rank"]),
+                        "text": str(chunk["content"] or chunk["raw_content"] or ""),
                     }
-                    if chunk.heading:
-                        record["heading"] = str(chunk.heading)
+                    if chunk["heading"]:
+                        record["heading"] = str(chunk["heading"])
                     _write_jsonl(output, record)
                     for role in ("chunk.heading", "chunk.content"):
                         vector_manifest.add(
                             role,
-                            str(chunk.id),
+                            str(chunk["id"]),
                             chunk_exchange_id,
                             input_sha256(render_role_input(role, record)),
                         )
@@ -275,96 +252,34 @@ async def export_snapshot(
                     if counts["chunks"] % 100 == 0 or counts["chunks"] == chunk_total:
                         await report("chunks", counts["chunks"], chunk_total)
 
-            selected_event_filter = (
-                SourceEvent.data_source_id == source_config_id,
-                SourceEvent.article_id.in_(selected_ids),
-                SourceEvent.not_deleted(),
-            )
-
-            def has_entity_relation(event: Any) -> Any:
-                return exists(select(EventEntity.id).where(EventEntity.event_id == event.id)).correlate(event)
-
-            # OCTX rejects an Event that no Entity relation points to
-            # (`event_in_entity_relation`), but the engine legitimately stores one
-            # when extraction yields no usable entity, e.g. only one-character names
-            # such as `k` or `c`, which it discards. Such Events cannot be published,
-            # so leave them out instead of failing the whole export.
-            exportable_event_filter = (*selected_event_filter, has_entity_relation(SourceEvent))
-            skipped_events = int(
-                await session.scalar(
-                    select(func.count(SourceEvent.id)).where(*selected_event_filter, ~has_entity_relation(SourceEvent))
-                )
-                or 0
-            )
+            # OCTX requires an entity relation for every exported event.
+            skipped_events = await view.unlinked_event_count()
             if skipped_events:
                 logger.warning(
                     "OCTX export skipped events without entity relations source_config=%s events=%d",
                     source_config_id,
                     skipped_events,
                 )
-            missing_entities = (
-                await session.scalars(
-                    select(EventEntity.entity_id)
-                    .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                    .outerjoin(
-                        Entity,
-                        (Entity.id == EventEntity.entity_id) & (Entity.data_source_id == source_config_id),
-                    )
-                    .where(*selected_event_filter, Entity.id.is_(None))
-                    .distinct()
-                    .order_by(EventEntity.entity_id)
-                    .limit(20)
-                )
-            ).all()
-            if missing_entities:
-                raise ValueError(
-                    "OCTX event relation references missing or cross-source entity: " + ", ".join(missing_entities[:20])
-                )
-
-            event_total = int(
-                await session.scalar(select(func.count(SourceEvent.id)).where(*exportable_event_filter)) or 0
-            )
-            relation_total = int(
-                await session.scalar(
-                    select(func.count(EventEntity.id))
-                    .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                    .where(*selected_event_filter)
-                )
-                or 0
-            )
-            entity_total = int(
-                await session.scalar(
-                    select(func.count(func.distinct(Entity.id)))
-                    .join(EventEntity, EventEntity.entity_id == Entity.id)
-                    .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                    .where(*selected_event_filter, Entity.data_source_id == source_config_id)
-                )
-                or 0
-            )
+            event_total = await view.count("events")
+            relation_total = await view.count("event_entities")
+            entity_total = await view.count("entities")
 
             with (data / "entities.jsonl").open("x", encoding="utf-8") as output:
-                entity_rows = await session.stream_scalars(
-                    select(Entity)
-                    .join(EventEntity, EventEntity.entity_id == Entity.id)
-                    .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                    .where(*selected_event_filter, Entity.data_source_id == source_config_id)
-                    .distinct()
-                    .order_by(Entity.id)
-                    .execution_options(yield_per=500)
-                )
-                async for entity in entity_rows:
-                    entity_exchange_id = ids.exchange_id("entity", entity.id, extra_data=_octx_extra(entity.extra_data))
+                async for entity in view.rows("entities"):
+                    entity_exchange_id = ids.exchange_id(
+                        "entity", entity["id"], extra_data=_octx_extra(entity["extra_data"])
+                    )
                     record = {
                         "id": entity_exchange_id,
-                        "type": str(entity.type),
-                        "name": str(entity.name),
+                        "type": str(entity["type"]),
+                        "name": str(entity["name"]),
                     }
-                    if entity.description:
-                        record["description"] = str(entity.description)
+                    if entity["description"]:
+                        record["description"] = str(entity["description"])
                     _write_jsonl(output, record)
                     vector_manifest.add(
                         "entity.name",
-                        str(entity.id),
+                        str(entity["id"]),
                         entity_exchange_id,
                         input_sha256(render_role_input("entity.name", record)),
                     )
@@ -376,50 +291,32 @@ async def export_snapshot(
                 (data / "events.jsonl").open("x", encoding="utf-8") as event_output,
                 (relations / "chunk-events.jsonl").open("x", encoding="utf-8") as relation_output,
             ):
-                parent_event = aliased(SourceEvent)
-                event_rows = await session.stream(
-                    select(SourceEvent, parent_event)
-                    .outerjoin(
-                        parent_event,
-                        and_(
-                            parent_event.id == SourceEvent.parent_id,
-                            parent_event.data_source_id == source_config_id,
-                            parent_event.article_id.in_(selected_ids),
-                            parent_event.not_deleted(),
-                            # A skipped parent would leave a dangling parent_id.
-                            has_entity_relation(parent_event),
-                        ),
-                    )
-                    .where(*exportable_event_filter)
-                    .order_by(SourceEvent.id)
-                    .execution_options(yield_per=500)
-                )
-                async for event, selected_parent in event_rows:
-                    event_id = ids.exchange_id("event", event.id, extra_data=_octx_extra(event.extra_data))
+                async for event in view.rows("events", peers=True):
+                    event_id = ids.exchange_id("event", event["id"], extra_data=_octx_extra(event["extra_data"]))
                     record = {
                         "id": event_id,
-                        "title": _event_export_title(event),
-                        "content": str(event.content or event.summary or event.title).strip(),
+                        "title": _event_export_title(event["title"], event["extra_data"]),
+                        "content": str(event["content"] or event["summary"] or event["title"]).strip(),
                     }
                     optional = {
-                        "summary": event.summary,
-                        "category": event.category,
-                        "start_time": event.start_time,
-                        "end_time": event.end_time,
+                        "summary": event["summary"],
+                        "category": event["category"],
+                        "start_time": event["start_time"],
+                        "end_time": event["end_time"],
                     }
                     record.update({key: value for key, value in optional.items() if value})
-                    if selected_parent is not None:
+                    if event["parent_id"] is not None:
                         record["parent_id"] = ids.exchange_id(
                             "event",
-                            selected_parent.id,
-                            extra_data=_octx_extra(selected_parent.extra_data),
+                            event["parent_id"],
+                            extra_data=_octx_extra(event["parent_extra_data"]),
                         )
-                        record["level"] = int(event.level)
+                        record["level"] = int(event["level"])
                     _write_jsonl(event_output, record)
                     for role in ("event.title", "event.content"):
                         vector_manifest.add(
                             role,
-                            str(event.id),
+                            str(event["id"]),
                             event_id,
                             input_sha256(render_role_input(role, record)),
                         )
@@ -427,49 +324,38 @@ async def export_snapshot(
                     if counts["events"] % 100 == 0 or counts["events"] == event_total:
                         await report("events", counts["events"], event_total)
 
-                    if not event.chunk_id:
-                        raise ValueError(f"OCTX event has no chunk relation: {event.id}")
+                    if not event["chunk_id"]:
+                        raise ValueError(f"OCTX event has no chunk relation: {event['id']}")
                     _write_jsonl(
                         relation_output,
                         {
-                            "chunk_id": ids.exchange_id("chunk", event.chunk_id),
+                            "chunk_id": ids.exchange_id("chunk", event["chunk_id"]),
                             "event_id": event_id,
                         },
                     )
                     counts["chunk_events"] += 1
 
             with (relations / "event-entities.jsonl").open("x", encoding="utf-8") as output:
-                relation_rows = await session.stream(
-                    select(EventEntity, SourceEvent, Entity)
-                    .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                    .join(
-                        Entity,
-                        (Entity.id == EventEntity.entity_id) & (Entity.data_source_id == source_config_id),
-                    )
-                    .where(*selected_event_filter)
-                    .order_by(EventEntity.event_id, EventEntity.entity_id, EventEntity.id)
-                    .execution_options(yield_per=500)
-                )
-                async for relation, event, entity in relation_rows:
-                    event_exchange_id = ids.exchange_id("event", relation.event_id)
-                    entity_exchange_id = ids.exchange_id("entity", relation.entity_id)
+                async for relation in view.rows("event_entities", peers=True):
+                    event_exchange_id = ids.exchange_id("event", relation["event_id"])
+                    entity_exchange_id = ids.exchange_id("entity", relation["entity_id"])
                     record = {
                         "event_id": event_exchange_id,
                         "entity_id": entity_exchange_id,
-                        "weight": relation.weight,
+                        "weight": relation["weight"],
                     }
-                    if relation.description:
-                        record["description"] = str(relation.description)
+                    if relation["description"]:
+                        record["description"] = str(relation["description"])
                     _write_jsonl(output, record)
                     relation_exchange_id = f"event_entity:{event_exchange_id}:{entity_exchange_id}"
                     relation_vector_record = {
                         **record,
-                        "event": {"title": _event_export_title(event)},
-                        "entity": {"name": entity.name},
+                        "event": {"title": _event_export_title(relation["event_title"], relation["event_extra_data"])},
+                        "entity": {"name": relation["entity_name"]},
                     }
                     vector_manifest.add(
                         "event_entity.relation",
-                        str(relation.id),
+                        str(relation["id"]),
                         relation_exchange_id,
                         input_sha256(render_role_input("event_entity.relation", relation_vector_record)),
                     )

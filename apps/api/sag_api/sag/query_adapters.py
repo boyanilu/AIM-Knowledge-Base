@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import math
 
+from aimlab.sag.core.adapters import AdapterRegistry, truncate_for_embedding
+
 from sag_api.core import chatbot_runtime
 from sag_api.core.chatbot_config import KEYLESS_API_KEY, error
 from sag_api.core.chatbot_runtime import operation, query_scope, safe_failure
 from sag_api.core.errors import ConfigurationError
+
+# Keep the unwrapped built-ins separate from the query overrides.
+_original = AdapterRegistry()
 
 
 class KeylessEmbeddingAdapter:
@@ -41,13 +46,9 @@ class KeylessEmbeddingAdapter:
         return [item.embedding for item in sorted(response.data, key=lambda item: item.index)]
 
     async def generate(self, text):
-        from aimlab.sag.core.ai.embedding import truncate_for_embedding
-
         return (await self._generate(truncate_for_embedding(text, self.config.max_tokens), 1))[0]
 
     async def batch_generate(self, texts):
-        from aimlab.sag.core.ai.embedding import truncate_for_embedding
-
         if not texts:
             return []
         return await self._generate(
@@ -63,10 +64,6 @@ class KeylessEmbeddingAdapter:
 
 def build_query_adapter(snapshot: chatbot_runtime.Snapshot, kind: str):
     from aimlab.sag.config import EmbeddingConfig, LLMConfig
-    from aimlab.sag.core.adapters.defaults import (
-        OpenAIEmbeddingAdapter,
-        OpenAILLMAdapter,
-    )
 
     from sag_api.sag.config_builder import _structured_output_mode
     from sag_api.sag.embedding_adapters import apply_embedding_policy
@@ -84,7 +81,7 @@ def build_query_adapter(snapshot: chatbot_runtime.Snapshot, kind: str):
             max_retries=settings.llm_max_retries,
             structured_output_mode=_structured_output_mode(settings),
         )
-        return OpenAILLMAdapter(config=config)
+        return _original.create_llm("openai", config=config)
     else:
         connection = snapshot.connections["embedding"]
         config = EmbeddingConfig(
@@ -97,7 +94,7 @@ def build_query_adapter(snapshot: chatbot_runtime.Snapshot, kind: str):
             timeout=snapshot.stock.embedding_timeout,
         )
         if connection.api_key:
-            adapter = OpenAIEmbeddingAdapter(config=config)
+            adapter = _original.create_embedding("openai", config=config)
         else:
             adapter = KeylessEmbeddingAdapter(config)
         return apply_embedding_policy(adapter, config, keyless=not connection.api_key)
@@ -162,24 +159,15 @@ class ScopedAdapter:
         await self.original.close()
 
 
-_adapters_installed = False
-
-
-def install_query_adapters():
-    """Register SAG's contextual AI adapters using the engine's provider API."""
-    global _adapters_installed
-    if _adapters_installed:
-        return
-    from aimlab.sag.core.adapters import defaults, registry
-
+def install_query_adapters(registry: AdapterRegistry) -> None:
+    """Apply query routing to this caller's adapters without modifying SDK defaults."""
     from sag_api.sag.embedding_adapters import apply_embedding_policy
 
-    registry.register("llm", "openai", lambda **kwargs: ScopedAdapter(defaults.OpenAILLMAdapter(**kwargs), "llm"))
+    registry.register("llm", "openai", lambda **kwargs: ScopedAdapter(_original.create_llm("openai", **kwargs), "llm"))
     registry.register(
         "embedding",
         "openai",
         lambda **kwargs: ScopedAdapter(
-            apply_embedding_policy(defaults.OpenAIEmbeddingAdapter(**kwargs), kwargs.get("config")), "embedding"
+            apply_embedding_policy(_original.create_embedding("openai", **kwargs), kwargs.get("config")), "embedding"
         ),
     )
-    _adapters_installed = True

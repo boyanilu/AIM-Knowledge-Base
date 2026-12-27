@@ -38,6 +38,8 @@ def anydoc_api(monkeypatch):
                     monkeypatch.setattr(config, "llm_model", "local")
                     monkeypatch.setattr(config, "llm_base_url", models.base_url)
                     monkeypatch.setattr(config, "llm_api_key", "offline-test-placeholder")
+                    # The fixture implements text embeddings only, even on a multimodal developer setup.
+                    monkeypatch.setattr(config, "embedding_model", "Qwen/Qwen3-Embedding-4B")
                     monkeypatch.setattr(config, "embedding_base_url", models.base_url)
                 # Provisioning precedes the fixture's local model configuration.
                 # Reopen this source using actual production resource eviction.

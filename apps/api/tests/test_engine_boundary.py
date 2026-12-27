@@ -1,76 +1,99 @@
-"""Ratchet the API's engine dependencies and prohibit adapter-to-service cycles."""
+"""Keep engine imports inside the SAG adapter and on its public interfaces."""
 
 import ast
-from collections import defaultdict
+from importlib import import_module
 from importlib.util import resolve_name
 from pathlib import Path
+from types import ModuleType
+
+import pytest
 
 _API = Path(__file__).resolve().parents[1]
-_PUBLIC = {"", "config", "exceptions", "operations", "pipeline", "multimodal", "core.adapters"}
-
-# Each entry is a specific consumer of an internal module. A removed dependency
-# must also disappear here, so it cannot slip back in on the next upgrade.
-_INTERNAL = {
-    "core.adapters.defaults": {"embedding_probe", "query_adapters"},
-    "core.ai.embedding": {"query_adapters"},
-    "core.ai.jev": {"jev_probe"},
-    "core.ai.structured": {"config_builder", "generation/llm"},
-    "core.prompt.manager": {"document_identity"},
-    "core.resources": {"source_version", "vector_reset"},
-    "core.storage.index_schemas": {"lancedb_delete", "vector_generation"},
-    "core.storage.lancedb_store": {"vector_schema"},
-    "core.storage.repositories.bundle": {"source_version", "vector_reset"},
-    "core.storage.runtime": {"vector_generation"},
-    "core.storage.schema": {"vector_reset"},
-    "db": {"document_identity", "engine_manager", "event_embeddings"},
-    "db.models": {
-        "content_reader", "engine_manager", "octx_importer", "octx_smoke_test", "octx_snapshot",
-        "octx_vector_rebuilder", "partition", "source_version", "universe_reader", "vector_reset", "visibility",
-    },
-    "modules.extract.config": {"event_embeddings", "octx_vector_rebuilder"},
-    "modules.extract.prompts": {"document_identity"},
-    "modules.extract.saver": {"event_embeddings", "source_version", "vector_reset"},
-    "modules.extract.schema": {"document_identity"},
-    "modules.load.chunking": {"markdown_images"},
-    "multimodal.embedding": {"image_vectors"},
-    "multimodal.fingerprints": {"image_candidates", "image_vector_compatibility", "image_vectors"},
-    "multimodal.lance": {"image_index_store"},
-    "multimodal.postgres": {"image_index_store"},
-    "utils.batch": {"event_embeddings"},
+_PUBLIC = {
+    "aimlab.sag", "aimlab.sag.config", "aimlab.sag.core.adapters", "aimlab.sag.exceptions",
+    "aimlab.sag.multimodal", "aimlab.sag.operations", "aimlab.sag.partitions", "aimlab.sag.pipeline",
+    "aimlab.sag.readers", "aimlab.sag.storage", "aimlab.sag.vector_rebuild",
 }
 
 
-def _imports(path):
-    package = ".".join(path.relative_to(_API).parent.parts)
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+def _check_export(module, member):
+    if f"{module}.{member}" in _PUBLIC:
+        return
+    package = import_module(module)
+    target = getattr(package, member, None)
+    assert not member.startswith("_") and target is not None and not isinstance(target, ModuleType), (module, member)
+    if hasattr(package, "__all__"):
+        assert member in package.__all__, (module, member)
+    else:
+        # Avoid importing internal ORM models incidentally visible on a public module.
+        assert getattr(target, "__module__", module) == module, (module, member)
+
+
+def _imports(source, package):
+    tree = ast.parse(source)
+    aliases = {}
+    loaders = {"__import__", "import_module"}
+    for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             name = resolve_name("." * node.level + (node.module or ""), package)
-            if name in {"sag_api", "aimlab"}:
-                yield from (name + "." + item.name for item in node.names)
-            else:
-                yield name
+            yield name
+            for item in node.names:
+                full = f"{name}.{item.name}"
+                if name in {"sag_api", "aimlab"}:
+                    yield full
+                if name in _PUBLIC:
+                    _check_export(name, item.name)
+                if full in _PUBLIC:
+                    aliases[item.asname or item.name] = full
+                if full in {"importlib.import_module", "builtins.__import__"}:
+                    loaders.add(item.asname or item.name)
         elif isinstance(node, ast.Import):
-            yield from (item.name for item in node.names)
-        elif isinstance(node, ast.Call) and node.args:
+            for item in node.names:
+                yield item.name
+                if item.name in _PUBLIC or item.name in {"aimlab", "sag_api"}:
+                    aliases[item.asname or item.name] = item.name
+
+    for node in ast.walk(tree):
+        if aliases and isinstance(node, ast.Attribute) and isinstance(node.value, (ast.Name, ast.Attribute)):
+            name = ast.unparse(node.value)
+            root, dot, rest = name.partition(".")
+            owner = aliases[root] + dot + rest if root in aliases else aliases.get(name)
+            if owner in _PUBLIC:
+                _check_export(owner, node.attr)
+            elif owner in {"aimlab", "sag_api"}:
+                yield f"{owner}.{node.attr}"
+        if isinstance(node, ast.Call) and node.args:
             func = node.func
-            if getattr(func, "attr", getattr(func, "id", "")) in {"import_module", "__import__"}:
+            if (isinstance(func, ast.Name) and func.id in loaders) or (
+                isinstance(func, ast.Attribute) and func.attr in {"import_module", "__import__"}
+            ):
                 value = node.args[0]
                 if isinstance(value, ast.Constant) and isinstance(value.value, str):
                     yield value.value
 
 
 def test_engine_imports_and_adapter_direction():
-    internal = defaultdict(set)
     for root in ("sag_api", "sag_agent"):
         for path in (_API / root).rglob("*.py"):
-            relative = path.relative_to(_API).with_suffix("").as_posix()
-            adapter = relative.startswith("sag_api/sag/")
-            for module in _imports(path):
+            adapter = path.is_relative_to(_API / "sag_api" / "sag")
+            package = ".".join(path.relative_to(_API).parent.parts)
+            for module in _imports(path.read_text(encoding="utf-8-sig"), package):
                 if adapter:
                     assert module.split(".")[:2] not in (["sag_api", "jobs"], ["sag_api", "services"]), (path, module)
-                if module.startswith("aimlab.sag."):
-                    name = module.removeprefix("aimlab.sag.")
-                    if name not in _PUBLIC:
-                        consumer = relative.removeprefix("sag_api/").removeprefix("sag/")
-                        internal[name].add(consumer)
-    assert dict(internal) == _INTERNAL
+                if module == "aimlab.sag" or module.startswith("aimlab.sag."):
+                    assert adapter and module in _PUBLIC, (path, module)
+
+
+def test_module_aliases_obey_the_same_boundary():
+    for source in (
+        "import aimlab.sag as sdk\nsdk.core.adapters.defaults.OpenAILLMAdapter",
+        "from aimlab import sag as sdk\nsdk.partitions.Article",
+        "from aimlab.sag.partitions import Article",
+        "from aimlab.sag.core.adapters import defaults",
+    ):
+        with pytest.raises(AssertionError):
+            list(_imports(source, "sag_api.sag"))
+    source = "from importlib import import_module as load\nload('aimlab.sag.db')"
+    assert "aimlab.sag.db" in _imports(source, "sag_api.sag")
+    source = "import aimlab.sag as sdk\nimport json as load\nsdk.DataEngine\nload.loads('{}')"
+    assert set(_imports(source, "sag_api.sag")) == {"aimlab.sag", "json"}

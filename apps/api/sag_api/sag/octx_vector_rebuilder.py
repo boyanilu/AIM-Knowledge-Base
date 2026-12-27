@@ -7,17 +7,12 @@ from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from aimlab.sag.pipeline import chunk_embedding_inputs, event_embedding_inputs, relation_embedding_input
+from aimlab.sag.vector_rebuild import VectorRebuildReader, VectorRebuildRecord
 
 logger = logging.getLogger(__name__)
 
 _REUSE_BATCH_MEMORY_BUDGET_BYTES = 16 * 1024 * 1024
-_VECTOR_COLLECTIONS = {
-    "chunks": "source_chunks",
-    "events": "event_vectors_wide",
-    "entities": "entity_vectors",
-    "event_entities": "event_entity_vectors",
-}
 NativeVectorReader = Callable[[str, Sequence[Any]], Awaitable[list[list[float] | None]]]
 
 
@@ -117,12 +112,13 @@ async def _write(
     *,
     native: bool = False,
 ) -> int:
-    from aimlab.sag.core.adapters import VectorRecord
+    from aimlab.sag.storage import VectorRecord
 
-    from sag_api.sag.source_version_vectors import SnapshotVectorBatch
+    from sag_api.sag.octx_vector_protocol import ROLE_STORAGE
+    from sag_api.sag.source_version_vectors import OPTIONAL_HEADING
 
     collection = "event_vectors_wide" if index == "event_vectors" else index
-    records: list[VectorRecord] = SnapshotVectorBatch() if native else []
+    records: list[VectorRecord] = []
     for document in documents:
         item = dict(document)
         record_id = str(item.pop("id"))
@@ -138,16 +134,21 @@ async def _write(
                 item["source_config_id"] = str(source_config_id)
         records.append(VectorRecord(id=record_id, payload=item, vectors=vectors))
 
-    result = await vector_store.upsert(collection, records)
+    if native:
+        required = {
+            field for role, (table, field) in ROLE_STORAGE.items() if table == collection and role != OPTIONAL_HEADING
+        }
+        if any(not required.issubset(record.vectors) for record in records):
+            raise ValueError("Missing required source version vector")
+        result = await vector_store.insert_many(collection, records)
+    else:
+        result = await vector_store.upsert(collection, records)
     if result.failure_count:
         failed = "; ".join(f"{item.id}: {item.error}" for item in result.failed_items[:5])
         raise RuntimeError(f"OCTX vector batch failed for {collection}: {failed}")
     written = result.success_count
     if written != len(documents):
-        raise RuntimeError(
-            f"OCTX vector batch incomplete for {collection}: "
-            f"expected={len(documents)} actual={written}"
-        )
+        raise RuntimeError(f"OCTX vector batch incomplete for {collection}: expected={len(documents)} actual={written}")
     return written
 
 
@@ -167,8 +168,7 @@ async def rebuild_vectors(
     plan_path: str | Path | None = None,
     prevalidated_vector_valid: bool | None = None,
     local_embedding_identity: dict[str, Any] | None = None,
-    published_queries: dict[str, Any] | None = None,
-    event_payload: Callable | None = None,
+    document_ids: Sequence[str] | None = None,
     native_vectors: NativeVectorReader | None = None,
 ) -> dict[str, int]:
     """Rebuild all SAG vector kinds from one isolated relational partition."""
@@ -176,18 +176,27 @@ async def rebuild_vectors(
         raise ValueError("OCTX vector batch size must be positive")
     if reuse_batch_size < 1:
         raise ValueError("OCTX reused vector batch size must be positive")
-    from aimlab.sag.db.models import Entity, EventEntity, SourceChunk, SourceEvent
 
-    def native_recipe(record: Any) -> bool:
-        return published_queries is not None and not (record.extra_data or {}).get("octx")
+    def native_recipe(record: VectorRebuildRecord) -> bool:
+        return document_ids is not None and not record.extra_data.get("octx")
 
-    def event_content_input(record: Any) -> str:
-        content = record.content or ""
+    def chunk_inputs(record: VectorRebuildRecord) -> tuple[str, str]:
+        heading, content = record.payload["heading"], record.payload["content"]
         if native_recipe(record):
-            from aimlab.sag.modules.extract.config import ExtractBaseConfig
+            return chunk_embedding_inputs(heading, content)
+        return heading or content or "", f"{heading or ''}\n\n{content or ''}"
 
-            content = content[:ExtractBaseConfig.model_fields["embedding_max_length"].default]
-        return f"{record.title}\n\n{content}"
+    def event_inputs(record: VectorRebuildRecord) -> tuple[str, str]:
+        title, content = record.payload["title"], record.payload["content"]
+        if native_recipe(record):
+            return event_embedding_inputs(title, content)
+        return title, f"{title}\n\n{content or ''}"
+
+    def relation_input(record: VectorRebuildRecord) -> str:
+        payload = record.payload
+        if native_recipe(record):
+            return relation_embedding_input(payload["description"], payload["event_id"], payload["entity_id"])
+        return payload["description"] or f"{record.event_title}\n\n{record.entity_name}"
 
     # 0.8.2 无全局客户端/会话工厂:必须由调用方(engine_manager)注入引擎级资源。
     if embedding_client is None or vector_store is None or session_factory is None:
@@ -195,7 +204,7 @@ async def rebuild_vectors(
             "0.8.2 无全局资源:rebuild_vectors 必须注入 session_factory / embedding_client / vector_store"
         )
     embedding = embedding_client
-    sessions = session_factory
+    reader = VectorRebuildReader(session_factory, source_config_id, document_ids=document_ids)
     reusable: set[str] = set()
     reuse_reader = None
     if enable_vector_reuse and package_path is not None and plan_path is not None:
@@ -251,249 +260,129 @@ async def rebuild_vectors(
         checkpoint["current_mode"] = "generate" if not reusable else "mixed"
         return batch_size
 
-    async def batches(model: Any, *, kind: str, size: int, join_event: bool = False):
-        last_id = str(checkpoint.get(model.__tablename__) or "")
+    async def batches(kind: str, *, size: int):
+        cursor = reader.checkpoint_key(kind)
+        last_id = str(checkpoint.get(cursor) or "")
         if verify_checkpoint and (last_id or counts[kind]):
             # A saved cursor outlives the worker and may outlive the backing index.
             # Replay just this collection if its last acknowledged row is gone.
-            rows = await vector_store.get_many(_VECTOR_COLLECTIONS[kind], [last_id]) if last_id else []
+            rows = await vector_store.get_many(reader.collection(kind), [last_id]) if last_id else []
             if not counts[kind] or not any(
                 row.id == last_id and row.payload.get("data_source_id") == source_config_id for row in rows
             ):
-                checkpoint.pop(model.__tablename__, None)
+                checkpoint.pop(cursor, None)
                 counts[kind] = 0
                 last_id = ""
-        while True:
-            async with sessions() as session:
-                statement = select(model)
-                if published_queries is not None:
-                    statement = published_queries[kind]
-                elif join_event:
-                    statement = statement.join(SourceEvent, SourceEvent.id == EventEntity.event_id).where(
-                        SourceEvent.data_source_id == source_config_id
-                    )
-                else:
-                    statement = statement.where(model.data_source_id == source_config_id)
-                if last_id:
-                    statement = statement.where(model.id > last_id)
-                records: Sequence[Any] = (
-                    (await session.execute(statement.order_by(model.id).limit(size))).scalars().all()
-                )
-            if not records:
-                return
+        async for records in reader.batches(kind, after=last_id, batch_size=size):
             checkpoint["current_kind"] = kind
             checkpoint["current_batch_size"] = len(records)
             checkpoint["batch_state"] = "started"
             await persist_checkpoint()
             yield records
-            last_id = str(records[-1].id)
-            checkpoint[model.__tablename__] = last_id
+            checkpoint[cursor] = records[-1].id
             checkpoint["batch_state"] = "completed"
             await persist_checkpoint()
 
-    async for records in batches(
-        SourceChunk,
-        kind="chunks",
-        size=kind_batch_size(("chunk.heading", "chunk.content")),
-    ):
-        content_vectors = await _vectors_for_role(
-            "chunk.content",
-            records,
-            [
-                str(record.content or record.heading or "")
-                if native_recipe(record)
-                else f"{record.heading or ''}\n\n{record.content or ''}"
-                for record in records
-            ],
-            embedding,
-            plan_path=plan_path,
-            reuse_reader=reuse_reader,
-            native_vectors=native_vectors,
-        )
-        heading_vectors = await _vectors_for_role(
-            "chunk.heading",
-            records,
-            [str(record.heading or record.content or "") for record in records],
-            embedding,
-            plan_path=plan_path,
-            reuse_reader=reuse_reader,
-            native_vectors=native_vectors,
-        )
-        documents = [
-            {
-                "id": record.id,
-                "chunk_id": record.id,
-                "source_id": record.source_id,
-                "source_config_id": source_config_id,
-                "generation_id": record.generation_id,
-                "rank": record.rank,
-                "heading": record.heading,
-                "content": record.content or "",
-                "heading_vector": heading_vector,
-                "content_vector": content_vector,
-                "references": record.references or [],
-                "chunk_type": (record.extra_data or {}).get("chunk_type", "TEXT"),
-                "content_length": record.chunk_length,
-            }
-            for record, heading_vector, content_vector in zip(records, heading_vectors, content_vectors, strict=True)
-        ]
-        counts["chunks"] += await _write(vector_store, "source_chunks", documents, native=native_vectors is not None)
-
-    async for records in batches(
-        SourceEvent,
-        kind="events",
-        size=kind_batch_size(("event.title", "event.content")),
-    ):
-        title_vectors = await _vectors_for_role(
-            "event.title",
-            records,
-            [record.title for record in records],
-            embedding,
-            plan_path=plan_path,
-            reuse_reader=reuse_reader,
-            native_vectors=native_vectors,
-        )
-        content_vectors = await _vectors_for_role(
-            "event.content",
-            records,
-            [event_content_input(record) for record in records],
-            embedding,
-            plan_path=plan_path,
-            reuse_reader=reuse_reader,
-            native_vectors=native_vectors,
-        )
-        documents = [
-            event_payload(record, title_vector, content_vector) if event_payload else {
-                "id": record.id,
-                "event_id": record.id,
-                "source_config_id": source_config_id,
-                "source_id": record.source_id,
-                "source_type": record.source_type,
-                "generation_id": record.generation_id,
-                "article_id": record.article_id,
-                "conversation_id": record.conversation_id,
-                "chunk_id": record.chunk_id,
-                "title": record.title,
-                "summary": record.summary,
-                "content": record.content,
-                "category": record.category or "",
-                "entity_ids": [],
-                "title_vector": title_vector,
-                "content_vector": content_vector,
-                "created_time": (record.created_time.isoformat() if record.created_time else None),
-            }
-            for record, title_vector, content_vector in zip(records, title_vectors, content_vectors, strict=True)
-        ]
-        counts["events"] += await _write(vector_store, "event_vectors", documents, native=native_vectors is not None)
-
-    async for records in batches(
-        Entity,
-        kind="entities",
-        size=kind_batch_size(("entity.name",)),
-    ):
-        vectors = await _vectors_for_role(
-            "entity.name",
-            records,
-            [record.name for record in records],
-            embedding,
-            plan_path=plan_path,
-            reuse_reader=reuse_reader,
-            native_vectors=native_vectors,
-        )
-        documents = [
-            {
-                "id": record.id,
-                "entity_id": record.id,
-                "source_config_id": source_config_id,
-                "type": record.type,
-                "name": record.name,
-                "normalized_name": record.normalized_name,
-                "description": record.description or "",
-                "vector": vector,
-                "created_time": (record.created_time.isoformat() if record.created_time else None),
-            }
-            for record, vector in zip(records, vectors, strict=True)
-        ]
-        counts["entities"] += await _write(vector_store, "entity_vectors", documents, native=native_vectors is not None)
-
-    async for records in batches(
-        EventEntity,
-        kind="event_entities",
-        size=kind_batch_size(("event_entity.relation",)),
-        join_event=True,
-    ):
-        relation_ids = [record.id for record in records]
-        async with sessions() as session:
-            relation_context = {
-                str(relation_id): (
-                    str(event_title),
-                    str(entity_name),
-                    str(source_id),
-                    str(generation_id) if generation_id is not None else None,
-                    str(source_type),
-                )
-                for relation_id, event_title, entity_name, source_id, generation_id, source_type in (
-                    await session.execute(
-                        select(
-                            EventEntity.id,
-                            SourceEvent.title,
-                            Entity.name,
-                            SourceEvent.source_id,
-                            SourceEvent.generation_id,
-                            SourceEvent.source_type,
-                        )
-                        .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                        .join(Entity, Entity.id == EventEntity.entity_id)
-                        .where(EventEntity.id.in_(relation_ids))
-                    )
-                ).all()
-            }
-        relation_texts = [
-            str(record.description)
-            if record.description
-            else (
-                f"{record.event_id}-{record.entity_id}"
-                if native_recipe(record)
-                else "\n\n".join(relation_context[str(record.id)][:2])
-            )
-            for record in records
-        ]
-        vectors = await _vectors_for_role(
-            "event_entity.relation",
-            records,
-            relation_texts,
-            embedding,
-            plan_path=plan_path,
-            reuse_reader=reuse_reader,
-            native_vectors=native_vectors,
-        )
-        documents = [
-            {
-                "id": record.id,
-                "event_id": record.event_id,
-                "entity_id": record.entity_id,
-                "source_config_id": source_config_id,
-                "source_id": relation_context[str(record.id)][2],
-                "generation_id": relation_context[str(record.id)][3],
-                "source_type": relation_context[str(record.id)][4],
-                "description": record.description or "",
-                "vector": vector,
-                "created_time": (record.created_time.isoformat() if record.created_time else None),
-                **({
-                    "parent_id": record.event.parent_id,
-                    "article_id": record.event.article_id,
-                    "conversation_id": record.event.conversation_id,
-                    "level": record.event.level,
-                } if published_queries is not None else {}),
-            }
-            for record, vector in zip(records, vectors, strict=True)
-        ]
-        counts["event_entities"] += await _write(
-            vector_store, "event_entity_vectors", documents, native=native_vectors is not None,
-        )
-
-    collections = tuple(collection for kind, collection in _VECTOR_COLLECTIONS.items() if counts[kind])
     try:
+        async for records in batches("chunks", size=kind_batch_size(("chunk.heading", "chunk.content"))):
+            inputs = [chunk_inputs(record) for record in records]
+            content_vectors = await _vectors_for_role(
+                "chunk.content",
+                records,
+                [body for _, body in inputs],
+                embedding,
+                plan_path=plan_path,
+                reuse_reader=reuse_reader,
+                native_vectors=native_vectors,
+            )
+            # Native untitled chunks share their existing body vector. A snapshot
+            # reader must still restore the original heading field, including nulls.
+            heading_indices = [
+                index
+                for index, record in enumerate(records)
+                if native_vectors is not None or not native_recipe(record) or record.payload["heading"]
+            ]
+            heading_vectors = list(content_vectors)
+            if heading_indices:
+                generated = await _vectors_for_role(
+                    "chunk.heading",
+                    [records[index] for index in heading_indices],
+                    [inputs[index][0] for index in heading_indices],
+                    embedding,
+                    plan_path=plan_path,
+                    reuse_reader=reuse_reader,
+                    native_vectors=native_vectors,
+                )
+                for index, vector in zip(heading_indices, generated, strict=True):
+                    heading_vectors[index] = vector
+            documents = [
+                {
+                    **record.payload,
+                    "content": record.payload["content"] or "",
+                    "heading_vector": heading_vector,
+                    "content_vector": content_vector,
+                }
+                for record, heading_vector, content_vector in zip(
+                    records, heading_vectors, content_vectors, strict=True
+                )
+            ]
+            counts["chunks"] += await _write(
+                vector_store, "source_chunks", documents, native=native_vectors is not None
+            )
+
+        async for records in batches("events", size=kind_batch_size(("event.title", "event.content"))):
+            inputs = [event_inputs(record) for record in records]
+            title_vectors = await _vectors_for_role(
+                "event.title",
+                records,
+                [title for title, _ in inputs],
+                embedding,
+                plan_path=plan_path,
+                reuse_reader=reuse_reader,
+                native_vectors=native_vectors,
+            )
+            content_vectors = await _vectors_for_role(
+                "event.content",
+                records,
+                [body for _, body in inputs],
+                embedding,
+                plan_path=plan_path,
+                reuse_reader=reuse_reader,
+                native_vectors=native_vectors,
+            )
+            documents = [
+                {**record.payload, "title_vector": title_vector, "content_vector": content_vector}
+                for record, title_vector, content_vector in zip(records, title_vectors, content_vectors, strict=True)
+            ]
+            counts["events"] += await _write(
+                vector_store, "event_vectors", documents, native=native_vectors is not None
+            )
+
+        for kind, role in (("entities", "entity.name"), ("event_entities", "event_entity.relation")):
+            async for records in batches(kind, size=kind_batch_size((role,))):
+                texts = [record.payload["name"] if kind == "entities" else relation_input(record) for record in records]
+                vectors = await _vectors_for_role(
+                    role,
+                    records,
+                    texts,
+                    embedding,
+                    plan_path=plan_path,
+                    reuse_reader=reuse_reader,
+                    native_vectors=native_vectors,
+                )
+                documents = [
+                    {**record.payload, "vector": vector} for record, vector in zip(records, vectors, strict=True)
+                ]
+                counts[kind] += await _write(
+                    vector_store,
+                    reader.collection(kind),
+                    documents,
+                    native=native_vectors is not None,
+                )
+
+        collections = tuple(
+            reader.collection(kind) for kind in ("chunks", "events", "entities", "event_entities") if counts[kind]
+        )
         if collections:
             await vector_store.publish(collections)
     finally:

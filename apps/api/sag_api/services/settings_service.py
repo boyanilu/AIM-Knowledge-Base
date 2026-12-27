@@ -621,7 +621,7 @@ async def _save_model_config_locked(
     if patch.get("search_strategy") == "multi_jev":
         from sag_api.sag.engine_manager import EngineManager
 
-        EngineManager.require_jev_capabilities(_settings.model_copy(update=candidate))
+        await EngineManager.require_jev_capabilities(_settings.model_copy(update=candidate))
     # Credentials belong to their scoring endpoint; a new destination must not
     # inherit the old secret, including an environment-supplied secret.
     if str(patch.get("jev_api_key") or "").strip():

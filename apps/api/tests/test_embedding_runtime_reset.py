@@ -85,7 +85,7 @@ async def test_dimension_save_resets_only_when_effective_engine_policy_changes(
     monkeypatch.setattr(settings_service, "_MODEL_CONFIG_SAVE_LOCK", asyncio.Lock())
     monkeypatch.setattr(settings_service, "_MODEL_CONFIG_SOURCES", dict(settings_service._MODEL_CONFIG_SOURCES))
     monkeypatch.setattr(system, "settings", configured)
-    monkeypatch.setattr(system, "_capabilities", lambda **_kwargs: {})
+    monkeypatch.setattr(system, "_capabilities", AsyncMock(return_value={}))
 
     database = create_async_engine("sqlite+aiosqlite:///:memory:")
     try:
