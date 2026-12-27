@@ -14,6 +14,8 @@ The vector backend holds text and image indexes together, including each new gen
 
 ES supports `vector`, `multi`, `multi_es_fast` and `multi_jev`. OceanBase in MySQL mode supports the same four modes **after** the API verifies version 4.3.5.1 (BP1) or later and all seven NGRAM(2) full-text indexes. JEV also needs a ranking endpoint. The OB example starts with `vector`. Earlier versions and unverified installations offer only `vector`.
 
+On OceanBase CE 4.3.3.1 and 4.3.4.1 the engine uses exact cosine distance when it cannot create a cosine index. CE 4.3.5.0 can create cosine indexes but still needs the compatibility path for reading raw vectors. Exports and rebuilds can take longer on these versions. See the [engine's OceanBase checks](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/v0.1.0/docs/oceanbase.md).
+
 ## 中文
 
 请另建 Compose 项目，使用可重新导入的测试资料。Elasticsearch 和 OceanBase 仍在**试用**，索引或存储位置改变后可能需要从空库重建。切换后端不会迁移已有知识库。示例使用密码登录，仅 Web 和 API 映射宿主机端口，默认只监听本机。
@@ -21,6 +23,8 @@ ES supports `vector`, `multi`, `multi_es_fast` and `multi_jev`. OceanBase in MyS
 上表中 PG + ES 将应用元数据和引擎关系表放在 PostgreSQL，MySQL + ES 与 OB 则将应用元数据保存在 SQLite。OB 指引擎的关系表与向量表共用一个 OceanBase 租户。文本与图片索引都保存在所选向量后端，重建全部向量时也会一同切换世代。原件和解析图片仍保存在 `sagdata`。DSH local 模式通过 API 访问，桌面端和 DSH embedded 模式不增加驱动。
 
 ES 支持 `vector`、`multi`、`multi_es_fast` 和 `multi_jev`。OceanBase 的 MySQL 模式需确认版本达到 4.3.5.1（BP1）且全部 7 个 NGRAM(2) 全文索引通过校验，才支持这四种模式。JEV 还需配置精排服务。OB 示例默认使用 `vector`，尚未确认或版本过低时仅提供 `vector`。
+
+实测 OceanBase CE 4.3.3.1 和 4.3.4.1 无法建立余弦索引时，引擎会精确计算余弦距离。4.3.5.0 可以建立余弦索引，读取原始向量仍需使用兼容路径。这些版本导出和重建向量可能较慢。详见[引擎的 OceanBase 检查说明](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/v0.1.0/docs/oceanbase.md)。
 
 ## Compose
 
