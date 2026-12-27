@@ -791,14 +791,6 @@ async def _build_export(
         ):
             raise ConflictError("READY document selection changed after export was queued")
         selected_documents = [by_id[item] for item in expected_ids]
-        vector_store = None
-        if include_vectors:
-            try:
-                vector_store = await engine_manager.get_vector_store(source.sag_source_config_id, source)
-            except Exception:
-                logger.warning("knowledge bundle vector storage unavailable source=%s", source.id, exc_info=True)
-                warnings.append({"source_id": source.id, "code": "vectors_unavailable"})
-        session_factory = await engine_manager.get_sag_session_factory(source.sag_source_config_id, source)
         producer_state = snapshots / f"{source.id}.json"
         snapshot_workspace = snapshots / source.id
         save_progress = _source_progress_callback(
@@ -809,14 +801,21 @@ async def _build_export(
             source_count=len(selections),
         )
 
-        async with engine_manager.maintenance(source.sag_source_config_id, source=source):
+        async with engine_manager.maintenance(source.sag_source_config_id, source=source) as engine:
+            vector_store = None
+            if include_vectors:
+                try:
+                    vector_store = engine.resources.vector
+                except Exception:
+                    logger.warning("knowledge bundle vector storage unavailable source=%s", source.id, exc_info=True)
+                    warnings.append({"source_id": source.id, "code": "vectors_unavailable"})
             stats = await export_snapshot(
                 source,
                 selected_documents,
                 snapshot_workspace,
                 selected_article_ids=list(selection["article_ids"]),
                 producer_state_path=producer_state,
-                session_factory=session_factory,
+                session_factory=engine.resources.relational.session_factory(),
                 vector_store=vector_store,
                 embedding_client=None,
                 vector_identity=_embedding_profile(source, selected_documents) if include_vectors else None,

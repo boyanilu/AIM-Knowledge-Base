@@ -14,6 +14,8 @@ _PUBLIC = {
     "aimlab.sag.multimodal", "aimlab.sag.operations", "aimlab.sag.partitions", "aimlab.sag.pipeline",
     "aimlab.sag.readers", "aimlab.sag.storage", "aimlab.sag.vector_rebuild",
 }
+# Live requests must hold a manager lease while using storage and model clients.
+_UNLEASED = {"_vector_store", "get_vector_store", "get_sag_session_factory", "get_sag_embedding"}
 
 
 def _check_export(module, member):
@@ -54,6 +56,8 @@ def _imports(source, package):
                     aliases[item.asname or item.name] = item.name
 
     for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            assert node.attr not in _UNLEASED, (package, node.lineno, node.attr)
         if aliases and isinstance(node, ast.Attribute) and isinstance(node.value, (ast.Name, ast.Attribute)):
             name = ast.unparse(node.value)
             root, dot, rest = name.partition(".")
@@ -73,7 +77,7 @@ def _imports(source, package):
 
 
 def test_engine_imports_and_adapter_direction():
-    for root in ("sag_api", "sag_agent"):
+    for root in ("sag_api", "sag_agent", "scripts"):
         for path in (_API / root).rglob("*.py"):
             adapter = path.is_relative_to(_API / "sag_api" / "sag")
             package = ".".join(path.relative_to(_API).parent.parts)
@@ -90,6 +94,8 @@ def test_module_aliases_obey_the_same_boundary():
         "from aimlab import sag as sdk\nsdk.partitions.Article",
         "from aimlab.sag.partitions import Article",
         "from aimlab.sag.core.adapters import defaults",
+        "manager._vector_store(source_id)",
+        "manager.get_sag_session_factory(source_id)",
     ):
         with pytest.raises(AssertionError):
             list(_imports(source, "sag_api.sag"))

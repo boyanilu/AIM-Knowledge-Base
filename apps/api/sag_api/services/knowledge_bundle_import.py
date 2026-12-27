@@ -1105,23 +1105,22 @@ async def execute_import(
             storage, progress, knowledge_path, plan_path, target["id_namespace"],
             bundle_source_by_id[origin_id].get("counts") or {},
         )
-        session_factory = await engine_manager.get_sag_session_factory(target["source_config_id"])
-        imported = await import_structured_plan(
-            plan_path,
-            target["id_namespace"],
-            source_config_id=target["source_config_id"],
-            source_name=str(source_metadata.get("name") or "Imported source"),
-            session_factory=session_factory,
-            on_commit=progress.graph_commit,
-            resume=bool(checkpoint.get("restore_state")),
-        )
+        async with engine_manager.maintenance(target["source_config_id"]) as engine:
+            imported = await import_structured_plan(
+                plan_path,
+                target["id_namespace"],
+                source_config_id=target["source_config_id"],
+                source_name=str(source_metadata.get("name") or "Imported source"),
+                session_factory=engine.resources.relational.session_factory(),
+                on_commit=progress.graph_commit,
+                resume=bool(checkpoint.get("restore_state")),
+            )
         staged.append(
             {
                 "target": target,
                 "metadata": source_metadata,
                 "plan_path": plan_path,
                 "knowledge_path": knowledge_path,
-                "session_factory": session_factory,
                 "imported": imported,
             }
         )
@@ -1144,22 +1143,26 @@ async def execute_import(
         if reuse:
             vector_plan = vector_plan.with_suffix(".vectors.sqlite3")
             await asyncio.to_thread(shutil.copyfile, item["plan_path"], vector_plan)
-        await engine_manager.provision(target["source_config_id"])
-        vector_stats = await rebuild_vectors(
-            target["source_config_id"],
-            vector_checkpoint,
-            reuse_batch_size=settings.octx_reused_vector_batch_size,
-            enable_vector_reuse=reuse,
-            verify_checkpoint=True,
-            on_checkpoint=progress.vector_callback(sum(expected.values())),
-            session_factory=item["session_factory"],
-            embedding_client=await engine_manager.get_sag_embedding(target["source_config_id"]),
-            vector_store=await engine_manager.get_vector_store(target["source_config_id"]),
-            package_path=item["knowledge_path"],
-            plan_path=vector_plan,
-            prevalidated_vector_valid=bool(bundle_source_by_id[target["source_id"]].get("vector_valid")),
-            local_embedding_identity=local_identity,
-        )
+        # Other sources can evict this partition after the graph stage.
+        async with engine_manager.maintenance(target["source_config_id"]) as engine:
+            if configured_embedding_identity(settings) != local_identity:
+                raise _config_changed()
+            resources = engine.resources
+            vector_stats = await rebuild_vectors(
+                target["source_config_id"],
+                vector_checkpoint,
+                reuse_batch_size=settings.octx_reused_vector_batch_size,
+                enable_vector_reuse=reuse,
+                verify_checkpoint=True,
+                on_checkpoint=progress.vector_callback(sum(expected.values())),
+                session_factory=resources.relational.session_factory(),
+                embedding_client=resources.embedding,
+                vector_store=resources.vector,
+                package_path=item["knowledge_path"],
+                plan_path=vector_plan,
+                prevalidated_vector_valid=bool(bundle_source_by_id[target["source_id"]].get("vector_valid")),
+                local_embedding_identity=local_identity,
+            )
         if any(int(vector_stats.get(kind, -1)) != count for kind, count in expected.items()):
             raise ValidationError("knowledge bundle vector restoration is incomplete")
         item["vector_checkpoint"] = vector_checkpoint
@@ -1167,7 +1170,6 @@ async def execute_import(
             target["source_config_id"],
             expected_counts=expected,
             engine_manager=engine_manager,
-            sag_session_factory=item["session_factory"],
         )
     # Persist ownership before creating anything outside the transfer's staging
     # directory. Failed attempts remain resumable until cancelled or superseded.
@@ -1374,11 +1376,12 @@ async def _collect_replaced_sources(
 
     for partition_id in partition_ids:
         try:
-            await delete_source_partition(
-                partition_id,
-                sag_session_factory=await engine_manager.get_sag_session_factory(partition_id),
-                vector_client=await engine_manager.get_vector_store(partition_id),
-            )
+            async with engine_manager.maintenance(partition_id, provision_source=False) as engine:
+                await delete_source_partition(
+                    partition_id,
+                    sag_session_factory=engine.resources.relational.session_factory(),
+                    vector_client=engine.resources.vector,
+                )
         except Exception:
             logger.warning(
                 "failed to delete replaced knowledge bundle partition=%s", partition_id, exc_info=True

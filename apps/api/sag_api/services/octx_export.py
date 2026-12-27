@@ -587,12 +587,6 @@ async def execute_export(
     else:
         persistent_workspace = storage.workspace_dir(source.id)
     producer_ids = persistent_workspace / "producer-ids.json"
-    if sag_session_factory is None:
-        sag_session_factory = await engine_manager.get_sag_session_factory(
-            source.sag_source_config_id,
-            source,
-        )
-
     # Vector export is a portable data layer, not a reuse decision. Always try
     # to carry complete vectors from the source partition. The stored identity
     # controls whether the profile is compatible or rebuild_required; importers
@@ -602,14 +596,6 @@ async def execute_export(
     stored_vector_identity = source_config.get("octx_vector_identity")
     if not isinstance(stored_vector_identity, dict):
         stored_vector_identity = None
-    if vector_store is None and engine_manager is not None:
-        try:
-            vector_store = await engine_manager.get_vector_store(source.sag_source_config_id, source)
-        except Exception:
-            # Missing vector storage must not block a valid structured export,
-            # but the degradation must stay diagnosable in task logs.
-            logger.warning("OCTX export vector storage unavailable; exporting structured data only", exc_info=True)
-            vector_store = None
 
     async def save_export_progress(detail: dict[str, Any]) -> None:
         await _ensure_transfer_active(session, transfer, stage=str(detail.get("phase") or "export"))
@@ -629,7 +615,14 @@ async def execute_export(
             )
         await session.commit()
 
-    async with engine_manager.maintenance(source.sag_source_config_id, source=source):
+    async with engine_manager.maintenance(source.sag_source_config_id, source=source) as engine:
+        if sag_session_factory is None:
+            sag_session_factory = engine.resources.relational.session_factory()
+        if vector_store is None:
+            try:
+                vector_store = engine.resources.vector
+            except Exception:
+                logger.warning("OCTX export vector storage unavailable; exporting structured data only", exc_info=True)
         stats = await export_snapshot(
             source,
             selected_documents,

@@ -11,6 +11,7 @@ import zipfile
 from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
@@ -205,17 +206,17 @@ class SnapshotRunner:
 class ExportEngine:
     def __init__(self) -> None:
         self.vector_calls = 0
+        self.relational = SimpleNamespace(session_factory=object)
+        self.embedding = object()
 
-    async def get_sag_session_factory(self, *_args):
-        return object()
-
-    async def get_vector_store(self, *_args):
+    @property
+    def vector(self):
         self.vector_calls += 1
         return object()
 
     @asynccontextmanager
     async def maintenance(self, *_args, **_kwargs):
-        yield
+        yield SimpleNamespace(resources=self)
 
 
 @pytest.fixture
@@ -413,6 +414,65 @@ def test_bundle_private_images_must_belong_to_the_original_even_without_a_parser
     (folder / "other.png").write_bytes(b"not referenced")
     with pytest.raises(ValidationError, match="unreferenced"):
         _validate_document_files(bundle, document)
+
+
+@pytest.mark.parametrize("bundle", [False, True])
+async def test_snapshot_uses_the_post_reset_engine_when_maintenance_waits_for_a_document(
+    bundle_sessions, document_engine_manager, tmp_path, monkeypatch, bundle,
+):
+    from aimlab.sag.storage import partition_exists
+
+    from sag_api.octx.storage import OctxStorage
+    from sag_api.services import knowledge_bundle_export, octx_export
+
+    manager = document_engine_manager
+    service = knowledge_bundle_export if bundle else octx_export
+    storage_type = knowledge_bundle_export.KnowledgeBundleStorage if bundle else OctxStorage
+    storage = storage_type(tmp_path / "transfers", max_upload_bytes=1024)
+    observed = {}
+
+    class SnapshotReached(Exception):
+        pass
+
+    async def snapshot(*_args, session_factory, vector_store, **_kwargs):
+        observed["old_store"] = await partition_exists(session_factory, "old_only")
+        observed["vector"] = vector_store
+        raise SnapshotReached
+
+    monkeypatch.setattr(service, "export_snapshot", snapshot)
+    async with bundle_sessions() as session, asyncio.timeout(60):
+        source, _, pending = await _source_with_documents(session, tmp_path)
+        pending.is_active = False
+        await session.commit()
+        if bundle:
+            transfer = await service.create_export_transfer(
+                session, source_ids=[source.id], all_sources=False, include_vectors=True,
+                include_originals=False, job_queue=Queue(),
+            )
+        else:
+            transfer = await service.create_export_transfer(session, source.id, version=None, job_queue=Queue())
+        partition = source.sag_source_config_id
+        await manager.provision("old_only")
+        settings = manager.settings.model_copy(update={"data_dir": str(tmp_path / "new-store")})
+        async with manager.use_concurrently(partition, source):
+            old = manager._slots[partition]
+            export = asyncio.create_task(service.execute_export(
+                session, transfer, storage=storage, runner=SnapshotRunner(), engine_manager=manager,
+            ))
+            while not old.maintenance_requests and not export.done():
+                await asyncio.sleep(0)
+            if export.done():
+                await export
+            reset = asyncio.create_task(manager.apply_settings(settings, reset_engines=True))
+            while not manager._lifecycle_gate._waiting_writers:
+                await asyncio.sleep(0)
+        await reset
+        with pytest.raises(SnapshotReached):
+            await export
+        current = manager._slots[partition]
+        assert old.closing and current is not old
+        assert not observed["old_store"]
+        assert observed["vector"] is current.engine.resources.vector
 
 
 @pytest.mark.asyncio
@@ -1170,12 +1230,6 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
             counts: dict
 
         class ImportEngine(ExportEngine):
-            async def provision(self, *_args):
-                return None
-
-            async def get_sag_embedding(self, *_args):
-                return object()
-
             async def release(self, *_args):
                 return None
 
@@ -1825,9 +1879,6 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
     await create_missing_relation_tables(engine, "normal")
 
     class RealEngine:
-        async def get_sag_session_factory(self, *_args):
-            return engine_sessions
-
         async def get_document_markdown(self, source_config_id, article_id, *, source):
             async with engine_sessions() as reader:
                 return await reader.scalar(select(Article.content).where(
@@ -1837,18 +1888,15 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
         async def get_vector_store(self, source_config_id, *_args):
             return producer_vectors if source_config_id == producer_id else restored_vectors
 
-        async def get_sag_embedding(self, *_args):
-            return embedding
-
-        async def provision(self, *_args):
-            return None
-
         async def release(self, *_args):
             return None
 
         @asynccontextmanager
-        async def maintenance(self, *_args, **_kwargs):
-            yield
+        async def maintenance(self, source_config_id, **_kwargs):
+            yield SimpleNamespace(resources=SimpleNamespace(
+                relational=SimpleNamespace(session_factory=lambda: engine_sessions),
+                embedding=embedding, vector=await self.get_vector_store(source_config_id),
+            ))
 
     monkeypatch.setenv("OPENBLAS_NUM_THREADS", "1")
     monkeypatch.setenv("ARROW_DEFAULT_MEMORY_POOL", "system")
@@ -2617,12 +2665,6 @@ async def test_update_import_collects_replaced_partition_documents_and_files(bun
         deleted_partitions = []
 
         class UpdateEngine(ExportEngine):
-            async def provision(self, *_args):
-                return None
-
-            async def get_sag_embedding(self, *_args):
-                return object()
-
             async def release(self, partition_id):
                 released.append(partition_id)
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from typing import Any
 
 from aimlab.sag.partitions import inspect_imported_partition
@@ -30,10 +31,6 @@ async def smoke_test_installation(
     caller can keep the installation in SHADOW and transition the transfer to
     FAILED — the atomic swap onto ``Source.sag_source_config_id`` is never taken.
     """
-    if sag_session_factory is None:
-        raise RuntimeError("0.8.2 无全局会话工厂:smoke test 必须注入 sag_session_factory")
-    sessions = sag_session_factory
-
     def _fail(message: str) -> ValidationError:
         return ValidationError(
             message,
@@ -43,7 +40,13 @@ async def smoke_test_installation(
             retryable=False,
         )
 
-    async with sessions() as session:
+    # get_chunk() and search() acquire their own leases. Release this one
+    # before either call so a queued lifecycle writer can make progress.
+    async with AsyncExitStack() as stack:
+        if sag_session_factory is None:
+            engine = await stack.enter_async_context(engine_manager.read(source_config_id))
+            sag_session_factory = engine.resources.relational.session_factory()
+        session = await stack.enter_async_context(sag_session_factory())
         inspected = await inspect_imported_partition(session, source_config_id)
     if inspected is None:
         raise _fail(f"shadow SAG partition missing: {source_config_id}")

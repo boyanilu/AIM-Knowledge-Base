@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -94,19 +95,22 @@ async def gc_installation(
     ):
         raise ConflictError("installation still owns active documents")
 
-    if sag_session_factory is None and engine_manager is not None:
-        sag_session_factory = await engine_manager.get_sag_session_factory(
-            installation.sag_source_config_id
-        )
-    if vector_client is None and engine_manager is not None:
-        vector_client = await engine_manager.get_vector_store(installation.sag_source_config_id)
-    await delete_source_partition(
-        installation.sag_source_config_id,
-        sag_session_factory=sag_session_factory,
-        vector_client=vector_client,
+    partition = installation.sag_source_config_id
+    lease = (
+        engine_manager.maintenance(partition, provision_source=False) if engine_manager is not None else nullcontext()
     )
+    async with lease as engine:
+        if sag_session_factory is None and engine is not None:
+            sag_session_factory = engine.resources.relational.session_factory()
+        if vector_client is None and engine is not None:
+            vector_client = engine.resources.vector
+        await delete_source_partition(
+            partition,
+            sag_session_factory=sag_session_factory,
+            vector_client=vector_client,
+        )
     if engine_manager is not None:
-        await engine_manager.release(installation.sag_source_config_id)
+        await engine_manager.release(partition)
 
     controlled_root = Path(upload_root or settings.upload_dir)
     for document in documents:

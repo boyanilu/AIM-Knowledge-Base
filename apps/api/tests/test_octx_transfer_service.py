@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import asynccontextmanager
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
@@ -10,6 +12,37 @@ from aimlab.sag.db.schema import create_missing_relation_tables
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.datastructures import UploadFile
+
+
+class ShadowManager:
+    """Reject re-entry while exercising the structured and legacy rebuild paths."""
+
+    def __init__(self, sessions=None, *, embedding=None, vector=None):
+        self.resources = SimpleNamespace(
+            relational=SimpleNamespace(session_factory=lambda: sessions), embedding=embedding, vector=vector,
+        )
+        self.leases = []
+        self.active = False
+
+    @asynccontextmanager
+    async def maintenance(self, source_config_id, source=None):
+        assert not self.active
+        self.active = True
+        self.leases.append(("maintenance", source_config_id))
+        try:
+            yield self
+        finally:
+            self.active = False
+
+    @asynccontextmanager
+    async def read(self, source_config_id):
+        assert not self.active
+        self.active = True
+        self.leases.append(("read", source_config_id))
+        try:
+            yield self
+        finally:
+            self.active = False
 
 
 class DeterministicEmbedding:
@@ -385,40 +418,19 @@ async def test_structured_import_activates_source_only_after_shadow_is_ready(tra
         async def enqueue(self, job_id: str) -> None:
             self.ids.append(job_id)
 
-    class EngineManager:
-        async def get_sag_embedding(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace(
-                model="test/embedding",
-                base_url="https://embedding.invalid/v1",
-                dimensions=2,
-            )
-
-        async def get_vector_store(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace()
-
-        released: list[str] = []
-        session_factory_requests: list[str] = []
-
-        async def get_sag_session_factory(self, source_config_id: str):
-            self.session_factory_requests.append(source_config_id)
-            return sag_sessions
-
-        async def release(self, source_config_id: str) -> None:
-            self.released.append(source_config_id)
-
+    class EngineManager(ShadowManager):
         async def get_chunk(self, source_config_id: str, chunk_id: str, **_ignored):
+            assert not self.active
             assert source_config_id.startswith("octx_")
             return {"chunk_id": chunk_id, "content": "Body"}
 
         async def search(self, source_config_id: str, query: str, **_ignored):
+            assert not self.active
             assert source_config_id.startswith("octx_")
             return type("Outcome", (), {"sections": [], "stats": {"top_k": 1}})()
 
     async def rebuild(source_config_id: str, checkpoint: dict, **_ignored) -> dict:
+        assert engine_manager.active
         assert source_config_id.startswith("octx_")
         assert checkpoint == {}
         graph_count = int(with_events)
@@ -434,7 +446,7 @@ async def test_structured_import_activates_source_only_after_shadow_is_ready(tra
     await create_missing_relation_tables(sag_engine, "normal")
     storage = OctxStorage(tmp_path / "octx", max_upload_bytes=10 * 1024 * 1024)
     queue = Queue()
-    engine_manager = EngineManager()
+    engine_manager = EngineManager(sag_sessions)
     try:
         async with transfer_sessions() as session:
             transfer = await create_import_transfer(
@@ -472,7 +484,9 @@ async def test_structured_import_activates_source_only_after_shadow_is_ready(tra
             assert len(documents) == 1 and documents[0].is_active is True
             assert documents[0].filename == "DeepSeekV3 技术报告.pdf"
             assert documents[0].content_type == "application/pdf"
-            assert engine_manager.session_factory_requests == [source.sag_source_config_id]
+            assert engine_manager.leases == [
+                (kind, source.sag_source_config_id) for kind in ("maintenance", "maintenance", "read")
+            ]
         async with sag_sessions() as session:
             assert await session.scalar(select(func.count()).select_from(SourceChunk)) == 1
             assert await session.scalar(select(func.count()).select_from(SourceEvent)) == int(with_events)
@@ -536,20 +550,6 @@ async def test_export_transfer_builds_immutable_fully_validated_release(
             self.ids.append(job_id)
 
     class EngineManager:
-        async def get_sag_embedding(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace(
-                model="test/embedding",
-                base_url="https://embedding.invalid/v1",
-                dimensions=2,
-            )
-
-        async def get_vector_store(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace()
-
         @asynccontextmanager
         async def maintenance(self, source_config_id, source=None):
             assert source_config_id == "src_export"
@@ -1008,20 +1008,6 @@ async def test_smoke_test_installation_rejects_missing_shadow_partition(tmp_path
     await create_missing_relation_tables(sag_engine, "normal")
 
     class EngineManager:
-        async def get_sag_embedding(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace(
-                model="test/embedding",
-                base_url="https://embedding.invalid/v1",
-                dimensions=2,
-            )
-
-        async def get_vector_store(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace()
-
         async def get_chunk(self, *args, **kwargs):  # pragma: no cover - unused
             raise AssertionError("get_chunk should not run when partition is missing")
 
@@ -1060,20 +1046,6 @@ async def test_smoke_test_installation_rejects_row_count_mismatch(tmp_path):
         await session.commit()
 
     class EngineManager:
-        async def get_sag_embedding(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace(
-                model="test/embedding",
-                base_url="https://embedding.invalid/v1",
-                dimensions=2,
-            )
-
-        async def get_vector_store(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace()
-
         async def get_chunk(self, *args, **kwargs):  # pragma: no cover - unused
             raise AssertionError("get_chunk should not run when counts mismatch")
 
@@ -1112,20 +1084,6 @@ async def test_smoke_test_installation_wraps_engine_search_failure(tmp_path):
         await session.commit()
 
     class EngineManager:
-        async def get_sag_embedding(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace(
-                model="test/embedding",
-                base_url="https://embedding.invalid/v1",
-                dimensions=2,
-            )
-
-        async def get_vector_store(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace()
-
         async def get_chunk(self, *args, **kwargs):
             return {"chunk_id": "x", "content": "y"}
 
@@ -1148,7 +1106,10 @@ async def test_smoke_test_installation_wraps_engine_search_failure(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_structured_import_reports_validation_error_when_smoke_test_fails(transfer_sessions, tmp_path):
+@pytest.mark.parametrize("failure", ["smoke", "injected", "builtin"])
+async def test_structured_import_preserves_rebuild_or_smoke_failure(
+    transfer_sessions, tmp_path, monkeypatch, failure,
+):
     from octx import create_octx
     from octx.sag_align import write_structured_to_workspace
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -1200,32 +1161,27 @@ async def test_structured_import_reports_validation_error_when_smoke_test_fails(
         async def enqueue(self, job_id: str) -> None:
             self.ids.append(job_id)
 
-    class EngineManager:
-        async def get_sag_embedding(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace(
-                model="test/embedding",
-                base_url="https://embedding.invalid/v1",
-                dimensions=2,
-            )
-
-        async def get_vector_store(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace()
-
-        async def release(self, source_config_id: str) -> None:  # pragma: no cover
-            pass
-
+    class EngineManager(ShadowManager):
         async def get_chunk(self, source_config_id: str, chunk_id: str, **_ignored):
             return {"chunk_id": chunk_id, "content": "Body"}
 
         async def search(self, *args, **kwargs):
             raise RuntimeError("shadow vector backend not ready")
 
-    async def rebuild(source_config_id: str, checkpoint: dict, **_ignored) -> dict:
+    writes = []
+
+    async def legacy_rebuild(source_config_id, checkpoint):
+        writes.append(source_config_id)
         return {"chunks": 1, "events": 1, "entities": 1, "event_entities": 1}
+
+    async def failing_rebuild(source_config_id, checkpoint, **kwargs):
+        writes.append(source_config_id)
+        raise TypeError("failure after writing the first batch")
+
+    rebuild = legacy_rebuild if failure == "smoke" else failing_rebuild
+    if failure == "builtin":
+        monkeypatch.setattr("sag_api.sag.octx_vector_rebuilder.rebuild_vectors", failing_rebuild)
+        rebuild = None
 
     sag_engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'sag.db'}")
     sag_sessions = async_sessionmaker(sag_engine, expire_on_commit=False)
@@ -1251,7 +1207,7 @@ async def test_structured_import_reports_validation_error_when_smoke_test_fails(
                 job_queue=queue,
                 decision_secret="secret",
             )
-            with pytest.raises(ValidationError) as exception_info:
+            with pytest.raises(ValidationError if failure == "smoke" else TypeError) as exception_info:
                 await execute_structured_import(
                     session,
                     transfer,
@@ -1263,7 +1219,11 @@ async def test_structured_import_reports_validation_error_when_smoke_test_fails(
                 )
     finally:
         await sag_engine.dispose()
-    assert exception_info.value.code is ErrorCode.OCTX_SHADOW_VALIDATION_FAILED
+    assert len(writes) == 1
+    if failure == "smoke":
+        assert exception_info.value.code is ErrorCode.OCTX_SHADOW_VALIDATION_FAILED
+    else:
+        assert str(exception_info.value) == "failure after writing the first batch"
     assert transfer.status is OctxTransferStatus.INDEXING
 
 
@@ -1385,24 +1345,7 @@ async def test_structured_import_persists_and_resumes_vector_checkpoint(transfer
         async def enqueue(self, job_id: str) -> None:
             self.ids.append(job_id)
 
-    class EngineManager:
-        async def get_sag_embedding(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace(
-                model="test/embedding",
-                base_url="https://embedding.invalid/v1",
-                dimensions=2,
-            )
-
-        async def get_vector_store(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace()
-
-        async def release(self, source_config_id: str) -> None:  # pragma: no cover
-            pass
-
+    class EngineManager(ShadowManager):
         async def get_chunk(self, source_config_id: str, chunk_id: str, **_ignored):
             return {"chunk_id": chunk_id, "content": "Body"}
 
@@ -1534,24 +1477,6 @@ async def test_knowledge_import_persists_nested_document_progress(transfer_sessi
         import_with_nested_mutation,
     )
 
-    class EngineManager:
-        async def get_sag_embedding(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace(
-                model="test/embedding",
-                base_url="https://embedding.invalid/v1",
-                dimensions=2,
-            )
-
-        async def get_vector_store(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace()
-
-        async def get_sag_session_factory(self, _source_config_id):
-            return object()
-
     storage = OctxStorage(tmp_path / "octx", max_upload_bytes=1024)
     async with transfer_sessions() as session:
         asset = OctxAsset(
@@ -1588,7 +1513,7 @@ async def test_knowledge_import_persists_nested_document_progress(transfer_sessi
                 session,
                 transfer,
                 storage=storage,
-                engine_manager=EngineManager(),
+                engine_manager=object(),
             )
 
     async with transfer_sessions() as session:
@@ -1643,23 +1568,6 @@ async def test_knowledge_import_activates_documents_with_foreign_keys_enabled(tr
     monkeypatch.setattr(octx_transfer_service.settings, "upload_dir", str(tmp_path / "uploads"))
 
     class EngineManager:
-        async def get_sag_embedding(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace(
-                model="test/embedding",
-                base_url="https://embedding.invalid/v1",
-                dimensions=2,
-            )
-
-        async def get_vector_store(self, *_args, **_kwargs):
-            from types import SimpleNamespace
-
-            return SimpleNamespace()
-
-        async def get_sag_session_factory(self, _source_config_id):
-            return object()
-
         async def release(self, _source_config_id):  # pragma: no cover
             raise AssertionError("new imports have no old partition")
 
@@ -2845,19 +2753,7 @@ async def test_octx_export_import_reexport_records_the_active_vector_identity(
 
             smoke_identity_models: list[str] = []
 
-            class ImportEngine:
-                async def get_sag_session_factory(self, source_config_id):
-                    return shadow_sessions
-
-                async def get_sag_embedding(self, source_config_id):
-                    return consumer_embedding
-
-                async def get_vector_store(self, source_config_id):
-                    return shadow_vectors
-
-                async def provision(self, source_config_id):
-                    return None
-
+            class ImportEngine(ShadowManager):
                 async def release(self, source_config_id):
                     return None
 
@@ -2883,11 +2779,7 @@ async def test_octx_export_import_reexport_records_the_active_vector_identity(
                     assert hits
                     return SimpleNamespace(sections=[], stats={"hits": len(hits)})
 
-                @asynccontextmanager
-                async def maintenance(self, source_config_id, source=None):
-                    yield object()
-
-            import_engine = ImportEngine()
+            import_engine = ImportEngine(shadow_sessions, embedding=consumer_embedding, vector=shadow_vectors)
             await execute_import(
                 session,
                 import_transfer,

@@ -94,6 +94,57 @@ def test_installation_gc_cannot_collect_a_snapshot_or_another_source(tmp_path):
         assert _controlled_document_path(str(path), upload_root=tmp_path, source_id=source) is None
 
 
+@pytest.mark.parametrize("bundle", [False, True])
+async def test_retired_partition_sweep_defers_reset_until_both_stores_finish(
+    document_engine_manager, monkeypatch, bundle,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from aimlab.sag.storage import partition_exists
+
+    from sag_api.enums import OctxInstallationStatus
+    from sag_api.services import knowledge_bundle_import, octx_gc_service
+
+    manager = document_engine_manager
+    service = knowledge_bundle_import if bundle else octx_gc_service
+    delete_partition = service.delete_source_partition
+    partition = "src_retired"
+    reset = None
+    completed = False
+    recreated_owner = None
+
+    async def sweep(partition_id, **resources):
+        nonlocal reset, completed, recreated_owner
+        recreated_owner = await partition_exists(resources["sag_session_factory"], partition_id)
+        reset = asyncio.create_task(manager.apply_settings(manager.settings.model_copy(), reset_engines=True))
+        while not manager._lifecycle_gate._waiting_writers and not reset.done():
+            await asyncio.sleep(0)
+        assert not reset.done()
+        await delete_partition(partition_id, **resources)
+        completed = not reset.done()
+
+    monkeypatch.setattr(service, "delete_source_partition", sweep)
+    async with asyncio.timeout(60):
+        if bundle:
+            await service._collect_replaced_sources([partition], [], retained_partition_ids=[], engine_manager=manager)
+        else:
+            installation = SimpleNamespace(
+                id="failed", status=OctxInstallationStatus.FAILED, source_id="old", sag_source_config_id=partition,
+            )
+            session = AsyncMock()
+            session.get.side_effect = [installation, None]
+            session.execute.return_value = MagicMock()
+            session.execute.return_value.scalars.return_value.all.return_value = []
+            session.scalar.return_value = None
+            await service.gc_installation(session, installation.id, engine_manager=manager)
+            assert installation.status is OctxInstallationStatus.GC
+        assert completed and reset is not None
+        await reset
+    assert recreated_owner is False
+    assert not manager._lifecycle_gate.locked() and partition not in manager._slots
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("legacy", [False, True])
 async def test_installation_gc_deletes_only_expired_retained_partition(
