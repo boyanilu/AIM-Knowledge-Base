@@ -335,25 +335,28 @@ async def test_uploaded_document_reaches_ready_through_background_queue():
             assert source.chunk_count == 2
             assert source.event_count == 2
 
-            for _ in range(200):
+            # Each user in the shared test database gets a refresh. Poll a
+            # single ID until the workers drain before deleting the fixtures.
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
                 async with SessionLocal() as session:
-                    active_universe_jobs = list(
-                        (
-                            await session.scalars(
-                                select(Job).where(
-                                    Job.type == JobType.INDEX_UNIVERSE,
-                                    Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
-                                )
-                            )
-                        ).all()
-                    )
-                if not active_universe_jobs:
+                    active_refresh = await session.scalar(select(Job.id).where(
+                        Job.type == JobType.INDEX_UNIVERSE,
+                        Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+                    ).limit(1))
+                if active_refresh is None:
                     break
-                await asyncio.sleep(0.01)
+                await asyncio.sleep(0.05)
             else:
-                pytest.fail("follow-up universe jobs did not finish")
+                pytest.fail(f"follow-up universe job {active_refresh} did not finish")
 
             async with SessionLocal() as session:
+                refresh = await session.scalar(select(Job).where(
+                    Job.type == JobType.INDEX_UNIVERSE,
+                    Job.payload["user_id"].as_string() == user_id,
+                ).order_by(Job.created_at.desc(), Job.id.desc()).limit(1))
+                assert refresh is not None and refresh.status is JobStatus.SUCCEEDED
+                assert refresh.payload.get("overview_id")
                 source = await session.get(Source, source_id)
                 user = await session.get(User, user_id)
                 await session.delete(source)
