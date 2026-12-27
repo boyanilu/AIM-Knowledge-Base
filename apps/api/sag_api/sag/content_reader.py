@@ -55,11 +55,15 @@ class ContentReader:
         bounded_event_limit = max(1, min(int(event_limit), 100))
         bounded_entity_limit = max(1, min(int(entity_limit), 100))
         bounded_edge_limit = max(1, min(int(edge_limit), 300))
+        allowed = {
+            scid: tuple(ids) for scid, ids in source_ids_by_config.items()
+            if scid in sources_by_config and scid.strip() and ids
+        }
+        if not allowed:
+            return SourceGraphInfo()
         direct_event_scores: dict[tuple[str, str], float] = {}
-        for (raw_source_config_id, raw_event_id), raw_score in (event_scores or {}).items():
-            source_config_id = raw_source_config_id.strip()
-            event_id = raw_event_id.strip()
-            if not source_config_id or not event_id:
+        for (source_config_id, event_id), raw_score in (event_scores or {}).items():
+            if source_config_id not in allowed or not event_id.strip():
                 continue
             try:
                 score = float(raw_score)
@@ -73,9 +77,11 @@ class ContentReader:
         chunk_scores: dict[tuple[str, str], float] = {}
         chunk_ids_by_config: dict[str, set[str]] = {}
         for section in sections:
-            source_config_id = (section.source_config_id or "").strip()
-            chunk_id = (section.chunk_id or "").strip()
-            if not source_config_id or not chunk_id:
+            source_config_id = section.source_config_id or ""
+            chunk_id = section.chunk_id or ""
+            if source_config_id not in allowed or not chunk_id.strip():
+                continue
+            if section.source_id and section.source_id not in allowed[source_config_id]:
                 continue
             key = (source_config_id, chunk_id)
             chunk_scores[key] = max(chunk_scores.get(key, 0.0), section.score)
@@ -84,10 +90,6 @@ class ContentReader:
         requested_config_ids = set(chunk_ids_by_config) | set(direct_event_ids_by_config)
         if not requested_config_ids:
             return SourceGraphInfo()
-
-        await self._access.ensure_read_runtime(
-            {source_config_id: sources_by_config.get(source_config_id) for source_config_id in requested_config_ids}
-        )
 
         candidate_limit = min(
             200,
@@ -102,15 +104,23 @@ class ContentReader:
             1,
             min(8, math.ceil(candidate_limit / max(1, len(chunk_scores)))),
         )
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
-            queries = GraphQueries(session, source_ids_by_config)
-            event_rows = await queries.candidates(
-                chunks=chunk_ids_by_config,
-                events=direct_event_ids_by_config,
-                limit=candidate_limit,
-                per_chunk=per_chunk_limit,
-            )
+        targets = {scid: sources_by_config[scid] for scid in requested_config_ids}
+        async with self._access.relational_groups(targets) as groups:
+            event_rows = []
+            for group, open_session in groups:
+                scope = {scid: allowed[scid] for scid in group}
+                async with open_session() as session:
+                    rows = await GraphQueries(session, scope).candidates(
+                        chunks={scid: chunk_ids_by_config[scid] for scid in group if scid in chunk_ids_by_config},
+                        events={
+                            scid: direct_event_ids_by_config[scid]
+                            for scid in group if scid in direct_event_ids_by_config
+                        },
+                        limit=candidate_limit,
+                        per_chunk=per_chunk_limit,
+                    )
+                    event_rows.extend(rows)
+
             events_by_chunk: dict[tuple[str, str], list[Any]] = {}
             for row in event_rows:
                 key = (row.data_source_id, row.chunk_id or "")
@@ -149,6 +159,9 @@ class ContentReader:
 
             # 重复上传或重叠分块会抽取出同名事件；同一信源只保留相关度最高的一条。
             seen_titles: set[tuple[str, str]] = set()
+            # The public graph identifies nodes by ID. Keep the highest ranked
+            # occurrence if independent stores reused an event ID.
+            event_owners: dict[str, str] = {}
             event_rows = []
             for row in [
                 *direct_rows,
@@ -156,13 +169,13 @@ class ContentReader:
             ]:
                 normalized_title = re.sub(r"\s+", "", str(row.title or "")).casefold()
                 title_key = (row.data_source_id, normalized_title or row.id)
-                if title_key in seen_titles:
+                if title_key in seen_titles or row.id in event_owners:
                     continue
                 seen_titles.add(title_key)
+                event_owners[row.id] = row.data_source_id
                 event_rows.append(row)
                 if len(event_rows) >= bounded_event_limit:
                     break
-            event_ids = {row.id for row in event_rows}
             events = [
                 GraphEventInfo(
                     id=row.id,
@@ -173,7 +186,7 @@ class ContentReader:
                     content=str(row.content or "")[:4000],
                     category=row.category or "",
                     rank=int(row.rank or 0),
-                    parent_id=row.parent_id if row.parent_id in event_ids else None,
+                    parent_id=row.parent_id if event_owners.get(row.parent_id) == row.data_source_id else None,
                     chunk_id=row.chunk_id,
                     start_time=row.start_time,
                     score=direct_event_scores.get(
@@ -186,14 +199,27 @@ class ContentReader:
                 )
                 for row in event_rows
             ]
-            if not event_ids:
+            if not events:
                 return SourceGraphInfo(events=events)
 
             association_limit = min(
                 bounded_edge_limit,
                 max(bounded_event_limit * 4, bounded_entity_limit * 3),
             )
-            association_rows = await queries.associations(event_ids, limit=association_limit)
+            association_rows = []
+            entity_stores: dict[str, int] = {}
+            for index, (group, open_session) in enumerate(groups):
+                selected = {key for key, scid in event_owners.items() if scid in group}
+                if not selected:
+                    continue
+                scope = {scid: allowed[scid] for scid in group}
+                async with open_session() as session:
+                    links = await GraphQueries(session, scope).associations(selected, limit=association_limit)
+                for link in links:
+                    if entity_stores.setdefault(link.entity_id, index) == index:
+                        association_rows.append(link)
+            association_rows.sort(key=lambda link: float(link.weight or 0), reverse=True)
+            association_rows = association_rows[:association_limit]
 
         heat: dict[str, int] = {}
         entity_rows: dict[str, tuple[str, str, str]] = {}
@@ -249,9 +275,9 @@ class ContentReader:
         limit: int = 100,
     ) -> list[EntityInfo]:
         """读取该源的事件—实体图谱，按热度（关联事件数）排序。extract 后才有数据。"""
-        await self._access.slot(source_config_id, source)  # 确保引擎 / DB 已初始化
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
+        if not source_ids:
+            return []
+        async with self._access.relational_read({source_config_id: source}) as session:
             rows = await GraphQueries(session, {source_config_id: source_ids}).entities(types=types, limit=limit)
         return [
             EntityInfo(
@@ -280,11 +306,9 @@ class ContentReader:
         避免单篇长文占满配额；关联边覆盖优先并限制密度，避免高基数图谱拖垮浏览器。
         保留 expected_event_count 兼容旧调用方。文档计数无法证明已删除事件属于当前世代。
         """
-        await self._access.slot(source_config_id, source)
         if not source_ids:
             return SourceGraphInfo()
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
+        async with self._access.relational_read({source_config_id: source}) as session:
             queries = GraphQueries(session, {source_config_id: source_ids})
             total_entities, event_rows = await queries.events_by_input(limit=event_limit)
             event_ids = {row.id for row in event_rows}
@@ -380,9 +404,9 @@ class ContentReader:
         limit: int = 20,
     ) -> list[str]:
         """某实体关联事件的文本片段（用于生成人格）。"""
-        await self._access.slot(source_config_id, source)
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
+        if not source_ids:
+            return []
+        async with self._access.relational_read({source_config_id: source}) as session:
             rows = await GraphQueries(session, {source_config_id: source_ids}).context(entity_id, limit=limit)
         snippets: list[str] = []
         for title, summary, content in rows:
@@ -400,9 +424,7 @@ class ContentReader:
         limit: int = 300,
     ) -> list[dict]:
         """分块大纲：heading + rank（可限定单文档），供 MCP outline。"""
-        await self._access.slot(source_config_id, source)
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
+        async with self._access.relational_read({source_config_id: source}) as session:
             ids = (doc_sag_id,) if doc_sag_id else None
             rows = await ContentQueries(session, {source_config_id: ids}).headings(limit=limit)
         return [{"chunk_id": cid, "heading": (h or "").strip(), "rank": int(r or 0)} for cid, h, r in rows]
@@ -415,9 +437,7 @@ class ContentReader:
         source: Source | None = None,
     ) -> str | None:
         """读取成功入库时保存的整篇 Markdown；不存在或内容为空时返回 None。"""
-        await self._access.slot(source_config_id, source)
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
+        async with self._access.relational_read({source_config_id: source}) as session:
             content = await ContentQueries(session, {source_config_id: (article_id,)}).article(article_id)
         return str(content) if content else None
 
@@ -433,9 +453,7 @@ class ContentReader:
         """精确文本匹配（LIKE，大小写不敏感）：语义检索之外的确定性查找。"""
         if source_ids is not None and not source_ids:
             return []
-        await self._access.ensure_read_runtime({source_config_id: source})
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
+        async with self._access.relational_read({source_config_id: source}) as session:
             rows = await ContentQueries(session, {source_config_id: source_ids}).grep(pattern, limit=limit)
         out = []
         for cid, heading, content, document_source_id in rows:
@@ -497,10 +515,7 @@ class ContentReader:
         paths = {path for path in image_paths if path}
         if not paths or not publication_id:
             return ImageReferenceChunks([], True)
-        await self._access.ensure_read_runtime({source_config_id: source})
-
-        factory = await self._access.relational_session_factory(source_config_id)
-        async with factory() as session:
+        async with self._access.relational_read({source_config_id: source}) as session:
             rows = await ContentQueries(session, {source_config_id: (publication_id,)}).image_references(
                 paths, limit=_IMAGE_REFERENCE_LIMIT + 1,
             )
@@ -523,9 +538,9 @@ class ContentReader:
     ):
         """读取某分块的完整原文（引用/搜索溯源）。不存在返回 None。"""
 
-        await self._access.slot(source_config_id, source)
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
+        if source_ids is not None and not source_ids:
+            return None
+        async with self._access.relational_read({source_config_id: source}) as session:
             row = await ContentQueries(session, {source_config_id: source_ids}).chunk(chunk_id)
         if row is None:
             return None

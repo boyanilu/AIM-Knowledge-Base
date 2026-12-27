@@ -55,12 +55,11 @@ class UniverseReader:
         category_limit: int = 8,
     ) -> UniverseSourceStatsInfo:
         """Return aggregate-only statistics; never materialize event/entity rows."""
-        await self._access.slot(source_config_id, source)
-
+        if not source_ids:
+            return UniverseSourceStatsInfo()
         buckets = max(1, min(int(bucket_count), 24))
         categories = max(0, min(int(category_limit), 16))
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
+        async with self._access.relational_read({source_config_id: source}) as session:
             stats = await EventQueries(session, {source_config_id: source_ids}).overview(
                 buckets=buckets, categories=categories, empty_category="未分类",
             )
@@ -194,7 +193,6 @@ class UniverseReader:
         Results always use canonical newest-to-oldest order. ``direction`` only
         selects which adjacent page to read from the supplied boundary cursor.
         """
-        await self._access.slot(source_config_id, source)
 
         bounded_limit = max(1, min(int(limit), 24))
         bounded_entities = max(4, min(int(entity_limit), 8))
@@ -253,8 +251,9 @@ class UniverseReader:
                 raise ValueError("invalid universe cursor")
             boundary = (boundary_rank, boundary_id)
 
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
+        if not source_ids:
+            return UniverseTimelineInfo(snapshot_id=stable_snapshot_id, direction=direction, as_of=utc_time(as_of))
+        async with self._access.relational_read({source_config_id: source}) as session:
             result = await EventQueries(session, {source_config_id: source_ids}).timeline(
                 as_of=as_of_db, limit=bounded_limit, older=direction == "older", boundary=boundary,
             )
@@ -398,7 +397,6 @@ class UniverseReader:
         before: datetime | None = None,
     ) -> UniverseExpansionInfo | None:
         """Read one explicit hop with a hard cap and stable keyset cursor."""
-        await self._access.slot(source_config_id, source)
 
         hard_limit = 8 if node_kind == "event" else 4
         bounded_limit = max(1, min(int(limit), hard_limit))
@@ -446,8 +444,9 @@ class UniverseReader:
             self._access.settings.secret_key,
         )
 
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
+        if not source_ids:
+            return None
+        async with self._access.relational_read({source_config_id: source}) as session:
             as_of_db = database_time(as_of)
             queries = EventQueries(session, {source_config_id: source_ids})
             if node_kind == "event":
@@ -645,10 +644,9 @@ class UniverseReader:
         source: Source | None = None,
     ) -> dict[str, Any] | None:
         """Read node metadata only; graph neighborhoods are served by universe_expand."""
-        await self._access.slot(source_config_id, source)
-
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
+        if not source_ids:
+            return None
+        async with self._access.relational_read({source_config_id: source}) as session:
             queries = EventQueries(session, {source_config_id: source_ids})
             if node_kind == "event":
                 event = await queries.event(node_id)

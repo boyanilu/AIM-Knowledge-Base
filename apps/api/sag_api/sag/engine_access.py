@@ -15,7 +15,8 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
@@ -72,16 +73,7 @@ class EngineAccess:
         shared = self._shared_slot(source_config_id, source)
         if shared is not None:
             return shared
-        return await self._manager._slot(source_config_id, source)
-
-    async def relational_session_factory(self, source_config_id: str, source: Any = None) -> Any:
-        shared = self._shared_slot(source_config_id, source)
-        if shared is not None:
-            return shared.engine.resources.relational.session_factory()
-        return await self._manager._relational_session_factory(source_config_id, source)
-
-    async def ensure_read_runtime(self, sources_by_config: dict[str, Any]) -> None:
-        await self._manager._ensure_read_runtime(sources_by_config)
+        return await self._manager._slot(source_config_id, source, provision_source=False)
 
     @asynccontextmanager
     async def read(self, source_config_id: str, source: Any = None) -> AsyncIterator[DataEngine]:
@@ -143,7 +135,31 @@ class EngineAccess:
                         return
             # Provisioning needs the lifecycle writer. Re-check after it returns
             # because a settings reset or eviction may win the next admission.
-            await self._manager._slot(*targets[0])
+            await self._manager._slot(*targets[0], provision_source=False)
+
+    @asynccontextmanager
+    async def relational_read(self, sources: Mapping[str, Source | None]) -> AsyncIterator[Any]:
+        """Keep the selected runtime and all warm targets leased until the session closes."""
+        async with self.read_batch(sources) as engine:
+            sessions = engine.resources.relational.session_factory()
+            async with sessions() as session:
+                yield session
+
+    @asynccontextmanager
+    async def relational_groups(self, sources: Mapping[str, Source | None]):
+        """Freeze configuration across graph selection and relationship hydration.
+
+        Reuse one session for the common single-store case. Across stores, release
+        each group's lease before opening the next. A cold store needs the lifecycle
+        writer and the number of stores may exceed the engine cache size.
+        """
+        async with self._manager._search_configuration_gate.read():
+            groups = self.read_groups(sources)
+            if len(groups) == 1:
+                async with self.relational_read(groups[0]) as session:
+                    yield [(groups[0], lambda: nullcontext(session))]
+            else:
+                yield [(group, partial(self.relational_read, group)) for group in groups]
 
     # --- 配置 ---
 

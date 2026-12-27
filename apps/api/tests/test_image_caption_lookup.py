@@ -75,9 +75,7 @@ async def chunk_store(lookup):
             for model in (SourceChunk, SAGDataSourceManifest, SAGSourceManifest):
                 await connection.execute(CreateTable(model.__table__))
         sessions = async_sessionmaker(database)
-        access = SimpleNamespace(
-            ensure_read_runtime=AsyncMock(), relational_session_factory=AsyncMock(return_value=sessions),
-        )
+        access = SimpleNamespace(relational_read=lambda sources: sessions())
         manager.image_reference_chunks = ContentReader(access).image_reference_chunks
         async with sessions() as session:
             yield session

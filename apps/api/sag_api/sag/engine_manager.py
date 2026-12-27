@@ -135,10 +135,25 @@ class _Slot:
     maintenance_requests: int = 0
     last_used: float = field(default_factory=time.monotonic)
     closing: bool = False
+    removed: bool = False
+    source_provisioned: bool = True
 
     def __post_init__(self) -> None:
         self.idle.set()
         self.concurrent_allowed.set()
+
+    def retire(self, *, removed: bool) -> None:
+        self.closing = True
+        self.removed = removed
+        # Wake processors queued outside the lifecycle gate. try_concurrent
+        # always checks closing again before issuing a lease.
+        self.concurrent_allowed.set()
+
+    def check_available(self) -> None:
+        if self.removed:
+            raise ServiceUnavailableError(
+                "信源引擎已关闭，请刷新后重试", layer=ErrorLayer.ENGINE, stage=ErrorStage.CONFIG,
+            )
 
     @asynccontextmanager
     async def try_concurrent(self):
@@ -245,18 +260,13 @@ class EngineManager:
         data_dirs = {base.data_dir, *(self._config_for(source).data_dir for source in sources)}
         await discard_destination(base, generation, data_dirs, active_generation=active)
 
-    async def _relational_session_factory(self, source_config_id: str, source: Source | None = None) -> Any:
-        """0.8.2 起 引擎无全局会话工厂;经引擎注入的 RelationalStore 访问关系库。"""
-        slot = await self._slot(source_config_id, source)
-        return slot.engine.resources.relational.session_factory()
-
     async def get_vector_store(self, source_config_id: str, source: Source | None = None) -> Any:
-        """0.8.2 起向量访问经引擎注入的 VectorStore(替代 get_vector_client)。"""
+        """Legacy fixture access. Application code must hold a read or maintenance lease."""
         slot = await self._slot(source_config_id, source)
         return slot.engine.resources.vector
 
     async def get_sag_embedding(self, source_config_id: str, source: Source | None = None) -> Any:
-        """0.8.2 起 embedding 经引擎注入(替代 get_embedding_client)。"""
+        """Legacy fixture access. Application code must hold a read or maintenance lease."""
         slot = await self._slot(source_config_id, source)
         return slot.engine.resources.embedding
 
@@ -413,72 +423,80 @@ class EngineManager:
         if shared:
             self._schema_ready = True
 
-    async def _slot(self, source_config_id: str, source: Source | None = None) -> _Slot:
+    @staticmethod
+    async def _register_source(engine: DataEngine, source_config_id: str, source: Source | None) -> None:
+        with map_sag_errors(stage=ErrorStage.PERSIST):
+            name = str(getattr(source, "name", "") or "").strip() or f"sag-{source_config_id[-8:]}"
+            description = str(getattr(source, "description", "") or "created by sag EngineManager")
+            await engine.ensure_data_source(name[:100], description[:255])
+
+    def _cached_slot(self, source_config_id: str, source: Source | None) -> _Slot | None:
         slot = self._slots.get(source_config_id)
-        if slot is not None and not slot.closing:
+        if slot is None or slot.closing:
+            return None
+        # The same partition ID can exist in multiple stores. A stale source
+        # must never route a maintenance command to a previous binding.
+        requested = self._config_for(source)
+        if (
+            slot.config.data_dir != requested.data_dir
+            or slot.config.relational != requested.relational
+            or slot.config.vector != requested.vector
+        ):
+            raise ConfigurationError("信源引擎配置已变化，请刷新后重试")
+        return slot
+
+    async def _slot(
+        self, source_config_id: str, source: Source | None = None, *, provision_source: bool = True,
+    ) -> _Slot:
+        slot = self._cached_slot(source_config_id, source)
+        if slot is not None and (slot.source_provisioned or not provision_source):
             slot.last_used = time.monotonic()
             return slot
         async with self._create_lock:
-            slot = self._slots.get(source_config_id)
-            if slot is None or slot.closing:
-                async with self._lifecycle_gate.write():
-                    log.info("构造引擎 source_config_id=%s", source_config_id)
-                    config = self._config_for(source)
-                    # A live slot owns one handle. Its last sibling releases the shared clients.
-                    runtime = next(
-                        (
-                            item.runtime
-                            for item in self._slots.values()
-                            if not item.closing and item.runtime is not None and item.runtime.matches(config)
-                        ),
-                        None,
-                    )
-                    if runtime is None:
-                        runtime = EngineRuntime(config, adapters=self._adapters)
-                    engine = runtime.bind(source_config_id, language=config.language, health_check=False)
-                    try:
-                        with map_sag_errors(stage=ErrorStage.CONFIG):
-                            await self._ensure_engine_schema(engine, data_dir=config.data_dir)
-                            await engine.start()
-                        with map_sag_errors(stage=ErrorStage.PERSIST):
-                            name = str(getattr(source, "name", "") or "").strip() or f"sag-{source_config_id[-8:]}"
-                            description = str(getattr(source, "description", "") or "created by sag EngineManager")
-                            await engine.ensure_data_source(name[:100], description[:255])
-                    except BaseException:
-                        try:
-                            await engine.aclose()
-                        except Exception:  # noqa: BLE001 - preserve provisioning error
-                            log.exception(
-                                "初始化失败后的引擎关闭异常 source_config_id=%s",
-                                source_config_id,
-                            )
-                        raise
-                    slot = _Slot(engine=engine, config=config, runtime=runtime)
-                    self._slots[source_config_id] = slot
-                    await self._evict_lru(keep=source_config_id)
-        return slot
-
-    async def _ensure_read_runtime(
-        self,
-        sources_by_config: dict[str, Source | None],
-    ) -> None:
-        """Initialize shared storage once without requiring one engine per read scope.
-
-        Vector tables and the relational event graph are shared across source
-        partitions. Once any live slot has initialized that runtime, read-only
-        repository queries can filter by ``source_config_id`` directly. This avoids
-        blocking unrelated searches behind a long-running document extraction.
-        """
-
-        if any(not slot.closing for slot in self._slots.values()):
-            return
-        for source_config_id in sorted(sources_by_config):
-            if source_config_id.strip():
-                await self._slot(
-                    source_config_id,
-                    sources_by_config.get(source_config_id),
+            slot = self._cached_slot(source_config_id, source)
+            if slot is not None:
+                if provision_source and not slot.source_provisioned:
+                    if slot.config != self._config_for(source):
+                        raise ConfigurationError("信源引擎配置已变化，请刷新后重试")
+                    async with self._lifecycle_gate.write():
+                        await self._register_source(slot.engine, source_config_id, source)
+                        slot.source_provisioned = True
+                slot.last_used = time.monotonic()
+                return slot
+            async with self._lifecycle_gate.write():
+                log.info("构造引擎 source_config_id=%s", source_config_id)
+                config = self._config_for(source)
+                # A live slot owns one handle. Its last sibling releases the shared clients.
+                runtime = next(
+                    (
+                        item.runtime
+                        for item in self._slots.values()
+                        if not item.closing and item.runtime is not None and item.runtime.matches(config)
+                    ),
+                    None,
                 )
-                return
+                if runtime is None:
+                    runtime = EngineRuntime(config, adapters=self._adapters)
+                engine = runtime.bind(source_config_id, language=config.language, health_check=False)
+                try:
+                    with map_sag_errors(stage=ErrorStage.CONFIG):
+                        await self._ensure_engine_schema(engine, data_dir=config.data_dir)
+                        await engine.start()
+                    if provision_source:
+                        await self._register_source(engine, source_config_id, source)
+                except BaseException:
+                    try:
+                        await engine.aclose()
+                    except Exception:  # noqa: BLE001 - preserve provisioning error
+                        log.exception(
+                            "初始化失败后的引擎关闭异常 source_config_id=%s",
+                            source_config_id,
+                        )
+                    raise
+                slot = _Slot(engine=engine, config=config, runtime=runtime, source_provisioned=provision_source)
+                self._slots[source_config_id] = slot
+                await self._evict_lru(keep=source_config_id)
+        return slot
 
     async def _evict_lru(self, *, keep: str) -> None:
         """超过缓存上限时逐出最久未用、且当前空闲（未持锁）的引擎槽。
@@ -495,7 +513,7 @@ class EngineManager:
                 break  # 其余都在忙，暂不逐出
             _, victim = min(candidates)
             slot = self._slots.pop(victim)
-            slot.closing = True
+            slot.retire(removed=False)
             try:
                 await slot.idle.wait()
                 async with slot.lock.write():
@@ -510,6 +528,7 @@ class EngineManager:
         while True:
             slot = await self._slot(source_config_id, source)
             async with self._lifecycle_gate.read(), slot.lock.write():
+                slot.check_available()
                 if not slot.closing:
                     yield slot.engine
                     return
@@ -518,8 +537,9 @@ class EngineManager:
     async def read(self, source_config_id: str, source: Source | None = None):
         """Search readers stay independent from document admission while maintenance drains."""
         while True:
-            slot = await self._slot(source_config_id, source)
+            slot = await self._slot(source_config_id, source, provision_source=False)
             async with self._lifecycle_gate.read(), slot.lock.read():
+                slot.check_available()
                 if not slot.closing:
                     yield slot.engine
                     return
@@ -547,6 +567,7 @@ class EngineManager:
                     continue
             async with self._lifecycle_gate.read(), slot.try_concurrent() as engine:
                 if engine is None:
+                    slot.check_available()
                     continue
                 yield engine
                 return
@@ -583,17 +604,20 @@ class EngineManager:
         await self._slot(source_config_id, source)
 
     async def get_sag_session_factory(self, source_config_id: str, source: Source | None = None):
-        """Return the relational factory owned by an initialized SAG runtime."""
+        """Legacy fixture access. Application code must hold a read or maintenance lease."""
         slot = await self._slot(source_config_id, source)
         return slot.engine.resources.relational.session_factory()
 
     @asynccontextmanager
-    async def maintenance(self, source_config_id: str, source: Source | None = None):
+    async def maintenance(
+        self, source_config_id: str, source: Source | None = None, *, provision_source: bool = True,
+    ):
         """Drain document processors and hold an exclusive OCTX mutation window."""
         while True:
-            slot = await self.begin_document_maintenance(source_config_id, source)
+            slot = await self.begin_document_maintenance(source_config_id, source, provision_source=provision_source)
             try:
                 async with self._lifecycle_gate.read(), slot.lock.write():
+                    slot.check_available()
                     if not slot.closing:
                         yield slot.engine
                         return
@@ -604,15 +628,19 @@ class EngineManager:
         self,
         source_config_id: str,
         source: Source | None = None,
+        *,
+        provision_source: bool = False,
     ) -> _Slot:
         """Stop admitting processors and wait until existing users drain.
 
         The wait deliberately happens outside the job worker pool. The caller
         owns one maintenance request until ``end_document_maintenance``.
+        The admission barrier itself must not recreate a retired partition.
         """
         while True:
-            slot = await self._slot(source_config_id, source)
+            slot = await self._slot(source_config_id, source, provision_source=provision_source)
             async with slot.state_lock:
+                slot.check_available()
                 if slot.closing:
                     continue
                 slot.maintenance_requests += 1
@@ -625,6 +653,7 @@ class EngineManager:
             if not slot.closing:
                 return slot
             await slot.finish_maintenance()
+            slot.check_available()
 
     async def end_document_maintenance(
         self,
@@ -645,12 +674,16 @@ class EngineManager:
     ) -> OperationResult:
         """Drain the existing runtime, then forward its bound public delete request."""
         source_config_id = request.data_source_id
-        async with self.maintenance(source_config_id, source) as engine:
+        # A retry can arrive after the relational delete committed but its
+        # receipt was lost. A new owner would survive the idempotent replay.
+        async with self.maintenance(source_config_id, source, provision_source=False) as engine:
             with map_sag_errors(stage=ErrorStage.PERSIST):
                 if isinstance(request, DeleteSourceRequest):
                     result = await engine.delete_source(request)
                 else:
                     result = await engine.delete_data_source(request, on_vector_progress=on_vector_progress)
+                    if result.status == "succeeded":
+                        self._slots[source_config_id].source_provisioned = False
         log.info(
             "删除操作返回 source_config_id=%s operation=%s status=%s checkpoint=%s",
             source_config_id,
@@ -814,10 +847,11 @@ class EngineManager:
         requested_sources: int,
         source_ids_by_config: dict[str, tuple[str, ...]] | None = None,
     ) -> SearchOutcome:
-        return await self._search.search_chunk_vectors_by_vector(
-            targets, query_vector, query_label=query_label, top_k=top_k, requested_sources=requested_sources,
-            source_ids_by_config=source_ids_by_config,
-        )
+        async with self._search_configuration_gate.read():
+            return await self._search.search_chunk_vectors_by_vector(
+                targets, query_vector, query_label=query_label, top_k=top_k, requested_sources=requested_sources,
+                source_ids_by_config=source_ids_by_config,
+            )
 
     async def search_event_scores(
         self,
@@ -827,9 +861,10 @@ class EngineManager:
         limit: int | None = None,
         source_ids_by_config: dict[str, tuple[str, ...]] | None = None,
     ) -> dict[tuple[str, str], float]:
-        return await self._search.search_event_scores(
-            query, sources_by_config, limit=limit, source_ids_by_config=source_ids_by_config
-        )
+        async with self._search_configuration_gate.read():
+            return await self._search.search_event_scores(
+                query, sources_by_config, limit=limit, source_ids_by_config=source_ids_by_config
+            )
 
     async def universe_overview_stats(
         self,
@@ -1071,7 +1106,7 @@ class EngineManager:
                 slot = self._slots.pop(source_config_id, None)
                 if slot is None:
                     return
-                slot.closing = True
+                slot.retire(removed=True)
                 try:
                     await slot.idle.wait()
                     async with slot.lock.write():  # 等待在途操作结束
@@ -1097,18 +1132,24 @@ class EngineManager:
                         setattr(self._settings, field_name, getattr(settings, field_name))
                     if reset_engines:
                         self._schema_ready = False
-                        await self._close_all_slots()
+                        await self._close_all_slots(reset=True)
 
-    async def _close_all_slots(self) -> None:
+    async def _close_all_slots(self, *, reset: bool = False) -> None:
         # Caller owns the create lock and lifecycle writer; don't acquire them twice.
         slots = list(self._slots.items())
         for _, slot in slots:
-            slot.closing = True
+            slot.retire(removed=not reset)
         self._slots.clear()
+        cancelled = None
         for scid, slot in slots:
             try:
                 await slot.idle.wait()
                 async with slot.lock.write():
                     await slot.engine.aclose()
+            except asyncio.CancelledError as error:
+                # Detached handles are no longer reachable from a later aclose_all().
+                cancelled = error
             except Exception as e:  # noqa: BLE001
                 log.warning("关闭引擎失败 %s: %s", scid, e)
+        if cancelled is not None:
+            raise cancelled
