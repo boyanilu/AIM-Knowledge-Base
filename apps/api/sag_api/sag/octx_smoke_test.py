@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import AsyncExitStack
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aimlab.sag.partitions import inspect_imported_partition
 
 from sag_api.core.error_taxonomy import ErrorCode, ErrorLayer, ErrorStage
 from sag_api.core.errors import ValidationError
+
+if TYPE_CHECKING:
+    from sag_api.db.models import Source
 
 
 async def smoke_test_installation(
@@ -15,6 +18,7 @@ async def smoke_test_installation(
     *,
     expected_counts: dict[str, int],
     engine_manager: Any,
+    source: Source | None = None,
     sag_session_factory: Any = None,
     sample_query: str = "hello",
     timeout_seconds: float = 30.0,
@@ -44,7 +48,7 @@ async def smoke_test_installation(
     # before either call so a queued lifecycle writer can make progress.
     async with AsyncExitStack() as stack:
         if sag_session_factory is None:
-            engine = await stack.enter_async_context(engine_manager.read(source_config_id))
+            engine = await stack.enter_async_context(engine_manager.read(source_config_id, source=source))
             sag_session_factory = engine.resources.relational.session_factory()
         session = await stack.enter_async_context(sag_session_factory())
         inspected = await inspect_imported_partition(session, source_config_id)
@@ -59,7 +63,7 @@ async def smoke_test_installation(
     if sample_chunk_id is not None:
         try:
             chunk = await asyncio.wait_for(
-                engine_manager.get_chunk(source_config_id, sample_chunk_id),
+                engine_manager.get_chunk(source_config_id, sample_chunk_id, source=source),
                 timeout=timeout_seconds,
             )
         except TimeoutError as error:
@@ -76,6 +80,7 @@ async def smoke_test_installation(
             engine_manager.search(
                 source_config_id,
                 sample_query,
+                source=source,
                 strategy="vector",
                 top_k=1,
             ),

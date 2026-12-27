@@ -56,6 +56,7 @@ from sag_api.octx.storage import OctxStorage
 from sag_api.sag.octx_snapshot import export_snapshot
 from sag_api.services.octx_checkpoint import merge_checkpoint
 from sag_api.services.octx_diagnostics_service import append_octx_trace
+from sag_api.services.octx_storage_service import storage_directory
 
 if TYPE_CHECKING:
     from sag_api.jobs import JobQueue
@@ -529,9 +530,19 @@ async def execute_export(
 ) -> OctxTransfer:
     if transfer.status is not OctxTransferStatus.QUEUED or not transfer.target_source_id:
         raise ValidationError("OCTX export transfer is not queued")
-    source = await session.get(Source, transfer.target_source_id)
+    source = await session.get(Source, transfer.target_source_id, populate_existing=True)
     if source is None:
         raise NotFoundError("source not found")
+    partition = source.sag_source_config_id
+
+    async def check_storage(directory: Path | None) -> None:
+        current = await session.get(Source, transfer.target_source_id, populate_existing=True)
+        if (
+            current is None or current.is_deleting or current.sag_source_config_id != partition
+            or storage_directory(current, engine_manager) != directory
+        ):
+            raise ConflictError("OCTX source storage changed during export")
+
     checkpoint = dict(transfer.checkpoint or {})
     selected_document_ids = tuple(checkpoint.get("selected_document_ids") or ())
     selected_article_ids = tuple(checkpoint.get("selected_article_ids") or ())
@@ -542,7 +553,7 @@ async def execute_export(
                     Document.source_id == source.id,
                     Document.is_active.is_(True),
                     Document.id.in_(selected_document_ids),
-                )
+                ).execution_options(populate_existing=True)
             )
         )
         .scalars()
@@ -615,7 +626,11 @@ async def execute_export(
             )
         await session.commit()
 
-    async with engine_manager.maintenance(source.sag_source_config_id, source=source) as engine:
+    async with engine_manager.maintenance(partition, source=source) as engine:
+        # A settings reset can win while maintenance waits for a document.
+        # Bind the snapshot to the store actually leased, then reject a moved source.
+        directory = storage_directory(source, engine_manager)
+        await check_storage(directory)
         if sag_session_factory is None:
             sag_session_factory = engine.resources.relational.session_factory()
         if vector_store is None:
@@ -687,6 +702,7 @@ async def execute_export(
     append_octx_trace(transfer, stage="artifact_publish", state="started")
     await session.commit()
     await _ensure_transfer_active(session, transfer, stage="before_publish")
+    await check_storage(directory)
     artifact_key = storage.publish_release(built.output, built.asset_id, built.version, built.package_digest)
     await _ensure_transfer_active(session, transfer, stage="after_publish")
 

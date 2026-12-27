@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aimlab.sag.partitions import PartitionConflict, PartitionWriter
 from octx import ArchiveLimits, open_octx
@@ -14,6 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sag_api.sag.octx_ids import relation_local_id
 from sag_api.sag.octx_plan_store import OctxPlanError, OctxPlanStore
+
+if TYPE_CHECKING:
+    from sag_api.db.models import Source
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +43,7 @@ async def import_knowledge_package(
     source_config_id: str,
     engine_manager: Any,
     checkpoint: dict,
+    source: Source | None = None,
     on_checkpoint: Callable[[dict], Awaitable[None]] | None = None,
     limits: ArchiveLimits | None = None,
 ) -> ImportStats:
@@ -110,6 +114,7 @@ async def import_knowledge_package(
             result = await engine_manager.process_document(
                 source_config_id,
                 bind_request,
+                source=source,
                 document_title=Path(document.path).stem,
             )
             if result is None or result.failure_code == "cancelled":

@@ -482,6 +482,7 @@ async def test_knowledge_only_package_reuses_public_document_processing(tmp_path
     (source / "doc.md").write_text("# Doc\n\nKnowledge only.\n", encoding="utf-8")
     package = tmp_path / "knowledge.octx"
     create_octx(tmp_path / "workspace", source=source, output=package, name="Knowledge")
+    target = SimpleNamespace(config={"engine": {"data_dir": str(tmp_path / "target")}})
 
     class Engine(UncommittedDocumentManager):
         paths: list[str] = []
@@ -489,6 +490,7 @@ async def test_knowledge_only_package_reuses_public_document_processing(tmp_path
 
         async def process_document(self, source_config_id, request_factory, **kwargs):
             assert source_config_id == "shadow-knowledge"
+            assert kwargs["source"] is target
             processor = IncrementalDocumentProcessor(
                 SimpleNamespace(resources=SimpleNamespace(prompts=SimpleNamespace(language="en"))),
                 source_config_id,
@@ -520,7 +522,7 @@ async def test_knowledge_only_package_reuses_public_document_processing(tmp_path
         with pytest.raises(UpstreamError, match="temporary vector outage") as caught:
             await import_knowledge_package(
                 package, tmp_path / "controlled", source_config_id="shadow-knowledge",
-                engine_manager=engine, checkpoint=checkpoint, on_checkpoint=on_checkpoint,
+                engine_manager=engine, source=target, checkpoint=checkpoint, on_checkpoint=on_checkpoint,
             )
         assert caught.value.code == "dependency_unavailable"
         assert caught.value.retryable is retryable_receipt
@@ -533,6 +535,7 @@ async def test_knowledge_only_package_reuses_public_document_processing(tmp_path
         tmp_path / "controlled",
         source_config_id="shadow-knowledge",
         engine_manager=engine,
+        source=target,
         checkpoint=checkpoint,
         on_checkpoint=on_checkpoint,
     )

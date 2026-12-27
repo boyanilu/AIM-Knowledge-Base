@@ -35,7 +35,7 @@ class ShadowManager:
             self.active = False
 
     @asynccontextmanager
-    async def read(self, source_config_id):
+    async def read(self, source_config_id, source=None):
         assert not self.active
         self.active = True
         self.leases.append(("read", source_config_id))
@@ -334,26 +334,9 @@ def test_document_display_metadata_uses_readable_and_path_safe_fallbacks():
     ) == ("DeepSeekV3 技术报告.pdf", "application/pdf", None)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("with_events", [False, True], ids=["zero-event", "event-entity"])
-async def test_structured_import_activates_source_only_after_shadow_is_ready(transfer_sessions, tmp_path, with_events):
-    from aimlab.sag.db.models import SourceChunk, SourceEvent
+def _structured_package(tmp_path, with_events):
     from octx import create_octx
     from octx.sag_align import write_structured_to_workspace
-    from sqlalchemy import func, select
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from starlette.datastructures import UploadFile
-
-    from sag_api.core.config import Settings
-    from sag_api.db.models import Document, OctxInstallation, OctxSourceBinding, Source
-    from sag_api.enums import OctxInstallationStatus, OctxTransferStatus
-    from sag_api.octx.runner import OctxRunner
-    from sag_api.octx.storage import OctxStorage
-    from sag_api.services.octx_transfer_service import (
-        create_import_transfer,
-        execute_structured_import,
-        preflight_import,
-    )
 
     document_id = "018f5f7e-89ab-7def-8123-012345678aa0"
     chunk_id = "018f5f7e-89ab-7def-8123-012345678aa1"
@@ -411,6 +394,27 @@ async def test_structured_import_activates_source_only_after_shadow_is_ready(tra
         name="Imported Source",
         capabilities={"sag-structured": "0.1"},
     )
+    return package_path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_events", [False, True], ids=["zero-event", "event-entity"])
+async def test_structured_import_activates_source_only_after_shadow_is_ready(transfer_sessions, tmp_path, with_events):
+    from aimlab.sag.db.models import SourceChunk, SourceEvent
+    from sqlalchemy import func, select
+
+    from sag_api.core.config import Settings
+    from sag_api.db.models import Document, OctxInstallation, OctxSourceBinding, Source
+    from sag_api.enums import OctxInstallationStatus, OctxTransferStatus
+    from sag_api.octx.runner import OctxRunner
+    from sag_api.octx.storage import OctxStorage
+    from sag_api.services.octx_transfer_service import (
+        create_import_transfer,
+        execute_structured_import,
+        preflight_import,
+    )
+
+    package_path = _structured_package(tmp_path, with_events)
 
     class Queue:
         ids: list[str] = []
@@ -495,6 +499,101 @@ async def test_structured_import_activates_source_only_after_shadow_is_ready(tra
 
 
 @pytest.mark.asyncio
+async def test_update_and_retirement_use_only_the_source_store(transfer_sessions, tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from aimlab.sag.storage import VectorRecord, partition_exists
+
+    from sag_api.core.config import Settings
+    from sag_api.core.errors import ConflictError
+    from sag_api.db.models import OctxAsset, OctxRelease, OctxTransfer, Source
+    from sag_api.enums import (
+        OctxAssetOwnership,
+        OctxImportAction,
+        OctxReleaseOrigin,
+        OctxTransferDirection,
+        OctxTransferStatus,
+    )
+    from sag_api.octx.storage import OctxStorage
+    from sag_api.sag import EngineManager
+    from sag_api.sag.embedding_adapters import DashScopeEmbeddingAdapter
+    from sag_api.services import octx_transfer_service as service
+    from sag_api.services.octx_gc_service import gc_installation
+
+    async def encode(self, items):
+        return [[0.5, 0.25] * 8 for _ in items]
+
+    config = Settings(
+        _env_file=None, data_dir=str(tmp_path / "default"), upload_dir=str(tmp_path / "uploads"),
+        embedding_model="qwen3-vl-embedding", embedding_schema_dimensions=16, embedding_api_key="offline",
+        embedding_base_url="https://example.invalid/compatible-mode/v1",
+    )
+    monkeypatch.setattr(service, "settings", config)
+    monkeypatch.setattr(DashScopeEmbeddingAdapter, "batch_generate_multimodal", encode)
+    storage = OctxStorage(tmp_path, max_upload_bytes=10 * 1024 * 1024)
+    package = _structured_package(tmp_path, with_events=True)
+    manager = EngineManager(config)
+    try:
+        async with transfer_sessions() as session:
+            source = Source(name="Private", sag_source_config_id="original", config={
+                "engine": {"data_dir": str(tmp_path / "private")},
+            })
+            asset = OctxAsset(
+                id="018f5f7e-89ab-7def-8123-012345678900", name="A", ownership=OctxAssetOwnership.IMPORTED,
+            )
+            release = OctxRelease(
+                id="release", asset_id=asset.id, version="2.0.0", package_digest="sha256:" + "b" * 64,
+                manifest={}, artifact_key=package.name, created_by=OctxReleaseOrigin.IMPORT,
+            )
+            session.add_all([source, asset, release])
+            await session.flush()
+            transfer = OctxTransfer(
+                direction=OctxTransferDirection.IMPORT, status=OctxTransferStatus.QUEUED,
+                target_source_id=source.id, selected_action=OctxImportAction.UPDATE,
+                asset_id=asset.id, release_id=release.id, checkpoint={"capabilities": {"sag-structured": "0.1"}},
+            )
+            session.add(transfer)
+            await session.commit()
+            storage.staging_dir(transfer.id).mkdir(parents=True)
+            await service.execute_structured_import(session, transfer, storage=storage, engine_manager=manager)
+            assert transfer.status is OctxTransferStatus.READY
+            partition = source.sag_source_config_id
+            sample = transfer.checkpoint["smoke_test"]["sample_chunk_id"]
+            await manager.release(partition)
+
+            async def check_partition(scope, present):
+                async with manager.read(partition, source=scope) as engine:
+                    sessions = engine.resources.relational.session_factory()
+                    assert await partition_exists(sessions, partition) == present
+                    rows = await engine.resources.vector.get_many("source_chunks", [sample])
+                    assert len(rows) == int(present)
+                await manager.release(partition)
+
+            await check_partition(source, True)
+            await check_partition(None, False)
+            # A different workspace can legitimately use both of the same IDs.
+            async with manager.maintenance(partition) as engine:
+                row = VectorRecord(sample, {"data_source_id": partition}, {"content_vector": [0.25, 0.5] * 8})
+                await engine.resources.vector.upsert("source_chunks", [row])
+            await manager.release(partition)
+            retired, _ = await service.deactivate_import_target(session, source)
+            retired.retain_until = datetime.now(UTC) - timedelta(days=1)
+            source.sag_source_config_id = "replacement"
+            original_config = source.config
+            source.config = {}
+            await session.commit()
+            with pytest.raises(ConflictError, match="storage binding"):
+                await gc_installation(session, retired.id, engine_manager=manager)
+            source.config = original_config
+            await session.commit()
+            await gc_installation(session, retired.id, engine_manager=manager, upload_root=tmp_path / "uploads")
+            await check_partition(source, False)
+            await check_partition(None, True)
+    finally:
+        await manager.aclose_all()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stored_identity_model", ["test/embedding", "previous/embedding", None])
 @pytest.mark.parametrize("export_scope", ["source", "document"])
 async def test_export_transfer_builds_immutable_fully_validated_release(
@@ -553,6 +652,7 @@ async def test_export_transfer_builds_immutable_fully_validated_release(
         @asynccontextmanager
         async def maintenance(self, source_config_id, source=None):
             assert source_config_id == "src_export"
+            assert source.config["engine"]["data_dir"] == str(tmp_path / "moved")
             yield object()
 
     sag_engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'export-sag.db'}")
@@ -711,6 +811,12 @@ async def test_export_transfer_builds_immutable_fully_validated_release(
                 async def fetch_vector_fields(self, index, ids, fields):
                     return {record_id: {field: [0.1, 0.2] for field in fields} for record_id in ids}
 
+            # Retain the old Source instance in the export session while the
+            # authoritative configuration moves in another transaction.
+            async with transfer_sessions.begin() as writer:
+                changed = await writer.get(Source, source.id)
+                changed.config = {**changed.config, "engine": {"data_dir": str(tmp_path / "moved")}}
+            assert "engine" not in source.config
             document_queries: list[str] = []
 
             def capture_document_query(orm_execute_state):

@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import inspect
 import logging
@@ -23,6 +22,7 @@ from fastapi import UploadFile
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sag_api.core.async_io import run_storage_io
 from sag_api.core.config import settings
 from sag_api.core.error_taxonomy import ErrorCode, ErrorLayer, ErrorStage
 from sag_api.core.errors import ConflictError, ValidationError
@@ -78,6 +78,7 @@ from sag_api.services.octx_conflict_service import (
     resolve_import_conflict,
 )
 from sag_api.services.octx_diagnostics_service import append_octx_trace
+from sag_api.services.octx_storage_service import DEFAULT_STORAGE, storage_directory, storage_fingerprint
 from sag_api.services.source_operation_service import invalidate_snapshot
 
 if TYPE_CHECKING:
@@ -389,6 +390,32 @@ def _injected_rebuild_options(
     raise TypeError("Unsupported OCTX vector rebuilder signature")
 
 
+def _check_shadow_storage(directory: Path | None, source: Source | None, engine_manager: Any) -> None:
+    if storage_directory(source, engine_manager) != directory:
+        raise ConflictError("OCTX shadow storage changed before publication")
+
+
+async def _prepare_shadow(
+    session: AsyncSession, transfer: OctxTransfer, engine_manager: Any,
+) -> tuple[Source | None, str, str, Path | None]:
+    source = None
+    if transfer.target_source_id:
+        source = await session.get(Source, transfer.target_source_id, populate_existing=True)
+        if source is None or source.is_deleting:
+            raise ConflictError("OCTX target is unavailable")
+    elif transfer.selected_action is OctxImportAction.UPDATE:
+        raise ConflictError("OCTX update has no target source")
+    # Legacy attempts wrote every shadow to the default store. Never resume
+    # their persisted graph/vector progress in a different source directory.
+    saved = transfer.checkpoint or {}
+    fingerprint = storage_fingerprint(source, engine_manager)
+    if saved.get("source_config_id") and saved.get("storage_fingerprint", DEFAULT_STORAGE) != fingerprint:
+        raise ConflictError("OCTX storage changed since the previous attempt")
+    merge_checkpoint(transfer, storage_fingerprint=fingerprint)
+    namespace, partition = _ensure_shadow_identity(transfer)
+    return source, namespace, partition, storage_directory(source, engine_manager)
+
+
 async def execute_structured_import(
     session: AsyncSession,
     transfer: OctxTransfer,
@@ -423,7 +450,7 @@ async def execute_structured_import(
     if release is None:
         raise ValidationError("OCTX import release is missing")
 
-    id_namespace, source_config_id = _ensure_shadow_identity(transfer)
+    source, id_namespace, source_config_id, directory = await _prepare_shadow(session, transfer, engine_manager)
     started_at = _import_started_at(transfer)
     transition_transfer(transfer, OctxTransferStatus.IMPORTING)
     transfer.progress = 0.2
@@ -437,7 +464,7 @@ async def execute_structured_import(
     attempt_dir.mkdir(parents=False, exist_ok=False, mode=0o700)
     plan_path = attempt_dir / "plan.sqlite3"
     package_path = storage.resolve_key(release.artifact_key)
-    await asyncio.to_thread(
+    await run_storage_io(
         build_structured_plan,
         package_path,
         plan_path,
@@ -445,7 +472,8 @@ async def execute_structured_import(
         validate=False,
     )
     try:
-        async with engine_manager.maintenance(source_config_id) as engine:
+        async with engine_manager.maintenance(source_config_id, source=source) as engine:
+            _check_shadow_storage(directory, source, engine_manager)
             imported = await import_structured_plan(
                 plan_path,
                 id_namespace,
@@ -532,7 +560,8 @@ async def execute_structured_import(
         )
         await session.commit()
 
-    async with engine_manager.maintenance(source_config_id) as engine:
+    async with engine_manager.maintenance(source_config_id, source=source) as engine:
+        _check_shadow_storage(directory, source, engine_manager)
         # The limited embedding adapter does not expose the model, endpoint or dimensions.
         local_embedding_identity = configured_embedding_identity(settings)
         resources = engine.resources
@@ -586,6 +615,7 @@ async def execute_structured_import(
         source_config_id,
         expected_counts=expected_vectors,
         engine_manager=engine_manager,
+        source=source,
         sag_session_factory=sag_session_factory,
     )
 
@@ -598,6 +628,7 @@ async def execute_structured_import(
     )
     await session.commit()
     source = await _claim_import_target(session, transfer)
+    _check_shadow_storage(directory, source, engine_manager)
     old_source_config_id = source.sag_source_config_id if source is not None else None
     source_id = source.id if source is not None else new_id()
     installation = OctxInstallation(
@@ -722,7 +753,7 @@ async def execute_knowledge_import(
     release = await session.get(OctxRelease, transfer.release_id) if transfer.release_id else None
     if release is None or not transfer.asset_id:
         raise ValidationError("OCTX import release is missing")
-    id_namespace, source_config_id = _ensure_shadow_identity(transfer)
+    source, id_namespace, source_config_id, directory = await _prepare_shadow(session, transfer, engine_manager)
     started_at = _import_started_at(transfer)
     transition_transfer(transfer, OctxTransferStatus.IMPORTING)
     transfer.progress = 0.2
@@ -769,6 +800,7 @@ async def execute_knowledge_import(
         controlled_dir,
         source_config_id=source_config_id,
         engine_manager=engine_manager,
+        source=source,
         checkpoint=knowledge_checkpoint,
         on_checkpoint=save_checkpoint,
     )
@@ -788,6 +820,7 @@ async def execute_knowledge_import(
         source_config_id,
         expected_counts={},
         engine_manager=engine_manager,
+        source=source,
         sag_session_factory=sag_session_factory,
     )
     await _ensure_transfer_active(session, transfer, stage="before_atomic_switch")
@@ -800,6 +833,7 @@ async def execute_knowledge_import(
     await session.commit()
 
     source = await _claim_import_target(session, transfer)
+    _check_shadow_storage(directory, source, engine_manager)
     old_source_config_id = source.sag_source_config_id if source is not None else None
     source_id = source.id if source is not None else new_id()
     installation = OctxInstallation(
