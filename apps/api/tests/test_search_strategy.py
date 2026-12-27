@@ -566,10 +566,10 @@ async def test_capabilities_endpoint_exposes_disabled_strategies(monkeypatch):
     from sag_api.core.config import settings
     from sag_api.main import app
 
-    monkeypatch.setattr(settings, "sag_vector_provider", "pgvector")
-
     transport = httpx.ASGITransport(app=app)
     async with app.router.lifespan_context(app):
+        # Preview pgvector capabilities without starting a PostgreSQL deployment.
+        monkeypatch.setattr(settings, "sag_vector_provider", "pgvector")
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
             response = await client.get("/api/v1/system/capabilities")
 
