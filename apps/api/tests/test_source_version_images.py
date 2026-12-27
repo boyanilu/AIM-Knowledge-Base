@@ -181,7 +181,7 @@ async def test_parked_image_does_not_consume_top_k(configured, monkeypatch):
     await _index(configured, _document("active", "after"), _SECOND)
     monkeypatch.setattr(images, "embed_query_vector", AsyncMock(return_value=_FIRST))
     result = await _recall_images(
-        SimpleNamespace(_settings=configured),
+        SimpleNamespace(settings=configured),
         [
             SimpleNamespace(id="src", name="Manual", sag_source_config_id="cfg"),
             SimpleNamespace(id="other", name="Other", sag_source_config_id="other-cfg"),

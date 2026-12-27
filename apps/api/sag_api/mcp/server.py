@@ -246,7 +246,7 @@ def build_source_mcp(
                 from sag_api.sag.image_vectors import is_image_embedding_enabled
                 from sag_api.services.image_retrieval import ImageQuery, recall_images
 
-                runtime_settings = getattr(scope.engine_manager, "_settings", runtime_defaults)
+                runtime_settings = getattr(scope.engine_manager, "settings", runtime_defaults)
                 if is_image_embedding_enabled(runtime_settings):
                     request = ImageQuery(
                         text=normalized,

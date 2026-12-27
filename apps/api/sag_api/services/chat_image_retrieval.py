@@ -200,7 +200,7 @@ async def _resolve(
     cache: dict, stats: dict,
 ) -> dict[str, list[ImageEvidence]]:
     """Evaluate each input separately and locate a shared published figure only once."""
-    settings = getattr(manager, "settings", getattr(manager, "_settings", default_settings))
+    settings = getattr(manager, "settings", default_settings)
     mode = settings.chat_image_verification
     stats["image_verification"] = mode
     selected = {}

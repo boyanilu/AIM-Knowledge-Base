@@ -974,7 +974,7 @@ async def reconcile_document_receipt(
 
     async with document_vector_publication(session, admitted_writer=lease_lost is not None):
         bound = job.payload.get("vector_target")
-        runtime = getattr(engine_manager, "settings", None) or getattr(engine_manager, "_settings", None)
+        runtime = getattr(engine_manager, "settings", None)
         target = vector_target(runtime) if runtime is not None else bound
         if bound is not None and target != bound:
             raise DocumentRestartRequiredError("resume_configuration_changed")

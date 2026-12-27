@@ -191,7 +191,7 @@ async def _recall_images(
     image_file: str | None = None,
 ) -> ImageRecall | None:
     """独立图片召回通道（不与文本分数混排）；同时支持纯文搜图、图搜图与图文融合。"""
-    configuration = getattr(engine_manager, "_settings", settings)
+    configuration = getattr(engine_manager, "settings", settings)
     if image_attachment_id or image_file:
         if not is_image_embedding_enabled(configuration):
             raise ValidationError("当前 Embedding 模型不支持以图搜图/图搜文，请配置 qwen3-vl-embedding")
@@ -258,7 +258,7 @@ async def _multimodal_search_outcome(
     published: dict[str, tuple[str, ...]],
     strategy: str,
 ) -> SearchOutcome:
-    configuration = getattr(engine_manager, "_settings", settings)
+    configuration = getattr(engine_manager, "settings", settings)
     outcome = await engine_manager.search_chunk_vectors_by_vector(
         [(source.sag_source_config_id, source) for source in sources],
         query_vector,
@@ -282,7 +282,7 @@ async def _retrieve_search_evidence(
     *,
     multimodal_vector: list[float] | None = None,
 ) -> tuple[SearchOutcome, EventScoreMap, bool]:
-    configuration = getattr(engine_manager, "_settings", settings)
+    configuration = getattr(engine_manager, "settings", settings)
     strategy = body.strategy or configuration.search_strategy
 
     if not body.query.strip():
@@ -434,7 +434,7 @@ async def _prepare_search(
     snapshot = await publication_snapshot(sources) if has_image else None
     published = snapshot.inputs if snapshot else await published_document_inputs(sources)
     scope = None
-    configuration = getattr(engine_manager, "_settings", settings)
+    configuration = getattr(engine_manager, "settings", settings)
     single_source = not isinstance(body, (GlobalSearchRequest, ConnectorImageSearchRequest))
     if snapshot:
         scope = _ImageScope(
@@ -696,7 +696,7 @@ async def connector_image_search(
     """Search one connector upload without creating an attachment, summary or exploration."""
     if request.state.auth_kind != "connector":
         raise ForbiddenError("仅允许本地连接器使用一次性图片搜索")
-    if not is_image_embedding_enabled(getattr(engine_manager, "_settings", settings)):
+    if not is_image_embedding_enabled(getattr(engine_manager, "settings", settings)):
         raise ValidationError("当前模型未启用图片搜索")
     await session.commit()
     try:

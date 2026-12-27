@@ -162,7 +162,7 @@ async def test_jev_business_path_preserves_engine_order_limit_and_publication(mo
     source = await publication_source("jev-business", "cfg-1", "document-1")
 
     class Engine:
-        _settings = jev_settings(search_strategy="multi_jev")
+        settings = jev_settings(search_strategy="multi_jev")
 
         async def search_many(self, targets, query, **kwargs):
             assert kwargs["source_ids_by_config"] == {"cfg-1": ("document-1",)}
@@ -307,16 +307,16 @@ async def test_retrieval_pins_mode_before_publication_lookup_await(monkeypatch, 
     recorded = []
 
     class Engine:
-        _settings = jev_settings(search_strategy=initial)
+        settings = jev_settings(search_strategy=initial)
 
         async def search_many(self, _targets, query, *, strategy=None, **kwargs):
-            recorded.append(strategy or self._settings.search_strategy)
+            recorded.append(strategy or self.settings.search_strategy)
             return SearchOutcome(query=query, sections=[hit("evidence", 0.9)])
 
     engine = Engine()
 
     async def published(_sources):
-        engine._settings.search_strategy = changed
+        engine.settings.search_strategy = changed
         return {"cfg-1": ("document-1",)}
 
     monkeypatch.setattr(retrieval_service, "published_document_inputs", published)
@@ -408,7 +408,7 @@ async def test_agent_jev_coarse_fallback_is_visible_to_answer_model(monkeypatch,
     from sag_api.tools.base import ToolContext
 
     source = await publication_source("jev-coarse-agent", "cfg-1", "document-1")
-    engine = SimpleNamespace(_settings=jev_settings(search_strategy="multi_jev"))
+    engine = SimpleNamespace(settings=jev_settings(search_strategy="multi_jev"))
 
     async def retrieve(*args, **kwargs):
         return SearchOutcome(query="q", sections=[hit("coarse", 0.7, score_source="event_score")], stats={

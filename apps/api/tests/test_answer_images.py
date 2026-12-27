@@ -89,7 +89,7 @@ async def test_adapter_keeps_only_emitted_consistent_card_records_private(monkey
         "_image_sources": [record, {**record, "image_url": hidden}, {**record, "source_config_id": "wrong"}],
     })
     context = ToolContext(
-        engine_manager=SimpleNamespace(_settings=SimpleNamespace(search_strategy="vector")), sources=[source],
+        engine_manager=SimpleNamespace(settings=SimpleNamespace(search_strategy="vector")), sources=[source],
     )
     tool = builtin.SearchContextTool()
     monkeypatch.setattr(tool, "invoke", AsyncMock(return_value=result))
