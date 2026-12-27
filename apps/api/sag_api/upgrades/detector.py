@@ -7,7 +7,7 @@ from pathlib import Path
 import lancedb
 
 from sag_api.core.config import Settings
-from sag_api.core.paths import sqlite_file_uri
+from sag_api.core.paths import long_path, sqlite_file_uri
 from sag_api.upgrades.types import StorageLayout, StorageProbe, StorageVersion
 
 
@@ -15,16 +15,33 @@ def _table_columns(db: sqlite3.Connection, table: str) -> set[str]:
     return {str(row[1]) for row in db.execute(f'PRAGMA table_info("{table}")')}
 
 
+def _standalone_signature(path: Path) -> tuple[int, int, int] | None:
+    if any(path.with_name(path.name + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+        return None
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
 def _relational_probe(db_path: Path) -> tuple[dict[str, set[str]], str | None]:
+    db_path = long_path(db_path).resolve()
+    # Even mode=ro creates WAL and SHM files on a cleanly closed WAL database.
+    # Immutable reads skip journals and locking, so use them only for a standalone
+    # file and reject the result if a writer appeared during the startup probe.
+    signature = _standalone_signature(db_path)
     uri = sqlite_file_uri(db_path) + "?mode=ro"
+    if signature is not None:
+        uri += "&immutable=1"
     with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute("BEGIN")
         tables = {str(row[0]) for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         columns = {table: _table_columns(db, table) for table in tables}
         schema_version: str | None = None
         if "sag_schema_meta" in tables:
             row = db.execute("SELECT schema_version FROM sag_schema_meta ORDER BY id LIMIT 1").fetchone()
             schema_version = str(row[0]) if row else None
-        return columns, schema_version
+    if signature is not None and _standalone_signature(db_path) != signature:
+        raise sqlite3.OperationalError("engine database changed during storage inspection")
+    return columns, schema_version
 
 
 def _vector_tables(lance_path: Path) -> set[str]:
