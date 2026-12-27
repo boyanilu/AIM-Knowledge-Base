@@ -33,6 +33,8 @@ services:
       SAG_SAG_MYSQL_USER: aim
       SAG_SAG_MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set a separate AIM database password}
       SAG_SAG_MYSQL_DATABASE: aim
+      # Optional JSON. Supply a matching server certificate and mount the CA in the API.
+      SAG_SAG_MYSQL_TLS: ${SAG_SAG_MYSQL_TLS:-null}
 
 volumes:
   mysqldata:

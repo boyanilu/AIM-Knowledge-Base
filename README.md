@@ -275,7 +275,9 @@ Default persistence:
 | Local development | SQLite | SQLite + LanceDB | `apps/api/.data/` |
 | PostgreSQL override | PostgreSQL | PostgreSQL + pgvector | `pgdata` and `sagdata` volumes |
 
-Keep both volumes at their original container paths when upgrading to `aimlab-sag 0.0.2`. With pgvector enabled, startup [copies existing image vectors](docs/multimodal-qa.md#升级图片向量存储) into PostgreSQL without calling the embedding model. Original images and parsed files still live in `sagdata`. Local installations continue to use their existing LanceDB image table. Use a [knowledge bundle](docs/multimodal-qa.md#用知识包迁移图片索引) when changing operating systems or upload directories.
+Text and image vectors share the selected vector backend. Keep `sagdata` for originals and parsed files, plus `pgdata` for a PostgreSQL deployment. Preserve their container paths. On pgvector, startup [copies legacy LanceDB image vectors](docs/multimodal-qa.md#升级图片向量存储) without calling the model. Local installations keep the existing LanceDB image table. Use a [knowledge bundle](docs/multimodal-qa.md#用知识包迁移图片索引) when changing operating systems or upload directories.
+
+**Chinese search upgrade** · Back up the installation before upgrading. LanceDB replaces each old full-text index with an ICU index on first lexical use. The first query may take longer, and rankings may change. This step reuses the embeddings. Old Elasticsearch mappings without `cjk` and `standard` analysis require a [fresh trial deployment and reimport](docs/engine-backends.md#upgrades). ES and OceanBase do not import legacy local image vectors automatically.
 
 `docker compose down` preserves data. **`docker compose down -v` permanently deletes the database, knowledge index, and uploaded files.**
 
@@ -477,11 +479,11 @@ Pipeline request and result types are available from `aimlab.sag.pipeline`: `Par
 | Precise | `multi` | Combines entity relationships with LLM reranking for more complete results |
 | JEV reranking | `multi_jev` | Scores recalled and graph-expanded evidence through an independent JEV service |
 
-The API maps `multi` to the engine's `full_expand` and `multi_es_fast` to `pruned_expand_rff`. Both need lexical search, including when entity extraction returns no matches. With bare pgvector or OceanBase vector storage, AIM uses `vector` for these requests and keeps the saved settings. An explicit JEV request still requires a compatible backend and a configured JEV service.
+The API maps `multi` to the engine's `full_expand` and `multi_es_fast` to `pruned_expand_rff`. Both need lexical search, including when entity extraction returns no matches. LanceDB and Elasticsearch support all four modes. OceanBase requires 4.3.5.1 or newer and verification of all seven NGRAM(2) full-text indexes. Until verification, on earlier releases and with pgvector, only `vector` is available. AIM falls back to `vector` for the two multi-channel modes and preserves the saved settings. An unavailable `multi_jev` request returns an error.
 
 Configure 302.AI, TypeSafe, or a custom JEV service in **Settings → Knowledge → Retrieval** (default model: `jev-latest`, separate API key), then select **JEV reranking**. Saving the service alone does not enable it. The default deadline is 30 seconds; failures return an error unless coarse fallback is enabled.
 
-JEV supports LanceDB and Elasticsearch. Support for pgvector is currently unavailable. PostgreSQL relational storage can use JEV with a supported vector backend. Existing retrieval settings remain until JEV is selected. Documents do not need reindexing. See the [historical SAG benchmark results and cost estimates](https://github.com/boyanilu/AIM-Knowledge-Base/blob/cc784f54203b6b2e169cf4c3100a4f158712a888/CHANGELOG.md#jev-reranking).
+Check `search_strategies` and `search_strategies_disabled` in `GET /api/v1/system/capabilities`. PostgreSQL relational storage can use JEV with a supported vector backend. Enabling JEV alone requires no reindexing. See the [historical SAG benchmark results and cost estimates](https://github.com/boyanilu/AIM-Knowledge-Base/blob/cc784f54203b6b2e169cf4c3100a4f158712a888/CHANGELOG.md#jev-reranking).
 
 #### Storage backends
 
@@ -493,7 +495,7 @@ JEV supports LanceDB and Elasticsearch. Support for pgvector is currently unavai
 | Split storage (trial) | MySQL or OceanBase | Elasticsearch 8.x | `aimlab-sag[mysql,es]` |
 | Single engine database (trial) | OceanBase | OceanBase vector | `aimlab-sag[mysql]` |
 
-See [Elasticsearch and OceanBase trials](docs/engine-backends.md) for Compose examples, API drivers, search limits and backups. The table describes engine storage. The API also needs its metadata database and uploaded files.
+See [Elasticsearch and OceanBase trials](docs/engine-backends.md) for Compose examples, API drivers, MySQL and OceanBase TLS options, search limits and backups. Back up the API metadata, uploads and all vector generations together.
 
 For PostgreSQL, set the embedding dimensions to match the model. pgvector keeps its cosine HNSW indexes for up to 2,000 dimensions. Wider vectors, including the 2,560-dimensional Compose preset, use full-precision exact search and may take longer on large collections.
 

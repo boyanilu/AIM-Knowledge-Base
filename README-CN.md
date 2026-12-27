@@ -277,7 +277,9 @@ curl -fsS http://localhost:8000/
 | 本地开发 | SQLite | SQLite + LanceDB | `apps/api/.data/` |
 | PostgreSQL 覆盖 | PostgreSQL | PostgreSQL + pgvector | `pgdata` 与 `sagdata` 数据卷 |
 
-升级到 `aimlab-sag 0.0.2` 时请同时保留这两个卷和容器内的原挂载路径。采用 pgvector 的部署会在启动时自动[复制原有图片向量](docs/multimodal-qa.md#升级图片向量存储)，无需调用图片模型。原图和解析文件仍保存在 `sagdata`。本地模式继续直接使用原有 LanceDB 图片表。跨系统或更换上传目录时，请使用[知识包迁移](docs/multimodal-qa.md#用知识包迁移图片索引)。
+文本和图片向量使用同一向量后端。请保留存放原件和解析文件的 `sagdata`，使用 PostgreSQL 时还要保留 `pgdata`，并保持容器内的挂载路径不变。采用 pgvector 的部署会在启动时自动[复制原有 LanceDB 图片向量](docs/multimodal-qa.md#升级图片向量存储)，无需调用图片模型。本地模式继续使用原有 LanceDB 图片表。跨系统或更换上传目录时，请使用[知识包迁移](docs/multimodal-qa.md#用知识包迁移图片索引)。
+
+**中文分词升级** · 升级前先备份。LanceDB 在各列首次参与词法检索时自动换用 ICU 全文索引，首次查询可能较慢，排序可能改变，无需重新计算向量。旧 Elasticsearch 映射缺少 `cjk` 和 `standard` 分词字段时，需[在新的试用库中重新导入](docs/engine-backends.md#upgrades)。ES 和 OceanBase 不会自动迁移旧的本地图片向量。
 
 `docker compose down` 会保留数据。**`docker compose down -v` 会永久删除数据库、知识索引和已上传文件。**
 
@@ -479,11 +481,11 @@ config = EngineConfig.from_env()
 | 精确 | `multi` | 结合实体关系与 LLM 精排，结果更完整 |
 | JEV 精排 | `multi_jev` | 召回与图扩展后，通过独立 JEV 服务为候选证据评分 |
 
-应用将 `multi` 映射到引擎的 `full_expand`，将 `multi_es_fast` 映射到 `pruned_expand_rff`。两者都依赖词法检索，包括实体抽取结果为空时的召回。单独使用 pgvector 或 OceanBase 向量存储时，平台会对这两种请求采用 `vector`，保留已保存的配置。显式选择 JEV 时仍须使用兼容的存储后端并配置 JEV 服务。
+应用将 `multi` 映射到引擎的 `full_expand`，将 `multi_es_fast` 映射到 `pruned_expand_rff`。两者都依赖词法检索，包括实体抽取结果为空时的召回。LanceDB 和 Elasticsearch 支持四种模式。OceanBase 需要 4.3.5.1 及以上版本，且全部 7 个 NGRAM(2) 全文索引须通过校验。低版本、尚未确认索引可用的 OceanBase 及 pgvector 仅提供 `vector`。这时前两种请求会回退到 `vector`，保留已保存的配置，显式选择 `multi_jev` 则会报错。
 
 在“设置 → 知识库 → 检索”配置 302.AI、TypeSafe 官方或自定义 JEV 服务（默认 `jev-latest`，独立 API Key），再选择 **JEV 精排**。仅保存服务不会启用；默认限时 30 秒、失败报错，可选择粗排降级。
 
-支持 LanceDB、Elasticsearch，暂不支持 pgvector。PostgreSQL 作为关系库不受影响。未启用时沿用原检索策略，已有文档无需重新入库。效果与成本可参考 [SAG 历史评测](https://github.com/boyanilu/AIM-Knowledge-Base/blob/cc784f54203b6b2e169cf4c3100a4f158712a888/CHANGELOG.md#jev-reranking)。
+通过 `GET /api/v1/system/capabilities` 的 `search_strategies` 和 `search_strategies_disabled` 查看可用模式与禁用原因。PostgreSQL 作为关系库时可搭配支持 JEV 的向量后端。单独启用 JEV 无需重新入库。效果与成本可参考 [SAG 历史评测](https://github.com/boyanilu/AIM-Knowledge-Base/blob/cc784f54203b6b2e169cf4c3100a4f158712a888/CHANGELOG.md#jev-reranking)。
 
 #### 存储后端
 
@@ -495,7 +497,7 @@ config = EngineConfig.from_env()
 | 分离部署（试用） | MySQL 或 OceanBase | Elasticsearch 8.x | `aimlab-sag[mysql,es]` |
 | 引擎单库（试用） | OceanBase | OceanBase vector | `aimlab-sag[mysql]` |
 
-上表仅列出引擎存储，平台另需元数据库和上传文件。Compose 示例、API 依赖、检索限制和备份方法见 [Elasticsearch 与 OceanBase 试用部署](docs/engine-backends.md#中文)。
+Compose 示例、API 依赖、MySQL 与 OceanBase 的 TLS 参数、检索限制和备份方法见 [Elasticsearch 与 OceanBase 试用部署](docs/engine-backends.md#中文)。备份时需同时保存平台元数据、上传文件和所有向量世代。
 
 使用 PostgreSQL 时，向量维度要与模型实际输出一致。pgvector 对不超过 2,000 维的向量保留余弦 HNSW 索引。更高维的向量（包括 Compose 预设的 2,560 维）采用全精度精确检索，大型知识库的查询可能更慢。
 

@@ -39,7 +39,11 @@ services:
       SAG_SAG_OCEANBASE_USER: root@aim
       SAG_SAG_OCEANBASE_PASSWORD: ${OB_TENANT_PASSWORD:?Set a separate trial tenant password}
       SAG_SAG_OCEANBASE_DATABASE: test
-      SAG_SEARCH_STRATEGY: vector
+      # Optional JSON for a TLS-enabled tenant. The same endpoint inherits relational TLS.
+      SAG_SAG_OCEANBASE_TLS: ${SAG_SAG_OCEANBASE_TLS:-null}
+      SAG_SAG_OCEANBASE_VECTOR_TLS: ${SAG_SAG_OCEANBASE_VECTOR_TLS:-null}
+      # Check the seven NGRAM(2) indexes via /api/v1/system/capabilities after first import.
+      SAG_SEARCH_STRATEGY: ${SAG_SEARCH_STRATEGY:-vector}
 
 volumes:
   obdata:
