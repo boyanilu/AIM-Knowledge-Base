@@ -28,23 +28,6 @@ SAG_DIFY_SEARCH_STRATEGY=vector
 
 能力取决于向量/检索后端：LanceDB、Elasticsearch 可用；PostgreSQL 作为关系数据库不影响使用。PostgreSQL + pgvector 单库当前不支持该 JEV 策略，应保留原 Dify 检索配置（默认 `vector`）；仅保存 JEV 服务不会切换模式。对不支持的后端显式请求 JEV 会返回配置错误，不会改写已有模型或向量。
 
-### 验证：配置进入 API 容器
-
-~~~bash
-docker exec sag-api-1 sh -lc 'python - <<'"'"'PY'"'"'
-import os
-print("dify_key_configured=", bool(os.getenv("SAG_DIFY_API_KEY")))
-print("dify_search_strategy=", os.getenv("SAG_DIFY_SEARCH_STRATEGY"))
-PY'
-~~~
-
-正确结果：
-
-~~~text
-dify_key_configured= True
-dify_search_strategy= vector
-~~~
-
 ## 2. 将 SAG API 加入 Dify Docker 网络
 
 查看 Dify 网络名：
@@ -60,12 +43,29 @@ DIFY_NETWORK_NAME=docker_default \
 docker compose -f compose.yaml -f compose.dify.yaml up -d --build --force-recreate --no-deps api
 ~~~
 
-此命令只重建 SAG API，不会停止 SAG Web、Dify 或数据库。
+此命令只重建 AIM API 容器，Web、Dify 和数据库继续运行。
 
-### 验证：网络与健康状态
+### 检查 API 容器中的配置
 
 ~~~bash
-docker inspect sag-api-1 \
+docker compose exec -T api python - <<'PY'
+import os
+print("dify_key_configured=", bool(os.getenv("SAG_DIFY_API_KEY")))
+print("dify_search_strategy=", os.getenv("SAG_DIFY_SEARCH_STRATEGY"))
+PY
+~~~
+
+正确结果：
+
+~~~text
+dify_key_configured= True
+dify_search_strategy= vector
+~~~
+
+### 检查网络与健康状态
+
+~~~bash
+docker inspect "$(docker compose ps -q api)" \
   --format '{{range $name, $network := .NetworkSettings.Networks}}{{println $name}}{{end}}'
 
 docker run --rm --network docker_default busybox:latest \
@@ -130,7 +130,7 @@ SSRF_DEFAULT_READ_TIME_OUT=30
 
 不要在 Endpoint 后填写 /retrieval，Dify 会自动追加；不要使用 localhost 或 HTTPS。
 
-### 验证：接口鉴权
+### 检查接口鉴权
 
 在 AIM Knowledge Base 根目录执行：
 
@@ -140,7 +140,7 @@ KEY=$(sed -n 's/^SAG_DIFY_API_KEY=//p' .env)
 curl -i -sS -X POST \
   -H "Authorization: Bearer $KEY" \
   -H "Content-Type: application/json" \
-  http://127.0.0.1:8001/api/v1/dify/retrieval \
+  http://127.0.0.1:8000/api/v1/dify/retrieval \
   -d '{"knowledge_id":"","query":""}'
 ~~~
 
@@ -150,7 +150,9 @@ curl -i -sS -X POST \
 {"records":[]}
 ~~~
 
-将 8001 替换为 docker ps 中 SAG API 的宿主机端口。若 Dify 页面显示“SSRF protection”，但 ssrf_proxy 日志中有 HIER_DIRECT/... TCP_MISS/403，请优先检查 Dify 保存的 API Key 是否与 SAG .env 中的密钥一致。
+宿主机端口默认是 `8000`。若调整了 `API_PORT`，在 AIM 根目录运行 `docker compose port api 8000`，将示例 URL 中的端口换成输出的宿主机端口。Dify 容器内仍使用 `sag:8000`。
+
+若 Dify 页面显示“SSRF protection”，但 ssrf_proxy 日志中有 HIER_DIRECT/... TCP_MISS/403，请优先检查 Dify 保存的 API Key 是否与 SAG .env 中的密钥一致。
 
 ## 5. 验证策略
 
@@ -174,4 +176,3 @@ curl -i -sS -X POST \
 | multi | 实体提取和候选精排使用 SAG 配置的 LLM | 高 | 可接受更长等待、追求更丰富召回 |
 
 Dify 应用配置的 LLM 仍负责最终自然语言回答；此配置只决定 SAG 返回的检索证据。
-

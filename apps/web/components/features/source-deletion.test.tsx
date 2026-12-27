@@ -102,7 +102,10 @@ describe("source deletion management", () => {
     await render();
     const actions = container.querySelector('button[aria-label="删除信源"]')!.parentElement!;
     await click("删除信源");
-    await click("删除信源", document.querySelector('[role="alertdialog"]')!);
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("全部快照");
+    expect(dialog.textContent).toContain("历史对话会保留");
+    await click("删除信源", dialog);
     // The refreshed source no longer has published model metadata.
     await render();
     expect(container.textContent).toContain("embed-a");

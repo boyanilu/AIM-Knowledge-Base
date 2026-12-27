@@ -401,7 +401,7 @@
     "chunks": "{count, plural, one {# chunk} other {# chunks}}",
     "events": "{count, plural, one {# event} other {# events}}",
     "delete": "Delete source",
-    "deleteDescription": "“{name}”, its documents, and its conversations will be deleted. Search data will no longer be accessible. This cannot be undone.",
+    "deleteDescription": "This will delete “{name}”, its documents and all its snapshots. Chat history will be kept, but citations to this source will no longer open the original content. This cannot be undone.",
     "exportStarted": "Export started. The package will download automatically when ready.",
     "exportReady": "Exported. The .octx package is downloading.",
     "exportFailed": "Export failed",
@@ -524,6 +524,9 @@
   "DocumentList": {
     "requeued": "Added back to the processing queue",
     "operationFailed": "Operation failed",
+    "deleteTitle": "Delete this document?",
+    "deleteDescription": "This will remove “{filename}” and its derived knowledge from “{source}” and may interrupt processing. Existing snapshots will be kept. This cannot be undone.",
+    "deleteConfirm": "Delete document",
     "deleted": "Document deleted",
     "deleting": "Deletion submitted; the document is unavailable until cleanup finishes",
     "continueDelete": "Continue deletion",

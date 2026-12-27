@@ -22,6 +22,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useOctxExports } from "@/components/features/octx-export-provider";
 import type { DocumentControlAction } from "@/components/features/use-source-content";
 
+function isDeleting(document: Doc) {
+  return document.status === "deleting" || document.status === "delete_failed";
+}
+
 function canReparse(document: Doc) {
   return document.status === "failed" && document.original_file_available !== false
     && (document.processing_stage !== "image_indexing" || document.has_publication);
@@ -50,9 +54,17 @@ export function DocumentList({
   const { timezone } = useApp();
   const { startDocumentExport, isSourceExporting } = useOctxExports();
   const exportRunning = isSourceExporting(sourceId);
+  const [deleteId, setDeleteId] = React.useState<string | null>(null);
+  const deleteTarget = deleteId === null ? undefined : documents.find(
+    (doc) => doc.id === deleteId && doc.source_id === sourceId && !isDeleting(doc),
+  );
   const [restart, setRestart] = React.useState<{
     document: Doc; token: string; action: "reprocess" | "reparse"; changed: boolean;
   } | null>(null);
+
+  React.useEffect(() => {
+    if (deleteId !== null && !deleteTarget) setDeleteId(null);
+  }, [deleteId, deleteTarget]);
 
   React.useEffect(() => {
     if (!restart) return;
@@ -125,7 +137,7 @@ export function DocumentList({
   }
 
   function openDocument(document: Doc) {
-    if (document.status === "deleting" || document.status === "delete_failed") return;
+    if (isDeleting(document)) return;
     if (onOpenDocument) onOpenDocument(document);
     else open({ kind: "document", sourceId, documentId: document.id });
   }
@@ -181,6 +193,7 @@ export function DocumentList({
 
   function actions(document: Doc, activity: DocumentActivity, compact = false) {
     const failed = document.status === "failed";
+    const continuingDelete = isDeleting(document);
     const buttonClass = compact ? "size-7" : failed ? "max-sm:size-8" : undefined;
     const images = document.processing_stage === "image_indexing";
     return (
@@ -191,7 +204,7 @@ export function DocumentList({
             size="icon"
             className={buttonClass}
             title={t("exportOctx")}
-            disabled={exportRunning || document.status === "deleting" || document.status === "delete_failed" || activity.phase === "deleting"}
+            disabled={exportRunning || continuingDelete || activity.phase === "deleting"}
             onClick={() =>
               void startDocumentExport(
                 sourceId,
@@ -246,15 +259,33 @@ export function DocumentList({
           variant="ghost"
           size="icon"
           className={`${buttonClass ?? ""} text-muted-foreground hover:text-destructive`}
-          title={t(document.status === "deleting" || document.status === "delete_failed" ? "continueDelete" : "delete")}
+          title={t(continuingDelete ? "continueDelete" : "delete")}
           disabled={!activity.canDelete}
-          onClick={() => void perform(document, "delete")}
+          onClick={() => {
+            if (continuingDelete) void perform(document, "delete");
+            else setDeleteId(document.id);
+          }}
         >
           <Trash2 className="size-4" />
         </Button>
       </div>
     );
   }
+
+  const deleteDialog = deleteTarget && (
+    <ConfirmDialog
+      open
+      onOpenChange={(open) => { if (!open) setDeleteId(null); }}
+      title={t("deleteTitle")}
+      description={
+        <span className="[overflow-wrap:anywhere]">
+          {t("deleteDescription", { filename: deleteTarget.filename, source: sourceName })}
+        </span>
+      }
+      confirmLabel={t("deleteConfirm")}
+      onConfirm={() => perform(deleteTarget, "delete")}
+    />
+  );
 
   const reparse = restart?.action === "reparse";
   const restartDialog = <ConfirmDialog
@@ -277,6 +308,7 @@ export function DocumentList({
   if (variant === "compact") {
     return (
       <>
+      {deleteDialog}
       {restartDialog}
       <div className="space-y-0.5">
         {documents.map((document) => {
@@ -290,7 +322,7 @@ export function DocumentList({
               <button
                 type="button"
                 onClick={() => openDocument(document)}
-                disabled={document.status === "deleting" || document.status === "delete_failed"}
+                disabled={isDeleting(document)}
                 className={`flex min-w-0 items-center gap-3 rounded-lg px-1.5 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring ${document.status === "failed" ? "flex-[1_1_15rem]" : "flex-1"}`}
                 title={t("viewDocument")}
               >
@@ -342,6 +374,7 @@ export function DocumentList({
 
   return (
     <>
+    {deleteDialog}
     {restartDialog}
     <div className="overflow-hidden rounded-lg border bg-card">
       {documents.map((document, index) => {
@@ -361,7 +394,7 @@ export function DocumentList({
             <button
               type="button"
               onClick={() => openDocument(document)}
-              disabled={document.status === "deleting" || document.status === "delete_failed"}
+              disabled={isDeleting(document)}
               className="min-w-0 rounded-md text-left outline-none focus-visible:bg-muted/60 max-sm:w-full sm:grow sm:basis-[min(18rem,calc(100%-3rem))]"
               title={t("viewDetails")}
             >

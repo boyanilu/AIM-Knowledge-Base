@@ -28,23 +28,6 @@ For JEV, configure `SAG_JEV_*` (or save the service in SAG Knowledge settings), 
 
 Support depends on the vector/search backend: LanceDB and Elasticsearch are supported, including deployments using PostgreSQL for relational data. PostgreSQL + pgvector single-database deployments currently cannot use this JEV strategy; retain the existing Dify strategy (`vector` by default). Saving a JEV connection does not switch modes. An explicit unsupported JEV request returns a configuration error without changing existing models or vectors.
 
-### Verify: values reached the API container
-
-~~~bash
-docker exec sag-api-1 sh -lc 'python - <<'"'"'PY'"'"'
-import os
-print("dify_key_configured=", bool(os.getenv("SAG_DIFY_API_KEY")))
-print("dify_search_strategy=", os.getenv("SAG_DIFY_SEARCH_STRATEGY"))
-PY'
-~~~
-
-Expected output:
-
-~~~text
-dify_key_configured= True
-dify_search_strategy= vector
-~~~
-
 ## 2. Attach SAG API to the Dify Docker network
 
 Find the Dify network name:
@@ -60,12 +43,29 @@ DIFY_NETWORK_NAME=docker_default \
 docker compose -f compose.yaml -f compose.dify.yaml up -d --build --force-recreate --no-deps api
 ~~~
 
-This rebuilds only SAG API; it does not stop SAG Web, Dify, or databases.
+This recreates only the AIM API container. The web app, Dify and the database keep running.
 
-### Verify: network and health
+### Check the API container settings
 
 ~~~bash
-docker inspect sag-api-1 \
+docker compose exec -T api python - <<'PY'
+import os
+print("dify_key_configured=", bool(os.getenv("SAG_DIFY_API_KEY")))
+print("dify_search_strategy=", os.getenv("SAG_DIFY_SEARCH_STRATEGY"))
+PY
+~~~
+
+Expected output:
+
+~~~text
+dify_key_configured= True
+dify_search_strategy= vector
+~~~
+
+### Check network connectivity and API health
+
+~~~bash
+docker inspect "$(docker compose ps -q api)" \
   --format '{{range $name, $network := .NetworkSettings.Networks}}{{println $name}}{{end}}'
 
 docker run --rm --network docker_default busybox:latest \
@@ -130,7 +130,7 @@ SSRF_DEFAULT_READ_TIME_OUT=30
 
 Do not append /retrieval; Dify does it automatically. Do not use localhost or HTTPS.
 
-### Verify: endpoint authentication
+### Check endpoint authentication
 
 From the AIM Knowledge Base repository root:
 
@@ -140,7 +140,7 @@ KEY=$(sed -n 's/^SAG_DIFY_API_KEY=//p' .env)
 curl -i -sS -X POST \
   -H "Authorization: Bearer $KEY" \
   -H "Content-Type: application/json" \
-  http://127.0.0.1:8001/api/v1/dify/retrieval \
+  http://127.0.0.1:8000/api/v1/dify/retrieval \
   -d '{"knowledge_id":"","query":""}'
 ~~~
 
@@ -150,7 +150,9 @@ Expect HTTP 200 and:
 {"records":[]}
 ~~~
 
-Replace 8001 with the host port shown for SAG API by docker ps. If Dify displays an SSRF error but ssrf_proxy shows HIER_DIRECT/... TCP_MISS/403, first verify that Dify's saved API key matches SAG .env.
+The host port defaults to `8000`. If you changed `API_PORT`, run `docker compose port api 8000` from the AIM repository root and use the reported host port in the example URL. Dify still connects to `sag:8000` on the Docker network.
+
+If Dify displays an SSRF error but ssrf_proxy shows HIER_DIRECT/... TCP_MISS/403, first verify that Dify's saved API key matches SAG .env.
 
 ## 5. Verify the strategy
 
@@ -174,4 +176,3 @@ Run a Dify hit test. Each returned record includes metadata such as:
 | multi | Entity extraction and reranking use SAG's configured LLM | High | Higher-recall cases that can accept longer waits |
 
 Dify's application LLM still produces the final natural-language answer. This setting controls only the evidence retrieved by SAG.
-
