@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from sag_api.core.async_io import finish_io
 from sag_api.core.config import Settings
 from sag_api.core.error_taxonomy import ErrorCode, ErrorLayer, ErrorStage
 from sag_api.core.errors import ApiError, ValidationError
@@ -249,22 +250,15 @@ class OctxRunner:
             "memory_mb": self.settings.octx_worker_memory_mb,
         }
         stop = threading.Event()
-        worker = asyncio.create_task(
-            asyncio.to_thread(
-                _run_process,
-                operation,
-                payload,
-                timeout_seconds=self.settings.octx_worker_timeout_seconds,
-                stop=stop,
-            )
+        worker = asyncio.to_thread(
+            _run_process,
+            operation,
+            payload,
+            timeout_seconds=self.settings.octx_worker_timeout_seconds,
+            stop=stop,
         )
         try:
-            return await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            # Cancelling to_thread alone leaves the child writing into staging.
-            stop.set()
-            await asyncio.gather(worker, return_exceptions=True)
-            raise
+            return await finish_io(worker, on_cancel=stop.set)
         except (TimeoutError, OctxWorkerResourceLimitError) as error:
             raise ApiError(
                 str(error),

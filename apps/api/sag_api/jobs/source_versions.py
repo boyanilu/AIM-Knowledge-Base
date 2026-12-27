@@ -12,6 +12,7 @@ from sqlalchemy import exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
+from sag_api.core.async_io import finish_io
 from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, IncompleteImageIndexError, ValidationError
 from sag_api.core.paths import long_path
@@ -44,7 +45,6 @@ from sag_api.services.source_snapshots import (
 )
 from sag_api.services.source_version_cleanup import (
     collect_staging,
-    finish_io,
     retire_partition,
     schedule_snapshot_cleanup,
 )

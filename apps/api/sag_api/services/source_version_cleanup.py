@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -10,6 +9,7 @@ from datetime import UTC, datetime
 from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sag_api.core.async_io import finish_io, run_storage_io
 from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, ServiceUnavailableError
 from sag_api.core.paths import resolved_path, source_location
@@ -32,16 +32,6 @@ def retire_partition(
     )
     session.add(resource)
     return resource
-
-
-async def finish_io(work):
-    """Let writers close handles before cancellation unwinds the source gate."""
-    task = asyncio.ensure_future(work)
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await asyncio.gather(task, return_exceptions=True)
-        raise
 
 
 def _remove_files(source_id: str, document_ids: list[str], targets: list[dict]) -> None:
@@ -98,7 +88,7 @@ async def collect_resource(session: AsyncSession, source: Source, resource: Snap
     if resource.archive_id:
         if await session.get(SourceSnapshot, resource.archive_id):
             raise ConflictError("已发布的快照不可回收")
-        await finish_io(asyncio.to_thread(files.remove_snapshot, source.id, resource.archive_id))
+        await run_storage_io(files.remove_snapshot, source.id, resource.archive_id)
     if resource.partition_id or resource.documents:
         ids = list(resource.documents.values())
         if resource.partition_id:
@@ -110,7 +100,7 @@ async def collect_resource(session: AsyncSession, source: Source, resource: Snap
             for job in await session.scalars(select(Job).where(Job.document_id.in_(ids))):
                 jobs[job.document_id].append(job)
         targets = [document_cleanup_targets(doc, jobs[doc.id]) for doc in docs]
-        await finish_io(asyncio.to_thread(_remove_files, source.id, ids, targets))
+        await run_storage_io(_remove_files, source.id, ids, targets)
         if docs:
             await session.execute(delete(Document).where(
                 Document.source_id == source.id, Document.is_active.is_(False), Document.id.in_(ids),
