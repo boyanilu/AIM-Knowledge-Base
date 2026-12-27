@@ -136,3 +136,15 @@ async def test_fresh_postgres_bootstraps_engine_schema_before_first_source(tmp_p
         hidden = await manager.search(source_config_id, query, strategy="vector", source_ids=(uuid4().hex,))
         assert not hidden.sections
         assert offline_models.calls == extracted
+
+        # Knowledge bundles restore graph vectors before images. Exercise that
+        # writer against the schema provisioned by the engine on a fresh database.
+        from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
+
+        counts = await rebuild_vectors(
+            source_config_id, {},
+            session_factory=await manager.get_sag_session_factory(source_config_id),
+            embedding_client=await manager.get_sag_embedding(source_config_id),
+            vector_store=await manager._vector_store(source_config_id),
+        )
+        assert counts["event_entities"] > 0

@@ -484,7 +484,7 @@ async def rebuild_vectors(
                     "article_id": record.event.article_id,
                     "conversation_id": record.event.conversation_id,
                     "level": record.event.level,
-                } if published_queries is not None else {"is_delete": False}),
+                } if published_queries is not None else {}),
             }
             for record, vector in zip(records, vectors, strict=True)
         ]

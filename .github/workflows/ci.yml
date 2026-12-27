@@ -141,8 +141,9 @@ jobs:
         run: python -m pip install uv==0.13.7
       - name: 安装 PostgreSQL E2E 依赖
         run: uv sync --frozen --python 3.12 --extra dev --extra postgres
-      - name: 测试 PostgreSQL 初始化、文档写入和重启后的 pgvector 检索
+      - name: 测试 PostgreSQL 初始化、文档写入、图片向量迁移和重启后的 pgvector 检索
         env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           SAG_E2E_POSTGRES: "1"
           SAG_ENVIRONMENT: prod
           SAG_SECRET_KEY: postgres-e2e-secret-key-at-least-32-bytes
@@ -154,7 +155,11 @@ jobs:
           SAG_SAG_PG_USER: sag
           SAG_SAG_PG_PASSWORD: sag-e2e-password
           SAG_SAG_PG_DATABASE: sag_e2e
-        run: uv run --no-sync python -m pytest -q -s tests/test_postgres_schema_e2e.py
+        run: |
+          uv run --no-sync python -m pytest -q -s tests/test_postgres_schema_e2e.py
+          docker exec "$POSTGRES_CONTAINER" createdb -U sag sag_image_e2e
+          SAG_DATABASE_URL="${SAG_DATABASE_URL%/*}/sag_image_e2e" SAG_SAG_PG_DATABASE=sag_image_e2e \
+            uv run --no-sync python -m pytest -q -s tests/test_postgres_image_vectors.py
       - name: 在独立 PostgreSQL 数据库验证进程中断和失败恢复
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}

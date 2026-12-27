@@ -343,6 +343,8 @@ async def test_resume_after_merge_before_checkpoint_reuses_durable_rows(workspac
 async def test_transient_image_failure_resumes_verified_batches_in_place(workspace, monkeypatch, images_only):
     ws = workspace
     previous = ws.settings.active_vector_generation
+    resume = Mock(wraps=reset.resume_image_generation)
+    monkeypatch.setattr(reset, "resume_image_generation", resume)
     if images_only:
         await _run(ws)
         ws.encode.reset_mock()
@@ -363,6 +365,7 @@ async def test_transient_image_failure_resumes_verified_batches_in_place(workspa
     assert interim["status"] == "queued" and "private-key" not in str(interim)
     assert interim["image_indexed"] == 4 and interim["image_reused"] == reused
     assert interim["image_pending"] == 1 and interim["completed_documents"] == 0
+    resume.assert_not_called()
     assert ws.settings.active_vector_generation == previous
     ws.manager.discard_vector_generation.assert_not_awaited()
     async with ws.sessions() as session:
@@ -376,6 +379,11 @@ async def test_transient_image_failure_resumes_verified_batches_in_place(workspa
     assert [len(call.args[0]) for call in ws.encode.await_args_list] == [4, 1, 1]
     assert ws.encode.await_args_list[1] == ws.encode.await_args_list[2]
     assert ws.manager.rebuild_source_vectors.await_count == (0 if images_only else 1)
+    if images_only:
+        resume.assert_not_called()
+    else:
+        resume.assert_called_once()
+        assert resume.call_args.args[1] == job_id
     assert ws.settings.active_vector_generation == (previous if images_only else job_id)
     table = image_vectors._open_image_table(ws.settings.effective_data_dir, ws.settings.active_vector_generation)
     assert table.count_rows() == 5 + reused
@@ -385,7 +393,7 @@ async def test_transient_image_failure_resumes_verified_batches_in_place(workspa
 async def test_full_rebuild_requires_a_complete_final_image_scan(workspace, monkeypatch, timeout):
     ws = workspace
     previous = ws.settings.active_vector_generation
-    original = image_index_store.reusable_fingerprints
+    original = image_index_store.ImageIndex.reusable_fingerprints
 
     def scan(*args, **kwargs):
         if ws.encode.await_count:
@@ -398,7 +406,7 @@ async def test_full_rebuild_requires_a_complete_final_image_scan(workspace, monk
     monkeypatch.setattr(ws.worker, "_schedule_retry", retry)
     job_id = await _enqueue(ws, {"target": {}})
     with monkeypatch.context() as patch:
-        patch.setattr(image_index_store, "reusable_fingerprints", scan)
+        patch.setattr(image_index_store.ImageIndex, "reusable_fingerprints", scan)
         await ws.worker._run_job(job_id)
     status = (await ws.client.get(_PATH)).json()
     assert ws.settings.active_vector_generation == previous and "private-key" not in str(status)

@@ -16,7 +16,7 @@ def test_api_and_embedded_runtime_pin_the_same_aim_engine_archive():
         lock = tomllib.loads((directory / "uv.lock").read_text(encoding="utf-8"))
         assert all(pkg["name"] != "zleap-sag" for pkg in lock["package"])
         [engine] = [pkg for pkg in lock["package"] if pkg["name"] == "aimlab-sag"]
-        assert engine["version"] == "0.0.1"
+        assert engine["version"] == "0.0.2"
         url = engine["source"]["url"]
         assert re.fullmatch(r"https://github\.com/boyanilu/AIM-Knowledge-Engine/archive/[0-9a-f]{40}\.tar\.gz", url)
         checksum = engine["sdist"]["hash"]

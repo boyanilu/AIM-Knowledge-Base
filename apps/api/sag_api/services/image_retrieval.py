@@ -64,7 +64,8 @@ async def image_index_problem(
             if any(pub in publications_by_source[source] for source, pub in pending):
                 return "index_incomplete"
         if has_hits or await asyncio.to_thread(
-            image_vectors.image_index_available, settings.effective_data_dir, settings.active_vector_generation,
+            image_vectors.image_index_available,
+            settings.effective_data_dir, settings.active_vector_generation, settings,
         ):
             return None
     except Exception:  # The index may also have been replaced during the check.
@@ -81,10 +82,14 @@ async def recall_images(
     stage = "embedding"
     try:
         async with asyncio.timeout(timeout):
+            if query.generation != getattr(settings, "active_vector_generation", None):
+                return ImageRecall(query, error="index", retryable=True)
             if result.vector is None:
                 result.vector = await image_vectors.embed_query_vector(
                     settings, text=query.text, image_path=query.image_path,
                 )
+            if query.generation != getattr(settings, "active_vector_generation", None):
+                return ImageRecall(query, error="index", retryable=True)
             if result.vector is None:
                 result.error = stage
             elif query.top_k > 0:
@@ -95,8 +100,10 @@ async def recall_images(
                     publications_by_source=query.publications_by_source,
                     top_k=query.top_k,
                     generation=query.generation,
-                    **({"settings": settings, "image_path": query.image_path} if query.image_path else {}),
+                    settings=settings, image_path=query.image_path,
                 )
+                if query.generation != getattr(settings, "active_vector_generation", None):
+                    return ImageRecall(query, error="index", retryable=True)
     except Exception as exc:  # optional channel; an explicit search-page request propagates errors
         if strict:
             raise

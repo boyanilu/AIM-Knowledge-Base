@@ -255,7 +255,7 @@ def _remove_bundle_documents(config: Settings, ids: list[str], targets: list[dic
     from sag_api.services.deletion_cleanup import remove_documents_upload_prefix_files
     from sag_api.services.source_version_files import source_upload_dir
 
-    delete_by_documents(config.effective_data_dir, ids, all_generations=True, strict=True)
+    delete_by_documents(config.effective_data_dir, ids, settings=config, all_generations=True, strict=True)
     for target in targets:
         source_id = target["target_source_id"]
         root = source_upload_dir(source_id, upload_dir=config.upload_dir)

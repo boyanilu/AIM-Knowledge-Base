@@ -206,9 +206,11 @@ dsh 会使用已注册的工具执行这些任务。删除文档时会请求用�
 
 ## embedded 模式
 
-高级部署可以让 dsh 管理 Python 侧车，运行精确版本 `aimlab-sag==0.0.1`。该模式只为已配置的 namespace 注册 `kg_search` 和 `kg_read`。
+高级部署可以让 dsh 管理 Python 侧车，运行精确版本 `aimlab-sag==0.0.2`。该模式只为已配置的 namespace 注册 `kg_search` 和 `kg_read`。
 
 参阅 [embedded 指南](../packages/dsh-kg/docs/embedded.md)，准备 Python 3.11+、uv、引擎环境和 namespace 配置。已有侧车升级时，重新运行 `setup-runtime.mjs`，将 `pythonCommand` 指向输出的解释器，沿用原来的 `DATA_DIR`、向量模型和维度。
+
+如果建库时使用 `qwen3-vl-embedding`，请保留 `EMBEDDING_MODEL=qwen3-vl-embedding` 和原有向量服务端点。引擎会自动选择随侧车安装的 DashScope 客户端。embedded 模式仍只接受文本查询。
 
 要读取已有的 [PostgreSQL + pgvector 引擎库](../packages/dsh-kg/docs/embedded.md#postgresql--pgvector)，请在安装命令中加上 `--postgres`，使用输出的独立解释器。
 

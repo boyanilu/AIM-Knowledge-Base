@@ -23,7 +23,7 @@ from tests.document_requests import process_test_input
 async def test_real_engine_jev_profile_scores_hydrated_published_evidence(
     tmp_path, monkeypatch, publication_source, published_inputs,
 ):
-    assert importlib.metadata.version("aimlab-sag") == "0.0.1"
+    assert importlib.metadata.version("aimlab-sag") == "0.0.2"
     stock = Settings(
         _env_file=None,
         data_dir=str(tmp_path / "engine"),

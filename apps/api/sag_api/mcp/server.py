@@ -243,24 +243,18 @@ def build_source_mcp(
             image_hits = []
             try:
                 from sag_api.core.config import settings as runtime_defaults
-                from sag_api.sag.image_vectors import (
-                    DEFAULT_IMAGE_TOP_K,
-                    embed_query_vector,
-                    is_image_embedding_enabled,
-                    search_images,
-                )
+                from sag_api.sag.image_vectors import is_image_embedding_enabled
+                from sag_api.services.image_retrieval import ImageQuery, recall_images
 
                 runtime_settings = getattr(scope.engine_manager, "_settings", runtime_defaults)
                 if is_image_embedding_enabled(runtime_settings):
-                    img_vector = await embed_query_vector(runtime_settings, text=normalized)
-                    if img_vector is not None:
-                        image_hits = await search_images(
-                            runtime_settings.effective_data_dir,
-                            img_vector,
-                            publications_by_source={s.id: published.get(s.sag_source_config_id, ()) for s in selected},
-                            top_k=DEFAULT_IMAGE_TOP_K,
-                            generation=getattr(runtime_settings, "active_vector_generation", None),
-                        )
+                    request = ImageQuery(
+                        text=normalized,
+                        image_path=None,
+                        publications_by_source={s.id: published.get(s.sag_source_config_id, ()) for s in selected},
+                        generation=getattr(runtime_settings, "active_vector_generation", None),
+                    )
+                    image_hits = (await recall_images(runtime_settings, request)).hits
             except Exception:  # noqa: BLE001 - MCP 旁路图片检索失败不阻断文本检索
                 image_hits = []
             if image_hits:

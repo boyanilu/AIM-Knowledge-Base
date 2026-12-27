@@ -24,7 +24,7 @@ dependencies = [
     # Keep SDK tool calls compatible with MCP 1.x; 1.106 imports MCP 2.x proxy types.
     "litellm==1.103.0",
     "orjson>=3.11.6,<4",
-    "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/81624d100873469f9d64fd344ece9372540e9f0f.tar.gz#sha256=b05046350841a2f7133f0afc1c6ce20694fe921643e82770ee26512501e4c5d2",
+    "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/1ea1a000884b32ddecb6014d574e3618501a5c53.tar.gz#sha256=ebfce406d5ca93aed6b5c1a11140f883bfc53771df9b2a723bb441f4b09fef7b",
     "alembic>=1.13",
     "trafilatura>=1.8",
     "markitdown[docx,pdf,pptx,xls,xlsx]>=0.1.6,<0.2",
@@ -39,7 +39,7 @@ dependencies = [
 [project.optional-dependencies]
 postgres = [
     "asyncpg>=0.29",
-    "aimlab-sag[postgres]==0.0.1",
+    "aimlab-sag[postgres]==0.0.2",
 ]
 dev = [
     "pytest>=8.2",

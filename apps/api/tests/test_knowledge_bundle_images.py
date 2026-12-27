@@ -565,7 +565,7 @@ async def test_bundle_image_options(library, case):
 async def test_only_changed_wire_text_needs_a_new_vector(library, monkeypatch):
     _, engine, _, _, original, calls = library
     # A deterministic tokenizer boundary, independent of the machine's offline BPE cache.
-    monkeypatch.setattr("sag_api.sag.embedding_adapters.truncate_for_embedding", lambda text, limit: text[:limit])
+    monkeypatch.setattr("aimlab.sag.multimodal.embedding.truncate_for_embedding", lambda text, limit: text[:limit])
     artifact = await _export(library, original.source_id)
     engine.settings.embedding_max_tokens = len("Manual Figure 2. Detail")
     transfer, preview = await _confirm(library, artifact)
@@ -840,7 +840,7 @@ async def test_failed_image_restore_diagnostics_preserve_live_publication(librar
 
     with monkeypatch.context() as patch:
         if mismatch:
-            patch.setattr(image_index_store, "reusable_fingerprints", wrong_width)
+            patch.setattr(image_index_store.ImageIndex, "reusable_fingerprints", wrong_width)
         else:
             patch.setattr(importer, "_restore_document_files", missing_image)
         with pytest.raises(VectorSchemaConflict if mismatch else BundleImagesIncomplete) as failure:
