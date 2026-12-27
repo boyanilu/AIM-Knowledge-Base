@@ -516,7 +516,7 @@ async def test_document_waiting_for_engine_admission_yields_to_maintenance():
 
     manager = EngineManager(settings)
     manager._slots["source"] = _Slot(engine=FakeEngine(), config=processing_parameters()[0])
-    await manager.begin_document_maintenance("source")
+    lease = await manager.begin_document_maintenance("source")
     try:
 
         async def should_pause():
@@ -535,7 +535,7 @@ async def test_document_waiting_for_engine_admission_yields_to_maintenance():
         )
         assert outcome is None
     finally:
-        await manager.end_document_maintenance("source")
+        await manager.end_document_maintenance(lease)
 
 
 @pytest.mark.asyncio

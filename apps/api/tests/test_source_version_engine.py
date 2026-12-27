@@ -379,7 +379,7 @@ async def test_version_holding_source_lease_can_finish_during_delete_maintenance
             while slot.concurrent_allowed.is_set():
                 await asyncio.sleep(0)
             assert not pending.done() and not slot.idle.is_set()
-        await pending
+        lease = await pending
     try:
         async with asyncio.timeout(3), manager.version_resources(source):
             assert slot.lock.locked() and slot.concurrent_users == 0
@@ -397,7 +397,7 @@ async def test_version_holding_source_lease_can_finish_during_delete_maintenance
             async with manager.version_resources(source):
                 pytest.fail("storage configured for a different directory was borrowed")
     finally:
-        await manager.end_document_maintenance(active, source)
+        await manager.end_document_maintenance(lease)
     assert slot.concurrent_allowed.is_set() and slot.maintenance_requests == 0
 
 

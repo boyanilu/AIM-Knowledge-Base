@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from aimlab.sag import DataEngine, EngineConfig, EngineRuntime
 from aimlab.sag.operations import DeleteDataSourceRequest, DeleteSourceRequest, OperationResult, ProcessSourceRequest
@@ -122,6 +123,26 @@ class _EngineLifecycleGate:
                 self._condition.notify_all()
 
 
+@dataclass(frozen=True, eq=False, slots=True)
+class DocumentMaintenanceLease:
+    """One admission pause. Identity distinguishes overlapping owners of the same source."""
+
+    source_config_id: str
+
+
+@dataclass
+class _SourceLifetime:
+    """Survive model resets and eviction until explicit release ends this binding."""
+
+    removed: bool = False
+
+    def check_available(self) -> None:
+        if self.removed:
+            raise ServiceUnavailableError(
+                "信源引擎已关闭，请刷新后重试", layer=ErrorLayer.ENGINE, stage=ErrorStage.CONFIG,
+            )
+
+
 @dataclass
 class _Slot:
     engine: DataEngine
@@ -135,25 +156,19 @@ class _Slot:
     maintenance_requests: int = 0
     last_used: float = field(default_factory=time.monotonic)
     closing: bool = False
-    removed: bool = False
+    lifetime: _SourceLifetime = field(default_factory=_SourceLifetime)
     source_provisioned: bool = True
 
     def __post_init__(self) -> None:
         self.idle.set()
-        self.concurrent_allowed.set()
+        if not self.maintenance_requests:
+            self.concurrent_allowed.set()
 
-    def retire(self, *, removed: bool) -> None:
+    def retire(self) -> None:
         self.closing = True
-        self.removed = removed
         # Wake processors queued outside the lifecycle gate. try_concurrent
         # always checks closing again before issuing a lease.
         self.concurrent_allowed.set()
-
-    def check_available(self) -> None:
-        if self.removed:
-            raise ServiceUnavailableError(
-                "信源引擎已关闭，请刷新后重试", layer=ErrorLayer.ENGINE, stage=ErrorStage.CONFIG,
-            )
 
     @asynccontextmanager
     async def try_concurrent(self):
@@ -175,18 +190,17 @@ class _Slot:
                 if self.concurrent_users == 0:
                     self.idle.set()
 
-    async def finish_maintenance(self) -> None:
-        async with self.state_lock:
-            self.maintenance_requests = max(0, self.maintenance_requests - 1)
-            if not self.maintenance_requests and not self.closing:
-                self.concurrent_allowed.set()
-
 
 class EngineManager:
     def __init__(self, settings: Settings):
         self._adapters = build_adapters()
         self._settings = settings
         self._slots: dict[str, _Slot] = {}
+        # Queue ownership spans model resets. Tokens retain no retired engines.
+        self._maintenance_leases: dict[str, set[DocumentMaintenanceLease]] = {}
+        # A waiter can still reference an evicted handle when its source is
+        # deleted. A weak reference avoids retaining every historical source ID.
+        self._lifetimes: WeakValueDictionary[str, _SourceLifetime] = WeakValueDictionary()
         self._create_lock = asyncio.Lock()
         self._lifecycle_gate = _EngineLifecycleGate()
         # Freeze settings across a complete fan-out, including queued sources.
@@ -449,10 +463,15 @@ class EngineManager:
         self, source_config_id: str, source: Source | None = None, *, provision_source: bool = True,
     ) -> _Slot:
         slot = self._cached_slot(source_config_id, source)
+        lifetime = self._lifetimes.get(source_config_id)
+        if lifetime is None:
+            lifetime = slot.lifetime if slot is not None else _SourceLifetime()
+            self._lifetimes[source_config_id] = lifetime
         if slot is not None and (slot.source_provisioned or not provision_source):
             slot.last_used = time.monotonic()
             return slot
         async with self._create_lock:
+            lifetime.check_available()
             slot = self._cached_slot(source_config_id, source)
             if slot is not None:
                 if provision_source and not slot.source_provisioned:
@@ -493,7 +512,10 @@ class EngineManager:
                             source_config_id,
                         )
                     raise
-                slot = _Slot(engine=engine, config=config, runtime=runtime, source_provisioned=provision_source)
+                slot = _Slot(
+                    engine=engine, config=config, runtime=runtime, source_provisioned=provision_source,
+                    maintenance_requests=len(self._maintenance_leases.get(source_config_id, ())), lifetime=lifetime,
+                )
                 self._slots[source_config_id] = slot
                 await self._evict_lru(keep=source_config_id)
         return slot
@@ -513,7 +535,7 @@ class EngineManager:
                 break  # 其余都在忙，暂不逐出
             _, victim = min(candidates)
             slot = self._slots.pop(victim)
-            slot.retire(removed=False)
+            slot.retire()
             try:
                 await slot.idle.wait()
                 async with slot.lock.write():
@@ -528,7 +550,7 @@ class EngineManager:
         while True:
             slot = await self._slot(source_config_id, source)
             async with self._lifecycle_gate.read(), slot.lock.write():
-                slot.check_available()
+                slot.lifetime.check_available()
                 if not slot.closing:
                     yield slot.engine
                     return
@@ -539,7 +561,7 @@ class EngineManager:
         while True:
             slot = await self._slot(source_config_id, source, provision_source=False)
             async with self._lifecycle_gate.read(), slot.lock.read():
-                slot.check_available()
+                slot.lifetime.check_available()
                 if not slot.closing:
                     yield slot.engine
                     return
@@ -554,7 +576,9 @@ class EngineManager:
     ):
         """取得共享资源；业务调度拥有排队策略，持久操作隔离可变状态。"""
         while True:
-            slot = await self._slot(source_config_id, source)
+            slot = await self._slot(
+                source_config_id, source, provision_source=source_config_id not in self._maintenance_leases,
+            )
             # Maintenance waiters must not hold the global lifecycle read gate;
             # otherwise a configuration reset could be delayed by work that has
             # not actually started yet.
@@ -565,9 +589,13 @@ class EngineManager:
                     await asyncio.wait_for(slot.concurrent_allowed.wait(), timeout=0.1)
                 except TimeoutError:
                     continue
+            if not slot.source_provisioned and not slot.closing:
+                # A queued processor can register its source only after the
+                # pause ends. Recheck the binding before making that write.
+                continue
             async with self._lifecycle_gate.read(), slot.try_concurrent() as engine:
                 if engine is None:
-                    slot.check_available()
+                    slot.lifetime.check_available()
                     continue
                 yield engine
                 return
@@ -614,15 +642,15 @@ class EngineManager:
     ):
         """Drain document processors and hold an exclusive OCTX mutation window."""
         while True:
-            slot = await self.begin_document_maintenance(source_config_id, source, provision_source=provision_source)
+            slot, lease = await self._acquire_maintenance(source_config_id, source, provision_source=provision_source)
             try:
                 async with self._lifecycle_gate.read(), slot.lock.write():
-                    slot.check_available()
+                    slot.lifetime.check_available()
                     if not slot.closing:
                         yield slot.engine
                         return
             finally:
-                await slot.finish_maintenance()
+                self._finish_maintenance(lease)
 
     async def begin_document_maintenance(
         self,
@@ -630,40 +658,59 @@ class EngineManager:
         source: Source | None = None,
         *,
         provision_source: bool = False,
-    ) -> _Slot:
+    ) -> DocumentMaintenanceLease:
         """Stop admitting processors and wait until existing users drain.
 
         The wait deliberately happens outside the job worker pool. The caller
         owns one maintenance request until ``end_document_maintenance``.
         The admission barrier itself must not recreate a retired partition.
         """
+        _, lease = await self._acquire_maintenance(source_config_id, source, provision_source=provision_source)
+        return lease
+
+    async def _acquire_maintenance(
+        self, source_config_id: str, source: Source | None, *, provision_source: bool,
+    ) -> tuple[_Slot, DocumentMaintenanceLease]:
         while True:
             slot = await self._slot(source_config_id, source, provision_source=provision_source)
             async with slot.state_lock:
-                slot.check_available()
+                slot.lifetime.check_available()
                 if slot.closing:
                     continue
-                slot.maintenance_requests += 1
+                lease = DocumentMaintenanceLease(source_config_id)
+                holders = self._maintenance_leases.setdefault(source_config_id, set())
+                holders.add(lease)
+                slot.maintenance_requests = len(holders)
                 slot.concurrent_allowed.clear()
             try:
                 await slot.idle.wait()
             except BaseException:
-                await slot.finish_maintenance()
+                self._finish_maintenance(lease)
                 raise
             if not slot.closing:
-                return slot
-            await slot.finish_maintenance()
-            slot.check_available()
+                return slot, lease
+            self._finish_maintenance(lease)
+            slot.lifetime.check_available()
 
-    async def end_document_maintenance(
-        self,
-        source_config_id: str,
-        source: Source | None = None,
-    ) -> None:
-        """Release one source-maintenance request and resume admission."""
-        slot = self._slots.get(source_config_id)
+    def _finish_maintenance(self, lease: DocumentMaintenanceLease) -> None:
+        # No await between checking ownership and updating admission. Retried or
+        # cancelled coordinators cannot decrement a replacement owner's pause.
+        scid = lease.source_config_id
+        holders = self._maintenance_leases.get(scid)
+        if not holders or lease not in holders:
+            return
+        holders.remove(lease)
+        if not holders:
+            del self._maintenance_leases[scid]
+        slot = self._slots.get(scid)
         if slot is not None:
-            await slot.finish_maintenance()
+            slot.maintenance_requests = len(holders)
+            if not holders and not slot.closing:
+                slot.concurrent_allowed.set()
+
+    async def end_document_maintenance(self, lease: DocumentMaintenanceLease) -> None:
+        """Release the exact pause acquired by begin_document_maintenance, at most once."""
+        self._finish_maintenance(lease)
 
     async def delete_data(
         self,
@@ -1103,10 +1150,14 @@ class EngineManager:
         """关闭并移除某源的引擎槽（信源删除时调用；幂等）。"""
         async with self._create_lock:
             async with self._lifecycle_gate.write():
+                self._maintenance_leases.pop(source_config_id, None)
+                lifetime = self._lifetimes.pop(source_config_id, None)
+                if lifetime is not None:
+                    lifetime.removed = True
                 slot = self._slots.pop(source_config_id, None)
                 if slot is None:
                     return
-                slot.retire(removed=True)
+                slot.retire()
                 try:
                     await slot.idle.wait()
                     async with slot.lock.write():  # 等待在途操作结束
@@ -1136,9 +1187,14 @@ class EngineManager:
 
     async def _close_all_slots(self, *, reset: bool = False) -> None:
         # Caller owns the create lock and lifecycle writer; don't acquire them twice.
+        if not reset:
+            self._maintenance_leases.clear()
+            for lifetime in self._lifetimes.values():
+                lifetime.removed = True
+            self._lifetimes.clear()
         slots = list(self._slots.items())
         for _, slot in slots:
-            slot.retire(removed=not reset)
+            slot.retire()
         self._slots.clear()
         cancelled = None
         for scid, slot in slots:

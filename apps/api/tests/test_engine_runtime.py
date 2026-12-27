@@ -72,28 +72,30 @@ async def test_restart_after_committed_partition_delete_never_recreates_owner(tm
     # A worker that lost the last reply drains admission before retrying the same command.
     manager = EngineManager(settings)
     try:
-        await manager.begin_document_maintenance("one")
+        lease = await manager.begin_document_maintenance("one")
         try:
             require_delete_completion(request, await manager.delete_data(request))
         finally:
-            await manager.end_document_maintenance("one")
+            await manager.end_document_maintenance(lease)
         async with manager.read("one") as engine:
             assert not await partition_exists(engine.resources.relational.session_factory(), "one")
     finally:
         await manager.aclose_all()
 
 
-@pytest.mark.parametrize("reset", [True, False])
-async def test_waiter_leaves_a_closed_maintenance_gate_without_recreating_a_removed_source(reset):
-    manager = EngineManager(Settings(_env_file=None))
+@pytest.mark.parametrize("transition", ["reset", "release", "reset-release"])
+async def test_waiter_keeps_the_exact_maintenance_pause_across_model_reset_or_release(transition, tmp_path):
+    manager = EngineManager(Settings(_env_file=None, data_dir=str(tmp_path), embedding_schema_dimensions=16))
     config = manager._config_for(None)
     old = _Slot(SimpleNamespace(aclose=AsyncMock()), config)
     manager._slots["one"] = old
-    await manager.begin_document_maintenance("one")
+    coordinator = await manager.begin_document_maintenance("one")
     waiting = asyncio.Event()
+    resume = asyncio.Event()
 
     async def pause():
         waiting.set()
+        await resume.wait()
         return False
 
     async def admit():
@@ -102,22 +104,63 @@ async def test_waiter_leaves_a_closed_maintenance_gate_without_recreating_a_remo
 
     pending = asyncio.create_task(admit())
     try:
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(60):
             await waiting.wait()
-            if reset:
-                await manager.apply_settings(manager.settings.model_copy(), reset_engines=True)
-                current = _Slot(SimpleNamespace(aclose=AsyncMock()), config)
-                manager._slots["one"] = current
-                assert await pending is current.engine
+            if transition != "release":
+                updated = manager.settings.model_copy(update={"embedding_model": "changed"})
+                await manager.apply_settings(updated, reset_engines=True)
+            if transition == "reset":
+                resume.set()
+                async with manager.maintenance("one") as active:
+                    current = manager._slots["one"]
+                    assert current is not old and current.maintenance_requests == 2
+                    await manager.end_document_maintenance(coordinator)
+                    await manager.end_document_maintenance(coordinator)
+                    assert current.maintenance_requests == 1 and not current.concurrent_allowed.is_set()
+                    assert not pending.done()
+                assert await pending is active
             else:
                 await manager.release("one")
+                resume.set()
                 with pytest.raises(ServiceUnavailableError):
                     await pending
                 assert not manager._slots
+                await manager.end_document_maintenance(coordinator)
+                assert not manager._slots
+                successor = await manager.begin_document_maintenance("one")
+                await manager.end_document_maintenance(coordinator)
+                assert not manager._slots["one"].concurrent_allowed.is_set()
+                await manager.end_document_maintenance(successor)
+            assert not manager._maintenance_leases
     finally:
         pending.cancel()
         await asyncio.gather(pending, return_exceptions=True)
         await manager.aclose_all()
+
+
+async def test_cancelling_a_drain_during_reset_releases_only_its_own_pause():
+    manager = EngineManager(Settings(_env_file=None))
+    slot = _Slot(SimpleNamespace(aclose=AsyncMock()), manager._config_for(None))
+    manager._slots["one"] = slot
+    async with asyncio.timeout(3):
+        async with manager.use_concurrently("one"):
+            first = asyncio.create_task(manager.begin_document_maintenance("one"))
+            second = asyncio.create_task(manager.begin_document_maintenance("one"))
+            while slot.maintenance_requests != 2:
+                await asyncio.sleep(0)
+            reset = asyncio.create_task(manager.apply_settings(manager.settings.model_copy(), reset_engines=True))
+            while not manager._lifecycle_gate._waiting_writers:
+                await asyncio.sleep(0)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            assert slot.maintenance_requests == 1 and not slot.concurrent_allowed.is_set()
+            second.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await second
+            assert slot.concurrent_allowed.is_set()
+        await reset
+    assert not manager._maintenance_leases and not manager._slots
 
 
 async def test_cancelled_reset_still_closes_the_remaining_handles():
