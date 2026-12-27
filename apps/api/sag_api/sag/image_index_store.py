@@ -169,14 +169,17 @@ def _local_generations(data_dir: str, generation: str | None):
 
 
 def deletion_indexes(
-    settings: Settings | None, data_dir: str, generation: str | None, *, all_generations: bool,
+    settings: Settings | None, data_dir: str, generation: str | None | EllipsisType = ..., *, all_generations: bool,
 ):
     """Clean owned generations, including parked assets and interrupted rebuilds."""
+    if not all_generations:
+        yield image_index(settings, data_dir=data_dir, generation=generation)
+        return
+    if generation is ...:
+        generation = None
     if settings is not None and getattr(settings, "sag_vector_provider", None) in {"pgvector", "es", "oceanbase"}:
         active = generation or settings.active_vector_generation
         yield _server_index(settings, active)
-        if not all_generations:
-            return
         # Retiring a generation may have been interrupted by a restart or
         # another reader. Never scan unrelated databases by name prefix.
         base = _server_index(settings, None)
@@ -193,6 +196,5 @@ def deletion_indexes(
                 yield _server_index(settings, candidate)
         if not _postgres(settings):
             return
-    generations = _local_generations(data_dir, generation) if all_generations else (generation,)
-    for local in generations:
+    for local in _local_generations(data_dir, generation):
         yield image_index(data_dir=data_dir, generation=local)

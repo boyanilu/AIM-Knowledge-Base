@@ -272,6 +272,27 @@ def test_server_images_follow_generation_and_never_use_local_files(tmp_path, mon
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("provider", ["lancedb", "pgvector", "es", "oceanbase"])
+def test_single_generation_deletion_uses_the_same_destination_as_reads(tmp_path, monkeypatch, provider):
+    from sag_api.core.config import Settings
+    from sag_api.sag.image_vectors import delete_by_document, delete_by_documents, delete_by_source
+
+    config = Settings(
+        _env_file=None, data_dir=str(tmp_path), sag_vector_provider=provider, active_vector_generation=uuid4().hex,
+    )
+    opened = Mock()
+    monkeypatch.setattr(store.ImageIndex, "open", opened)
+    for selection in ({}, {"generation": None}, {"generation": uuid4().hex}):
+        store.image_index(config, **selection)
+        expected = opened.call_args
+        for delete, target in (
+            (delete_by_document, _DOCUMENT), (delete_by_documents, [_DOCUMENT]), (delete_by_source, _SOURCE),
+        ):
+            opened.reset_mock()
+            delete(str(tmp_path), target, settings=config, strict=True, all_generations=False, **selection)
+            assert opened.call_args_list == [expected]
+
+
 def test_postgres_generation_registration_keeps_the_original_owner(tmp_path, monkeypatch):
     from sag_api.core.config import Settings
 
