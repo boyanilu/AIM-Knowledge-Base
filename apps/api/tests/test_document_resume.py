@@ -103,7 +103,9 @@ async def test_public_observer_display_errors_do_not_change_a_completed_receipt(
     progress = []
 
     async def process_source(bound, *, observer, cancellation):
-        assert bound == request
+        # Callback frequency belongs to this execution, outside the persisted request.
+        assert bound.model_dump(mode="json") == request.model_dump(mode="json")
+        assert bound.extraction_options.execution.progress_interval == 1
         for completed in (1, 2):
             await observer(
                 StageEvent(
