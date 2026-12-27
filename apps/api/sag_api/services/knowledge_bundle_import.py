@@ -17,8 +17,9 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import UploadFile
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from sag_api.core.async_io import run_storage_io
 from sag_api.core.config import settings
 from sag_api.core.error_taxonomy import ErrorCode
 from sag_api.core.errors import (
@@ -31,7 +32,7 @@ from sag_api.core.errors import (
 )
 from sag_api.core.paths import long_path, storage_id
 from sag_api.db.base import new_id
-from sag_api.db.models import Document, Job, OctxTransfer, Source
+from sag_api.db.models import Document, Job, OctxTransfer, SnapshotResource, Source
 from sag_api.db.models.octx import transition_transfer
 from sag_api.enums import (
     ConnectorKind,
@@ -60,7 +61,6 @@ from sag_api.sag.octx_smoke_test import smoke_test_installation
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity, replace_vector_identity_record
 from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
 from sag_api.sag.octx_vector_reuse import VectorRoleCompatibility, inspect_vector_compatibility
-from sag_api.sag.partition import delete_source_partition
 from sag_api.services.knowledge_bundle_export import (
     BUNDLE_FORMAT,
     BUNDLE_VERSION,
@@ -68,8 +68,8 @@ from sag_api.services.knowledge_bundle_export import (
     bundle_files,
     file_sha256,
     is_knowledge_bundle_transfer,
+    portable_source_config,
     run_bundle_step,
-    sanitize_config,
     stored_upload,
 )
 from sag_api.services.knowledge_bundle_resume import (
@@ -88,6 +88,7 @@ from sag_api.services.octx_gc_service import collect_bundle_documents
 from sag_api.services.octx_transfer_common import _claim_pending_decision, _create_job, _ensure_transfer_active
 from sag_api.services.octx_transfer_service import deactivate_import_target
 from sag_api.services.source_operation_service import touch_source_revision
+from sag_api.services.source_version_cleanup import collect_resource, retire_partition
 from sag_api.services.source_version_files import markdown_image_files
 
 if TYPE_CHECKING:
@@ -424,7 +425,7 @@ def _source_revision(source: Source) -> int:
 
 
 async def _analyze_conflicts(
-    session: AsyncSession, metadata: dict[str, Any]
+    session: AsyncSession, metadata: dict[str, Any], *, update_data_dir: str | None = None,
 ) -> tuple[list[dict], dict[str, str], dict[str, int]]:
     sources = list((await session.scalars(select(Source).execution_options(populate_existing=True))).all())
     by_id = {source.id: source for source in sources}
@@ -458,6 +459,13 @@ async def _analyze_conflicts(
                 target = matches[0]
         if target is None or target.is_deleting or target.id in claimed_target_ids:
             continue
+        # ZIP staging, verification and cleanup share the default store. Only
+        # inspect the local binding, never a path supplied by the archive.
+        if update_data_dir is not None:
+            engine = (target.config or {}).get("engine") or {}
+            if not isinstance(engine, dict) or (engine.get("data_dir") or update_data_dir) != update_data_dir:
+                # Keep the pending decision usable for "new" on this same upload.
+                raise ConflictError("目标信源使用独立存储，无法覆盖更新，请选择新建信源。")
         claimed_target_ids.add(target.id)
         targets[origin_id] = target.id
         revisions[target.id] = _source_revision(target)
@@ -530,7 +538,7 @@ async def _check_destination_images(sources: list[dict]) -> None:
     if not any((source.get("image_index") or {}).get("status") == "enabled" for source in sources):
         return
     try:
-        await asyncio.to_thread(
+        await run_storage_io(
             image_index_store.image_index(settings).check_dimensions, settings.effective_embedding_schema_dimensions,
         )
     except image_index_store.ImageIndexDimensionMismatch as error:
@@ -559,7 +567,7 @@ async def preflight_import(
     existing_extraction = long_path(extraction)
     if existing_extraction.exists():
         shutil.rmtree(existing_extraction)
-    inspected = await asyncio.to_thread(inspect_bundle_archive, upload.path, extraction)
+    inspected = await run_storage_io(inspect_bundle_archive, upload.path, extraction)
     bundle_root = inspected["root"]
     manifest = inspected["manifest"]
     metadata = inspected["metadata"]
@@ -599,7 +607,7 @@ async def preflight_import(
             else VectorRoleCompatibility(frozenset(), frozenset())
         )
         source_id = str(source["source_id"])
-        image_index, image_digests, image_reuse_digests = await asyncio.to_thread(
+        image_index, image_digests, image_reuse_digests = await run_storage_io(
             bundle_image_vectors.preview_images, path.parent, source_id, metadata_by_id[source_id]["documents"],
             inspected["image_caches"][source_id], settings,
             originals=bool(manifest.get("include_originals", True) and source.get("originals_included", True)),
@@ -639,6 +647,9 @@ async def preflight_import(
     transfer.package_digest = "sha256:" + str(transfer.upload_sha256)
     transfer.validation_report = {"valid": True, "sources": reports}
     transfer.progress = 0.1
+    # Integrity checks above must see the original bytes, including old ZIPs.
+    for item in metadata["sources"]:
+        item["config"] = portable_source_config(item.get("config"))
     merge_checkpoint(
         transfer,
         bundle_metadata=metadata,
@@ -705,7 +716,9 @@ async def submit_import_decision(
     if action not in {"new", "update"}:
         raise ValidationError("knowledge bundle import action must be new, update, or cancel")
     metadata = dict((transfer.checkpoint or {}).get("bundle_metadata") or {})
-    conflicts, targets, revisions = await _analyze_conflicts(session, metadata)
+    conflicts, targets, revisions = await _analyze_conflicts(
+        session, metadata, update_data_dir=settings.effective_data_dir if action == "update" else None,
+    )
     if action == "update" and not conflicts:
         raise ConflictError("knowledge bundle has no conflicting sources to update")
     if action == "update" and revisions != claims.source_revisions:
@@ -945,13 +958,13 @@ async def _restore_images(
             files = item["files"][str(document["id"])]
             if not files["parsed_path"]:
                 raise BundleImagesIncomplete()
-            inputs = await asyncio.to_thread(
+            inputs = await run_storage_io(
                 image_vectors.restored_image_inputs, settings, item["target"]["target_source_id"],
                 files["document_id"], files["publication_id"], Path(files["parsed_path"]), adapter,
                 original_path=files["storage_path"],
             )
             portable = {}
-            plan = await asyncio.to_thread(
+            plan = await run_storage_io(
                 image_vectors.prepare_image_index, **inputs, allow_missing_native_images=True,
                 portable=portable if cache and cache.profile else None,
             )
@@ -975,7 +988,7 @@ async def _restore_images(
             matched = len(fingerprints)
             vectors = {}
             if cache and matched:
-                vectors = await asyncio.to_thread(cache.verified_vectors, snapshot_id, plan, fingerprints)
+                vectors = await run_storage_io(cache.verified_vectors, snapshot_id, plan, fingerprints)
             count = await image_vectors.index_document_images(
                 **inputs, plan=plan, batch_size=image_index_store.IMAGE_BATCH_SIZE,
                 cached_vectors=vectors, cached_fingerprints=fingerprints,
@@ -1026,10 +1039,13 @@ async def _stage_plan(
             package, path, namespace, validate=False, expected_records=total, on_commit=record,
         )
 
-    await asyncio.to_thread(build)
+    # The worker writes the plan and persists progress on this session's loop.
+    await run_storage_io(build)
 
 
-async def _retire_knowledge_target(session: AsyncSession, source: Source) -> tuple[bool, list[dict]]:
+async def _retire_knowledge_target(
+    session: AsyncSession, source: Source,
+) -> tuple[SnapshotResource | None, list[dict]]:
     """An external bundle counts as a local change to an existing OCTX binding."""
     from sag_api.services.document_service import _document_cleanup_targets
 
@@ -1041,7 +1057,12 @@ async def _retire_knowledge_target(session: AsyncSession, source: Source) -> tup
     ]
     for document in documents:
         await session.delete(document)
-    return installation is not None, targets
+    # Keep an OCTX installation for rollback. For a local source, the transfer
+    # cleans up documents and the publication transaction owns the partition.
+    resource = None
+    if installation is None:
+        resource = retire_partition(session, source.id, source.sag_source_config_id, [])
+    return resource, targets
 
 
 async def execute_import(
@@ -1069,7 +1090,10 @@ async def execute_import(
     ).limit(1)):
         raise ConflictError("restore partition already published", code=ErrorCode.KNOWLEDGE_BUNDLE_TARGET_CHANGED)
     if transfer.selected_action is OctxImportAction.UPDATE:
-        _conflicts, _targets, current_revisions = await _analyze_conflicts(session, metadata)
+        # Jobs confirmed before this guard was introduced can still be queued.
+        _conflicts, _targets, current_revisions = await _analyze_conflicts(
+            session, metadata, update_data_dir=getattr(engine_manager, "settings", settings).data_dir,
+        )
         if current_revisions != dict(checkpoint.get("confirmed_target_revisions") or {}):
             raise ConflictError(
                 "a target source changed after confirmation; restart the import",
@@ -1082,7 +1106,7 @@ async def execute_import(
     if attempt_dir.exists():
         attempt_dir = attempt_dir.with_name(f"{attempt_dir.name}-{new_id()}")
     attempt_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
-    inspected = await asyncio.to_thread(inspect_bundle_archive, upload.path, attempt_dir / "bundle")
+    inspected = await run_storage_io(inspect_bundle_archive, upload.path, attempt_dir / "bundle")
     bundle_root = inspected["root"]
     metadata_by_id = {str(item["id"]): item for item in metadata["sources"]}
     bundle_source_by_id = {str(item["source_id"]): item for item in checkpoint["bundle_sources"]}
@@ -1142,7 +1166,7 @@ async def execute_import(
         vector_plan = item["plan_path"]
         if reuse:
             vector_plan = vector_plan.with_suffix(".vectors.sqlite3")
-            await asyncio.to_thread(shutil.copyfile, item["plan_path"], vector_plan)
+            await run_storage_io(shutil.copyfile, item["plan_path"], vector_plan)
         # Other sources can evict this partition after the graph stage.
         async with engine_manager.maintenance(target["source_config_id"]) as engine:
             if configured_embedding_identity(settings) != local_identity:
@@ -1201,14 +1225,16 @@ async def execute_import(
     if checkpoint.get("restore_profile") and checkpoint["restore_profile"] != _checkpoint_profile(checkpoint):
         raise _config_changed()
     if transfer.selected_action is OctxImportAction.UPDATE:
-        _, current_targets, revisions = await _analyze_conflicts(session, metadata)
+        _, current_targets, revisions = await _analyze_conflicts(
+            session, metadata, update_data_dir=getattr(engine_manager, "settings", settings).data_dir,
+        )
         if revisions != checkpoint["confirmed_target_revisions"] or current_targets != checkpoint["conflict_targets"]:
             raise ConflictError(
                 "a target source changed during import; restart the import",
                 code=ErrorCode.KNOWLEDGE_BUNDLE_TARGET_CHANGED,
             )
     imported_sources = []
-    old_partition_ids = []
+    retirements: list[SnapshotResource] = []
     retained_partition_ids = []
     old_cleanup_targets: list[dict] = []
     for item in staged:
@@ -1222,6 +1248,8 @@ async def execute_import(
             raise ConflictError("restore target already in use", code=ErrorCode.KNOWLEDGE_BUNDLE_TARGET_CHANGED)
         if source is not None and source.is_deleting:
             raise ConflictError("an import target is being deleted")
+        # Recheck saved pre-upgrade checkpoints as well as fresh uploads.
+        portable = portable_source_config(source_metadata.get("config"))
         if source is None:
             source = Source(
                 id=target["target_source_id"],
@@ -1232,19 +1260,21 @@ async def execute_import(
                     str(source_metadata.get("connector_kind") or ConnectorKind.FILE_UPLOAD.value)
                 ),
                 sag_source_config_id=target["source_config_id"],
-                config=sanitize_config(source_metadata.get("config") or {}),
+                config=portable,
                 status=SourceStatus.ACTIVE,
             )
             session.add(source)
             await session.flush()
         else:
-            retained, cleanup_targets = await _retire_knowledge_target(session, source)
-            if retained:
+            retirement, cleanup_targets = await _retire_knowledge_target(session, source)
+            if retirement is None:
                 retained_partition_ids.append(source.sag_source_config_id)
             else:
-                old_partition_ids.append(source.sag_source_config_id)
+                retirements.append(retirement)
             old_cleanup_targets.extend(cleanup_targets)
-            portable = sanitize_config(source_metadata.get("config") or {})
+            if "engine" in portable:
+                local_engine = (source.config or {}).get("engine") or {}
+                portable["engine"] = {**local_engine, **portable["engine"]}
             source.config = {**dict(source.config or {}), **portable}
             source.name = str(source_metadata.get("name") or source.name)[:200]
             source.description = str(source_metadata.get("description") or "")
@@ -1345,6 +1375,7 @@ async def execute_import(
         },
     )
     transition_transfer(transfer, OctxTransferStatus.READY)
+    replaced = [(record.id, record.source_id, record.partition_id) for record in retirements]
     await session.commit()
     try:
         await session.refresh(transfer)
@@ -1355,8 +1386,9 @@ async def execute_import(
         # The switch committed. A failed refresh must not strand the previous
         # source's files and rows, nor cause a second switch on a queue retry.
         await _collect_replaced_sources(
-            old_partition_ids,
+            replaced,
             old_cleanup_targets,
+            sessions=async_sessionmaker(session.bind, expire_on_commit=False),
             retained_partition_ids=retained_partition_ids,
             engine_manager=engine_manager,
         )
@@ -1364,29 +1396,34 @@ async def execute_import(
 
 
 async def _collect_replaced_sources(
-    partition_ids: list[str],
+    retirements: list[tuple[str, str, str]],
     cleanup_targets: list[dict],
     *,
+    sessions: async_sessionmaker,
     retained_partition_ids: list[str],
     engine_manager: Any,
 ) -> None:
-    """Best-effort removal of the partition, documents, and files an update replaced."""
+    """Attempt collection under the import lease. A failed partition remains queued for GC."""
     from sag_api.parsing.service import remove_parsed_sidecars
     from sag_api.services.deletion_cleanup import remove_documents_upload_prefix_files
 
-    for partition_id in partition_ids:
+    for resource_id, source_id, partition_id in retirements:
         try:
-            async with engine_manager.maintenance(partition_id, provision_source=False) as engine:
-                await delete_source_partition(
-                    partition_id,
-                    sag_session_factory=engine.resources.relational.session_factory(),
-                    vector_client=engine.resources.vector,
-                )
+            # A failed refresh may have left the publication session unusable.
+            async with sessions() as collector:
+                resource = await collector.get(SnapshotResource, resource_id)
+                source = await collector.get(Source, source_id)
+                if (
+                    source is None or source.is_deleting or resource is None
+                    or resource.source_id != source_id or resource.partition_id != partition_id
+                ):
+                    continue
+                await collect_resource(collector, source, resource, engine_manager)
         except Exception:
             logger.warning(
-                "failed to delete replaced knowledge bundle partition=%s", partition_id, exc_info=True
+                "deferred knowledge bundle partition cleanup resource=%s", resource_id, exc_info=True
             )
-    for partition_id in (*partition_ids, *retained_partition_ids):
+    for partition_id in retained_partition_ids:
         try:
             await engine_manager.release(partition_id)
         except Exception:
@@ -1412,6 +1449,6 @@ async def _collect_replaced_sources(
     # It validates both the source and candidate parents before descending.
     for source_id, document_ids in retired.items():
         try:
-            await asyncio.to_thread(remove_documents_upload_prefix_files, settings.upload_dir, source_id, document_ids)
+            await run_storage_io(remove_documents_upload_prefix_files, settings.upload_dir, source_id, document_ids)
         except OSError:
             logger.warning("failed to remove retired uploads source=%s", source_id, exc_info=True)

@@ -127,14 +127,138 @@ async def test_source_delete_cancels_transfer_and_binds_its_unactivated_range(de
         assert set(job.payload["delete_requests"]) == {range_id, shadow_range}
 
 
-@pytest.mark.parametrize("previous", ["pending", "committed", "other-owner"])
+async def test_source_delete_keeps_an_octx_shadow_in_its_own_store(deleting_source, document_engine_manager):
+    from aimlab.sag.storage import VectorRecord
+
+    from sag_api.core.errors import ConflictError
+    from sag_api.db.models import OctxTransfer
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.jobs.tasks import _delete_source_task_unlocked
+    from sag_api.services.octx_storage_service import storage_fingerprint
+
+    source_id, _, _, _, raw, upload = deleting_source
+    manager = document_engine_manager
+    shadow = uuid4().hex
+    async with SessionLocal() as session:
+        source = await session.get(Source, source_id)
+        source.config = {"engine": {"data_dir": str(upload / "private-engine")}}
+        transfer = OctxTransfer(
+            direction=OctxTransferDirection.IMPORT, status=OctxTransferStatus.FAILED,
+            target_source_id=source_id, checkpoint={"source_config_id": shadow},
+        )
+        session.add(transfer)
+        await session.commit()
+        # Both databases contain exactly the same keys. A cold binding must use the owner.
+        for owner in (source, None):
+            vector = await manager.get_vector_store(shadow, owner)
+            result = await vector.upsert("entity_vectors", [
+                VectorRecord("example", {"data_source_id": shadow}, {"vector": [1.0, 0.0]}),
+            ])
+            assert result.success_count == 1
+            await manager.release(shadow)
+        job = await delete_source(session, source_id, upload_dir=str(upload), job_queue=RecordingQueue())
+        with pytest.raises(ConflictError):
+            await _delete_source_task_unlocked(session, job, engine_manager=manager)
+        assert raw.exists()
+        transfer.checkpoint = {**transfer.checkpoint, "storage_fingerprint": storage_fingerprint(source, manager)}
+        await session.commit()
+        await _delete_source_task_unlocked(session, job, engine_manager=manager)
+        assert job.status is JobStatus.SUCCEEDED
+        async with manager.read(shadow, source) as engine:
+            assert not await engine.resources.vector.get_many("entity_vectors", ["example"])
+        await manager.release(shadow)
+        async with manager.read(shadow) as engine:
+            assert await engine.resources.vector.get_many("entity_vectors", ["example"])
+
+
+@pytest.mark.parametrize("finished", [False, True])
+async def test_source_delete_resumes_only_unfinished_octx_gc(
+    deleting_source, document_engine_manager, monkeypatch, finished,
+):
+    from datetime import UTC, datetime, timedelta
+
+    from aimlab.sag.storage import partition_exists
+    from lancedb.table import AsyncTable
+
+    from sag_api.core.errors import UpstreamError
+    from sag_api.db.models import OctxAsset, OctxInstallation, OctxRelease
+    from sag_api.enums import OctxAssetOwnership, OctxInstallationStatus, OctxReleaseOrigin
+    from sag_api.jobs.tasks import _delete_source_task_unlocked
+    from sag_api.sag.partition import range_delete_request
+    from sag_api.services.octx_gc_service import gc_installation
+
+    source_id, _, _, primary, raw, upload = deleting_source
+    manager = document_engine_manager
+    retired = uuid4().hex
+    async with SessionLocal() as session:
+        source = await session.get(Source, source_id)
+        asset = OctxAsset(id=str(uuid4()), name="retired", ownership=OctxAssetOwnership.IMPORTED)
+        release_id = uuid4().hex
+        release = OctxRelease(
+            id=release_id, asset_id=asset.id, version="1", package_digest="sha256:" + "b" * 64,
+            manifest={}, artifact_key="old.octx", created_by=OctxReleaseOrigin.IMPORT,
+        )
+        session.add_all([asset, release])
+        await session.flush()
+        installation = OctxInstallation(
+            source_id=source_id, release_id=release.id, sag_source_config_id=retired,
+            id_namespace=str(uuid4()), status=OctxInstallationStatus.RETAINED,
+            retain_until=datetime.now(UTC) - timedelta(days=1),
+        )
+        session.add(installation)
+        await session.commit()
+        await manager.provision(retired, source)
+        peer = Source(name="other", sag_source_config_id=retired)
+        try:
+            if finished:
+                await gc_installation(session, installation.id, engine_manager=manager)
+                assert installation.status is OctxInstallationStatus.GC
+                # A different source has since claimed that physical key.
+                session.add(peer)
+                await session.commit()
+                await manager.provision(retired, peer)
+            else:
+                async def unavailable(*_args):
+                    raise OSError("offline during installation cleanup")
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(AsyncTable, "delete", unavailable)
+                    with pytest.raises(UpstreamError) as error:
+                        await gc_installation(session, installation.id, engine_manager=manager)
+                    assert error.value.retryable
+                assert installation.status is OctxInstallationStatus.RETAINED
+            job = await delete_source(session, source_id, upload_dir=str(upload), job_queue=RecordingQueue())
+            if finished:
+                assert set(job.payload["delete_requests"]) == {primary}
+                # Simulate an older job persisted before the collector committed.
+                stale = range_delete_request(retired, job.id).model_dump(mode="json")
+                job.payload = {**job.payload, "delete_requests": {**job.payload["delete_requests"], retired: stale}}
+                await session.commit()
+            await _delete_source_task_unlocked(session, job, engine_manager=manager)
+            requests = job.payload["delete_requests"]
+            assert not raw.exists() and job.status is JobStatus.SUCCEEDED
+            if finished:
+                assert set(requests) == {primary}
+                async with manager.read(retired, peer) as engine:
+                    assert await partition_exists(engine.resources.relational.session_factory(), retired)
+            else:
+                assert requests[retired]["context"]["owner_id"] == "source-version-gc"
+        finally:
+            await session.rollback()
+            await session.execute(delete(Source).where(Source.sag_source_config_id.in_([retired, primary])))
+            await session.execute(delete(OctxRelease).where(OctxRelease.id == release_id))
+            await session.delete(asset)
+            await session.commit()
+
+
+@pytest.mark.parametrize("previous", ["pending", "committed", "reused", "other-owner"])
 async def test_source_delete_rebinds_interrupted_retired_partition_before_replay(
     deleting_source, document_engine_manager, monkeypatch, previous,
 ):
     from aimlab.sag.exceptions import OperationConflictError
     from lancedb.table import AsyncTable
 
-    from sag_api.core.errors import UpstreamError
+    from sag_api.core.errors import ConflictError, UpstreamError
     from sag_api.jobs.tasks import _delete_source_task_unlocked
     from sag_api.sag.partition import range_delete_request
     from sag_api.sag.source_version import drop_partition
@@ -152,9 +276,11 @@ async def test_source_delete_rebinds_interrupted_retired_partition_before_replay
         async def fail(*_args):
             raise OSError("unavailable vector store")
 
-        if previous == "committed":
+        if previous in {"committed", "reused"}:
             # The worker stopped after the SAG commit, before updating business SQL.
             await drop_partition(manager, source, retired, resource_id=resource.id)
+            if previous == "reused":
+                await manager.provision(retired, source)
         else:
             with monkeypatch.context() as patch:
                 patch.setattr(AsyncTable, "delete", fail)
@@ -168,6 +294,11 @@ async def test_source_delete_rebinds_interrupted_retired_partition_before_replay
         await manager.release(retired)
         job = await delete_source(session, source_id, upload_dir=str(upload_dir), job_queue=RecordingQueue())
         initial = dict(job.payload["delete_requests"])
+        if previous == "reused":
+            with pytest.raises(ConflictError, match="已删除分区再次被使用"):
+                await _delete_source_task_unlocked(session, job, engine_manager=manager)
+            assert raw.is_file() and job.payload["delete_requests"] == initial
+            return
         if previous == "other-owner":
             with pytest.raises(OperationConflictError):
                 await _delete_source_task_unlocked(session, job, engine_manager=manager)

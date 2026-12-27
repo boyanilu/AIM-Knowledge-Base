@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
-from aimlab.sag.db.schema import create_missing_relation_tables
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from sag_api.core.paths import storage_id
@@ -79,8 +78,7 @@ async def test_installation_gc_rejects_current_active_partition(gc_sessions):
             await gc_installation(
                 session,
                 installation.id,
-                sag_session_factory=None,
-                vector_client=object(),
+                engine_manager=None,
             )
 
 
@@ -96,48 +94,59 @@ def test_installation_gc_cannot_collect_a_snapshot_or_another_source(tmp_path):
 
 @pytest.mark.parametrize("bundle", [False, True])
 async def test_retired_partition_sweep_defers_reset_until_both_stores_finish(
-    document_engine_manager, monkeypatch, bundle,
+    document_engine_manager, monkeypatch, bundle, gc_sessions,
 ):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
 
     from aimlab.sag.storage import partition_exists
 
+    from sag_api.db.models import Source
     from sag_api.enums import OctxInstallationStatus
+    from sag_api.sag import source_version
     from sag_api.services import knowledge_bundle_import, octx_gc_service
+    from sag_api.services.source_version_cleanup import retire_partition
 
     manager = document_engine_manager
-    service = knowledge_bundle_import if bundle else octx_gc_service
-    delete_partition = service.delete_source_partition
+    delete_partition = source_version.sweep_partition_vectors
     partition = "src_retired"
+    sessions = await manager.get_sag_session_factory("live")
     reset = None
     completed = False
     recreated_owner = None
 
-    async def sweep(partition_id, **resources):
+    async def sweep(*args, **resources):
         nonlocal reset, completed, recreated_owner
-        recreated_owner = await partition_exists(resources["sag_session_factory"], partition_id)
+        recreated_owner = await partition_exists(sessions, partition)
         reset = asyncio.create_task(manager.apply_settings(manager.settings.model_copy(), reset_engines=True))
         while not manager._lifecycle_gate._waiting_writers and not reset.done():
             await asyncio.sleep(0)
         assert not reset.done()
-        await delete_partition(partition_id, **resources)
+        await delete_partition(*args, **resources)
         completed = not reset.done()
 
-    monkeypatch.setattr(service, "delete_source_partition", sweep)
+    monkeypatch.setattr(source_version, "sweep_partition_vectors", sweep)
     async with asyncio.timeout(60):
         if bundle:
-            await service._collect_replaced_sources([partition], [], retained_partition_ids=[], engine_manager=manager)
+            async with gc_sessions.begin() as session:
+                session.add(Source(id="old", name="replaced", sag_source_config_id="live"))
+                resource = retire_partition(session, "old", partition, [])
+            await knowledge_bundle_import._collect_replaced_sources(
+                [(resource.id, "old", partition)], [], sessions=gc_sessions,
+                retained_partition_ids=[], engine_manager=manager,
+            )
         else:
             installation = SimpleNamespace(
                 id="failed", status=OctxInstallationStatus.FAILED, source_id="old", sag_source_config_id=partition,
             )
             session = AsyncMock()
-            session.get.side_effect = [installation, None]
+            session.get.side_effect = [installation, Source(id="old", name="old", sag_source_config_id="live")]
+            session.scalars.return_value = MagicMock()
+            session.scalars.return_value.all.return_value = []
             session.execute.return_value = MagicMock()
             session.execute.return_value.scalars.return_value.all.return_value = []
             session.scalar.return_value = None
-            await service.gc_installation(session, installation.id, engine_manager=manager)
+            await octx_gc_service.gc_installation(session, installation.id, engine_manager=manager)
             assert installation.status is OctxInstallationStatus.GC
         assert completed and reset is not None
         await reset
@@ -150,8 +159,7 @@ async def test_retired_partition_sweep_defers_reset_until_both_stores_finish(
 async def test_installation_gc_deletes_only_expired_retained_partition(
     gc_sessions, tmp_path, legacy, document_engine_manager
 ):
-    from aimlab.sag.db.models import DataSource
-    from aimlab.sag.storage import VectorRecord
+    from aimlab.sag.storage import VectorRecord, partition_exists
 
     from sag_api.db.models import (
         Document,
@@ -171,127 +179,110 @@ async def test_installation_gc_deletes_only_expired_retained_partition(
     )
     from sag_api.services.octx_gc_service import gc_installation
 
-    sag_engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'sag.db'}")
-    sag_sessions = async_sessionmaker(sag_engine, expire_on_commit=False)
-    await create_missing_relation_tables(sag_engine, "normal")
-    async with sag_sessions() as sag_session:
-        sag_session.add(DataSource(id="src_retained", name="Old"))
-        await sag_session.commit()
+    vector = await document_engine_manager.get_vector_store("src_retained")
+    rows = [
+        VectorRecord(str(i), {"data_source_id": "src_retained"}, {"content_vector": [1.0, 0.0]})
+        for i in range(1_025)
+    ]
+    rows.append(VectorRecord("keep", {"data_source_id": "live"}, {"content_vector": [0.0, 1.0]}))
+    assert (await vector.upsert("source_chunks", rows)).success_count == len(rows)
+    async with gc_sessions() as session:
+        source = Source(
+            name="Current",
+            source_type=SourceType.DOCUMENT,
+            connector_kind=ConnectorKind.FILE_UPLOAD,
+            sag_source_config_id="src_current"[:36],
+            status=SourceStatus.ACTIVE,
+        )
+        asset = OctxAsset(
+            id="0191f6a0-0000-7000-8000-000000000211",
+            name="Old",
+            ownership=OctxAssetOwnership.IMPORTED,
+        )
+        session.add_all([source, asset])
+        await session.flush()
+        release = OctxRelease(
+            asset_id=asset.id,
+            version="1.0.0",
+            package_digest="sha256:" + "b" * 64,
+            manifest={},
+            artifact_key="releases/b.octx",
+            created_by=OctxReleaseOrigin.IMPORT,
+        )
+        session.add(release)
+        await session.flush()
+        installation = OctxInstallation(
+            source_id=source.id,
+            release_id=release.id,
+            sag_source_config_id="src_retained"[:36],
+            id_namespace="0191f6a0-0000-7000-8000-000000000212",
+            status=OctxInstallationStatus.RETAINED,
+            retain_until=datetime.now(UTC) - timedelta(seconds=1),
+        )
+        session.add(installation)
+        await session.flush()
+        name = source.id if legacy else storage_id(source.id)
+        controlled = tmp_path / "uploads" / name / "old.md"
+        controlled.parent.mkdir(parents=True)
+        controlled.write_text("old", encoding="utf-8")
+        document = Document(
+            source_id=source.id,
+            filename="old.md",
+            storage_path=str(controlled),
+            status=DocumentStatus.READY,
+            octx_installation_id=installation.id,
+            is_active=False,
+        )
+        session.add(document)
+        await session.commit()
 
-    try:
-        vector = await document_engine_manager.get_vector_store("src_retained")
-        rows = [
-            VectorRecord(str(i), {"data_source_id": "src_retained"}, {"content_vector": [1.0, 0.0]})
-            for i in range(1_025)
-        ]
-        rows.append(VectorRecord("keep", {"data_source_id": "live"}, {"content_vector": [0.0, 1.0]}))
-        assert (await vector.upsert("source_chunks", rows)).success_count == len(rows)
-        async with gc_sessions() as session:
-            source = Source(
-                name="Current",
-                source_type=SourceType.DOCUMENT,
-                connector_kind=ConnectorKind.FILE_UPLOAD,
-                sag_source_config_id="src_current"[:36],
-                status=SourceStatus.ACTIVE,
-            )
-            asset = OctxAsset(
-                id="0191f6a0-0000-7000-8000-000000000211",
-                name="Old",
-                ownership=OctxAssetOwnership.IMPORTED,
-            )
-            session.add_all([source, asset])
-            await session.flush()
-            release = OctxRelease(
-                asset_id=asset.id,
-                version="1.0.0",
-                package_digest="sha256:" + "b" * 64,
-                manifest={},
-                artifact_key="releases/b.octx",
-                created_by=OctxReleaseOrigin.IMPORT,
-            )
-            session.add(release)
-            await session.flush()
-            installation = OctxInstallation(
-                source_id=source.id,
-                release_id=release.id,
-                sag_source_config_id="src_retained"[:36],
-                id_namespace="0191f6a0-0000-7000-8000-000000000212",
-                status=OctxInstallationStatus.RETAINED,
-                retain_until=datetime.now(UTC) - timedelta(seconds=1),
-            )
-            session.add(installation)
-            await session.flush()
-            name = source.id if legacy else storage_id(source.id)
-            controlled = tmp_path / "uploads" / name / "old.md"
-            controlled.parent.mkdir(parents=True)
-            controlled.write_text("old", encoding="utf-8")
-            document = Document(
-                source_id=source.id,
-                filename="old.md",
-                storage_path=str(controlled),
-                status=DocumentStatus.READY,
-                octx_installation_id=installation.id,
-                is_active=False,
-            )
-            session.add(document)
-            await session.commit()
-
-            result = await gc_installation(
-                session,
-                installation.id,
-                sag_session_factory=sag_sessions,
-                vector_client=vector,
-                upload_root=tmp_path / "uploads",
-            )
-            await session.refresh(installation)
-            assert installation.status is OctxInstallationStatus.GC
-            assert result["documents"] == 1
-            assert await session.get(Document, document.id) is None
-            assert not controlled.exists()
-        async with sag_sessions() as sag_session:
-            assert await sag_session.get(DataSource, "src_retained") is None
-        remaining = await vector.get_many("source_chunks", [row.id for row in rows])
+        result = await gc_installation(
+            session,
+            installation.id,
+            engine_manager=document_engine_manager,
+            upload_root=tmp_path / "uploads",
+        )
+        await session.refresh(installation)
+        assert installation.status is OctxInstallationStatus.GC
+        assert result["documents"] == 1
+        assert await session.get(Document, document.id) is None
+        assert not controlled.exists()
+    async with document_engine_manager.read("src_retained") as engine:
+        assert not await partition_exists(engine.resources.relational.session_factory(), "src_retained")
+        remaining = await engine.resources.vector.get_many("source_chunks", [row.id for row in rows])
         assert [row.id for row in remaining] == ["keep"]
-    finally:
-        await sag_engine.dispose()
 
 
 @pytest.mark.asyncio
-async def test_partition_sweep_stops_before_sql_cleanup_then_retries(tmp_path):
-    from aimlab.sag.db.models import DataSource
-    from aimlab.sag.storage import VectorTableResult
+async def test_partition_sweep_stops_before_sql_cleanup_then_retries(document_engine_manager, monkeypatch):
+    from aimlab.sag.storage import VectorTableResult, partition_exists
 
-    from sag_api.sag.partition import delete_source_partition
+    from sag_api.sag import source_version
 
-    db = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'partition.db'}")
-    sessions = async_sessionmaker(db, expire_on_commit=False)
-    await create_missing_relation_tables(db, "normal")
-    async with sessions.begin() as session:
-        session.add_all([DataSource(id=key, name=key) for key in ("retired", "live")])
+    manager = document_engine_manager
+    retired = "kb_" + "a" * 24
+    await manager.provision(retired)
+    sessions = await manager.get_sag_session_factory("live")
 
     class PartialDelete:
-        fail = True
-
         async def delete_partition(self, partition, *, on_progress):
-            assert partition == "retired"
-            plan = ("entities", "chunks")
-            await on_progress(plan, None)
-            results = (VectorTableResult(0, None, None), VectorTableResult(1, 2, 1))
-            return results[:1] if self.fail else results
+            assert partition == retired
+            await on_progress(("entities", "chunks"), None)
+            return (VectorTableResult(0, None, None),)
 
-    vector = PartialDelete()
-    try:
+    sweep = source_version.sweep_partition_vectors
+
+    async def interrupted(_vector, partition):
+        await sweep(PartialDelete(), partition)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(source_version, "sweep_partition_vectors", interrupted)
         with pytest.raises(RuntimeError, match="Incomplete"):
-            await delete_source_partition("retired", sag_session_factory=sessions, vector_client=vector)
-        async with sessions() as session:
-            assert await session.get(DataSource, "retired") is not None
-        vector.fail = False
-        await delete_source_partition("retired", sag_session_factory=sessions, vector_client=vector)
-        async with sessions() as session:
-            assert await session.get(DataSource, "retired") is None
-            assert await session.get(DataSource, "live") is not None
-    finally:
-        await db.dispose()
+            await source_version.drop_import_partition(manager, retired)
+    assert await partition_exists(sessions, retired)
+    await source_version.drop_import_partition(manager, retired)
+    assert not await partition_exists(sessions, retired)
+    assert await partition_exists(sessions, "live")
 
 
 @pytest.mark.asyncio

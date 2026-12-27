@@ -89,8 +89,8 @@ async def test_knowledge_update_leaves_parked_and_retained_installation_files_to
         session.add(_document("imported", octx_installation_id=active.id))
         await session.flush()
 
-        retained, targets = await _retire_knowledge_target(session, source)
-        assert retained
+        retirement, targets = await _retire_knowledge_target(session, source)
+        assert retirement is None
         assert active.status == OctxInstallationStatus.RETAINED and active.retain_until is not None
         assert [target["artifact_paths"] for target in targets] == [["local.md"]]
         assert source.active_snapshot_id is None and source.snapshot_revision == 4
@@ -101,9 +101,62 @@ async def test_knowledge_update_leaves_parked_and_retained_installation_files_to
         rows = await session.execute(select(Document.id, Document.is_active))
         assert dict(rows.all()) == {"parked": False, "imported": False}
     manager = AsyncMock()
-    await _collect_replaced_sources([], [], retained_partition_ids=["old-partition"], engine_manager=manager)
+    await _collect_replaced_sources(
+        [], [], sessions=sessions, retained_partition_ids=["old-partition"], engine_manager=manager,
+    )
     manager.release.assert_awaited_once_with("old-partition")
     manager.get_sag_session_factory.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_bundle_retirement_rolls_back_with_the_source_switch(sessions):
+    async with sessions() as session:
+        source = await session.get(Source, "source")
+        resource, _ = await _retire_knowledge_target(session, source)
+        source.sag_source_config_id = "new-partition"
+        await session.flush()
+        assert resource.id and resource.partition_id == "old-partition"
+        await session.rollback()
+        assert not await session.scalar(select(SnapshotResource))
+        assert (await session.get(Source, "source")).sag_source_config_id == "old-partition"
+        assert (await session.get(Document, "local")).is_active
+
+
+@pytest.mark.asyncio
+async def test_bundle_cleanup_rejects_foreign_resource_and_never_sweeps_a_reused_name(
+    sessions, document_engine_manager,
+):
+    from aimlab.sag.storage import VectorRecord, partition_exists
+
+    from sag_api.core.errors import ConflictError
+    from sag_api.sag.source_version import drop_partition
+
+    manager = document_engine_manager
+    async with sessions.begin() as session:
+        source = await session.get(Source, "source")
+        resource, _ = await _retire_knowledge_target(session, source)
+        source.sag_source_config_id = "new-partition"
+        session.add(Source(id="peer", name="Other", sag_source_config_id="peer-partition"))
+    retired = resource.partition_id
+    vector = await manager.get_vector_store("peer-partition")
+    sql = await manager.get_sag_session_factory(retired, source)
+    await _collect_replaced_sources(
+        [(resource.id, "peer", retired)], [], sessions=sessions, retained_partition_ids=[], engine_manager=manager,
+    )
+    assert await partition_exists(sql, retired)
+
+    # The service died after the engine committed its receipt. A later writer
+    # can have created vectors even before a new relational owner is visible.
+    await drop_partition(manager, source, retired, resource_id=resource.id)
+    record = VectorRecord("new", {"data_source_id": retired}, {"content_vector": [0.25, 0.75]})
+    assert (await vector.upsert("source_chunks", [record])).success_count == 1
+    await drop_partition(manager, source, retired, resource_id=resource.id)
+    assert await vector.get_many("source_chunks", ["new"])
+    await manager.provision(retired, source)
+    with pytest.raises(ConflictError, match="已删除分区再次被使用"):
+        await drop_partition(manager, source, retired, resource_id=resource.id)
+    assert await partition_exists(sql, retired)
+    assert await vector.get_many("source_chunks", ["new"])
 
 
 @pytest.mark.asyncio

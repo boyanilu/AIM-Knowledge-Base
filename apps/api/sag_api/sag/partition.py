@@ -6,7 +6,7 @@ from hashlib import sha256
 from typing import Any
 
 from aimlab.sag.operations import DeleteDataSourceRequest, DeleteSourceRequest, OperationContext, OperationResult
-from aimlab.sag.storage import VectorTableResult, delete_unpublished_partition_rows, pending_partition_delete
+from aimlab.sag.storage import VectorTableResult, pending_partition_delete
 
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
 from sag_api.core.errors import ConflictError, UpstreamError
@@ -117,13 +117,3 @@ async def sweep_partition_vectors(vector: Any, partition: str) -> None:
         or any(not isinstance(item, VectorTableResult) or item.position != i for i, item in enumerate(receipts))
     ):
         raise RuntimeError("Incomplete partition vector deletion")
-
-
-async def delete_source_partition(
-    source_config_id: str, *, sag_session_factory: Any, vector_client: Any,
-) -> None:
-    """Collect an unpublished OCTX or bundle partition. Failed sweeps can be replayed."""
-    if sag_session_factory is None or vector_client is None:
-        raise RuntimeError("Missing partition storage")
-    await sweep_partition_vectors(vector_client, source_config_id)
-    await delete_unpublished_partition_rows(sag_session_factory, source_config_id)

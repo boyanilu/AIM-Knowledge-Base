@@ -285,7 +285,7 @@ def test_legacy_relative_root_preserves_the_source_boundary(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("redirected", [False, True])
-async def test_replaced_legacy_candidate_directory_is_removed(tmp_path, monkeypatch, redirected):
+async def test_replaced_legacy_candidate_directory_is_removed(tmp_path, monkeypatch, redirected, bundle_sessions):
     from sag_api.core.config import settings
     from sag_api.db.models import Document
     from sag_api.services import deletion_cleanup
@@ -309,7 +309,9 @@ async def test_replaced_legacy_candidate_directory_is_removed(tmp_path, monkeypa
         )
     doc = Document(id=doc_id, source_id=source, storage_path=str(tmp_path / source / "manual.pdf"))
     targets = {"source_id": source, "document_id": doc_id, **document_cleanup_targets(doc, [])}
-    await _collect_replaced_sources([], [targets], retained_partition_ids=[], engine_manager=None)
+    await _collect_replaced_sources(
+        [], [targets], sessions=bundle_sessions, retained_partition_ids=[], engine_manager=None,
+    )
     assert raw.exists() is redirected and image.exists() is redirected and (candidates / "other").is_dir()
 
 
@@ -475,8 +477,20 @@ async def test_snapshot_uses_the_post_reset_engine_when_maintenance_waits_for_a_
         assert observed["vector"] is current.engine.resources.vector
 
 
+def test_portable_source_config_keeps_plain_web_urls_and_metadata():
+    from sag_api.services.knowledge_bundle_export import portable_source_config
+
+    public = "https://docs.example/guide?lang=en"
+    assert portable_source_config({
+        "urls": [public, "https://user:pass@docs.example/", "https://docs.example/?access_token=private"],
+        "url": f"{public}\nhttps://docs.example/?api-key=private",
+        "nested": {"safe": "kept", "cookie": "private"},
+    }) == {"urls": [public], "url": public, "nested": {"safe": "kept"}}
+
+
 @pytest.mark.asyncio
 async def test_export_freezes_ready_documents_and_writes_safe_portable_bundle(bundle_sessions, tmp_path, monkeypatch):
+    from sag_api.db.models import Source
     from sag_api.enums import OctxTransferStatus
     from sag_api.sag.octx_snapshot import SnapshotStats
     from sag_api.services import knowledge_bundle_export as export_service
@@ -486,6 +500,7 @@ async def test_export_freezes_ready_documents_and_writes_safe_portable_bundle(bu
     async def fake_snapshot(source, documents, workspace, **kwargs):
         from sag_api.enums import DocumentStatus
 
+        assert source.config["engine"]["data_dir"] == "never-export"
         snapshot_documents.extend(documents)
         assert all(document.status is DocumentStatus.READY for document in documents)
         root = Path(workspace)
@@ -528,6 +543,9 @@ async def test_export_freezes_ready_documents_and_writes_safe_portable_bundle(bu
         assert transfer.checkpoint["sources"][0]["document_ids"] == [ready.id]
         assert pending.id not in transfer.checkpoint["sources"][0]["document_ids"]
 
+        async with bundle_sessions.begin() as other:
+            current = await other.get(Source, source.id)
+            current.config = {**current.config, "engine": {"data_dir": "never-export", "language": "zh"}}
         await export_service.execute_export(
             session,
             transfer,
@@ -561,6 +579,7 @@ async def test_export_freezes_ready_documents_and_writes_safe_portable_bundle(bu
         assert "llm_api_key" not in serialized
         assert "embedding_api_key" not in serialized
         assert "authority" not in serialized
+        assert metadata["sources"][0]["config"]["engine"] == {"language": "zh"}
         assert metadata["sources"][0]["documents"][0]["id"] == ready.id
         assert metadata["sources"][0]["documents"][0]["status"] == "ready"
         assert profiles["sources"][0]["extraction_model"] == {"provider": "openai", "model": "extract-v1"}
@@ -1181,6 +1200,11 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
         import_job = await session.get(Job, queue.ids[-1])
         assert import_job is not None
         assert import_job.source_id is None
+        # A worker may still receive a checkpoint confirmed by a pre-upgrade API.
+        saved = json.loads(json.dumps(transfer.checkpoint))
+        saved["bundle_metadata"]["sources"][0]["config"]["engine"] = {"language": "en", "data_dir": "never-export"}
+        transfer.checkpoint = saved
+        await session.commit()
 
         def fake_plan(package_path, plan_path, id_namespace, **_kwargs):
             Path(plan_path).touch()
@@ -1279,6 +1303,7 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
         assert f"({assets.name}/images/page.png)" in parsed_path.read_text(encoding="utf-8")
         assert (assets / "images/page.png").is_file()
         assert "never-export" not in json.dumps(restored_source.config)
+        assert restored_source.config["engine"] == {"language": "en"}
 
         reexport = await export_service.create_export_transfer(
             session, source_ids=[restored_source.id], all_sources=False, include_originals=True,
@@ -2210,7 +2235,8 @@ async def test_update_import_binds_existing_source_to_job(bundle_sessions, monke
 
 
 @pytest.mark.asyncio
-async def test_update_import_rejects_target_changed_after_decision(bundle_sessions, tmp_path):
+@pytest.mark.parametrize("separate_store", [False, True])
+async def test_update_import_rejects_target_changed_after_decision(bundle_sessions, tmp_path, separate_store):
     from sag_api.core.errors import ConflictError
     from sag_api.db.base import new_id
     from sag_api.db.models import OctxTransfer, Source
@@ -2230,9 +2256,11 @@ async def test_update_import_rejects_target_changed_after_decision(bundle_sessio
         await session.refresh(source)
         origin_id = new_id()
         source.config = {"knowledge_bundle": {"origin_source_id": origin_id}}
+        if separate_store:
+            source.config["engine"] = {"data_dir": str(tmp_path / "another-store")}
         await session.commit()
         await session.refresh(source)
-        old_revision = int(source.updated_at.timestamp() * 1_000_000)
+        old_revision = import_service._source_revision(source)
         transfer = OctxTransfer(
             direction=OctxTransferDirection.IMPORT,
             status=OctxTransferStatus.QUEUED,
@@ -2261,11 +2289,12 @@ async def test_update_import_rejects_target_changed_after_decision(bundle_sessio
             },
         )
         session.add(transfer)
-        source.name = "Changed locally after confirmation"
+        if not separate_store:
+            source.name = "Changed locally after confirmation"
         await session.commit()
         await session.refresh(source)
 
-        with pytest.raises(ConflictError, match="changed after"):
+        with pytest.raises(ConflictError, match="独立存储" if separate_store else "changed after"):
             await import_service.execute_import(
                 session,
                 transfer,
@@ -2542,14 +2571,24 @@ async def test_expired_export_artifact_cannot_be_downloaded(bundle_sessions, tmp
 
 
 @pytest.mark.asyncio
-async def test_update_import_collects_replaced_partition_documents_and_files(bundle_sessions, tmp_path, monkeypatch):
+@pytest.mark.parametrize("recovery", ["immediate", "restart", "delete-source"])
+async def test_update_import_collects_replaced_partition_documents_and_files(
+    bundle_sessions, tmp_path, monkeypatch, document_engine_manager, recovery,
+):
     from dataclasses import dataclass
 
-    from sag_api.db.models import Document, Job
+    from aimlab.sag.storage import VectorRecord, partition_exists
+    from lancedb.table import AsyncTable
+
+    from sag_api.db.models import Document, Job, SnapshotResource
     from sag_api.enums import DocumentStatus, OctxTransferStatus
     from sag_api.sag.octx_snapshot import SnapshotStats as SnapshotStatsForImport
     from sag_api.services import knowledge_bundle_export as export_service
     from sag_api.services import knowledge_bundle_import as import_service
+    from sag_api.services import source_version_cleanup as cleanup
+
+    manager = document_engine_manager
+    monkeypatch.setattr(import_service.settings, "data_dir", manager.settings.data_dir)
 
     async def fake_snapshot(_source, documents, workspace, **kwargs):
         root = Path(workspace)
@@ -2574,6 +2613,13 @@ async def test_update_import_collects_replaced_partition_documents_and_files(bun
         old_parsed_path = next(old_storage_path.parent.glob(old_storage_path.name + ".parsed.*"))
         old_assets_dir = old_parsed_path.with_suffix(".assets")
         assert old_storage_path.is_file() and old_parsed_path.exists() and old_assets_dir.is_dir()
+        local_dir = import_service.settings.effective_data_dir
+        source.config = {**source.config, "engine": {"data_dir": local_dir}}
+        await session.commit()
+        # Old ZIPs included the exporting machine's storage root.
+        monkeypatch.setattr(export_service, "portable_source_config", lambda _: {
+            "engine": {"language": "zh", "data_dir": str(tmp_path / "producer")},
+        })
 
         export = await export_service.create_export_transfer(
             session,
@@ -2609,6 +2655,7 @@ async def test_update_import_collects_replaced_partition_documents_and_files(bun
             runner=runner,
         )
         assert "update" in transfer.checkpoint["allowed_actions"]
+        assert transfer.checkpoint["bundle_metadata"]["sources"][0]["config"]["engine"] == {"language": "zh"}
         await import_service.submit_import_decision(
             session,
             transfer.id,
@@ -2661,35 +2708,35 @@ async def test_update_import_collects_replaced_partition_documents_and_files(bun
         class ImportResultForTest:
             counts: dict
 
-        released = []
-        deleted_partitions = []
+        new_partition = transfer.checkpoint["restore_targets"][0]["source_config_id"]
+        sessions = await manager.get_sag_session_factory(old_source_config_id, source)
+        vector = await manager.get_vector_store(old_source_config_id, source)
+        inserted = await vector.upsert("source_chunks", [
+            VectorRecord(key, {"data_source_id": owner}, {"content_vector": [0.25, 0.75]})
+            for key, owner in (("old", old_source_config_id), ("current", new_partition), ("other", "other"))
+        ])
+        assert inserted.success_count == 3
 
-        class UpdateEngine(ExportEngine):
-            async def release(self, partition_id):
-                released.append(partition_id)
-
-        async def fake_delete_partition(source_config_id, **kwargs):
-            deleted_partitions.append((source_config_id, kwargs))
+        async def interrupt(*_args):
+            raise OSError("temporary vector outage")
 
         monkeypatch.setattr(import_service, "build_structured_plan", fake_plan)
         monkeypatch.setattr(import_service, "import_structured_plan", fake_structured)
         monkeypatch.setattr(import_service, "rebuild_vectors", fake_vectors)
         monkeypatch.setattr(import_service, "smoke_test_installation", fake_smoke)
         monkeypatch.setattr(import_service, "OctxPlanStore", Plan)
-        monkeypatch.setattr(import_service, "delete_source_partition", fake_delete_partition)
         monkeypatch.setattr(import_service.settings, "upload_dir", str(tmp_path / "restored-uploads"))
         monkeypatch.setattr(import_service.settings, "secret_key", "test-secret")
 
-        await import_service.execute_import(
-            session,
-            transfer,
-            storage=storage,
-            engine_manager=UpdateEngine(),
-        )
+        with monkeypatch.context() as patch:
+            if recovery != "immediate":
+                patch.setattr(AsyncTable, "delete", interrupt)
+            await import_service.execute_import(session, transfer, storage=storage, engine_manager=manager)
 
         assert transfer.status is OctxTransferStatus.READY
         await session.refresh(source)
         assert source.sag_source_config_id != old_source_config_id
+        assert source.config["engine"] == {"language": "zh", "data_dir": local_dir}
         documents = list((await session.scalars(select(Document).where(Document.source_id == source.id))).all())
         assert {document.id for document in documents}.isdisjoint({ready.id, pending.id})
         assert [document.status for document in documents] == [DocumentStatus.READY]
@@ -2698,10 +2745,31 @@ async def test_update_import_collects_replaced_partition_documents_and_files(bun
         assert not old_storage_path.exists()
         assert not old_parsed_path.exists()
         assert not old_assets_dir.exists()
-        assert [partition for partition, _kwargs in deleted_partitions] == [old_source_config_id]
-        assert deleted_partitions[0][1]["sag_session_factory"] is not None
-        assert deleted_partitions[0][1]["vector_client"] is not None
-        assert released == [old_source_config_id]
+        source_id = source.id
+
+    if recovery != "immediate":
+        assert await partition_exists(sessions, old_source_config_id)
+        assert await vector.get_many("source_chunks", ["old"])
+        await manager.release(old_source_config_id)
+    async with bundle_sessions() as session:
+        if recovery == "restart":
+            scheduled = await cleanup.schedule_snapshot_cleanup(session)
+            await session.commit()
+            assert len(scheduled) == 1
+            await cleanup.run_snapshot_cleanup(session, await session.get(Job, scheduled[0]), engine_manager=manager)
+        elif recovery == "delete-source":
+            from sag_api.jobs.tasks import _delete_source_task_unlocked
+            from sag_api.services.source_service import delete_source
+
+            job = await delete_source(
+                session, source_id, upload_dir=import_service.settings.upload_dir, job_queue=Queue(),
+            )
+            assert set(job.payload["delete_requests"]) == {old_source_config_id, new_partition}
+            await _delete_source_task_unlocked(session, job, engine_manager=manager)
+        assert not await session.scalar(select(SnapshotResource))
+        assert not await partition_exists(sessions, old_source_config_id)
+        remaining = await vector.get_many("source_chunks", ["old", "current", "other"])
+        assert {row.id for row in remaining} == ({"other"} if recovery == "delete-source" else {"current", "other"})
 
 
 @pytest.mark.asyncio

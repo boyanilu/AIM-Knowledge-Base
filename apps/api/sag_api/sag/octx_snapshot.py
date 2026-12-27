@@ -72,7 +72,8 @@ _SENSITIVE_EXTRA_KEY_TOKENS = (
 )
 
 
-def _is_sensitive_extra_key(key: object) -> bool:
+def is_sensitive_metadata_key(key: object) -> bool:
+    """Identify credentials in OCTX and knowledge bundle metadata."""
     if not isinstance(key, str):
         return False
     lowered = key.casefold()
@@ -81,7 +82,7 @@ def _is_sensitive_extra_key(key: object) -> bool:
 
 def _sanitize_extra(value: object) -> Any:
     if isinstance(value, dict):
-        return {key: _sanitize_extra(item) for key, item in value.items() if not _is_sensitive_extra_key(key)}
+        return {key: _sanitize_extra(item) for key, item in value.items() if not is_sensitive_metadata_key(key)}
     if isinstance(value, list):
         return [_sanitize_extra(item) for item in value]
     return value
