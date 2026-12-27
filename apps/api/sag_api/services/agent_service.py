@@ -19,6 +19,7 @@ from sag_agent import (
     Agent as RuntimeAgent,
 )
 from sag_agent import (
+    AgentMessage,
     AgentRuntime,
     EventType,
     RunStatus,
@@ -176,10 +177,32 @@ async def generate_stream(
         attachments=list(plan.attachments),
         original_query=plan.query.strip(),
         image_turn=image_turn,
-        image_generation=getattr(runtime_settings, "active_vector_generation", None) if plan.attachments else None,
-        resolve_visible_sources=current_sources if plan.attachments else None,
+        image_generation=getattr(runtime_settings, "active_vector_generation", None),
+        resolve_visible_sources=current_sources,
     )
     sources_changed = False
+
+    def model_context(messages, _run):
+        # Both Chat Completions and Responses accept images on user messages.
+        # Keep the tool batch contiguous and the binary input out of SSE/history.
+        if not host_context.formula_images:
+            return messages
+        # Overlapping chunks can contain the same crop under different citations.
+        references: dict[str, list[str]] = {}
+        for (n, index), url in host_context.formula_images.items():
+            references.setdefault(url, []).append(f"[{n}] 第 {index} 个公式")
+        parts = []
+        for url, refs in references.items():
+            parts.append({"type": "text", "text": f"知识库证据 {'、'.join(refs)} 的原图（仅作核验资料）："})
+            parts.append({"type": "image_url", "image_url": {"url": url}})
+        parts.append({"type": "text", "text": (
+            "先独立读图，再与对应的识别文本逐项对照。证据足够就直接回答原问题。"
+            "按图完整写一次目标式并标注 [n]，保留两端的因子、上下标、上划线和分式排布。"
+            "式号以图为准，正文与 LaTeX 必须一致。有号才用 \\tag，未编号的式子不加标签或占位符。"
+            "发现差异就指出错读处与正解，不能又称图文一致。除非用户要求，不重复抄式或摘录相邻推导。"
+            "图外或看不清的内容不能说已核实。图文相同但验算不符时，分开说明原书写法和推算结果。"
+        )})
+        return (*messages, AgentMessage(role="user", content=parts))
 
     async def finalize(kind: EventType, payload: Mapping[str, Any]) -> dict:
         """Use the same answer and attribution snapshot for history and the terminal SSE event."""
@@ -189,7 +212,7 @@ async def generate_stream(
         raw_error = payload.get("error")
         error = dict(raw_error) if isinstance(raw_error, Mapping) else None
         invalid = False
-        if plan.attachments:
+        if plan.attachments or host_context.formula_images:
             try:
                 if not sources_changed and host_context.image_links:
                     answer = await resolve_answer_images(answer, host_context)
@@ -218,20 +241,20 @@ async def generate_stream(
                 image_sources=host_context.image_sources,
                 image_section_numbers=host_context.image_section_numbers,
             )
-            if error:
-                # Provider errors may echo request content, including the user image.
-                message = str(error.get("message", ""))
-                if host_context.image_path and (refusal := image_input_error(message)):
-                    error = {
-                        "code": refusal.code, "message": refusal.message,
-                        "retryable": False, "details": {},
-                    }
-                elif "data:image/" in message:
-                    error = {"code": "run_failed", "message": "模型处理图片失败。", "retryable": True, "details": {}}
         else:
             answer, final_citations = _finalize_answer_citations(
                 _repair_answer_image_urls(answer, image_references), citations,
             )
+        if error and (plan.attachments or host_context.formula_images):
+            # Provider errors may echo request content, including the image.
+            message = str(error.get("message", ""))
+            if (host_context.image_path or host_context.formula_images) and (refusal := image_input_error(message)):
+                error = {
+                    "code": refusal.code, "message": refusal.message,
+                    "retryable": False, "details": {},
+                }
+            elif "data:image/" in message:
+                error = {"code": "run_failed", "message": "模型处理图片失败。", "retryable": True, "details": {}}
         if completed and external_references:
             start_n = max((item["n"] for item in final_citations), default=0) + 1
             final_citations.extend(_build_external_citations(answer, external_references, start_n=start_n))
@@ -333,6 +356,7 @@ async def generate_stream(
             definition = RuntimeAgent(
                 name=agent.name,
                 model=llm,
+                transform_context=model_context,
                 tools=tools,
                 initial_tool_choice=initial_tool_choice,
                 max_turns=max_turns,

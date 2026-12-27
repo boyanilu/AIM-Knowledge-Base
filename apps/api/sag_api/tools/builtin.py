@@ -1,12 +1,13 @@
 """内置工具 —— 把引擎能力包成 Agent 可调用的工具。
 
-`search_context`（检索）与 `get_entity` 会随本轮可见信源自动挂载，再由模型按需调用。
+知识库检索、实体查询和公式原图工具随本轮可见信源挂载，由模型按需调用。
 Agent 循环对它们与远端 MCP 工具使用同一契约。
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import socket
 from datetime import UTC, datetime
 from ipaddress import ip_address
@@ -309,6 +310,7 @@ class SearchContextTool(Tool):
             "仅当回答依赖已挂载知识库、上传文档或 @ 范围中的事实、原文或出处时，"
             "在知识库中检索资料片段，返回带全局编号的证据（引用时用 [n]）。"
             "可多轮调用：每次用不同角度/更具体的查询改写，直到证据足够。"
+            "查具体公式时先用题中有辨识度的原文短语或数值检索一次，已定位就不要换词重搜。"
             "不要用于寒暄、致谢、身份询问、纯创作、简单计算或仅处理用户已提供内容；"
             "信息不足时应先澄清，不能用检索代替澄清。"
         ),
@@ -533,6 +535,63 @@ class SearchContextTool(Tool):
                 "retrieval_stats": stats,
                 "_graph": graph,
             },
+        )
+
+
+class ReadFormulaImageTool(Tool):
+    meta = ToolMeta(
+        name="read_formula_image",
+        description=(
+            "读取本轮 search_context 引用 [n] 中一个独立公式的原图。用户要求核实，或答案取决于"
+            "易误识的字形、上下标、分式位置、式号等细节，或公式与正文、验算冲突时，"
+            "直接核对目标式。推断含义不能证明实际排印。普通概念题、无疑点的计算无需取图。"
+            "不要逐式或重复读取，未取得原图不得声称已看图。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "citation": {"type": "integer", "minimum": 1, "description": "本轮检索结果 [n] 中的 n"},
+                "formula_index": {
+                    "type": "integer", "minimum": 1,
+                    "description": "此片段中 $$...$$ 独立公式的顺序，从 1 开始，不是公式编号，不计行内公式。",
+                },
+            },
+            "required": ["citation", "formula_index"],
+            "additionalProperties": False,
+        },
+    )
+
+    async def invoke(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from sag_api.core.db import SessionLocal
+        from sag_api.core.errors import ConflictError, NotFoundError
+        from sag_api.services.citation_preview import read_formula_image
+
+        n, index = args.get("citation"), args.get("formula_index")
+        if type(n) is not int or type(index) is not int or index < 1 or n not in ctx.formula_sources:
+            return ToolResult("请先用 search_context 找到含独立公式的原文，再指定本轮引用和公式序号。")
+        source_id, config, publication, chunk_id = ctx.formula_sources[n]
+        visible = await ctx.resolve_visible_sources() if ctx.resolve_visible_sources else ctx.sources
+        source = next((s for s in visible if s.id == source_id and s.sag_source_config_id == config), None)
+        if source is None:
+            return ToolResult("该引用已不在当前范围内，请重新检索。")
+        # Different searches can number the very same published chunk twice.
+        for previous, ordinal in ctx.formula_images:
+            if ordinal == index and ctx.formula_sources[previous] == ctx.formula_sources[n]:
+                return ToolResult(f"请复用已读取的 [{previous}] 第 {index} 个公式原图，对应 [{n}] 的同一公式。")
+        try:
+            async with SessionLocal() as session:
+                image = await read_formula_image(
+                    session, source, ctx.engine_manager, chunk_id, index, publication=publication,
+                )
+        except (ConflictError, NotFoundError) as exc:
+            return ToolResult(f"未读取原图：{exc.message}。请说明未能核验，勿猜测原图。")
+        ctx.image_publications.add(image.publication)
+        encoded = base64.b64encode(image.data).decode("ascii")
+        ctx.formula_images[n, index] = f"data:{image.media_type};base64,{encoded}"
+        # Keep the exact OCR next to the requested crop, separate from neighboring equations.
+        return ToolResult(
+            f"已读取 [{n}] 中第 {index} 个独立公式的原图，请对照原文核验。",
+            data={"formula_ocr": image.recognized_text},
         )
 
 

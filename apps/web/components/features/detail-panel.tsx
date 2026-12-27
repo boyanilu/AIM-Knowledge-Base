@@ -24,6 +24,7 @@ import { documentParserStatus } from "@/lib/document-parser-status";
 import { cleanCitationText, stripCitationTransportTokens } from "@/lib/citation-presentation";
 import { cn } from "@/lib/utils";
 import { ChunkedMarkdown, ChunkedRawText } from "@/components/features/markdown-content";
+import { FormulaImages } from "@/components/features/formula-images";
 import { useApp } from "@/components/features/app-shell";
 import { DocumentProcessingBadge, DocumentProcessingProgress } from "@/components/features/document-processing-progress";
 import { useDocumentDetail } from "@/components/features/use-document-detail";
@@ -215,7 +216,11 @@ export function ChunkView({
   const locale = useLocale();
   const { timezone } = useApp();
   const [content, setContent] = React.useState<string | null>(null);
-  const [meta, setMeta] = React.useState<{ heading: string; sourceName: string } | null>(null);
+  const [meta, setMeta] = React.useState<{
+    heading: string;
+    sourceName: string;
+    formulas?: { labels: string[]; revision: string };
+  } | null>(null);
   const [mode, setMode] = React.useState<"md" | "raw">("md");
   const [error, setError] = React.useState("");
   const citationEvent = React.useMemo(
@@ -241,7 +246,11 @@ export function ChunkView({
       .then((c) => {
         if (!alive) return;
         setContent(c.content);
-        setMeta({ heading: c.heading || target.heading || tRef.current("chunk.fallbackHeading"), sourceName: c.source_name });
+        setMeta({
+          heading: c.heading || target.heading || tRef.current("chunk.fallbackHeading"),
+          sourceName: c.source_name,
+          formulas: c.formulas,
+        });
       })
       .catch((e) => {
         if (!alive) return;
@@ -269,6 +278,15 @@ export function ChunkView({
       </div>
     );
   }
+  const formulas = meta?.formulas ? (
+    <FormulaImages
+      key={[target.sourceId, target.chunkId, meta.formulas.revision].join("/")}
+      sourceId={target.sourceId}
+      chunkId={target.chunkId}
+      labels={meta.formulas.labels}
+      revision={meta.formulas.revision}
+    />
+  ) : null;
   if (!target.imageUrl && citationEvent && eventTitle) {
     const evidenceHeading = meta?.heading || target.heading || t("chunk.fallbackHeading");
     const evidenceSource = meta?.sourceName ?? target.sourceName ?? t("chunk.source");
@@ -318,6 +336,7 @@ export function ChunkView({
             </div>
             <RenderModeToggle mode={mode} onChange={setMode} />
           </div>
+          {formulas}
           <div className="mt-3">
             <TextBody text={stripCitationTransportTokens(content)} mode={mode} />
           </div>
@@ -340,6 +359,7 @@ export function ChunkView({
         </div>
         <RenderModeToggle mode={mode} onChange={setMode} />
       </div>
+      {formulas}
       <TextBody text={content} mode={mode} imageUrl={target.imageUrl} />
     </div>
   );

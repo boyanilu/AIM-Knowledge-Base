@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path'
 import { validateJsonSchemaValue, type ToolExecutionSuccess, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolveConfig } from '../src/config.ts'
-import { KgApiClient, readBounded } from '../src/local/api-client.ts'
+import { decodeLocalEvidenceRef, KgApiClient, readBounded } from '../src/local/api-client.ts'
 import { CitationPreviews } from '../src/local/citations.ts'
 import { createKgGateway } from '../src/local/gateway.ts'
 import { prunePreviews } from '../src/local/preview.ts'
@@ -40,7 +40,7 @@ function setup() {
   vi.stubGlobal('fetch', http)
   const connection = {
     descriptor, sourceCount: 1, gateway: createKgGateway(new KgApiClient(descriptor)),
-    capabilities: { schemaVersion: 1 as const, capabilities: ['knowledge.search', 'knowledge.read', 'knowledge.citation_preview'] },
+    capabilities: { schemaVersion: 1 as const, capabilities: ['knowledge.search', 'knowledge.read', 'knowledge.read.formula', 'knowledge.citation_preview'] },
   }
   const manager = { ensureConnected: async () => ({ ...connection, status: 'ready' as const, health: true, ready: true }) }
   const index = join(root, 'index')
@@ -56,10 +56,33 @@ function request(href: string, view = 'markdown', session = sessionId) {
 }
 
 describe('local KG citations', () => {
+  it('keeps formula crops out of Markdown and fetches one from a signed, revision-bound click', async () => {
+    const { host, http, connection } = setup()
+    const { citationHref } = await host.link(connection, sessionId, hit)
+    http.mockResolvedValueOnce(Response.json({ ...preview, formula_labels: ['x', 'y'] }))
+    const opened = await host.fetch(request(citationHref!))
+    const result = await opened.json() as { path: string; formulaLabels: string[] }
+    expect(result.formulaLabels).toEqual(['x', 'y'])
+    expect(await readFile(result.path, 'utf8')).toBe(markdown)
+    expect((await host.fetch(request(citationHref!, 'formula&index=2', 'other'))).status).toBe(403)
+    expect((await host.fetch(request(citationHref!, 'formula&index=0'))).status).toBe(400)
+    expect(http).toHaveBeenCalledOnce()
+    http.mockResolvedValueOnce(new Response('crop', { headers: { 'content-type': 'image/jpeg' } }))
+    const crop = await host.fetch(request(citationHref!, 'formula&index=2'))
+    expect(await crop.text()).toBe('crop')
+    expect(crop.headers.get('cache-control')).toContain('no-store')
+    expect(http).toHaveBeenLastCalledWith(
+      apiUrl + '/sources/kb/chunks/ch/formula-image?index=2&revision=' + revision,
+      expect.objectContaining({ redirect: 'error', headers: { Authorization: 'Bearer connector-secret' } }),
+    )
+    http.mockResolvedValueOnce(new Response(null, { status: 409 }))
+    expect((await host.fetch(request(citationHref!, 'formula&index=2'))).status).toBe(409)
+  })
+
   it('publishes matching search and read links without downloading the document or leaking credentials', async () => {
     const { host, http, manager, index, cache, connection } = setup()
     http.mockResolvedValueOnce(Response.json({
-      query: '课本', stats: {}, sections: [{ ...chunk, rank: 1, score: 0.9 }],
+      query: '课本', stats: {}, sections: [{ ...chunk, content: chunk.content + ' $$x$$', rank: 1, score: 0.9 }],
       images: [
         { id: 'image', document_id: 'doc', source_id: 'kb', image_url: asset, chunk_id: 'ch', context_status: 'ambiguous', citation },
         { id: 'located', document_id: 'doc', source_id: 'kb', image_url: asset, chunk_id: 'ch', context_status: 'chunk', citation },
@@ -74,6 +97,7 @@ describe('local KG citations', () => {
       evidences: [{ citationHref: string; evidenceRef: string }]; images: [{ citationHref: string }, { citationHref: string }, object]
     }
     expect(evidence.citationHref).toMatch(/^\.\/\.aim-citations\/c_[\w-]{22}\.aimref$/)
+    expect(decodeLocalEvidenceRef(evidence.evidenceRef).revision).toBe(revision)
     expect(image.citationHref).toBeTruthy()
     expect(image.citationHref).not.toEqual(evidence.citationHref)
     expect(image).not.toHaveProperty('chunkId')

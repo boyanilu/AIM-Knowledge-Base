@@ -23,6 +23,7 @@ class CitationLocation(BaseModel):
 class CitationPreview(CitationDocument):
     markdown: str
     image_publication: str
+    formula_labels: list[str] = Field(default_factory=list)
     location: CitationLocation
     has_pdf: bool
     has_original_markdown: bool

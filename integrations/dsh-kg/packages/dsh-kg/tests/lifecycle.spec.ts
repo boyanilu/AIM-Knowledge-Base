@@ -115,6 +115,7 @@ function fakeAgent(): Agent {
 
 function deleteGateway(onDelete: () => void): KgGateway {
   return {
+    readFormula: () => Promise.reject(new Error('unused')),
     health: () => Promise.resolve(), ready: () => Promise.resolve(),
     capabilities: () => Promise.reject(new Error('unused')), listSources: () => Promise.resolve([{ id: 'source', name: 'Source' }]),
     createSource: () => Promise.reject(new Error('unused')), search: () => Promise.reject(new Error('unused')),

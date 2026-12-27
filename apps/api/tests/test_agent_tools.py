@@ -528,6 +528,7 @@ def test_visible_sources_mount_builtin_knowledge_tools():
         "get_time",
         "search_context",
         "get_entity",
+        "read_formula_image",
         "web_search",
         "open_webpage",
     ]

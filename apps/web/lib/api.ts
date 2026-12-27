@@ -473,13 +473,14 @@ async function streamGlobalSearch(
 }
 
 interface RequestOptions extends RequestInit {
+  responseType?: "blob";
   redirectOnUnauthorized?: boolean;
   /** null delegates the deadline to a bounded server operation; caller abort still applies. */
   timeoutMs?: number | null;
 }
 
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
-  const { redirectOnUnauthorized = true, timeoutMs = 30_000, ...requestInit } = opts;
+  const { redirectOnUnauthorized = true, timeoutMs = 30_000, responseType, ...requestInit } = opts;
   const token = getToken();
   const headers: Record<string, string> = {
     ...(requestInit.headers as Record<string, string>),
@@ -610,6 +611,7 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   if (res.status === 204) return undefined as T;
   const ct = res.headers.get("content-type") || "";
   try {
+    if (responseType === "blob") return (await res.blob()) as T;
     return ct.includes("application/json") ? await res.json() : ((await res.text()) as unknown as T);
   } catch (error) {
     if (requestInit.signal?.aborted) throw error;
@@ -1260,11 +1262,19 @@ export const api = {
   getChunk: (sourceId: string, chunkId: string, imageUrl?: string) =>
     request<{
       chunk_id: string;
+      formulas?: { labels: string[]; revision: string };
       heading: string;
       content: string;
       source_id: string;
       source_name: string;
     }>(`/api/v1/sources/${sourceId}/chunks/${chunkId}${imageUrl ? `?${new URLSearchParams({ image_url: imageUrl })}` : ""}`),
+
+  getFormulaImage: (sourceId: string, chunkId: string, index: number, revision: string, signal: AbortSignal) =>
+    request<Blob>(
+      `/api/v1/sources/${encodeURIComponent(sourceId)}/chunks/${encodeURIComponent(chunkId)}/formula-image?` +
+        new URLSearchParams({ index: String(index), revision }),
+      { responseType: "blob", signal, cache: "no-store", redirect: "error" },
+    ),
 
   // 检索结果关联实体
   listEntities: (sid: string) =>

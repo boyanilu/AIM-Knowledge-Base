@@ -188,6 +188,79 @@ async def test_model_sees_only_readable_uploads_and_no_guessed_search(chat):
     assert (await chat.session.get(Message, payload["message_id"])).error == payload["error"]
 
 
+async def test_formula_verification_sends_only_requested_crop_to_model(chat, publication_source, monkeypatch):
+    from sag_api.sag import RetrievedSection
+    from sag_api.services.citation_preview import FormulaImage
+
+    source = await publication_source("公式", uuid4().hex, "book")
+    doc = await chat.session.scalar(select(Document).where(Document.source_id == source.id))
+    await agent_domain.add_binding(chat.session, chat.agent, target_type=BindingTargetType.SOURCE, target_id=source.id)
+    plan = await _ask(chat, query="核对第二个公式")
+    calls = []
+
+    ocr = r"\sum_{\substack{i>0\\j>0}} a_{ij}"
+
+    async def lookup(self, args, ctx):
+        # The same formula is cited twice and also occurs in an overlapping chunk.
+        equation = "$$" + ocr + "$$"
+        both = "$$x$$" + equation
+        sections = [
+            RetrievedSection(
+                chunk_id=chunk, source_id="book", source_config_id=source.sag_source_config_id, content=text,
+            )
+            for chunk, text in (("ch", both), ("ch", both), ("overlap", equation))
+        ]
+        return ToolResult(
+            content="\n".join(f"[{n}] {s.content}" for n, s in enumerate(sections, 1)),
+            citations=[
+                {"n": n, "chunk_id": s.chunk_id, "source_id": source.id, "snippet": s.content}
+                for n, s in enumerate(sections, 1)
+            ],
+            data={"sections": sections},
+        )
+
+    async def read(session, visible, manager, chunk_id, index, *, publication):
+        calls.append((visible.id, chunk_id, index, publication))
+        return FormulaImage(
+            _PNG, "image/png", (source.id, "book", source.sag_source_config_id, doc.id, None), recognized_text=ocr,
+        )
+
+    monkeypatch.setattr(SearchContextTool, "invoke", lookup)
+    monkeypatch.setattr("sag_api.services.citation_preview.read_formula_image", read)
+
+    class Model:
+        async def stream_turn(self, request, cancellation):
+            if request.turn == 1:
+                yield ModelChunk(tool_calls=(ToolCall(id="s", name="search_context", arguments={"query": "公式"}),))
+            elif request.turn == 2:
+                assert not calls and "data:image" not in str(request.messages)
+                yield ModelChunk(tool_calls=(
+                    ToolCall(id="bad", name="read_formula_image", arguments={"citation": 99, "formula_index": 1}),
+                    ToolCall(id="ok", name="read_formula_image", arguments={"citation": 1, "formula_index": 2}),
+                    ToolCall(id="alias", name="read_formula_image", arguments={"citation": 2, "formula_index": 2}),
+                    ToolCall(id="other", name="read_formula_image", arguments={"citation": 3, "formula_index": 1}),
+                ))
+            else:
+                assert request.turn == 3
+                assert [m.role for m in request.messages[-5:]] == ["tool"] * 4 + ["user"]
+                assert f"$$\n{ocr}\n$$" in request.messages[-4].content
+                assert "并列条件" in request.messages[-4].content
+                assert "已读取的 [1]" in request.messages[-3].content
+                label, image, guidance = request.messages[-1].content
+                assert "[1] 第 2 个公式" in label["text"] and "[3] 第 1 个公式" in label["text"]
+                assert image["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(_PNG).decode()
+                assert r"\tag" in guidance["text"] and "未编号" in guidance["text"]
+                yield ModelChunk(text_delta="核对结果 [1]")
+
+    events = [event async for event in _stream(chat, plan, Model())]
+    assert calls == [(source.id, "ch", 2, "book"), (source.id, "overlap", 1, "book")]
+    payload = events[-1].data["payload"]
+    assert payload["output"] == "核对结果 [1]" and payload["citations"][0]["chunk_id"] == "ch"
+    saved = await chat.session.get(Message, payload["message_id"])
+    assert "data:image" not in str(events) + str(saved.steps) + str(saved.prompt_preview)
+    assert "待校对的识别文本" not in str(saved.steps)
+
+
 @pytest.mark.parametrize("separate", [False, True])
 async def test_model_refusal_survives_provider_sanitization(chat, monkeypatch, caplog, separate):
     from sag_api.core.chatbot_config import Environment
