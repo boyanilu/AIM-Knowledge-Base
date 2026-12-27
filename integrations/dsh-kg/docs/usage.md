@@ -138,11 +138,13 @@ The Web agent can select a strategy through a persona or global JEV settings. As
 | --- | --- |
 | `query` | Required and nonblank for text search. The local API accepts up to 4,000 characters. Include the subject, conditions, proper names and exact identifiers. Distinctive wording from a hit can guide follow-up searches. |
 | `image_index` (local) | One-based image number in the current user message. The plugin uses the original user text and ignores `query`. Use a separate text search for rewritten terms. |
-| `source_ids` (local) | Supply up to 256 selected KB IDs in a nonempty array. Use `kg_list_sources` to resolve a named KB before searching. Put book titles in `query`. Omit this array only for unrestricted KB scope. |
+| `source_ids` (local) | Pass a nonempty array of KB IDs. Resolve names with `kg_list_sources`. Put book titles in `query`. If omitted, the server selects visible sources within the same cap. |
 | `strategy` (local) | Prefer `vector` for semantic Q&A. Use `multi_es_fast` for lexical entity matching and multi-hop events without LLM reranking, `multi` for relationship expansion with LLM reranking, or `multi_jev` for configured JEV scoring. Both `multi_es_fast` and `multi_jev` require lexical search support. |
 | `namespaces` (embedded) | Array of configured namespace IDs. Omit to search all configured namespaces. |
 | `mode` (embedded) | Omit to use `defaultMode`, normally `fast` for vector search. `precise` uses full expansion on backends with BM25, such as LanceDB. On plain pgvector both modes use vector search. Keep the original storage mode. Vector search uses chunks in `normal` and returns source chunks linked to matching events in `lite`. |
 | `limit` | Maximum evidence items per request. Local accepts integers 1 through 50 and defaults to the server's `top_k`. Embedded accepts positive integers, capped at `maxResults` (default 20). Omitting it uses that cap. |
+
+Local text and image searches accept up to 16 distinct sources per request by default. Deployments can set `SAG_SEARCH_SOURCE_CANDIDATE_LIMIT` from 1 to 256. If the server returns `too_many_search_sources`, narrow the selection to the reported cap. `limit` controls the number of results only.
 
 For lists, comparisons or passages spanning chunks, consider a larger `limit` from the start. If results repeat, drift off topic or leave gaps, adjust the query, result count or retrieval strategy. The numbers in the examples below are illustrative.
 

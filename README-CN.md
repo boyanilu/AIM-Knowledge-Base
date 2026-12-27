@@ -304,6 +304,8 @@ docker compose up -d --build
 
 ## 开发者指南
 
+[产品需求](docs/product-requirements.md)列出了信源、文档、检索、问答和外部集成等功能的验收依据。
+
 ### 系统边界
 
 AIM Knowledge Base 使用 Next.js 前端和 FastAPI 后端。开发者可以为现有 API 制作自己的前端，也可以在 Python 服务中直接嵌入 [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine)。

@@ -128,7 +128,7 @@ function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnect
     parameters: {
       query: { type: 'string', description: 'Text search terms, including document titles. Required unless image_index is set. Up to 4,000 characters.' },
       image_index: { type: 'integer', description: 'One-based image number in the current user message. Uses the original user text, ignoring query. Only for requested KG image searches.' },
-      source_ids: { type: 'array', items: { type: 'string' }, description: '1–256 known KB IDs from kg_list_sources (sources[].id). Omit for unrestricted scope. Never pass names or titles.' },
+      source_ids: { type: 'array', items: { type: 'string' }, description: 'Nonempty array of KB IDs from kg_list_sources (sources[].id). The server caps distinct IDs at 16 by default (configurable from 1 to 256). Omit to let the server select visible sources within that cap. Never pass names or titles.' },
       strategy: { type: 'string', enum: ['vector', 'multi', 'multi_es_fast', 'multi_jev'], description: 'Use vector for fast Q&A. Omit for the configured KG default. JEV requires a configured scoring service and lexical search support.' },
       limit: { type: 'integer', description: 'Maximum results per query, 1–50. Omit to use KG top_k.' },
     },

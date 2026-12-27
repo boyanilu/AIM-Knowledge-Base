@@ -45,13 +45,13 @@ Pass `query` for text search. Local mode also accepts `image_index` when the bac
 | --- | --- | --- | --- |
 | `query` | string | Both | Nonblank, locally up to 4,000 characters. Preserve titles, identifiers and useful wording from hits. Keep guesses separate from evidence. |
 | `image_index` | integer | Local | Select one image from the current user message, starting at 1. Image search uses the user's original text automatically. Use a separate text search for rewritten queries. |
-| `source_ids` | string[] | Local | 1–256 verified KB IDs. Resolve names with `kg_list_sources`. Book titles belong in `query`. |
+| `source_ids` | string[] | Local | Nonempty array of verified KB IDs. The server allows 16 distinct IDs by default (configurable from 1 to 256). Resolve names with `kg_list_sources`. Book titles belong in `query`. |
 | `strategy` | string | Local | `vector` suits semantic Q&A. Omit for the configured server default. See alternatives below. |
 | `namespaces` | string[] | Embedded | Nonempty array of configured namespace IDs. Omit for all configured namespaces. |
 | `mode` | string | Embedded | Omit for `defaultMode` (normally `fast`, vector search). Use `precise` for full expansion. |
 | `limit` | integer | Both | Local 1–50, defaults to server `top_k`. Embedded positive, defaults to and is capped by `maxResults` (normally 20). |
 
-**Scope.** Inherit the user's selected IDs across follow-ups. Omit scope arrays only for unrestricted searches. Ask if a requested scope is ambiguous or unavailable. `source_ids` filters KBs. A filename in `query` is a search term. For a specific document, use only passages attributable to it.
+**Scope.** Inherit the user's selected IDs across follow-ups. Omit scope arrays only when the user leaves the scope open. Local searches still select a bounded set of visible KBs. On `too_many_search_sources`, ask the user to narrow the selection to the reported cap. Ask if a requested scope is ambiguous or unavailable. `source_ids` filters KBs. A filename in `query` is a search term. For a specific document, use only passages attributable to it.
 
 **Other local strategies.** Use `multi_es_fast` for lexical entity matches and multi-hop events without LLM reranking, `multi` for relationship expansion with LLM reranking, or `multi_jev` for JEV scoring. Both `multi_es_fast` and `multi_jev` require lexical support. JEV also needs a scorer. Report unsupported requests or returned fallback.
 

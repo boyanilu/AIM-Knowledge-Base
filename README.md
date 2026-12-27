@@ -302,6 +302,8 @@ On first launch, `password` mode guides you through creating an email and passwo
 
 ## Developer Guide
 
+See the [product requirements (Chinese)](docs/product-requirements.md) for expected behavior when verifying sources, documents, search, chat and integrations.
+
 ### System boundaries
 
 AIM Knowledge Base uses Next.js for the frontend and FastAPI for the backend. You can connect a different frontend to this API or embed [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) in your own Python service.
