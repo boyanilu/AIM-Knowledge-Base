@@ -48,7 +48,8 @@ def test_es_rejects_unsafe_or_incomplete_credentials(options):
     assert "test-secret" not in str(exc.value)
 
 
-def test_mysql_legacy_settings_apply_only_as_a_group():
+def test_mysql_legacy_settings_apply_only_as_a_group(monkeypatch):
+    monkeypatch.delenv("SAG_SAG_PG_PORT", raising=False)
     legacy = dict(
         _env_file=None,
         sag_relational_provider="mysql",
@@ -66,6 +67,10 @@ def test_mysql_legacy_settings_apply_only_as_a_group():
         "old-db",
     )
     assert build_engine_config(Settings(**legacy)).relational.port == 3306
+    monkeypatch.setenv("SAG_SAG_PG_PORT", "5432")
+    forwarded = Settings(**legacy)
+    assert build_engine_config(forwarded).relational.port == 5432
+    assert Settings.model_validate(forwarded.model_dump()).sag_mysql_port == 5432
     current = Settings(**legacy, sag_mysql_host="mysql")
     new = build_engine_config(current).relational
     assert (new.host, new.port, new.user, new.password, new.database) == ("mysql", 3306, "sag", "", "sag")

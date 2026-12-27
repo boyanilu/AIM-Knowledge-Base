@@ -412,9 +412,9 @@ class Settings(BaseSettings):
         migrated = dict(values)
         for key in fields:
             name = f"sag_pg_{key}"
-            value = values.get(name, cls.model_fields[name].default)
-            if key != "port" or str(value) != "5432":
-                migrated[f"sag_mysql_{key}"] = value
+            # A forwarded MySQL endpoint can explicitly use the default PG port.
+            if key != "port" or name in values:
+                migrated[f"sag_mysql_{key}"] = values.get(name, cls.model_fields[name].default)
         return migrated
 
     @field_validator("sag_es_hosts")
