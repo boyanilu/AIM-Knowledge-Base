@@ -5,6 +5,7 @@
 3. 绑定与描述端点 —— agent 挂载外部 MCP 的校验、信源的 MCP 连接描述。
 """
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -437,6 +438,32 @@ def test_registry_overlay_does_not_pollute_global():
     assert child.has("mcp__ext__ping")
     assert child.has("search_context")  # 内置工具继承
     assert not registry.has("mcp__ext__ping")  # 全局不受影响
+
+
+@pytest.mark.asyncio
+async def test_mcp_http_restarts_after_background_bootstrap(monkeypatch):
+    """A storage upgrade starts the runtime on its worker, then lifespan shuts it down."""
+    from sag_api.main import create_app
+    from sag_api.upgrades.integration import StorageBootstrapController
+
+    install = StorageBootstrapController.install_runtime
+
+    async def install_from_worker(controller):
+        await asyncio.create_task(install(controller))
+
+    monkeypatch.setattr(StorageBootstrapController, "install_runtime", install_from_worker)
+    app = create_app()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+        for attempt in range(2):
+            async with app.router.lifespan_context(app):
+                auth = await _register(client, f"mcp-restart-{attempt}@t.com")
+                response = await client.post(
+                    "/mcp/",
+                    headers={**auth, "Accept": "application/json, text/event-stream"},
+                    json=_initialize_request("lifecycle-test"),
+                )
+                assert response.status_code == 200, response.text
+                assert "protocolVersion" in response.text
 
 
 @pytest.mark.asyncio

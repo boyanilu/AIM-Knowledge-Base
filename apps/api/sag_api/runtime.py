@@ -78,7 +78,7 @@ class _RuntimeFactory:
             return None
         stack = AsyncExitStack()
         try:
-            await stack.enter_async_context(source_mcp.session_manager.run())
+            await stack.enter_async_context(source_mcp.run())
         except Exception as error:  # noqa: BLE001
             await stack.aclose()
             log.warning("MCP 会话管理器启动失败（/mcp 不可用）：%s", error)
