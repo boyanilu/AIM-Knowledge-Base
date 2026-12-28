@@ -1,11 +1,13 @@
 <h1 align="center">AIM Knowledge Base</h1>
 
+**从 0.0.7 升级到 0.0.8** 时，默认的 SQLite 和 LanceDB 本地库会保留文档、对话记录和已有向量。保持向量模型配置不变即可复用原有向量。首次在某列执行关键词检索时，LanceDB 会更新该列的全文索引，查询可能较慢。使用外部数据库的服务器请先阅读[后端升级说明](docs/engine-backends.md#upgrades)。
+
 <p align="center">
   <a href="README.md">English</a> · <strong>简体中文</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.7-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.8-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="许可" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -375,7 +377,7 @@ cd apps/web && npm run build
 
 ### 直接使用 AIM Knowledge Engine
 
-[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) 沿用 SAG 算法，发行名为 `aimlab-sag`，Python 导入路径为 `aimlab.sag`。引擎从 `0.0.1` 开始独立编号，使用 MIT 许可，支持 Python 3.11 及以上版本。API 和 DSH 内嵌运行时固定到同一份引擎源码并校验 SHA-256。
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) 沿用 SAG 算法，发行名为 `aimlab-sag`，Python 导入路径为 `aimlab.sag`。引擎从 `0.0.1` 开始独立编号，使用 MIT 许可，支持 Python 3.11 及以上版本。API、Windows 桌面后端和 DSH 内嵌运行时统一使用 [PyPI 上的 aimlab-sag 0.1.1](https://pypi.org/project/aimlab-sag/0.1.1/)。锁文件记录了 wheel 和源码包的 SHA-256 校验值。
 
 在平台根目录使用以下命令安装锁定版本。切换现有环境时保留原有的 `--extra` 选项，例如 PostgreSQL 部署使用 `--extra postgres`。包名变更保留 `SAG_` 配置和存储格式，沿用相同模型和向量维度时无需重建索引。
 

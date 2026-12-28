@@ -14,7 +14,7 @@ The vector backend holds text and image indexes together, including each new gen
 
 ES supports `vector`, `multi`, `multi_es_fast` and `multi_jev`. OceanBase in MySQL mode supports the same four modes **after** the API verifies version 4.3.5.1 (BP1) or later and all seven NGRAM(2) full-text indexes. JEV also needs a ranking endpoint. The OB example starts with `vector`. Earlier versions and unverified installations offer only `vector`.
 
-On OceanBase CE 4.3.3.1 and 4.3.4.1 the engine uses exact cosine distance when it cannot create a cosine index. CE 4.3.5.0 can create cosine indexes but still needs the compatibility path for reading raw vectors. Exports and rebuilds can take longer on these versions. See the [engine's OceanBase checks](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/v0.1.0/docs/oceanbase.md).
+On OceanBase CE 4.3.3.1 and 4.3.4.1 the engine uses exact cosine distance when it cannot create a cosine index. CE 4.3.5.0 can create cosine indexes but still needs the compatibility path for reading raw vectors. Exports and rebuilds can take longer on these versions. See the [engine's OceanBase checks](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/7a3e7f0d93d5558e653419cea5fc0e7c6a682612/docs/oceanbase.md).
 
 The first source in an empty OceanBase database can take several minutes to create while the engine builds tables and indexes. Web and DSH local mode allow five minutes for this request by default. An explicit DSH `requestTimeoutMs` overrides this limit. Allow enough time at any reverse proxy, too. If the request times out, refresh the source list before retrying. Web checks available search modes again after the first successful write in the same session. A saved strategy or an explicit choice of vector search is preserved.
 
@@ -26,7 +26,7 @@ The first source in an empty OceanBase database can take several minutes to crea
 
 ES 支持 `vector`、`multi`、`multi_es_fast` 和 `multi_jev`。OceanBase 的 MySQL 模式需确认版本达到 4.3.5.1（BP1）且全部 7 个 NGRAM(2) 全文索引通过校验，才支持这四种模式。JEV 还需配置精排服务。OB 示例默认使用 `vector`，尚未确认或版本过低时仅提供 `vector`。
 
-实测 OceanBase CE 4.3.3.1 和 4.3.4.1 无法建立余弦索引时，引擎会精确计算余弦距离。4.3.5.0 可以建立余弦索引，读取原始向量仍需使用兼容路径。这些版本导出和重建向量可能较慢。详见[引擎的 OceanBase 检查说明](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/v0.1.0/docs/oceanbase.md)。
+实测 OceanBase CE 4.3.3.1 和 4.3.4.1 无法建立余弦索引时，引擎会精确计算余弦距离。4.3.5.0 可以建立余弦索引，读取原始向量仍需使用兼容路径。这些版本导出和重建向量可能较慢。详见[引擎的 OceanBase 检查说明](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/7a3e7f0d93d5558e653419cea5fc0e7c6a682612/docs/oceanbase.md)。
 
 OceanBase 空库首次创建信源时，引擎需要建表和索引，可能要等几分钟。Web 和 DSH 本地模式默认给这次请求 5 分钟，DSH 显式配置的 `requestTimeoutMs` 优先。使用反向代理时也请留足时间。若超时，先刷新信源列表，确认未创建再重试。首次写入成功后，Web 会在同一会话内重新检查可用的检索模式，并保留已保存的策略或用户主动选择的向量检索。
 
@@ -134,7 +134,7 @@ Stop all processes sharing the old indexes and [back up the installation](#backu
 
 升级前停止共享旧索引的进程，按下节说明备份，保留旧版本和配套数据以便回退。中文词法命中和排序可能改变。
 
-- **MySQL 8** · Old timeline expression indexes can cause error 3751 when an event has no start time. The engine retains existing indexes. Follow the [read-only checks and migration steps](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/v0.1.0/docs/aim-compatibility.md#图谱查询索引与-mysql-旧库) on a copy before upgrading. 旧时间线表达式索引可能导致开始时间为空的事件写入时报错 3751。引擎会保留已有索引，升级前请在副本上核对索引定义并验证写入。
+- **MySQL 8** · Old timeline expression indexes can cause error 3751 when an event has no start time. The engine retains existing indexes. Follow the [read-only checks and migration steps](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/7a3e7f0d93d5558e653419cea5fc0e7c6a682612/docs/aim-compatibility.md#legacy-mysql-graph-indexes) on a copy before upgrading. 旧时间线表达式索引可能导致开始时间为空的事件写入时报错 3751。引擎会保留已有索引，升级前请在副本上核对索引定义并验证写入。
 - **LanceDB** · On first lexical use of each text column, LanceDB 0.34.0+ replaces the old full-text index with ICU. The first query may take longer. Embeddings are reused. 本地库按列首次检索时自动换用 ICU 分词，首次查询可能较慢，无需重新计算向量。
 - **ES** · Consecutive Chinese characters use `cjk`. Single characters, English and model identifiers use a `standard` subfield. Budget space for both. Old mappings missing either field fail validation. ES 对连续汉字使用 `cjk`，单字、英文及型号使用 `standard` 子字段，需为双份倒排索引预留空间。旧映射缺少其中之一会导致校验失败。
 - **OB** · On supported releases, old tables with missing or incompatible full-text indexes can fail schema initialization even if `vector` is selected. 支持全文检索的版本遇到缺失或不兼容的旧索引时，表结构校验可能失败，选择 `vector` 也无法绕过。

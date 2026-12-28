@@ -15,7 +15,7 @@ resolution-markers = [
 [[package]]
 name = "aimlab-sag"
 version = "0.1.1"
-source = { url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/35b61c7c63d70b498de540fac74e68672f6dc062.tar.gz" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
     { name = "aiosqlite" },
@@ -35,7 +35,10 @@ dependencies = [
     { name = "tokenizers" },
     { name = "tzdata" },
 ]
-sdist = { hash = "sha256:7a5e1bc6237fd9dc2ad9b25fe2dd88e4873876f51991202f230b0068486fb643" }
+sdist = { url = "https://files.pythonhosted.org/packages/4b/b8/671b7f1711e77822d73cd072bc80334ff4f88a7aa845d98e583253461e30/aimlab_sag-0.1.1.tar.gz", hash = "sha256:4260164084ad2a8b93936bce382ed18d4e2a31423e9c2e349fb7a154336c2f43", size = 3959657, upload-time = "2026-12-28T16:31:49.004Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/30/c4/5fa66b15f10d512749a82e7803cfb6556326dedbad508dd1bd374329c7f8/aimlab_sag-0.1.1-py3-none-any.whl", hash = "sha256:9ad1fc05352f84a8eccd0215412fb5dbada0dde4d0bd197d94209394188cc7a1", size = 3456392, upload-time = "2026-12-28T16:31:47.342Z" },
+]
 
 [package.optional-dependencies]
 es = [
@@ -50,73 +53,6 @@ postgres = [
     { name = "asyncpg" },
     { name = "psycopg2-binary" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiohttp", specifier = ">=3.14.3" },
-    { name = "aiomysql", marker = "extra == 'all'", specifier = ">=0.2" },
-    { name = "aiomysql", marker = "extra == 'dev'", specifier = ">=0.2" },
-    { name = "aiomysql", marker = "extra == 'mysql'", specifier = ">=0.2" },
-    { name = "aiosqlite", specifier = ">=0.19" },
-    { name = "asyncpg", marker = "extra == 'all'", specifier = ">=0.29" },
-    { name = "asyncpg", marker = "extra == 'dev'", specifier = ">=0.29" },
-    { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.29" },
-    { name = "cryptography", marker = "extra == 'all'", specifier = ">=50" },
-    { name = "cryptography", marker = "extra == 'dev'", specifier = ">=50" },
-    { name = "cryptography", marker = "extra == 'mysql'", specifier = ">=50" },
-    { name = "dashscope", marker = "extra == 'all'", specifier = ">=2.1.2,<3" },
-    { name = "dashscope", marker = "extra == 'dev'", specifier = ">=2.1.2,<3" },
-    { name = "dashscope", marker = "extra == 'multimodal'", specifier = ">=2.1.2,<3" },
-    { name = "elasticsearch", marker = "extra == 'all'", specifier = ">=8,<9" },
-    { name = "elasticsearch", marker = "extra == 'dev'", specifier = ">=8,<9" },
-    { name = "elasticsearch", marker = "extra == 'es'", specifier = ">=8,<9" },
-    { name = "filelock", specifier = ">=3.16,<4" },
-    { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28,<1" },
-    { name = "json-repair", specifier = ">=0.58" },
-    { name = "jsonschema", specifier = ">=4" },
-    { name = "lancedb", specifier = ">=0.34" },
-    { name = "litellm", marker = "extra == 'all'", specifier = ">=1.40,<2" },
-    { name = "litellm", marker = "extra == 'litellm'", specifier = ">=1.40,<2" },
-    { name = "markitdown", extras = ["xlsx"], marker = "extra == 'all'", specifier = ">=0.1.5,<0.2" },
-    { name = "markitdown", extras = ["xlsx"], marker = "extra == 'dev'", specifier = ">=0.1.5,<0.2" },
-    { name = "markitdown", extras = ["xlsx"], marker = "extra == 'tables'", specifier = ">=0.1.5,<0.2" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = "==2.4.1" },
-    { name = "numpy", specifier = ">=1.26" },
-    { name = "openai", specifier = ">=1.55.3" },
-    { name = "openpyxl", marker = "extra == 'all'", specifier = ">=3.1.5,<4" },
-    { name = "openpyxl", marker = "extra == 'dev'", specifier = ">=3.1.5,<4" },
-    { name = "openpyxl", marker = "extra == 'tables'", specifier = ">=3.1.5,<4" },
-    { name = "packaging", marker = "extra == 'dev'", specifier = ">=23" },
-    { name = "pandas", marker = "extra == 'all'", specifier = ">=2.2,<3" },
-    { name = "pandas", marker = "extra == 'dev'", specifier = ">=2.2,<3" },
-    { name = "pandas", marker = "extra == 'tables'", specifier = ">=2.2,<3" },
-    { name = "pillow", specifier = ">=10" },
-    { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=3.6" },
-    { name = "psycopg2-binary", marker = "extra == 'all'", specifier = ">=2.9" },
-    { name = "psycopg2-binary", marker = "extra == 'dev'", specifier = ">=2.9" },
-    { name = "psycopg2-binary", marker = "extra == 'postgres'", specifier = ">=2.9" },
-    { name = "pydantic", specifier = ">=2.5" },
-    { name = "pydantic-settings", specifier = ">=2.6" },
-    { name = "pymysql", marker = "extra == 'all'", specifier = ">=1.1" },
-    { name = "pymysql", marker = "extra == 'dev'", specifier = ">=1.1" },
-    { name = "pymysql", marker = "extra == 'mysql'", specifier = ">=1.1" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
-    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7" },
-    { name = "pyyaml", specifier = ">=6" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = "==0.16.4" },
-    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.16" },
-    { name = "sumy", extras = ["chinese"], marker = "extra == 'all'", specifier = ">=0.12,<0.13" },
-    { name = "sumy", extras = ["chinese"], marker = "extra == 'dev'", specifier = ">=0.12,<0.13" },
-    { name = "sumy", extras = ["chinese"], marker = "extra == 'summary'", specifier = ">=0.12,<0.13" },
-    { name = "tiktoken", specifier = ">=0.5" },
-    { name = "tokenizers", specifier = ">=0.22,<1" },
-    { name = "tzdata" },
-    { name = "xlrd", marker = "extra == 'all'", specifier = ">=2.0.2,<3" },
-    { name = "xlrd", marker = "extra == 'dev'", specifier = ">=2.0.2,<3" },
-    { name = "xlrd", marker = "extra == 'tables'", specifier = ">=2.0.2,<3" },
-]
-provides-extras = ["all", "dev", "es", "litellm", "multimodal", "mysql", "postgres", "summary", "tables"]
 
 [[package]]
 name = "aiohappyeyeballs"
@@ -3719,7 +3655,7 @@ postgres = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aimlab-sag", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/35b61c7c63d70b498de540fac74e68672f6dc062.tar.gz" },
+    { name = "aimlab-sag", specifier = "==0.1.1" },
     { name = "aimlab-sag", extras = ["es"], marker = "extra == 'es'", specifier = "==0.1.1" },
     { name = "aimlab-sag", extras = ["mysql"], marker = "extra == 'mysql'", specifier = "==0.1.1" },
     { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.1.1" },

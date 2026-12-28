@@ -1,11 +1,13 @@
 <h1 align="center">AIM Knowledge Base</h1>
 
+**Upgrading from 0.0.7 to 0.0.8** keeps existing documents, chat history and vectors with the default SQLite and LanceDB storage. Leave embedding settings unchanged to reuse the vectors. The first keyword search on each text column may take longer as LanceDB updates its full-text index. See [backend upgrades](docs/engine-backends.md#upgrades) before updating a server with external storage.
+
 <p align="center">
   <strong>English</strong> · <a href="README-CN.md">简体中文</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.7-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.8-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -373,7 +375,7 @@ Stable releases build the Windows x64 installer after publishing the CLI and DSH
 
 ### Use AIM Knowledge Engine directly
 
-[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API and embedded DSH runtime pin the same source archive and verify its SHA-256 digest.
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API, Windows desktop backend and embedded DSH runtime use [aimlab-sag 0.1.1 from PyPI](https://pypi.org/project/aimlab-sag/0.1.1/). Their lock files record the SHA-256 hashes of the wheel and source distribution.
 
 From the platform root, install the locked version as shown below. Keep any extras your installation uses, including `--extra postgres` for PostgreSQL. The package rename preserves `SAG_` settings and storage formats. Existing indexes remain usable with the same model and vector dimensions.
 

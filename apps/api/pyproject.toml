@@ -24,7 +24,7 @@ dependencies = [
     # Keep SDK tool calls compatible with MCP 1.x; 1.106 imports MCP 2.x proxy types.
     "litellm==1.103.0",
     "orjson>=3.11.6,<4",
-    "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/35b61c7c63d70b498de540fac74e68672f6dc062.tar.gz#sha256=7a5e1bc6237fd9dc2ad9b25fe2dd88e4873876f51991202f230b0068486fb643",
+    "aimlab-sag==0.1.1",
     "alembic>=1.13",
     "trafilatura>=1.8",
     "markitdown[docx,pdf,pptx,xls,xlsx]>=0.1.6,<0.2",
@@ -57,9 +57,6 @@ desktop = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
-
-[tool.hatch.metadata]
-allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["sag_api", "sag_agent"]

@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 dependencies = [
   "pydantic>=2.5,<3",
   "dashscope==2.1.2",
-  "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/35b61c7c63d70b498de540fac74e68672f6dc062.tar.gz#sha256=7a5e1bc6237fd9dc2ad9b25fe2dd88e4873876f51991202f230b0068486fb643",
+  "aimlab-sag==0.1.1",
 ]
 
 [project.optional-dependencies]
@@ -25,9 +25,6 @@ dev = [
   "pytest>=8.4,<9",
   "pytest-asyncio>=1.1,<2",
 ]
-
-[tool.hatch.metadata]
-allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/dsh_kg_runtime"]

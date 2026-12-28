@@ -165,7 +165,9 @@ async def postgres_business_sessions():
             if engine is not None:
                 await engine.dispose()
             if created:
-                await admin.execute(f'DROP DATABASE "{database}" WITH (FORCE)')
+                # FORCE can try to signal an autovacuum worker as our unprivileged
+                # test role. A regular drop still fails on leaked connections.
+                await admin.execute(f'DROP DATABASE "{database}"')
         finally:
             await admin.close()
 
