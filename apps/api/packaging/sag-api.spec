@@ -1,3 +1,4 @@
+import hashlib
 import os
 import sys
 import tomllib
@@ -70,10 +71,41 @@ for package in (
     binaries += package_binaries
     hiddenimports += package_imports
 
+# LiteLLM can ship CRLF rank files. tiktoken discards those on a hash
+# mismatch and tries to download replacements, even for a local model.
+# Cache keys and expected LF digests follow tiktoken_ext.openai_public.
+rank_digests = {
+    "cl100k_base": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7",
+    "o200k_base": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d",
+    "p50k_base": "94b5ca7dff4d00767bc256fdd1b27e5b17361d7b8a5f968547f9f23eb70d2069",
+}
+
+
+def collect_litellm_data():
+    names = {}
+    for encoding in rank_digests:
+        url = f"https://openaipublic.blob.core.windows.net/encodings/{encoding}.tiktoken"
+        names[hashlib.sha1(url.encode()).hexdigest()] = encoding
+
+    for source, folder in collect_data_files("litellm"):
+        path = Path(source)
+        if Path(folder) == Path("litellm/litellm_core_utils/tokenizers") and path.name in names:
+            encoding = names[path.name]
+            ranks = path.read_bytes().replace(b"\r\n", b"\n")
+            if hashlib.sha256(ranks).hexdigest() != rank_digests[encoding]:
+                raise SystemExit(f"Invalid bundled tokenizer data for {encoding}")
+            # Never edit the installed wheel or its shared uv cache.
+            staged = Path(workpath) / "tokenizers" / path.name
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes(ranks)
+            source = str(staged)
+        yield source, folder
+
+
 # LiteLLM supports many providers and an optional proxy server. SAG only exposes
 # OpenAI, Anthropic, and Gemini, so freezing every LiteLLM module would pull
 # unrelated server/CLI dependencies into the desktop sidecar.
-datas += collect_data_files("litellm")
+datas += collect_litellm_data()
 datas += collect_data_files("certifi")
 for package in (
     "litellm.litellm_core_utils",
