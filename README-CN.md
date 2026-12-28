@@ -1,11 +1,13 @@
 <h1 align="center">AIM Knowledge Base</h1>
 
+**从 0.0.7 升级到 0.0.8** 时，默认的 SQLite 和 LanceDB 本地库会保留文档、对话记录和已有向量。保持向量模型配置不变即可复用原有向量。首次在某列执行关键词检索时，LanceDB 会更新该列的全文索引，查询可能较慢。使用外部数据库的服务器请先阅读[后端升级说明](docs/engine-backends.md#upgrades)。
+
 <p align="center">
   <a href="README.md">English</a> · <strong>简体中文</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.7-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.8-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="许可" src="https://img.shields.io/badge/license-MIT-18181b" /></a>

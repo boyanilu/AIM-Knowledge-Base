@@ -2,10 +2,11 @@
 
 ## @aimlab/dsh-kg 0.0.5
 
-### Unreleased
+### Bundled with AIM 0.0.8
 
 - The package is now `@aimlab/dsh-kg`. [Remove the previous package](README.md#install-the-local-archive) before installing the renamed archive in the same profile.
-- Embedded mode now uses AIM Knowledge Engine (`aimlab-sag==0.0.2`). [Install the new sidecar](docs/embedded.md) and update `pythonCommand` when upgrading from an earlier build. Local mode still connects directly to the KG server.
+- Embedded mode now uses AIM Knowledge Engine (`aimlab-sag==0.1.1`). [Install the new sidecar](docs/embedded.md) and update `pythonCommand` when upgrading from an earlier build. Local mode still connects directly to the KG server.
+- In local mode, use `kg_read_image` with a formula reference to check the original MinerU crop of a display equation (#88).
 - Add `--postgres` during setup to use an existing PostgreSQL + pgvector store. Both search modes use vector search on plain pgvector.
 - Retrieve linked source chunks through event vectors in `lite` stores without changing the storage mode or calling a chat model for vector searches.
 - Give Windows more time to verify the DSH parent process when saving a connection on a cold start. The profile writer lock and ownership checks still apply.
