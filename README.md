@@ -375,7 +375,7 @@ Stable releases build the Windows x64 installer after publishing the CLI and DSH
 
 ### Use AIM Knowledge Engine directly
 
-[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API and embedded DSH runtime pin the same source archive and verify its SHA-256 digest.
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API, Windows desktop backend and embedded DSH runtime use [aimlab-sag 0.1.1 from PyPI](https://pypi.org/project/aimlab-sag/0.1.1/). Their lock files record the SHA-256 hashes of the wheel and source distribution.
 
 From the platform root, install the locked version as shown below. Keep any extras your installation uses, including `--extra postgres` for PostgreSQL. The package rename preserves `SAG_` settings and storage formats. Existing indexes remain usable with the same model and vector dimensions.
 

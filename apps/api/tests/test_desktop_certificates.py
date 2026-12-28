@@ -16,7 +16,7 @@ import certifi
 import pytest
 
 
-def _evaluate_spec(monkeypatch, tmp_path, *, engine_url=None):
+def _evaluate_spec(monkeypatch, tmp_path, *, engine_url=None, engine_version=None):
     """Evaluate the production spec without collecting or freezing dependencies."""
     hooks = ModuleType("PyInstaller.utils.hooks")
     hooks.collect_all = lambda *_args, **_kwargs: ([], [], [])
@@ -34,15 +34,15 @@ def _evaluate_spec(monkeypatch, tmp_path, *, engine_url=None):
 
     spec = Path(__file__).parents[1] / "packaging" / "sag-api.spec"
     # Certificate CI has no application dependencies. Give the real metadata
-    # reader a temporary installed distribution with the locked origin.
+    # reader a temporary distribution like a normal PyPI install.
     lock = tomllib.loads((spec.parents[1] / "uv.lock").read_text(encoding="utf-8"))
     [engine] = [pkg for pkg in lock["package"] if pkg["name"] == "aimlab-sag"]
-    metadata = tmp_path / f"aimlab_sag-{engine['version']}.dist-info"
+    version = engine_version or engine["version"]
+    metadata = tmp_path / f"aimlab_sag-{version}.dist-info"
     metadata.mkdir()
-    (metadata / "METADATA").write_text(f"Name: aimlab-sag\nVersion: {engine['version']}\n", encoding="utf-8")
-    (metadata / "direct_url.json").write_text(
-        json.dumps({"url": engine_url or engine["source"]["url"]}), encoding="utf-8",
-    )
+    (metadata / "METADATA").write_text(f"Name: aimlab-sag\nVersion: {version}\n", encoding="utf-8")
+    if engine_url is not None:
+        (metadata / "direct_url.json").write_text(json.dumps({"url": engine_url}), encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
     runpy.run_path(str(spec), init_globals={
         "SPECPATH": str(spec.parent),
@@ -57,9 +57,14 @@ def desktop_analysis(monkeypatch, tmp_path):
     return _evaluate_spec(monkeypatch, tmp_path)
 
 
-def test_packaging_rejects_same_version_from_a_different_engine_commit(monkeypatch, tmp_path):
+def test_packaging_rejects_same_version_from_a_direct_url(monkeypatch, tmp_path):
     with pytest.raises(SystemExit, match="aimlab-sag version or source"):
         _evaluate_spec(monkeypatch, tmp_path, engine_url="https://example.invalid/other.tar.gz")
+
+
+def test_packaging_rejects_wrong_engine_version_from_registry(monkeypatch, tmp_path):
+    with pytest.raises(SystemExit, match="aimlab-sag version or source"):
+        _evaluate_spec(monkeypatch, tmp_path, engine_version="0.1.0")
 
 
 def _run_hooks(analysis):

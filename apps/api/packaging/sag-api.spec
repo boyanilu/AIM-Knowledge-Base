@@ -1,4 +1,3 @@
-import json
 import os
 import sys
 import tomllib
@@ -21,14 +20,17 @@ conda_bin = Path(sys.base_prefix) / "Library" / "bin"
 if sys.platform == "win32" and conda_bin.is_dir():
     os.environ["PATH"] = os.pathsep.join((str(conda_bin), os.environ.get("PATH", "")))
 
-# Different AIM commits can share a version. Check the locked source before
-# collecting modules, including when PyInstaller is invoked without Electron.
+# uv sync --frozen verifies the PyPI artifact hash. Reject a stale archive
+# or editable install even when it has the same version as the release.
 with (project_root / "uv.lock").open("rb") as lock_file:
     packages = tomllib.load(lock_file)["package"]
 engine_pin, = (pkg for pkg in packages if pkg["name"] == "aimlab-sag")
 engine_dist = distribution("aimlab-sag")
-engine_origin = json.loads(engine_dist.read_text("direct_url.json") or "{}")
-if engine_dist.version != engine_pin["version"] or engine_origin.get("url") != engine_pin["source"]["url"]:
+if (
+    engine_pin["source"] != {"registry": "https://pypi.org/simple"}
+    or engine_dist.version != engine_pin["version"]
+    or engine_dist.read_text("direct_url.json") is not None
+):
     raise SystemExit(
         "The installed aimlab-sag version or source differs from apps/api/uv.lock. "
         "Run uv sync --frozen --extra desktop in apps/api before packaging."
