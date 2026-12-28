@@ -312,19 +312,26 @@ async def _warmup_engines(engine_manager: EngineManager, settings: Any, session_
             rows = (
                 (
                     await session.execute(
-                        select(Source).order_by(Source.updated_at.desc()).limit(settings.engine_warmup_count)
+                        select(Source)
+                        .where(Source.is_deleting.is_(False))
+                        .order_by(Source.updated_at.desc())
+                        .limit(settings.engine_warmup_count)
                     )
                 )
                 .scalars()
                 .all()
             )
+        warmed = 0
         for source in rows:
             try:
-                await engine_manager.provision(source.sag_source_config_id, source)
+                # A delete or snapshot switch may have retired this partition
+                # since selection. Only a live writer may register its owner.
+                async with engine_manager.read(source.sag_source_config_id, source):
+                    warmed += 1
             except Exception as error:  # noqa: BLE001
                 log.warning("预热引擎失败 source=%s: %s", source.id, error)
-        if rows:
-            log.info("已预热 %d 个信源引擎", len(rows))
+        if warmed:
+            log.info("已预热 %d 个信源引擎", warmed)
     except asyncio.CancelledError:
         raise
     except Exception as error:  # noqa: BLE001

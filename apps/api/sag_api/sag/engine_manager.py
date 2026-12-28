@@ -19,7 +19,7 @@ from weakref import WeakValueDictionary
 
 from aimlab.sag import DataEngine, EngineConfig, EngineRuntime
 from aimlab.sag.operations import DeleteDataSourceRequest, DeleteSourceRequest, OperationResult, ProcessSourceRequest
-from aimlab.sag.storage import VectorDeleteCallback
+from aimlab.sag.storage import VectorDeleteCallback, delete_unpublished_partition_rows
 
 from sag_api.core.config import Settings
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
@@ -545,10 +545,12 @@ class EngineManager:
                 log.warning("逐出引擎失败 %s: %s", victim, e)
 
     @asynccontextmanager
-    async def use(self, source_config_id: str, source: Source | None = None):
+    async def use(
+        self, source_config_id: str, source: Source | None = None, *, provision_source: bool = True,
+    ):
         """Serialize mutations with other mutations and all searches on this source."""
         while True:
-            slot = await self._slot(source_config_id, source)
+            slot = await self._slot(source_config_id, source, provision_source=provision_source)
             async with self._lifecycle_gate.read(), slot.lock.write():
                 slot.lifetime.check_available()
                 if not slot.closing:
@@ -630,6 +632,17 @@ class EngineManager:
     async def provision(self, source_config_id: str, source: Source | None = None) -> None:
         """确保该源的引擎 schema 与父记录就绪（幂等）。"""
         await self._slot(source_config_id, source)
+
+    async def discard_unpublished_source(self, source_config_id: str, source: Source) -> None:
+        """Undo provisioning for a freshly allocated source that never admitted documents."""
+        try:
+            # Registration may have committed before the slot was cached, or
+            # another creation may have evicted it during the business commit.
+            async with self.use(source_config_id, source, provision_source=False) as engine:
+                sessions = engine.resources.relational.session_factory()
+                await delete_unpublished_partition_rows(sessions, source_config_id)
+        finally:
+            await self.release(source_config_id)
 
     async def get_sag_session_factory(self, source_config_id: str, source: Source | None = None):
         """Legacy fixture access. Application code must hold a read or maintenance lease."""

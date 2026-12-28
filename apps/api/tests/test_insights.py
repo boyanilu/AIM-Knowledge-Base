@@ -142,7 +142,7 @@ async def test_entity_read_path():
                         content="刘备、关羽、张飞桃园结义。",
                     )
                 )
-                s.add(EventEntity(id=uuid.uuid4().hex, event_id=ev.id, entity_id=ent.id, weight=1.0))
+                s.add(EventEntity(id=uuid.uuid4().hex, event_id=ev.id, entity_id=ent.id, weight=0.0))
                 await s.commit()
 
             parsed = await c.get(
@@ -172,6 +172,7 @@ async def test_entity_read_path():
                 "contains",
                 "mentions",
             }
+            assert [r["weight"] for r in graph["relations"] if r["kind"] == "mentions"] == [0.0]
             assert graph["counts"]["events"] == 2
             assert graph["counts"]["shown_events"] == len(graph["events"]) == 2
             assert graph["counts"]["shown_relations"] == 3
@@ -210,6 +211,7 @@ async def test_entity_read_path():
             assert search_graph.events[0].score == pytest.approx(0.91)
             assert search_graph.entities[0].name == "关羽"
             assert search_graph.associations[0].event_id == search_graph.events[0].id
+            assert search_graph.associations[0].weight == 0.0
 
             # 事项向量与块向量并行召回：即使事项所在 chunk-2 没进入块 top-k，
             # 也必须能通过事项 id 直接回表，并优先使用事项相似度排序。

@@ -51,17 +51,22 @@ def test_producer_id_map_reuses_octx_identity_across_exports(tmp_path):
     from sag_api.sag.octx_ids import ProducerIdMap
 
     path = tmp_path / "producer-ids.json"
+    restored_id = "a1591305-4d99-4e27-97ee-85bd23ba8ef5"
     with ProducerIdMap(path) as ids:
         first = ids.exchange_id("chunk", "legacy-32-character-local-id")
-        translated = ids.exchange_id("event", "a1591305-4d99-4e27-97ee-85bd23ba8ef5")
+        translated = ids.exchange_id("event", restored_id)
         preserved = ids.exchange_id(
             "entity",
-            "local-entity",
+            restored_id,
             extra_data={"octx": {"record_id": "018f5f7e-89ab-7def-8123-0123456789ff"}},
         )
+        # The association is exported with just the restored local UUID.
+        assert ids.exchange_id("entity", restored_id) == preserved
 
     with ProducerIdMap(path) as reopened:
         assert reopened.exchange_id("chunk", "legacy-32-character-local-id") == first
+        assert reopened.exchange_id("entity", restored_id) == preserved
+        assert reopened.exchange_id("event", restored_id) == translated
     assert uuid.UUID(first).version == 7
     assert translated == "a1591305-4d99-7e27-97ee-85bd23ba8ef5"
     assert preserved == "018f5f7e-89ab-7def-8123-0123456789ff"

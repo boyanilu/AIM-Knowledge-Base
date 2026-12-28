@@ -9,10 +9,13 @@ from aimlab.sag import DataEngine
 from aimlab.sag.core.adapters import defaults, registry
 from aimlab.sag.exceptions import StateError
 from aimlab.sag.storage import partition_exists
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from sag_api.core.config import Settings
 from sag_api.core.errors import ConfigurationError, ServiceUnavailableError
 from sag_api.db.models import Source
+from sag_api.enums import SourceStatus
+from sag_api.runtime import _warmup_engines
 from sag_api.sag import EngineManager
 from sag_api.sag.adapters import build_adapters
 from sag_api.sag.engine_manager import _Slot
@@ -60,7 +63,7 @@ async def test_warm_partition_cannot_be_deleted_through_a_different_storage_bind
 
 
 async def test_restart_after_committed_partition_delete_never_recreates_owner(tmp_path):
-    settings = Settings(_env_file=None, data_dir=str(tmp_path), embedding_schema_dimensions=16)
+    settings = Settings(_env_file=None, data_dir=str(tmp_path), embedding_schema_dimensions=16, engine_warmup_count=3)
     request = range_delete_request("one", "worker")
     manager = EngineManager(settings)
     try:
@@ -71,7 +74,26 @@ async def test_restart_after_committed_partition_delete_never_recreates_owner(tm
 
     # A worker that lost the last reply drains admission before retrying the same command.
     manager = EngineManager(settings)
+    metadata = create_async_engine("sqlite+aiosqlite://")
+    sessions = async_sessionmaker(metadata, expire_on_commit=False)
     try:
+        async with metadata.begin() as connection:
+            await connection.run_sync(Source.__table__.create)
+        async with sessions.begin() as session:
+            legacy = Source(name="Legacy", sag_source_config_id="legacy")
+            session.add_all([
+                legacy,
+                Source(name="Deleting", sag_source_config_id="one", status=SourceStatus.DELETING),
+                Source(name="Failed", sag_source_config_id="two", status=SourceStatus.DELETE_FAILED),
+            ])
+        await _warmup_engines(manager, settings, sessions)
+        assert set(manager._slots) == {"legacy"}
+        # Warmup cannot register a stale binding. The first real write still can.
+        async with manager.read("legacy", legacy) as reader:
+            assert not await partition_exists(reader.resources.relational.session_factory(), "legacy")
+        async with manager.use_concurrently("legacy", legacy) as writer:
+            assert writer is reader
+            assert await partition_exists(writer.resources.relational.session_factory(), "legacy")
         lease = await manager.begin_document_maintenance("one")
         try:
             require_delete_completion(request, await manager.delete_data(request))
@@ -80,6 +102,7 @@ async def test_restart_after_committed_partition_delete_never_recreates_owner(tm
         async with manager.read("one") as engine:
             assert not await partition_exists(engine.resources.relational.session_factory(), "one")
     finally:
+        await metadata.dispose()
         await manager.aclose_all()
 
 
