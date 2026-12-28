@@ -11,6 +11,7 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from sag_api.core.async_io import finish_io
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
 from sag_api.core.errors import ConflictError
 from sag_api.db.base import new_id
@@ -125,21 +126,21 @@ async def acquire_operation_lease(
     lost = asyncio.Event()
     body_failed = False
     acquired: list[str] = []
+
+    async def claim(key: str) -> None:
+        if not await _acquire_one(session_factory, key, owner_token, _now() + timedelta(seconds=ttl_seconds)):
+            raise ConflictError(
+                f"OCTX operation resource is busy: {key}",
+                layer=ErrorLayer.STORE,
+                stage=ErrorStage.OCTX_RESOLVE,
+                retryable=True,
+            )
+        acquired.append(key)
+
     try:
         for key in keys:
-            if not await _acquire_one(
-                session_factory,
-                key,
-                owner_token,
-                _now() + timedelta(seconds=ttl_seconds),
-            ):
-                raise ConflictError(
-                    f"OCTX operation resource is busy: {key}",
-                    layer=ErrorLayer.STORE,
-                    stage=ErrorStage.OCTX_RESOLVE,
-                    retryable=True,
-                )
-            acquired.append(key)
+            # Record a committed claim before cancellation can start cleanup.
+            await finish_io(claim(key))
 
         stop = asyncio.Event()
         heartbeat = asyncio.create_task(
@@ -171,7 +172,7 @@ async def acquire_operation_lease(
         body_failed = True
         raise
     finally:
-        released = await _release_owned(session_factory, acquired, owner_token)
+        released = await finish_io(_release_owned(session_factory, acquired, owner_token))
         if not body_failed and released != len(acquired):
             raise ConflictError(
                 "operation lease ownership lost",
@@ -343,17 +344,20 @@ async def acquire_source_processing_lease(
     delete_deadline = started_at + delete_wait_timeout_seconds
     while True:
         try:
-            async with acquire_operation_lease(
-                session_factory,
-                [f"source:{source_id}"],
-                owner=f"processor-admission:{job_id}",
-            ):
-                processing = acquire_operation_lease(
+            # Keep the processor registered for cleanup even if leaving the
+            # admission gate fails or is cancelled before the caller enters.
+            async with AsyncExitStack() as pending:
+                async with acquire_operation_lease(
                     session_factory,
-                    [_processing_resource(source_id, job_id), _processing_resource(source_id, "serial")],
-                    owner=owner,
-                )
-                lost = await processing.__aenter__()
+                    [f"source:{source_id}"],
+                    owner=f"processor-admission:{job_id}",
+                ):
+                    lost = await pending.enter_async_context(acquire_operation_lease(
+                        session_factory,
+                        [_processing_resource(source_id, job_id), _processing_resource(source_id, "serial")],
+                        owner=owner,
+                    ))
+                processing = pending.pop_all()
             break
         except ConflictError:
             active_owner = await _active_lease_owner(session_factory, f"source:{source_id}")
@@ -363,10 +367,8 @@ async def acquire_source_processing_lease(
             if time.monotonic() >= deadline:
                 raise
             await asyncio.sleep(0.02)
-    try:
+    async with processing:
         yield lost
-    finally:
-        await processing.__aexit__(*sys.exc_info())
 
 
 @asynccontextmanager

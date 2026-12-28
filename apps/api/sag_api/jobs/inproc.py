@@ -1000,13 +1000,16 @@ class InProcessAsyncQueue(JobQueue):
             await self.enqueue(job_id)
 
     async def _worker_loop(self, idx: int) -> None:
-        while True:
+        worker = asyncio.current_task()
+        # Cancellation is forwarded to the job. Its cleanup may return or
+        # raise another exception, so check the worker before taking more work.
+        while worker is None or not worker.cancelling():
             _priority, _sequence, job_id = await self._queue.get()
             running = asyncio.create_task(self._run(job_id), name=f"sag-job-{job_id}")
             try:
                 await running
             except asyncio.CancelledError:
-                if asyncio.current_task() is not None and asyncio.current_task().cancelling():
+                if worker is not None and worker.cancelling():
                     raise
                 log.info("worker#%d 已取消 job=%s", idx, job_id)
             except Exception:  # noqa: BLE001
@@ -1135,6 +1138,11 @@ class InProcessAsyncQueue(JobQueue):
                     self._index_writable.clear()
                 try:
                     await handler(session, job, engine_manager=self._engine_manager, job_queue=self)
+                    # A handler can finish cleanup without re-raising cancellation.
+                    # Do not mark an interrupted claim as successful.
+                    task = asyncio.current_task()
+                    if task is not None and task.cancelling():
+                        raise asyncio.CancelledError
                 finally:
                     if claimed_type == JobType.RESET_EMBEDDINGS:
                         self._index_writable.set()
@@ -1213,6 +1221,11 @@ class InProcessAsyncQueue(JobQueue):
                     if await hold_document_for_restart(session, job, error):
                         log.info("文档等待确认重跑 job=%s reason=%s", job_id, error.reason)
             except Exception as e:  # noqa: BLE001
+                # Cleanup can replace CancelledError. Preserve the interrupted
+                # claim for startup recovery instead of scheduling a new retry.
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    raise asyncio.CancelledError from e
                 await session.rollback()
                 # A handler may have committed an identity or parser checkpoint
                 # before failing. Rollback alone then leaves the old payload cached.

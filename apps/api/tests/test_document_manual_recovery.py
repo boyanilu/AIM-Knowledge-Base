@@ -68,6 +68,152 @@ async def seed_document(*, status=DocumentStatus.EXTRACTING, job_status=JobStatu
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_shutdown_stops_worker_even_if_job_masks_cancellation(monkeypatch, cleanup_fails):
+    await init_db()
+    queue = InProcessAsyncQueue(None, None, concurrency=1)
+    entered = asyncio.Event()
+    started = []
+
+    async def run(job_id):
+        started.append(job_id)
+        if job_id == "cancelled-job":
+            raise asyncio.CancelledError
+        if job_id == "pending":
+            return
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if cleanup_fails:
+                raise RuntimeError("cleanup failed") from None
+
+    monkeypatch.setattr(queue, "_run", run)
+    for index, job_id in enumerate(("cancelled-job", "active", "pending")):
+        queue._queue.put_nowait((0, index, job_id))
+    worker = asyncio.create_task(queue._worker_loop(0))
+    queue._workers.append(worker)
+    try:
+        # Cancelling a single job must leave the worker available until stop().
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await asyncio.wait_for(queue.stop(), timeout=2)
+        assert started == ["cancelled-job", "active"]
+        assert queue._queue.get_nowait()[-1] == "pending"
+        queue._queue.task_done()
+        await asyncio.wait_for(queue._queue.join(), timeout=2)
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler", ["process_document", "delete_document_task", "delete_source_task", "sync_source"])
+async def test_cancelled_processor_releases_sqlite_writer_before_dropping_lease(monkeypatch, handler):
+    from sqlalchemy import select, update
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from sag_api.core.db import engine
+    from sag_api.db.models import OctxOperationLease
+    from sag_api.jobs import tasks
+
+    await init_db()
+    source_id, document_id, job_id, _ = await seed_document()
+    # A second connection drops the lease. Bound the SQLite lock wait on regression.
+    leases = create_async_engine(engine.url, connect_args={"timeout": 0.2})
+    monkeypatch.setattr(tasks, "SessionLocal", async_sessionmaker(leases, expire_on_commit=False))
+
+    async def interrupt(session, job, **kwargs):
+        await session.execute(update(Document).where(Document.id == document_id).values(error="uncommitted"))
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(tasks, f"_{handler}_unlocked", interrupt)
+    try:
+        async with SessionLocal() as session:
+            job = await session.get(Job, job_id)
+            if handler == "delete_source_task":
+                job.payload = {"target_source_id": source_id}
+            with pytest.raises(asyncio.CancelledError):
+                await getattr(tasks, handler)(session, job, engine_manager=None)
+            assert not session.in_transaction()
+            assert (await session.get(Document, document_id)).error is None
+            assert await session.scalar(
+                select(OctxOperationLease).where(OctxOperationLease.owner_token.contains(f":{job_id}:"))
+            ) is None
+    finally:
+        await leases.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_cancelled_job_is_left_for_recovery(monkeypatch, cleanup_fails):
+    from sag_api.jobs.inproc import TASK_HANDLERS
+
+    await init_db()
+    _, _, job_id, _ = await seed_document(job_status=JobStatus.QUEUED)
+    queue = InProcessAsyncQueue(SessionLocal, None)
+    entered = asyncio.Event()
+
+    async def handler(*args, **kwargs):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError as error:
+            if cleanup_fails:
+                raise TimeoutError("lease cleanup failed") from error
+
+    monkeypatch.setitem(TASK_HANDLERS, JobType.PROCESS_DOCUMENT, handler)
+    job = asyncio.create_task(queue._run_job(job_id))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        job.cancel()
+        result, = await asyncio.gather(job, return_exceptions=True)
+        async with SessionLocal() as session:
+            assert (await session.get(Job, job_id)).status == JobStatus.RUNNING
+        assert not queue._retry_tasks
+        assert isinstance(result, asyncio.CancelledError)
+    finally:
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+        await queue.stop()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drains_inflight_progress_update(monkeypatch):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from sag_api.jobs.tasks import process_document
+
+    await init_db()
+    _, document_id, job_id, _ = await seed_document()
+    entered, release = asyncio.Event(), asyncio.Event()
+    execute = AsyncSession.execute
+
+    async def pause_after_update(session, statement, *args, **kwargs):
+        result = await execute(session, statement, *args, **kwargs)
+        if statement.is_update and statement.table.name == Document.__tablename__:
+            entered.set()
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(AsyncSession, "execute", pause_after_update)
+    async with SessionLocal() as session:
+        job = await session.get(Job, job_id)
+        running = asyncio.create_task(process_document(session, job, engine_manager=UncommittedDocumentManager()))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=3)
+            running.cancel()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await running
+        finally:
+            release.set()
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+    async with SessionLocal() as reader:
+        assert (await reader.get(Document, document_id)).processing_run_id is not None
+
+
+@pytest.mark.asyncio
 async def test_pause_intent_keeps_running_job_until_engine_drain():
     await init_db()
     source_id, document_id, job_id, request = await seed_document()
