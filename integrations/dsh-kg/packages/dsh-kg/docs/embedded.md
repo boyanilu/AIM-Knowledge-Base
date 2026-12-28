@@ -1,6 +1,6 @@
 # dsh-kg embedded 模式
 
-embedded 模式面向需要由 [DeepSeek Harness](../README.zh.md#兼容版本) 直接启动 [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine)（`aimlab-sag==0.1.0`）的高级部署。普通本机 KG 用户不需要此模式。插件会检查 Python 侧车使用的引擎发行名和版本。
+embedded 模式面向需要由 [DeepSeek Harness](../README.zh.md#兼容版本) 直接启动 [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine)（`aimlab-sag==0.1.1`）的高级部署。普通本机 KG 用户不需要此模式。插件会检查 Python 侧车使用的引擎发行名和版本。
 
 ## 准备运行时
 
@@ -19,7 +19,7 @@ node scripts/setup-runtime.mjs --python python3 --target "$HOME/.local/share/dsh
 dsh plugin --profile web exec node node_modules/@aimlab/dsh-kg/scripts/setup-runtime.mjs --python python3 --target "$HOME/.local/share/dsh-kg"
 ```
 
-命令会在目标目录的 `dsh-kg-runtime-aimlab-0.1.0` 中安装锁定的 Python 环境，并输出解释器路径。Windows 可以把命令中的 `python3` 换成 `python`，使用输出的 `Scripts\python.exe` 路径。
+命令会在目标目录的 `dsh-kg-runtime-aimlab-0.1.1` 中安装锁定的 Python 环境，并输出解释器路径。Windows 可以把命令中的 `python3` 换成 `python`，使用输出的 `Scripts\python.exe` 路径。
 
 **升级已有侧车时**，请运行上面的命令。AIM Knowledge Engine 与插件独立编号。停止旧侧车，将 `pythonCommand` 或下文的 `DSH_KG_PYTHON` 指向新解释器，沿用旧的 `DATA_DIR`、向量模型和维度，再重启对应的 profile。旧环境目录保留，便于配合旧插件回退。
 
@@ -54,7 +54,7 @@ EMBEDDING_REQUEST_DIMENSIONS=none
 dsh plugin --profile web exec node node_modules/@aimlab/dsh-kg/scripts/setup-runtime.mjs --python python3 --target "$HOME/.local/share/dsh-kg" --postgres
 ```
 
-命令会在独立的 `dsh-kg-runtime-aimlab-0.1.0-postgres` 目录中安装 PostgreSQL 驱动。使用输出的解释器路径，把以下配置补充到前面的环境文件。请将示例值替换为实际引擎库的连接信息。即使关系表与向量表在同一数据库中，两组连接也要分别配置。
+命令会在独立的 `dsh-kg-runtime-aimlab-0.1.1-postgres` 目录中安装 PostgreSQL 驱动。使用输出的解释器路径，把以下配置补充到前面的环境文件。请将示例值替换为实际引擎库的连接信息。即使关系表与向量表在同一数据库中，两组连接也要分别配置。
 
 ```dotenv
 RELATIONAL_PROVIDER=postgres
@@ -78,7 +78,7 @@ PGVECTOR_DATABASE=your-engine-database
 下例使用默认解释器。使用 PostgreSQL 时，请把 `DSH_KG_PYTHON` 换成带 `-postgres` 的解释器路径。
 
 ```sh
-export DSH_KG_PYTHON="$HOME/.local/share/dsh-kg/dsh-kg-runtime-aimlab-0.1.0/bin/python"
+export DSH_KG_PYTHON="$HOME/.local/share/dsh-kg/dsh-kg-runtime-aimlab-0.1.1/bin/python"
 export DSH_KG_ENV_FILE=/etc/dsh-kg/kg.env
 export DSH_KG_NAMESPACES='[{"id":"product-docs","label":"产品文档"}]'
 ```

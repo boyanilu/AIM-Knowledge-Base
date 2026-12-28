@@ -39,7 +39,7 @@ for (const candidate of candidates) {
 if (!project) throw new Error('bundled dsh-kg runtime project is missing')
 
 // Syncing a local profile must not remove the drivers used by a PostgreSQL profile.
-const environment = join(target, `dsh-kg-runtime-aimlab-0.1.0${postgres ? '-postgres' : ''}`)
+const environment = join(target, `dsh-kg-runtime-aimlab-0.1.1${postgres ? '-postgres' : ''}`)
 await mkdir(target, { recursive: true })
 const extras = postgres ? ['--extra', 'postgres'] : []
 run('uv', ['sync', '--python', python, '--frozen', '--no-dev', '--no-editable', '--project', project, ...extras], {
@@ -50,7 +50,7 @@ run(executable, ['-I', '-c', [
   'import importlib.metadata',
   'import aimlab.sag, dsh_kg_runtime.__main__',
   'from dashscope import AsyncClient',
-  "assert importlib.metadata.version('aimlab-sag') == aimlab.sag.__version__ == '0.1.0'",
+  "assert importlib.metadata.version('aimlab-sag') == aimlab.sag.__version__ == '0.1.1'",
 ].join('\n')])
 if (postgres) run(executable, ['-I', '-c', 'import asyncpg, psycopg2'])
 process.stdout.write(`${executable}\n`)

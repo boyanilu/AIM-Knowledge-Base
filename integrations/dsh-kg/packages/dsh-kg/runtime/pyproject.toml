@@ -11,11 +11,11 @@ requires-python = ">=3.11"
 dependencies = [
   "pydantic>=2.5,<3",
   "dashscope==2.1.2",
-  "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/1b80ba49f239fc52bc01d64798d6c894ad9b3138.tar.gz#sha256=1de685d3c969ec4eb45805b01a830223b9a2ccad73790b27b0ba527c2ea76afb",
+  "aimlab-sag @ https://github.com/boyanilu/AIM-Knowledge-Engine/archive/35b61c7c63d70b498de540fac74e68672f6dc062.tar.gz#sha256=7a5e1bc6237fd9dc2ad9b25fe2dd88e4873876f51991202f230b0068486fb643",
 ]
 
 [project.optional-dependencies]
-postgres = ["aimlab-sag[postgres]==0.1.0"]
+postgres = ["aimlab-sag[postgres]==0.1.1"]
 
 [project.scripts]
 dsh-kg-runtime = "dsh_kg_runtime.__main__:main"
