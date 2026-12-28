@@ -120,7 +120,7 @@ class ScopedKnowledgeMCP:
         if transport is None or transport is not self._mcp or engine_manager is None:
             await _send_json(send, 503, {"error": "MCP 服务尚未就绪"})
             return
-        with use_scope(engine_manager, sources):
+        with use_scope(engine_manager, sources, include_hidden=bool(source_id)):
             await transport(scope, receive, send)
 
 
