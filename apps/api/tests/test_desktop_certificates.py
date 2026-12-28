@@ -16,11 +16,17 @@ import certifi
 import pytest
 
 
-def _evaluate_spec(monkeypatch, tmp_path, *, engine_url=None, engine_version=None):
+def _evaluate_spec(monkeypatch, tmp_path, *, engine_url=None, engine_version=None, litellm_files=None):
     """Evaluate the production spec without collecting or freezing dependencies."""
     hooks = ModuleType("PyInstaller.utils.hooks")
     hooks.collect_all = lambda *_args, **_kwargs: ([], [], [])
-    hooks.collect_data_files = lambda package: [(f"{package}/data", package)]
+
+    def collect_data_files(package):
+        if package == "litellm" and litellm_files is not None:
+            return litellm_files
+        return [(f"{package}/data", package)]
+
+    hooks.collect_data_files = collect_data_files
     hooks.collect_submodules = lambda *_args: []
     hooks.copy_metadata = lambda *_args, **_kwargs: []
     for name in ("PyInstaller", "PyInstaller.utils"):
@@ -46,6 +52,7 @@ def _evaluate_spec(monkeypatch, tmp_path, *, engine_url=None, engine_version=Non
     monkeypatch.syspath_prepend(str(tmp_path))
     runpy.run_path(str(spec), init_globals={
         "SPECPATH": str(spec.parent),
+        "workpath": str(tmp_path / "build"),
         "Analysis": analysis,
         **{name: lambda *_args, **_kwargs: None for name in ("PYZ", "EXE", "COLLECT")},
     })
