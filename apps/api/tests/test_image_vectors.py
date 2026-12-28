@@ -803,9 +803,7 @@ async def test_reset_images_ignore_source_data_dir_override(tmp_path: Path, monk
 
 def test_first_concurrent_image_table_creation_keeps_both_documents(tmp_path: Path, monkeypatch):
     data_dir = str(tmp_path / "engine")
-    both_missing = Event()
-    barrier = Barrier(2, action=both_missing.set)
-    original_open = LanceImageStore.open_table
+    barrier = Barrier(2, timeout=15)
     connection = type(store._open_lancedb(data_dir))
     original_create = connection.create_table
     created = []
@@ -814,13 +812,6 @@ def test_first_concurrent_image_table_creation_keeps_both_documents(tmp_path: Pa
         created.append(name)
         return original_create(db, name, **options)
 
-    def synchronized_open(self):
-        table = original_open(self)
-        if table is None and not both_missing.is_set():
-            barrier.wait(timeout=5)
-        return table
-
-    monkeypatch.setattr(LanceImageStore, "open_table", synchronized_open)
     monkeypatch.setattr(connection, "create_table", record_create)
 
     def write(document_id: str):
@@ -836,13 +827,16 @@ def test_first_concurrent_image_table_creation_keeps_both_documents(tmp_path: Pa
             "vector": [1.0, 0.0, 0.0, 0.0],
         }
         index = store.image_index(data_dir=data_dir)
+        # Both writers observe a fresh directory before either enters the
+        # engine's cross-process lock for table creation and the first merge.
+        assert index.store.open_table() is None
+        barrier.wait()
         index.merge(("src-1", document_id, document_id), 4, [row], replace=True)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(write, ["doc-1", "doc-2"]))
 
     db = store._open_lancedb(data_dir)
-    assert both_missing.is_set()
     assert created == [store.IMAGE_TABLE_NAME]
     table = db.open_table(store.IMAGE_TABLE_NAME)
     assert sorted(row["document_id"] for row in table.search().to_list()) == ["doc-1", "doc-2"]

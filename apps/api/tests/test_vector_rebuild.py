@@ -7,6 +7,7 @@ from aimlab.sag.storage import BulkResult
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
+from sag_api.sag.vector_reset import _CheckedEmbedding
 
 
 class Embedding:
@@ -102,3 +103,21 @@ async def test_snapshot_keeps_the_original_missing_heading_without_embedding(ses
     assert roles == ["chunk.content", "chunk.heading"]
     assert not embedding.calls
     assert vectors.rows["a"].vectors == {"content_vector": [0.25, 0.75]}
+
+
+async def test_embedding_reset_rejects_zero_vectors_before_writing(sessions):
+    class ZeroEmbedding:
+        async def batch_generate(self, texts):
+            return [[0.0, 0.0] for _ in texts]
+
+    vectors = Vectors()
+    with pytest.raises(ValueError, match="vector"):
+        await rebuild_vectors(
+            "scope",
+            {},
+            document_ids=["a"],
+            session_factory=sessions,
+            embedding_client=_CheckedEmbedding(ZeroEmbedding(), 2),
+            vector_store=vectors,
+        )
+    assert not vectors.rows

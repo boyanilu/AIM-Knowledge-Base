@@ -27,6 +27,7 @@ from aimlab.sag.multimodal import (
 from aimlab.sag.multimodal import image_fingerprints as fingerprint_image
 
 from sag_api.core.async_io import run_storage_io
+from sag_api.core.chatbot_runtime import query_operation
 from sag_api.core.config import Settings
 from sag_api.core.errors import ValidationError
 from sag_api.core.logging import get_logger
@@ -48,6 +49,7 @@ from sag_api.sag.image_candidates import (
 from sag_api.sag.image_index_store import IMAGE_TABLE_NAME as IMAGE_TABLE_NAME
 from sag_api.sag.image_index_store import _open_image_table as _open_image_table
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
+from sag_api.sag.query_adapters import active_query_embedding_snapshot
 
 log = get_logger("sag.image_vectors")
 
@@ -628,6 +630,7 @@ async def index_document_images_if_enabled(
         await adapter.close()
 
 
+@query_operation
 async def embed_query_vector(
     settings: Settings,
     *,
@@ -635,9 +638,15 @@ async def embed_query_vector(
     image_path: str | None = None,
 ) -> list[float] | None:
     """用 qwen3-vl-embedding 编码纯文、纯图或图文融合查询向量；非多模态模型返回 None。"""
-    adapter = build_multimodal_embedding_adapter(settings)
-    if adapter is None:
-        return None
+    snapshot = active_query_embedding_snapshot()
+    if snapshot is not None:
+        if not is_qwen_vl_embedding(snapshot.stock.embedding_model or ""):
+            return None
+        adapter = snapshot.adapter("embedding")
+    else:
+        adapter = build_multimodal_embedding_adapter(settings)
+        if adapter is None:
+            return None
     try:
         item: dict[str, str] = {}
         if image_path:
@@ -648,7 +657,9 @@ async def embed_query_vector(
             return None
         return await adapter.generate_multimodal(item)
     finally:
-        await adapter.close()
+        # The operation owns its shared adapter, including concurrent text searches.
+        if snapshot is None:
+            await adapter.close()
 
 
 def image_index_available(data_dir: str, generation: str | None, settings: Settings | None = None) -> bool:

@@ -252,7 +252,7 @@ class ContentReader:
             GraphAssociationInfo(
                 event_id=event_id,
                 entity_id=entity_id,
-                weight=float(weight or 1.0),
+                weight=1.0 if weight is None else float(weight),
                 description=str(description or "")[:240],
             )
             for event_id, entity_id, weight, description, *_rest in association_rows
@@ -382,7 +382,7 @@ class ContentReader:
             GraphAssociationInfo(
                 event_id=event_id,
                 entity_id=entity_id,
-                weight=float(weight or 1.0),
+                weight=1.0 if weight is None else float(weight),
                 description=str(description or "")[:240],
             )
             for event_id, entity_id, weight, description, *_rest in selected_rows

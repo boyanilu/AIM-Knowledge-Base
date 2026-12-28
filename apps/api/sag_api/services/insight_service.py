@@ -15,7 +15,7 @@ from sag_api.schemas.insight import (
     GraphRelationOut,
     SourceGraphOut,
 )
-from sag_api.services.retrieval_service import published_document_inputs
+from sag_api.services.retrieval_service import publication_snapshot, published_document_inputs
 
 
 async def list_entities(
@@ -39,9 +39,11 @@ async def find_entity_context(
     engine_manager: EngineManager,
     source: Source,
     name: str,
+    *,
+    include_hidden: bool = True,
 ) -> tuple[EntityInfo, list[str]] | None:
-    published = await published_document_inputs([source])
-    input_ids = published.get(source.sag_source_config_id, ())
+    published = await publication_snapshot([source], include_hidden=include_hidden)
+    input_ids = published.inputs.get(source.sag_source_config_id, ())
     if not input_ids:
         return None
     entities = await engine_manager.list_entities(
@@ -63,7 +65,8 @@ async def find_entity_context(
         source=source,
         limit=6,
     )
-    return (match, snippets) if published == await published_document_inputs([source]) else None
+    current = await publication_snapshot([source], include_hidden=include_hidden)
+    return (match, snippets) if published.remains_current(current) else None
 
 
 async def get_source_graph(

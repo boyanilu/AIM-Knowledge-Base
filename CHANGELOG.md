@@ -8,6 +8,14 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+### Fixed
+
+- The API and both DSH embedded runtimes use the same verified `aimlab-sag` 0.1.1 archive. Stop writers before switching versions. Libraries created by 0.1.0 need no full reindex. Replaying affected local writes repairs duplicate vector rows.
+- Searches across sources keep each published document paired with its active revision. Filtered vector queries on pgvector, ParadeDB and OceanBase rank eligible rows by exact distance. Broad filters can take longer.
+- Source creation validates the configuration and prepares the engine before publishing the source. Restarting during deletion leaves retired data hidden. Snapshot transfers preserve OCTX references and zero-weight graph links.
+- Web search, agent tools and MCP recheck publication revisions before returning evidence. Long-lived MCP connections pick up visibility changes and partition switches.
+- Retrieval keeps Responses endpoint settings and credentials together across configuration changes. Standalone image and text searches honor the query embedding connection. Image search stops retrying permanent provider failures.
+
 ## [0.0.7] - 2026-12-26
 
 ### Upgrade notes

@@ -70,3 +70,16 @@ async def test_oceanbase_cold_search_has_a_bounded_wait_for_capabilities(monkeyp
     monkeypatch.setattr(manager._access, "slot", blocked_slot)
     with pytest.raises(ServiceUnavailableError, match="检索存储初始化超时"):
         await asyncio.wait_for(manager.search("src", "query", strategy="multi"), timeout=3)
+
+
+@pytest.mark.parametrize("mode", ["multi_jev", "multi_es_fast"])
+async def test_oceanbase_empty_scope_requires_no_index_or_fallback(monkeypatch, mode):
+    manager = EngineManager(Settings(_env_file=None, sag_vector_provider="oceanbase", jev_endpoint="https://jev.example"))
+    slot = AsyncMock(side_effect=AssertionError("no published documents"))
+    monkeypatch.setattr(manager._access, "slot", slot)
+    single = await manager.search("src", "q", strategy=mode, source_ids=())
+    batch = await manager.search_many([("src", None)], "q", strategy=mode, source_ids_by_config={"src": ()})
+    assert single.sections == batch.sections == []
+    assert batch.stats["sources"] == 0
+    assert batch.stats["effective_strategy"] == mode and not batch.stats["fallback_used"]
+    slot.assert_not_awaited()

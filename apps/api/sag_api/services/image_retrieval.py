@@ -111,9 +111,11 @@ async def recall_images(
         result.error = "timeout" if isinstance(exc, TimeoutError) else stage
         if stage == "embedding" and isinstance(exc, (FileNotFoundError, PermissionError)):
             result.error = "attachment_unavailable"
-        status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+        retryable = getattr(exc, "retryable", None)
+        if not isinstance(retryable, bool):
+            status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+            retryable = status is None or status in {408, 429} or isinstance(status, int) and status >= 500
         result.retryable = (
-            result.error != "attachment_unavailable" and not isinstance(exc, (TypeError, ValueError))
-            and (status is None or status in {408, 429} or isinstance(status, int) and status >= 500)
+            retryable and result.error != "attachment_unavailable" and not isinstance(exc, (TypeError, ValueError))
         )
     return result

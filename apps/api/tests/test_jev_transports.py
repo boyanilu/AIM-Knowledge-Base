@@ -101,7 +101,7 @@ def test_wrapped_jev_errors_keep_actionable_classification_without_provider_body
 
 
 @pytest.mark.asyncio
-async def test_mcp_search_marks_coarse_results_when_jev_falls_back(monkeypatch):
+async def test_mcp_search_marks_coarse_results_when_jev_falls_back(monkeypatch, publication_source):
     import sag_api.mcp.server as server
 
     async def retrieve(*_args, **_kwargs):
@@ -112,7 +112,7 @@ async def test_mcp_search_marks_coarse_results_when_jev_falls_back(monkeypatch):
 
     monkeypatch.setattr(server, "retrieve_relevant_sections", retrieve)
     mcp = server.build_source_mcp()
-    source = SimpleNamespace(id="source", sag_source_config_id="config", name="source")
+    source = await publication_source("source", "mcp-jev-transport", "document")
     with server.use_scope(object(), (source,)):
         async with connect(mcp) as client:
             await client.initialize()

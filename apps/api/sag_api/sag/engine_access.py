@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
 from sag_api.core.errors import ConfigurationError, ServiceUnavailableError
+from sag_api.enums import SEARCH_STRATEGIES, normalize_search_strategy
 
 if TYPE_CHECKING:
     from aimlab.sag import DataEngine, EngineConfig
@@ -174,8 +175,14 @@ class EngineAccess:
     ) -> str:
         # Only OceanBase requires a schema-dependent capability. On a cold
         # search, use the same initialized storage that will execute the plan.
-        strategy = requested or self.settings.search_strategy
-        if target and strategy != "vector" and self.settings.sag_vector_provider == "oceanbase":
+        strategy = normalize_search_strategy(requested or self.settings.search_strategy)
+        if strategy != "vector" and self.settings.sag_vector_provider == "oceanbase":
+            if target is None:
+                # No publication will be queried. The offline provider preview
+                # cannot decide whether this deployment supports full-text search.
+                if strategy in SEARCH_STRATEGIES and (strategy != "multi_jev" or self.settings.jev_endpoint):
+                    return strategy
+                return self._manager._effective_search_strategy(requested)
             try:
                 async with asyncio.timeout(max(1.0, self.settings.search_source_timeout)):
                     slot = await self.slot(*target)

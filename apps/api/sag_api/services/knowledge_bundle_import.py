@@ -1195,6 +1195,9 @@ async def execute_import(
             expected_counts=expected,
             engine_manager=engine_manager,
         )
+        # Staging used the default language. The published source may override it
+        # or inherit a local override on update. Bind its first live handle afresh.
+        await engine_manager.release(target["source_config_id"])
     # Persist ownership before creating anything outside the transfer's staging
     # directory. Failed attempts remain resumable until cancelled or superseded.
     merge_checkpoint(transfer, files_staged=True)

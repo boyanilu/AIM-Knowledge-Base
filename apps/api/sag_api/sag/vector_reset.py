@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import math
-
 from aimlab.sag import EngineRuntime, vector_rebuild
 from aimlab.sag.exceptions import StorageError
+from aimlab.sag.storage import valid_cosine_vector
 from aimlab.sag.vector_rebuild import vector_count
 
 from sag_api.sag.adapters import build_adapters
@@ -34,10 +33,13 @@ class _CheckedEmbedding:
         if not texts:
             return []
         vectors = await self.client.batch_generate(texts)
-        if len(vectors) != len(texts) or any(
-            len(vector) != self.dimensions or not all(math.isfinite(value) for value in vector) for vector in vectors
-        ):
-            raise ValueError("Embedding provider returned an incomplete batch, invalid dimensions or nonfinite values")
+        if len(vectors) != len(texts):
+            raise ValueError("Embedding provider returned an incomplete batch")
+        for vector in vectors:
+            if not valid_cosine_vector(vector, self.dimensions):
+                raise ValueError("Expected a finite, non-zero embedding vector of the configured width")
+            if self.dimensions is None:
+                self.dimensions = len(vector)
         return vectors
 
 

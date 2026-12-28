@@ -16,7 +16,8 @@ def test_test_runtime_disables_background_engine_warmup():
 
 
 @pytest.mark.asyncio
-async def test_source_creation_rolls_back_when_engine_provision_fails():
+@pytest.mark.parametrize("failure", ["upstream", "cancel"])
+async def test_source_creation_rolls_back_when_engine_provision_fails(failure):
     from sqlalchemy import select
 
     from sag_api.core.db import SessionLocal, init_db
@@ -25,13 +26,18 @@ async def test_source_creation_rolls_back_when_engine_provision_fails():
     from sag_api.schemas.source import SourceCreate
     from sag_api.services.source_service import create_source
 
+    error = UpstreamError if failure == "upstream" else asyncio.CancelledError
+
     class FailingEngineManager:
         async def provision(self, *_args, **_kwargs):
-            raise UpstreamError("engine unavailable")
+            raise error("engine unavailable")
+
+        async def discard_unpublished_source(self, _partition, _source):
+            pass
 
     await init_db()
     async with SessionLocal() as session:
-        with pytest.raises(UpstreamError, match="engine unavailable"):
+        with pytest.raises(error, match="engine unavailable"):
             await create_source(
                 session,
                 SourceCreate(name="must-not-be-partial"),
@@ -41,6 +47,86 @@ async def test_source_creation_rolls_back_when_engine_provision_fails():
             await session.execute(select(Source).where(Source.name == "must-not-be-partial"))
         ).scalar_one_or_none()
         assert stored is None
+
+
+@pytest.mark.parametrize("interrupted", ["registration", "before_commit", "after_commit"])
+async def test_source_creation_only_publishes_after_provision(tmp_path, monkeypatch, interrupted):
+    from aimlab.sag.storage import partition_exists
+    from sqlalchemy import select
+
+    from sag_api.core.config import Settings
+    from sag_api.core.db import SessionLocal, init_db
+    from sag_api.db.models import Source
+    from sag_api.sag import EngineManager
+    from sag_api.schemas.source import SourceCreate
+    from sag_api.services.source_service import create_source
+
+    await init_db()
+    manager = EngineManager(
+        Settings(_env_file=None, data_dir=str(tmp_path), embedding_schema_dimensions=16, engine_cache_size=1)
+    )
+    register = manager._register_source
+    partitions = []
+    committed = interrupted == "after_commit"
+
+    async def visible():
+        async with SessionLocal() as reader:
+            return await reader.scalar(select(Source.id).where(Source.sag_source_config_id == partitions[0]))
+
+    async def create_owner(engine, partition, source):
+        await register(engine, partition, source)
+        if source is None:
+            return
+        partitions.append(partition)
+        assert await visible() is None
+        if interrupted == "registration":
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(manager, "_register_source", create_owner)
+    try:
+        async with SessionLocal() as session:
+            commit = session.commit
+
+            async def lost_ack():
+                if committed:
+                    await commit()
+                else:
+                    await manager.provision("peer")
+                    assert partitions[0] not in manager._slots
+                raise asyncio.CancelledError
+
+            monkeypatch.setattr(session, "commit", lost_ack)
+            with pytest.raises(asyncio.CancelledError):
+                await create_source(session, SourceCreate(name="publication boundary"), engine_manager=manager)
+        assert bool(await visible()) == committed
+        assert (partitions[0] in manager._slots) == committed
+        async with manager.read(partitions[0]) as handle:
+            assert await partition_exists(handle.resources.relational.session_factory(), partitions[0]) == committed
+    finally:
+        await manager.aclose_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overrides", ["zh", {"language": "ja"}])
+async def test_invalid_source_engine_config_never_publishes_a_source(overrides):
+    from sqlalchemy import select
+
+    from sag_api.core.config import Settings
+    from sag_api.core.db import SessionLocal, init_db
+    from sag_api.core.errors import ValidationError
+    from sag_api.db.models import Source
+    from sag_api.sag import EngineManager
+    from sag_api.schemas.source import SourceCreate
+    from sag_api.services.source_service import create_source
+
+    await init_db()
+    manager = EngineManager(Settings(_env_file=None))
+    data = SourceCreate(name="invalid-engine-config", config={"engine": overrides})
+    async with SessionLocal() as session:
+        with pytest.raises(ValidationError):
+            await create_source(session, data, engine_manager=manager)
+    async with SessionLocal() as session:
+        assert await session.scalar(select(Source.id).where(Source.name == data.name)) is None
 
 
 async def _register(c, email="hard@t.com"):

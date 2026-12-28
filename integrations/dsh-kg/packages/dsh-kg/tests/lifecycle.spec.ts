@@ -18,7 +18,7 @@ import { toolHost } from './tool-host.ts'
 class FakeSubprocess extends SubprocessRuntime {
   spawned = 0
   terminated = 0
-  engineVersion = '0.1.0'
+  engineVersion = '0.1.1'
 
   async resolveExecutable(): Promise<string> {
     return '/fake/python'
@@ -233,7 +233,7 @@ describe('Cordis lifecycle', () => {
     ctx.subprocess.engineVersion = '0.0.2'
     const fork = ctx.plugin(DshKg, config)
 
-    await expect(fork).rejects.toThrow(/0\.1\.0 is required.*reported 0\.0\.2/)
+    await expect(fork).rejects.toThrow(/0\.1\.1 is required.*reported 0\.0\.2/)
     expect(ctx.tools.get('kg_search')).toBeUndefined()
     expect(ctx.subprocess.terminated).toBe(1)
   })

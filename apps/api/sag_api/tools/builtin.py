@@ -29,6 +29,7 @@ from sag_api.services.chat_image_retrieval import ChatImages, ImageTurn
 from sag_api.services.image_evidence import include_image_sections
 from sag_api.services.image_retrieval import ImageQuery, recall_images
 from sag_api.services.retrieval_service import (
+    SearchSource,
     event_scores_from_evidence,
     filter_images_by_publication,
     publication_snapshot,
@@ -303,6 +304,13 @@ def _image_notice(images: ChatImages, *, error: str | None = None) -> ToolResult
     return ToolResult(content=content, data={**details, "section_count": 0})
 
 
+async def _sources_current(ctx: ToolContext, sources: list[SearchSource]) -> bool:
+    if not ctx.resolve_visible_sources:
+        return True
+    allowed = {(s.id, s.sag_source_config_id) for s in await ctx.resolve_visible_sources()}
+    return all((s.id, s.sag_source_config_id) in allowed for s in sources)
+
+
 class SearchContextTool(Tool):
     meta = ToolMeta(
         name="search_context",
@@ -338,23 +346,22 @@ class SearchContextTool(Tool):
         limit = max(1, min(int(top_k or 8), 50))
         source_refs = {s.sag_source_config_id: {"id": s.id, "name": s.name} for s in ctx.sources}
         sources_by_config = {source.sag_source_config_id: source for source in ctx.sources}
-        scope = await publication_snapshot(ctx.sources) if inputs and ctx.original_query is not None else None
+        chat_images = bool(inputs) and ctx.original_query is not None
+        scope = await publication_snapshot(ctx.sources) if chat_images or ctx.resolve_visible_sources else None
         published = scope.inputs if scope else await published_document_inputs(ctx.sources)
         image_publications = {s.id: published.get(s.sag_source_config_id, ()) for s in ctx.sources}
         generation = getattr(runtime_settings, "active_vector_generation", None)
         images = None
         image_hits = []
         vectors = []
-        if scope:
+        if chat_images:
             if ctx.image_turn is None:
                 ctx.image_turn = ImageTurn()
             images = ChatImages.prepare(
                 ctx.image_turn, runtime_settings, inputs, ctx.original_query, ctx.sources, image_publications, scope,
             )
-            if ctx.resolve_visible_sources:
-                allowed = {(s.id, s.sag_source_config_id) for s in await ctx.resolve_visible_sources()}
-                if not all((s.id, s.sag_source_config_id) in allowed for s in ctx.sources):
-                    return _image_notice(images, error="publication_changed")
+            if not await _sources_current(ctx, ctx.sources):
+                return _image_notice(images, error="publication_changed")
             if not ctx.sources:
                 return _image_notice(images, error="no_publications")
             # Never seed an image-only first lookup (including a failed one) with the model's guess.
@@ -452,14 +459,35 @@ class SearchContextTool(Tool):
                 for word in ("解释", "说明", "分析", "比较", "为什么", "explain", "compare")
             )
             sections = include_image_sections(sections, evidence, include_partial=explanation)
+        if not inputs:
+            try:
+                if query and is_image_embedding_enabled(runtime_settings):
+                    sidecar = await recall_images(
+                        runtime_settings, ImageQuery(query, None, image_publications, generation),
+                    )
+                    image_hits = sidecar.hits
+            except Exception:  # noqa: BLE001 - 旁路图片召回失败不阻断文本检索
+                log.warning("Agent 旁路图片检索失败，已忽略", exc_info=True)
+
+        # The sidecar can finish well after text retrieval. Check both before numbering any evidence.
+        changed = not await _sources_current(ctx, ctx.sources)
+        if not changed:
+            changed = (
+                scope != await publication_snapshot(ctx.sources) if scope
+                else published != await published_document_inputs(ctx.sources)
+            )
+        if changed:
+            if images:
+                return _image_notice(images, error="publication_changed")
+            # Preserve the normal empty-result contract, without any stale graph or ranking metadata.
+            sections = []
+            graph = None
+            event_scores = {}
+            image_hits = []
+            outcome = SearchOutcome(query=query, sections=[])
         if images and generation != getattr(runtime_settings, "active_vector_generation", None):
             return _image_notice(images, error="generation_changed")
-        if images and scope != await publication_snapshot(ctx.sources):
-            return _image_notice(images, error="publication_changed")
-        if not images and published != await published_document_inputs(ctx.sources):
-            sections = []
-            image_hits = []
-            graph = None
+        image_hits = filter_images_by_publication(image_hits, ctx.sources, published)
         offset = max(0, ctx.citation_offset)
         citations = build_citations(sections, source_refs, list(graph.events) if graph is not None else None)
         for c in citations:
@@ -489,26 +517,6 @@ class SearchContextTool(Tool):
                 "image_context_count": max(0, len(sections) - text_count),
                 "text_context_count": min(len(sections), text_count),
             }
-        elif not inputs:
-            try:
-                if query and is_image_embedding_enabled(runtime_settings):
-                    sidecar = await recall_images(
-                        runtime_settings,
-                        ImageQuery(
-                            text=query, image_path=None, publications_by_source=image_publications,
-                            generation=getattr(runtime_settings, "active_vector_generation", None),
-                        ),
-                    )
-                    image_hits = sidecar.hits
-            except Exception:  # noqa: BLE001 - 旁路图片召回失败不阻断文本检索
-                log.warning("Agent 旁路图片检索失败，已忽略", exc_info=True)
-        if image_hits:
-            current = await published_document_inputs(ctx.sources)
-            image_hits = (
-                filter_images_by_publication(image_hits, ctx.sources, published)
-                if current == published
-                else []
-            )
         if image_hits:
             source_names = {source.id: source.name for source in ctx.sources}
             image_lines = ["【相关知识库图片（多模态检索）】"]
@@ -614,7 +622,7 @@ class GetEntityTool(Tool):
 
         for source in ctx.sources:
             found = await find_entity_context(ctx.engine_manager, source, name)
-            if found is not None:
+            if found is not None and await _sources_current(ctx, [source]):
                 match, snippets = found
                 body = "\n\n".join(snippets) if snippets else match.description or ""
                 return ToolResult(

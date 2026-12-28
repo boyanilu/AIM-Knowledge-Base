@@ -8,8 +8,8 @@ resolution-markers = [
 
 [[package]]
 name = "aimlab-sag"
-version = "0.1.0"
-source = { url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/1b80ba49f239fc52bc01d64798d6c894ad9b3138.tar.gz" }
+version = "0.1.1"
+source = { url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/35b61c7c63d70b498de540fac74e68672f6dc062.tar.gz" }
 dependencies = [
     { name = "aiohttp" },
     { name = "aiosqlite" },
@@ -29,7 +29,7 @@ dependencies = [
     { name = "tokenizers" },
     { name = "tzdata" },
 ]
-sdist = { hash = "sha256:1de685d3c969ec4eb45805b01a830223b9a2ccad73790b27b0ba527c2ea76afb" }
+sdist = { hash = "sha256:7a5e1bc6237fd9dc2ad9b25fe2dd88e4873876f51991202f230b0068486fb643" }
 
 [package.optional-dependencies]
 postgres = [
@@ -68,7 +68,7 @@ requires-dist = [
     { name = "markitdown", extras = ["xlsx"], marker = "extra == 'tables'", specifier = ">=0.1.5,<0.2" },
     { name = "mypy", marker = "extra == 'dev'", specifier = "==2.4.1" },
     { name = "numpy", specifier = ">=1.26" },
-    { name = "openai", specifier = ">=1.6" },
+    { name = "openai", specifier = ">=1.55.3" },
     { name = "openpyxl", marker = "extra == 'all'", specifier = ">=3.1.5,<4" },
     { name = "openpyxl", marker = "extra == 'dev'", specifier = ">=3.1.5,<4" },
     { name = "openpyxl", marker = "extra == 'tables'", specifier = ">=3.1.5,<4" },
@@ -735,8 +735,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aimlab-sag", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/1b80ba49f239fc52bc01d64798d6c894ad9b3138.tar.gz" },
-    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.1.0" },
+    { name = "aimlab-sag", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/35b61c7c63d70b498de540fac74e68672f6dc062.tar.gz" },
+    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.1.1" },
     { name = "dashscope", specifier = "==2.1.2" },
     { name = "pydantic", specifier = ">=2.5,<3" },
 ]

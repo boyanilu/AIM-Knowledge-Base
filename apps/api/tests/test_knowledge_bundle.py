@@ -2592,6 +2592,7 @@ async def test_update_import_collects_replaced_partition_documents_and_files(
     # process-wide settings. Bind both services to this test's isolated runtime.
     monkeypatch.setattr(import_service, "settings", manager.settings)
     monkeypatch.setattr(export_service, "settings", manager.settings)
+    monkeypatch.setattr(manager.settings, "sag_language", "en")
 
     async def fake_snapshot(_source, documents, workspace, **kwargs):
         root = Path(workspace)
@@ -2740,6 +2741,13 @@ async def test_update_import_collects_replaced_partition_documents_and_files(
         await session.refresh(source)
         assert source.sag_source_config_id != old_source_config_id
         assert source.config["engine"] == {"language": "zh", "data_dir": local_dir}
+        if recovery == "immediate":
+            # A newly uploaded document must use the same language before and after eviction.
+            async with manager.use_concurrently(new_partition, source) as live:
+                assert live.resources.prompts.language == "zh"
+            await manager.release(new_partition)
+            async with manager.use_concurrently(new_partition, source) as reopened:
+                assert reopened.resources.prompts.language == "zh"
         documents = list((await session.scalars(select(Document).where(Document.source_id == source.id))).all())
         assert {document.id for document in documents}.isdisjoint({ready.id, pending.id})
         assert [document.status for document in documents] == [DocumentStatus.READY]
