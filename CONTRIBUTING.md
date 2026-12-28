@@ -8,6 +8,27 @@ Local development uses Python 3.12 with uv and Node.js 24 with npm.
 - In `apps/web`, run `npm ci` and `npm run dev`. For [desktop development](apps/desktop/README.md), also run `npm ci` in `apps/desktop`.
 - For DSH, see the [plugin toolchain and build instructions](integrations/dsh-kg/docs/releasing.md#verify-and-pack).
 
+## Engine worktrees
+
+Use a separate task directory outside both primary checkouts. Start in a linked
+Knowledge Base worktree on a feature branch. If the worktree is detached, create
+the branch there first.
+
+```sh
+python scripts/pair_worktree.py
+python scripts/pair_worktree.py --check
+```
+
+The [pairing tool](scripts/pair_worktree.py) finds each official repository on
+`origin` or, for [forks](#external-contributors), `upstream`. It creates a sibling
+`AIM-Knowledge-Engine` worktree from the engine's latest `dev` using the same
+branch name. A matching pair is reused. A path or branch conflict stops the
+command. `--check` verifies the pair without fetching or creating anything.
+
+If the primary clones have different parents, pass `--engine-repo PATH` to both
+commands. That path identifies the source clone. Make changes only in the two
+reported worktrees.
+
 ## Checks
 
 Before submitting a PR, run the relevant checks in each affected directory.
@@ -19,6 +40,7 @@ Before submitting a PR, run the relevant checks in each affected directory.
 | Desktop (`apps/desktop`) | Run `npm run typecheck`, `npm test` and `npm run build`. |
 | [Personal AIM-KB CLI](integrations/aimkb-cli/README.en.md) | In `integrations/aimkb-cli`, run `npm ci --ignore-scripts`, `npm run typecheck`, `npm run pack`, `npm test` and `npm run test:pack`. For CLI and API compatibility, run `uv run --no-sync python -m pytest -q tests/aimkb_cli_smoke.py` in `apps/api` after building the CLI. |
 | DSH plugin (`integrations/dsh-kg`) | Select the relevant [plugin checks](integrations/dsh-kg/README.md#开发验证). For packaging changes, run `pnpm run pack` and `pnpm run check:pack`. |
+| Worktree pairing (repository root) | Run `python -m unittest scripts.tests.test_pair_worktree`. |
 | Documentation (repository root) | Verify links and commands, then run `git diff --check`. |
 
 ## Pull requests
