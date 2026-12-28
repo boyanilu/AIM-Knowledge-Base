@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   universeCardMorph,
@@ -14,6 +14,7 @@ import {
   stepUniverseTemporalFlight,
   universeTemporalFlightPresence,
 } from "@/lib/universe-temporal-flight";
+import { UniverseForceSceneEngine } from "./universe-scene-engine";
 
 describe("knowledge universe scene behavior", () => {
   it("retains overlapping object identities across an incremental window change", () => {
@@ -58,6 +59,37 @@ describe("knowledge universe scene behavior", () => {
     expect(universeCardMorph(0.6).scale).toBeGreaterThan(
       universeCardMorph(0.3).scale,
     );
+  });
+
+  it("keeps the first event window scheduled during the source entry animation", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", globalThis);
+    try {
+      // Drive the real entry timer and frame step without a WebGL renderer.
+      const engine: UniverseForceSceneEngine = Object.create(UniverseForceSceneEngine.prototype);
+      Object.assign(engine, {
+        host: { dataset: {} },
+        interactive: true,
+        paused: false,
+        timelineJourney: { enabled: true },
+        flightConfig: { sourceId: "source", maxDepth: 500 },
+        flightState: createUniverseTemporalFlightState(0),
+        appliedFlightDepth: 0,
+        flightCardPresence: 1,
+        flightSpeed: 0,
+        wakeRendering: vi.fn(),
+        startLoop: vi.fn(),
+      });
+      engine["scheduleSourceEntryDive"]("source", 300, 1_060);
+      vi.advanceTimersByTime(900);
+      engine["updateTemporalFlight"](performance.now());
+      expect(engine["flightState"].targetDepth).toBeNull();
+      vi.advanceTimersByTime(160);
+      expect(engine["flightState"].targetDepth).toBe(300);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 
   it("uses wheel travel for time in exploration and preserves native zoom elsewhere", () => {

@@ -6944,9 +6944,12 @@ export class UniverseForceSceneEngine {
    */
   private updateTemporalFlight(now: number) {
     if (this.sourceReturnMotion) return this.updateSourceReturnMotion(now);
+    // The camera is still approaching the source at depth zero. Treating
+    // this pause as a return to origin would cancel the pending entry timer.
     if (
       this.sourceNavigationPhase === "origin"
       || this.sourceNavigationPhase === "overview"
+      || this.sourceEntryIntent?.stage === "holding"
     ) {
       this.lastFlightStepAt = now;
       return false;
