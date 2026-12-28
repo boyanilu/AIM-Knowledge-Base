@@ -332,7 +332,7 @@ class SearchContextTool(Tool):
         if not inputs and (not query or not ctx.sources):
             return ToolResult(content="（无相关资料）", data={"section_count": 0})
         persona = ctx.persona or {}
-        runtime_settings = getattr(ctx.engine_manager, "_settings", settings)
+        runtime_settings = getattr(ctx.engine_manager, "settings", settings)
         strategy = knowledge_search_strategy(persona, runtime_settings)
         top_k = args.get("top_k") or persona.get("top_k")
         limit = max(1, min(int(top_k or 8), 50))

@@ -600,11 +600,11 @@ def _compatible_identity(dimensions: int) -> dict:
 
 @pytest.mark.parametrize("provider", ["lancedb", "es", "pgvector", "oceanbase"])
 def test_reset_changes_only_the_vector_destination(tmp_path, provider):
-    from aimlab.sag.core.resources import build_storage
+    from aimlab.sag.config import ElasticsearchVectorConfig
 
     from sag_api.core.config import Settings
     from sag_api.sag.config_builder import build_engine_config
-    from sag_api.sag.vector_generation import GenerationElasticsearchConfig, generation_name
+    from sag_api.sag.vector_generation import generation_name
 
     old = Settings(_env_file=None, data_dir=str(tmp_path), sag_vector_provider=provider)
     generation = uuid.uuid4().hex
@@ -615,9 +615,9 @@ def test_reset_changes_only_the_vector_destination(tmp_path, provider):
     if provider == "lancedb":
         assert Path(configured.vector.path) == tmp_path / "vector-generations" / name
     elif provider == "es":
-        assert isinstance(configured.vector, GenerationElasticsearchConfig)
+        assert isinstance(configured.vector, ElasticsearchVectorConfig)
         assert configured.vector.namespace == name
-        assert build_storage(configured).vector._config.namespace == name
+        assert build_engine_config(old).vector.namespace is None
     else:
         assert configured.vector.connection.database == name
         assert configured.vector.connection.database != old.sag_pg_database
@@ -625,12 +625,12 @@ def test_reset_changes_only_the_vector_destination(tmp_path, provider):
 
 async def test_vector_reset_isolated_generation_rebuilds_published_records(tmp_path: Path, monkeypatch) -> None:
     from aimlab.sag import DataEngine
-    from aimlab.sag.core.adapters import registry
-    from aimlab.sag.core.adapters.models import VectorQuery
     from aimlab.sag.db.models import SourceChunk
+    from aimlab.sag.storage import VectorQuery
     from sqlalchemy import select
 
     from sag_api.core.config import Settings
+    from sag_api.sag.adapters import build_adapters
     from sag_api.sag.config_builder import build_engine_config
     from sag_api.sag.engine_manager import EngineManager
     from sag_api.sag.octx_importer import build_structured_plan, import_structured_plan
@@ -666,9 +666,9 @@ async def test_vector_reset_isolated_generation_rebuilds_published_records(tmp_p
         async def close(self):
             pass
 
-    monkeypatch.setitem(
-        registry._PROVIDERS["embedding"], "openai", lambda config: OfflineEmbedding(config.schema_dimensions),
-    )
+    adapters = build_adapters()
+    adapters.register("embedding", "openai", lambda config: OfflineEmbedding(config.schema_dimensions))
+    monkeypatch.setattr("sag_api.sag.vector_reset.build_adapters", lambda: adapters)
     old = DataEngine(build_engine_config(first), health_check=False)
     await old.start()
     target = DataEngine(build_engine_config(next_settings), health_check=False)
@@ -1011,7 +1011,7 @@ async def test_import_reuses_declared_roles_and_rebuilds_undeclared_roles(tmp_pa
             self.records: dict[str, list[Any]] = {}
 
         async def upsert(self, collection, records):
-            from aimlab.sag.core.adapters.models import BulkResult
+            from aimlab.sag.storage import BulkResult
 
             assert all(record.payload["data_source_id"] == "shadow-partial-roles" for record in records)
             self.collections.append(collection)
@@ -1110,7 +1110,7 @@ async def test_rebuild_vectors_falls_back_to_generation_when_reuse_preparation_f
             self.collections: list[str] = []
 
         async def upsert(self, collection, records):
-            from aimlab.sag.core.adapters.models import BulkResult
+            from aimlab.sag.storage import BulkResult
 
             self.collections.append(collection)
             return BulkResult(succeeded_ids=tuple(record.id for record in records))
@@ -1230,11 +1230,33 @@ def test_octx_reuse_optimization_has_safe_defaults() -> None:
     assert configured.octx_vector_progress_interval_seconds == 1.0
 
 
-async def test_lancedb_arrow_stream_exports_large_role_without_python_vector_materialization(tmp_path: Path) -> None:
-    import re
+async def test_public_get_many_fallback_checks_the_returned_partition():
+    from aimlab.sag.core.adapters import VectorRecord
 
+    from sag_api.sag.octx_vector_protocol import _iter_vector_batches
+
+    class PublicAdapter:
+        async def get_many(self, collection, ids):
+            assert collection == "source_chunks"
+            return [
+                VectorRecord(key, {"data_source_id": key}, {"content_vector": [1.0, 2.0]})
+                for key in ids
+            ]
+
+    result = [
+        item async for rows, _ in _iter_vector_batches(
+            PublicAdapter(), "source_chunks", "content_vector", role="chunk.content",
+            routing="mine", batch_size=1,
+            records_by_local_id={key: (key, {"text": key}) for key in ("mine", "other")},
+        ) for item, _ in rows
+    ]
+    assert result == ["mine"]
+
+
+async def test_lancedb_arrow_stream_exports_large_role_without_python_vector_materialization(tmp_path: Path) -> None:
     import pyarrow as pa
     import pyarrow.ipc as ipc
+    from aimlab.sag.core.adapters import Capability
     from aimlab.sag.core.adapters.limited import LimitedVectorStore
 
     row_count = 5001
@@ -1256,75 +1278,23 @@ async def test_lancedb_arrow_stream_exports_large_role_without_python_vector_mat
 
     vectors = {f"local-{index:05d}": [float(index), float(index + 1)] for index in range(row_count)}
     streamed_ids = [*vectors, "local-00000", "local-extra"]
-    vectors["local-extra"] = [-1.0, -1.0]
-    predicates: list[str] = []
+    vectors["local-extra"] = None  # An unselected row must not invalidate this role.
+    scans = []
 
-    class Query:
-        def __init__(self) -> None:
-            self.ids: list[str] = []
+    class RenamedStore:
+        provider = "custom"
+        capabilities = frozenset({Capability.VECTOR_SCAN})
 
-        def where(self, predicate: str):
-            predicates.append(predicate)
-            self.ids = list(streamed_ids) if "data_source_id" in predicate else re.findall(r"'([^']+)'", predicate)
-            return self
-
-        def select(self, _fields: list[str]):
-            return self
-
-        def order_by(self, _ordering):
-            self.ids.sort()
-            return self
-
-        async def to_batches(self, *, max_batch_length: int):
-            assert max_batch_length <= 500
-            ids = list(reversed(self.ids)) if len(self.ids) <= 500 else self.ids
-            schema = pa.schema(
-                [
-                    pa.field("id", pa.string()),
-                    pa.field("heading_vector", pa.list_(pa.float32(), 2)),
-                ]
-            )
-            batch = pa.RecordBatch.from_arrays(
-                [
-                    pa.array(ids, type=pa.string()),
-                    pa.array([vectors[record_id] for record_id in ids], type=pa.list_(pa.float32(), 2)),
-                ],
-                schema=schema,
-            )
-            class AsyncReader:
-                def __aiter__(self):
-                    async def batches():
-                        for offset in range(0, len(ids), max_batch_length):
-                            yield batch.slice(offset, max_batch_length)
-
-                    return batches()
-
-            return AsyncReader()
-
-        async def to_list(self):
-            raise AssertionError("Arrow-native export must not materialize vectors as Python lists")
-
-    class Table:
-        query_count = 0
-
-        def query(self):
-            self.query_count += 1
-            return Query()
-
-    table = Table()
-
-    class LanceStore:
-        async def _open_table(self, _index: str):
-            return table
-
-    LanceStore.__module__ = "aimlab.sag.core.storage.lancedb_store"
-
-    class LanceAdapter:
-        provider = "lancedb"
-        capabilities = frozenset()
-
-        def _raw(self):
-            return LanceStore()
+        async def read_vector_batches(self, collection, fields, *, data_source_id, batch_size, **kwargs):
+            scans.append((collection, fields, data_source_id, batch_size, kwargs))
+            ids = sorted(streamed_ids)
+            batch = pa.record_batch({
+                "id": ids,
+                "data_source_id": [data_source_id] * len(ids),
+                "heading_vector": pa.array([vectors[key] for key in ids], type=pa.list_(pa.float32(), 2)),
+            })
+            for offset in range(0, len(ids), batch_size):
+                yield batch.slice(offset, batch_size)
 
     class Embedding:
         model = "test/embedding"
@@ -1345,7 +1315,7 @@ async def test_lancedb_arrow_stream_exports_large_role_without_python_vector_mat
 
     roles = await write_existing_vector_payload(
         workspace,
-        LimitedVectorStore(LanceAdapter(), SimpleNamespace()),
+        LimitedVectorStore(RenamedStore(), SimpleNamespace()),
         Embedding(),
         manifest_path=manifest_path,
         routing="source-config-1",
@@ -1353,8 +1323,10 @@ async def test_lancedb_arrow_stream_exports_large_role_without_python_vector_mat
     )
 
     assert roles == {"chunk.heading"}
-    assert table.query_count == 1
-    assert predicates == ["data_source_id = 'source-config-1'"]
+    assert scans == [(
+        "source_chunks", ["heading_vector"], "source-config-1", 500,
+        {"ids": None, "required_fields": ()},
+    )]
     with pa.memory_map(str(workspace / "vectors/chunk_heading.arrow"), "r") as source:
         table = ipc.open_file(source).read_all()
     assert table.num_rows == row_count
@@ -1557,7 +1529,7 @@ async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: 
     assert fallback_embedding.calls == [["A"]]
 
     from aimlab.sag import DataEngine
-    from aimlab.sag.core.adapters.models import Filter, VectorQuery
+    from aimlab.sag.storage import Filter, VectorQuery
 
     from sag_api.core.config import Settings
     from sag_api.sag.config_builder import build_engine_config
@@ -1661,7 +1633,7 @@ async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: 
         provider = "lancedb"
         capabilities = frozenset()
 
-        def _raw(self):
+        def read_vector_batches(self, *args, **kwargs):
             raise ConnectionError("vector store unavailable")
 
     unavailable_roles = await write_existing_vector_payload(

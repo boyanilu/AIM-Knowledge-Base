@@ -207,6 +207,7 @@ export function SearchProvider({
   });
   const stateRef = React.useRef(state);
   stateRef.current = state;
+  const explicitVectorRef = React.useRef(false);
   const requestIdRef = React.useRef(0);
   const abortRef = React.useRef<AbortController | null>(null);
   const activeRequestRef = React.useRef<ActiveSearchRequest | null>(null);
@@ -238,8 +239,13 @@ export function SearchProvider({
     [],
   );
 
+  // A user can explicitly select vector while it is also the storage fallback.
   React.useEffect(() => {
-    if (!stateRef.current.lastQuery) {
+    explicitVectorRef.current = false;
+  }, [savedStrategy]);
+
+  React.useEffect(() => {
+    if (!stateRef.current.lastQuery && !explicitVectorRef.current) {
       setState((current) => ({
         ...current,
         strategy: defaultStrategy,
@@ -537,7 +543,8 @@ export function SearchProvider({
   }, [clear, t]);
 
   const setStrategy = React.useCallback((strategy: SearchStrategy) => {
-    setState((current) => ({ ...current, strategy }));
+    explicitVectorRef.current = strategy === "vector";
+    setState((current) => current.strategy === strategy ? current : { ...current, strategy });
   }, []);
 
   // capabilities 变化后,如果当前选中的策略已被后端标记为不可用,

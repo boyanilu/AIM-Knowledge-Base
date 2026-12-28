@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from aimlab.sag.exceptions import AIAuthError, AIInvalidRequestError, AITransientError, LLMContextLengthError
-from aimlab.sag.pipeline.errors import SearchStageError
+from aimlab.sag.pipeline import SearchStageError
 from mcp.shared.memory import create_connected_server_and_client_session as connect
 
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage

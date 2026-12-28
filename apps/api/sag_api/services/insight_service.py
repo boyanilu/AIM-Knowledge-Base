@@ -109,14 +109,12 @@ async def get_source_graph(
         .all()
     )
     source_id_to_document_id = {document.sag_source_id: document.id for document in documents if document.sag_source_id}
-    shown_document_event_count = sum(max(0, int(document.event_count or 0)) for document in documents)
     graph = await engine_manager.source_graph(
         source.sag_source_config_id,
         list(source_id_to_document_id),
         source=source,
         event_limit=event_limit,
         entity_limit=entity_limit,
-        expected_event_count=shown_document_event_count,
     )
 
     document_nodes = [

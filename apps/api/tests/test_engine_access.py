@@ -1,5 +1,6 @@
 """Native read storage reuse and mutation separation."""
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -8,6 +9,7 @@ import pytest
 from sag_api.core.config import settings
 from sag_api.sag.config_builder import build_engine_config
 from sag_api.sag.engine_access import EngineAccess
+from sag_api.sag.engine_manager import _EngineLifecycleGate
 
 
 @pytest.fixture
@@ -15,17 +17,16 @@ def access():
     config = build_engine_config(settings)
     factory = object()
     slot = SimpleNamespace(
-        closing=False, last_used=0,
+        closing=False, last_used=0, config=config, lock=_EngineLifecycleGate(),
         engine=SimpleNamespace(
-            _config=config,
-            resources=SimpleNamespace(relational=SimpleNamespace(session_factory=lambda: factory)),
+            resources=SimpleNamespace(relational=SimpleNamespace(session_factory=lambda: lambda: nullcontext(factory))),
         ),
     )
     manager = SimpleNamespace(
         _slots={"extracting": slot},
         _config_for=lambda source: config if source is None else source,
         _slot=AsyncMock(return_value="stock-slot"),
-        _relational_session_factory=AsyncMock(return_value="stock-factory"),
+        _lifecycle_gate=_EngineLifecycleGate(),
     )
     return EngineAccess(manager), slot, factory
 
@@ -34,11 +35,13 @@ def access():
 async def test_cold_read_reuses_compatible_storage_without_creating_or_aliasing_engine(access):
     reader, shared, factory = access
     assert await reader.slot("cold") is shared
-    assert await reader.relational_session_factory("cold") is factory
+    async with reader.relational_read({"cold": None}) as session:
+        assert session is factory
+        assert shared.lock.locked()
+    assert not shared.lock.locked()
     assert shared.last_used > 0
     assert list(reader._manager._slots) == ["extracting"]
     reader._manager._slot.assert_not_awaited()
-    reader._manager._relational_session_factory.assert_not_awaited()
     # Mutations still enter the original manager, rather than the read-side seam.
     assert await reader._manager._slot("cold") == "stock-slot"
 
@@ -54,23 +57,20 @@ async def test_stock_path_preserved_without_a_reusable_slot(access, state):
     else:
         reader._manager._slots["cold"] = shared
     assert await reader.slot("cold") == "stock-slot"
-    assert await reader.relational_session_factory("cold") == "stock-factory"
-    reader._manager._slot.assert_awaited_once_with("cold", None)
-    reader._manager._relational_session_factory.assert_awaited_once_with("cold", None)
+    reader._manager._slot.assert_awaited_once_with("cold", None, provision_source=False)
 
 
 @pytest.mark.parametrize("kind", ["relational", "vector", "embedding"])
 @pytest.mark.asyncio
 async def test_different_storage_or_embedding_identity_never_reused(access, kind):
     reader, shared, _ = access
-    wanted = shared.engine._config.model_copy(deep=True)
+    wanted = shared.config.model_copy(deep=True)
     if kind == "embedding":
         wanted.embedding.model = "different-weights"
     else:
         setattr(wanted, kind, getattr(wanted, kind).model_copy(update={"path": "/different-store"}))
     assert await reader.slot("cold", wanted) == "stock-slot"
-    assert await reader.relational_session_factory("cold", wanted) == "stock-factory"
-    reader._manager._slot.assert_awaited_once_with("cold", wanted)
+    reader._manager._slot.assert_awaited_once_with("cold", wanted, provision_source=False)
 
 
 @pytest.mark.asyncio
@@ -82,5 +82,5 @@ async def test_provider_failure_propagates_without_selecting_another_backend(acc
 
     shared.engine.resources.relational.session_factory = fail
     with pytest.raises(RuntimeError, match="temporary database failure"):
-        await reader.relational_session_factory("cold")
-    reader._manager._relational_session_factory.assert_not_awaited()
+        async with reader.relational_read({"cold": None}):
+            pytest.fail("a provider failure must stop the query")

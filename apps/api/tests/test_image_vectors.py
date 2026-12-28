@@ -692,7 +692,7 @@ async def test_search_context_tool_uses_image_attachment(tmp_path: Path, monkeyp
         )
     )
     engine_manager = SimpleNamespace(
-        _settings=runtime_settings, search_chunk_vectors_by_vector=fake_search.search_chunk_vectors_by_vector,
+        settings=runtime_settings, search_chunk_vectors_by_vector=fake_search.search_chunk_vectors_by_vector,
     )
     source = SimpleNamespace(id="src-1", name="导弹总体设计", sag_source_config_id="cfg-1")
     ctx = ToolContext(

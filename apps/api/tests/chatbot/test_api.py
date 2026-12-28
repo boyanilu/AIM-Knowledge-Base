@@ -6,11 +6,11 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from sag_api.api.v1.chatbot import router
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core.chatbot_config import Environment
 from sag_api.core.db import get_session
 from sag_api.core.deps import get_current_user
 from sag_api.core.errors import ApiError
-from sag_api.services import chatbot_service as rt
 
 
 @pytest.fixture

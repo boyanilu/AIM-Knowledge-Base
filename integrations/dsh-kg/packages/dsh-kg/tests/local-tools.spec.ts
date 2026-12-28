@@ -4,7 +4,7 @@ import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { validateJsonSchemaValue, type ToolExecutionSuccess, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { KgConnectionReport } from '../src/connection/manager.ts'
 import type { KgConnectionDescriptor } from '../src/connection/types.ts'
-import { resolveConfig } from '../src/config.ts'
+import { Config, resolveConfig } from '../src/config.ts'
 import { createKgGateway, type KgGateway } from '../src/local/gateway.ts'
 import { encodeLocalEvidenceRef, KgApiClient, KgApiError } from '../src/local/api-client.ts'
 import { createDocumentTools, kgDeleteApprovalGate } from '../src/tools/documents.ts'
@@ -238,6 +238,22 @@ describe('current user image search', () => {
 })
 
 describe('local KG tools', () => {
+  it('allows slow first-source setup while preserving read and explicit tool timeouts', () => {
+    const manager = managerWith(gateway())
+    for (const [input, createMs, readMs] of [
+      [{}, 300_000, 30_000],
+      [{ requestTimeoutMs: 30_000 }, 30_000, 30_000],
+      [{ requestTimeoutMs: 25 }, 25, 25],
+    ] as const) {
+      const local = resolveConfig(Config(input))
+      assert(local.mode === 'local')
+      const [list, create] = createSourceTools(manager, local)
+      expect(create.timeoutMs).toBe(createMs)
+      expect(list.timeoutMs).toBe(readMs)
+      expect(createReadTool(manager, local).timeoutMs).toBe(readMs)
+    }
+  })
+
   it('lets KG bound a long JEV search while forwarding host cancellation', async () => {
     vi.useFakeTimers()
     const controller = new AbortController()

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from sag_agent import AgentRuntime
+from sag_api.core import chatbot_runtime as rt
 from sag_api.generation.llm import LLMClient, image_input_error
-from sag_api.services import chatbot_service as rt
 
 
 def sanitized_provider_error(exc):

@@ -162,7 +162,7 @@ def test_explicit_assistant_modes_retain_engine_alias_and_fallback_behavior(stra
 async def test_legacy_persona_does_not_block_tool_preparation_or_chat_without_sources(strategy):
     tool = _adapt_tool(
         SearchContextTool(),
-        ToolContext(engine_manager=SimpleNamespace(_settings=SimpleNamespace(search_strategy="multi")),
+        ToolContext(engine_manager=SimpleNamespace(settings=SimpleNamespace(search_strategy="multi")),
                     persona={"search_strategy": strategy}),
         [],
     )

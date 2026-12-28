@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import { api, ApiError } from "@/lib/api";
+import { notifySourceProvisioned } from "@/lib/document-events";
 import type { Source } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -33,6 +34,7 @@ export function SourceCreateForm({
     setLoading(true);
     try {
       const source = await api.createSource({ name: name.trim(), description: description.trim() });
+      notifySourceProvisioned();
       toast.success(t("created"));
       onCreated(source);
       setName("");

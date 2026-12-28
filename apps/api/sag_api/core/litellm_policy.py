@@ -48,8 +48,8 @@ class StructuredOutputCapabilityCache:
 
 
 def _effective_settings(settings: Settings) -> Settings:
+    from sag_api.core.chatbot_runtime import operation, query_scope
     from sag_api.generation.responses.routing import request_settings
-    from sag_api.services.chatbot_service import operation, query_scope
 
     snapshot = operation.get()
     if snapshot is not None and query_scope.get() and snapshot.connections["llm"].enabled:
@@ -183,7 +183,7 @@ def apply_litellm_completion_policy(
     """
 
     from sag_api.core.chatbot_config import KEYLESS_API_KEY
-    from sag_api.services.chatbot_service import operation, query_scope
+    from sag_api.core.chatbot_runtime import operation, query_scope
 
     normalized = dict(request)
     settings = _effective_settings(settings)

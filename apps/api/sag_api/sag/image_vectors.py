@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import EllipsisType
@@ -16,16 +15,18 @@ from urllib.parse import urlsplit
 
 from aimlab.sag.multimodal import (
     ImageScope,
+    dashscope_base_url,
     embedding_input,
     encode_image_batch,
+    fingerprint_matcher,
     image_data_uri,
     image_hint,
     image_mime,
+    is_qwen_vl_embedding,
 )
 from aimlab.sag.multimodal import image_fingerprints as fingerprint_image
-from aimlab.sag.multimodal.embedding import dashscope_base_url, is_qwen_vl_embedding
-from aimlab.sag.multimodal.fingerprints import fingerprint_matcher
 
+from sag_api.core.async_io import run_storage_io
 from sag_api.core.config import Settings
 from sag_api.core.errors import ValidationError
 from sag_api.core.logging import get_logger
@@ -108,7 +109,7 @@ def delete_by_document(
     data_dir: str,
     document_id: str,
     *,
-    generation: str | None = None,
+    generation: str | None | EllipsisType = ...,
     all_generations: bool = False,
     strict: bool = False,
     settings: Settings | None = None,
@@ -124,7 +125,7 @@ def delete_by_documents(
     data_dir: str,
     document_ids: list[str],
     *,
-    generation: str | None = None,
+    generation: str | None | EllipsisType = ...,
     all_generations: bool = True,
     strict: bool = True,
     settings: Settings | None = None,
@@ -145,7 +146,7 @@ def delete_by_source(
     data_dir: str,
     source_id: str,
     *,
-    generation: str | None = None,
+    generation: str | None | EllipsisType = ...,
     all_generations: bool = False,
     strict: bool = False,
     settings: Settings | None = None,
@@ -388,19 +389,6 @@ def _payload(item: DocumentImageCandidate, fingerprint: str, adapter: Any) -> di
     )
 
 
-async def _image_io(function, *args, **kwargs):
-    """Keep the document lease until in-flight local I/O has really finished."""
-    worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
-    try:
-        return await asyncio.shield(worker)
-    except asyncio.CancelledError:
-        draining = asyncio.gather(worker, return_exceptions=True)
-        while not draining.done():
-            with suppress(asyncio.CancelledError):
-                await asyncio.shield(draining)
-        raise
-
-
 async def index_document_images(
     *,
     data_dir: str,
@@ -425,7 +413,7 @@ async def index_document_images(
     on_progress: ImageProgress | None = None,
 ) -> int:
     """Synchronize a publication, preserving earlier rows on incomplete input or provider failure."""
-    plan = plan or await _image_io(
+    plan = plan or await run_storage_io(
         prepare_image_index, data_dir=data_dir, generation=generation, upload_dir=upload_dir, source_id=source_id,
         settings=settings,
         document_id=document_id, publication_id=publication_id, markdown=markdown, adapter=adapter,
@@ -449,7 +437,7 @@ async def discard_obsolete_images(plan: ImageIndexPlan, *, before_write: ImageGu
     # Keep each SQL expression bounded, and recheck the lease before every write.
     for start in range(0, len(items), 64):
         await before_write()
-        await _image_io(plan.index.delete_obsolete, plan.target[2:], dict(items[start:start + 64]))
+        await run_storage_io(plan.index.delete_obsolete, plan.target[2:], dict(items[start:start + 64]))
 
 
 async def verify_image_plan(
@@ -459,7 +447,7 @@ async def verify_image_plan(
     target = target or plan.target
     if target is None or plan.index is None:
         raise ValueError("无法确认图片预检的发布版本")
-    return await _image_io(
+    return await run_storage_io(
         plan.index.verify, target[2:], dimensions or plan.dimensions, plan.fingerprints,
         expected_urls={_key(item): item.image_url for item in plan.scan.candidates},
     )
@@ -524,7 +512,7 @@ async def write_image_plan(
 
     async def persist(batch: list[tuple[DocumentImageCandidate, list[float] | None]]) -> None:
         nonlocal dimensions, indexed
-        changed = await _image_io(changed_inputs, batch)
+        changed = await run_storage_io(changed_inputs, batch)
         rows = []
         for item, vector in batch:
             key = _key(item)
@@ -545,7 +533,7 @@ async def write_image_plan(
         if rows:
             if before_write:
                 await before_write()
-            await _image_io(merge_batch, rows)
+            await run_storage_io(merge_batch, rows)
             indexed += len(rows)
         # A rejected last image has no later successful batch to report its failure.
         await report_progress()
@@ -570,7 +558,7 @@ async def write_image_plan(
         for item in group:
             key = _key(item)
             try:
-                payload = await _image_io(_payload, item, plan.fingerprints[key], adapter)
+                payload = await run_storage_io(_payload, item, plan.fingerprints[key], adapter)
             except (TimeoutError, ConnectionError):
                 raise
             except (OSError, ValueError):
@@ -591,7 +579,7 @@ async def write_image_plan(
     if stale and not repair_only:
         if before_write:
             await before_write()
-        await _image_io(index.delete_stale, target[2:], plan.fingerprints)
+        await run_storage_io(index.delete_stale, target[2:], plan.fingerprints)
     log.info("文档图片向量同步完成 doc=%s source=%s indexed=%d reused=%d", document_id, source_id, indexed, reused)
     return total
 

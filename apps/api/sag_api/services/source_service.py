@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import json
-from hashlib import sha256
 from pathlib import Path
 
-from aimlab.sag.operations import DeleteDataSourceRequest, OperationContext
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +20,7 @@ from sag_api.enums import (
     DocumentStatus,
     JobStatus,
     JobType,
+    OctxInstallationStatus,
     OctxTransferStatus,
     SourceStatus,
     SourceType,
@@ -31,23 +29,10 @@ from sag_api.jobs import JobQueue
 from sag_api.jobs.scheduling import DELETE_PRIORITY, set_scheduler
 from sag_api.sag import EngineManager
 from sag_api.sag.octx_vector_protocol import initialize_vector_identity_state
+from sag_api.sag.partition import range_delete_request
 from sag_api.schemas.source import SourceCreate, SourceUpdate
 
 log = get_logger("services.source")
-
-
-def _range_delete_request(range_id: str, owner_id: str) -> DeleteDataSourceRequest:
-    operation_id = new_id()
-    digest = sha256(json.dumps(
-        {"operation_type": "delete_data_source", "data_source_id": range_id},
-        sort_keys=True, separators=(",", ":"),
-    ).encode()).hexdigest()
-    return DeleteDataSourceRequest(
-        context=OperationContext(
-            operation_id=operation_id, idempotency_key=operation_id, request_digest=digest,
-            fence_scope=range_id, fence_token=1, owner_id=owner_id, isolation="input",
-        ), data_source_id=range_id,
-    )
 
 
 async def list_sources(session: AsyncSession) -> list[Source]:
@@ -189,6 +174,21 @@ async def update_source(
     return source
 
 
+def octx_delete_ranges(
+    installations: list[OctxInstallation], transfers: list[OctxTransfer],
+) -> tuple[set[str], set[str]]:
+    """Return live or staged partitions and the IDs whose physical cleanup already finished."""
+    collected = {
+        item.sag_source_config_id for item in installations if item.status == OctxInstallationStatus.GC
+    }
+    partitions = {item.sag_source_config_id for item in installations}
+    for transfer in transfers:
+        shadow = (transfer.checkpoint or {}).get("source_config_id")
+        if isinstance(shadow, str) and shadow:
+            partitions.add(shadow)
+    return partitions - collected, collected
+
+
 async def delete_source(
     session: AsyncSession,
     source_id: str,
@@ -253,30 +253,25 @@ async def delete_source(
         active.payload = {**(active.payload or {}), "pause_requested": True}
         if active.status == JobStatus.QUEUED:
             active.status = JobStatus.PAUSED
-    range_ids = set(await session.scalars(
-        select(OctxInstallation.sag_source_config_id).where(OctxInstallation.source_id == source_id)
-    ))
-    source_ranges = set(await session.scalars(select(SnapshotResource.partition_id).where(
+    installations = list(await session.scalars(select(OctxInstallation).where(OctxInstallation.source_id == source_id)))
+    transfers = list(await session.scalars(select(OctxTransfer).where(OctxTransfer.target_source_id == source_id)))
+    range_ids, _ = octx_delete_ranges(installations, transfers)
+    range_ids.update(await session.scalars(select(SnapshotResource.partition_id).where(
         SnapshotResource.source_id == source_id, SnapshotResource.partition_id.is_not(None),
     )))
-    source_ranges.add(source.sag_source_config_id)
-    range_ids.update(source_ranges)
-    transfers = list(await session.scalars(select(OctxTransfer).where(OctxTransfer.target_source_id == source_id)))
+    range_ids.add(source.sag_source_config_id)
     for transfer in transfers:
         if transfer.status not in {OctxTransferStatus.READY, OctxTransferStatus.CANCELLED, OctxTransferStatus.EXPIRED}:
             transfer.cancellation_requested = True
-        shadow_range = (transfer.checkpoint or {}).get("source_config_id")
-        if isinstance(shadow_range, str) and shadow_range:
-            range_ids.add(shadow_range)
     job = Job(type=JobType.DELETE_SOURCE, source_id=source_id, status=JobStatus.QUEUED)
     session.add(job)
     await session.flush()
     requests = {}
     for range_id in sorted(range_ids):
-        requests[range_id] = _range_delete_request(range_id, job.id).model_dump(mode="json")
+        requests[range_id] = range_delete_request(range_id, job.id).model_dump(mode="json")
     job.payload = set_scheduler({
         "target_source_id": source_id, "delete_requests": requests,
-        "source_ranges": sorted(source_ranges),
+        "source_ranges": sorted(range_ids),
         "artifact_paths": sorted(paths), "candidate_directories": sorted(directories),
     }, priority=DELETE_PRIORITY)
     await touch_source_revision(session, source_id)

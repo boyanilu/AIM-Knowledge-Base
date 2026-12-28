@@ -145,6 +145,6 @@ async def test_fresh_postgres_bootstraps_engine_schema_before_first_source(tmp_p
             source_config_id, {},
             session_factory=await manager.get_sag_session_factory(source_config_id),
             embedding_client=await manager.get_sag_embedding(source_config_id),
-            vector_store=await manager._vector_store(source_config_id),
+            vector_store=await manager.get_vector_store(source_config_id),
         )
         assert counts["event_entities"] > 0

@@ -260,7 +260,7 @@ async def test_structured_plan_imports_shadow_partition(tmp_path, monkeypatch, i
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from sag_api.sag.octx_importer import import_structured_plan
-    from sag_api.sag.octx_plan_store import OctxPlanStore
+    from sag_api.sag.octx_plan_store import OctxPlanError, OctxPlanStore
 
     namespace = "9f38a52a-bceb-4d19-9889-7874cd049b43"
     document_id = "018f5f7e-89ab-7def-8123-0123456789d0"
@@ -352,6 +352,15 @@ async def test_structured_plan_imports_shadow_partition(tmp_path, monkeypatch, i
             assert child.extra_data["octx"]["chunk_ids"] == [chunk_id]
             assert root.title == long_root_title[:255]
             assert root.extra_data["octx"]["original_title"] == long_root_title
+        # A complete replay verifies the deferred parent too. Losing a
+        # companion section must invalidate the checkpoint even when every
+        # logical record and its primary key still exists.
+        replayed = await import_structured_plan(plan_path, namespace, **options)
+        assert replayed.counts == stats.counts
+        async with sessions.begin() as session:
+            await session.delete(await session.scalar(select(ArticleSection)))
+        with pytest.raises(OctxPlanError, match="does not match"):
+            await import_structured_plan(plan_path, namespace, **options)
     finally:
         await engine.dispose()
 
@@ -410,6 +419,22 @@ async def test_structured_plan_resumes_an_exactly_materialized_shadow_partition(
         )
         assert resumed.counts == result.counts
 
+        # Same counts in the wrong installation must not acknowledge a replay.
+        other_plan = tmp_path / "other.sqlite3"
+        with OctxPlanStore(other_plan, namespace) as store:
+            store.add_record(
+                "document",
+                {"id": "018f5f7e-89ab-7def-8123-0123456789d1", "body": "# Other"},
+            )
+        with pytest.raises(OctxPlanError, match="does not match"):
+            await import_structured_plan(
+                other_plan,
+                namespace,
+                source_config_id="shadow-source-config",
+                source_name="Other",
+                session_factory=sessions,
+            )
+
         async with sessions() as session:
             source = await session.get(DataSource, "shadow-source-config")
             source.name = "occupied"
@@ -457,6 +482,7 @@ async def test_knowledge_only_package_reuses_public_document_processing(tmp_path
     (source / "doc.md").write_text("# Doc\n\nKnowledge only.\n", encoding="utf-8")
     package = tmp_path / "knowledge.octx"
     create_octx(tmp_path / "workspace", source=source, output=package, name="Knowledge")
+    target = SimpleNamespace(config={"engine": {"data_dir": str(tmp_path / "target")}})
 
     class Engine(UncommittedDocumentManager):
         paths: list[str] = []
@@ -464,6 +490,7 @@ async def test_knowledge_only_package_reuses_public_document_processing(tmp_path
 
         async def process_document(self, source_config_id, request_factory, **kwargs):
             assert source_config_id == "shadow-knowledge"
+            assert kwargs["source"] is target
             processor = IncrementalDocumentProcessor(
                 SimpleNamespace(resources=SimpleNamespace(prompts=SimpleNamespace(language="en"))),
                 source_config_id,
@@ -495,7 +522,7 @@ async def test_knowledge_only_package_reuses_public_document_processing(tmp_path
         with pytest.raises(UpstreamError, match="temporary vector outage") as caught:
             await import_knowledge_package(
                 package, tmp_path / "controlled", source_config_id="shadow-knowledge",
-                engine_manager=engine, checkpoint=checkpoint, on_checkpoint=on_checkpoint,
+                engine_manager=engine, source=target, checkpoint=checkpoint, on_checkpoint=on_checkpoint,
             )
         assert caught.value.code == "dependency_unavailable"
         assert caught.value.retryable is retryable_receipt
@@ -508,6 +535,7 @@ async def test_knowledge_only_package_reuses_public_document_processing(tmp_path
         tmp_path / "controlled",
         source_config_id="shadow-knowledge",
         engine_manager=engine,
+        source=target,
         checkpoint=checkpoint,
         on_checkpoint=on_checkpoint,
     )

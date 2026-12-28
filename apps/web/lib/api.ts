@@ -923,6 +923,9 @@ export const api = {
   createSource: (b: { name: string; description?: string }) =>
     request<Source>("/api/v1/sources", {
       method: "POST",
+      // The first source provisions remote tables and indexes before returning 201.
+      // Timing out early can leave a successful creation that looks safe to retry.
+      timeoutMs: 300_000,
       body: JSON.stringify(b),
     }),
   updateSource: (id: string, b: Record<string, unknown>) =>

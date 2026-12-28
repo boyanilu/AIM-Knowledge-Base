@@ -190,8 +190,40 @@ class Settings(BaseSettings):
     sag_pg_host: str = "localhost"
     sag_pg_port: int = 5432
     sag_pg_user: str = "sag"
-    sag_pg_password: str = "sag"
+    sag_pg_password: str = Field(default="sag", repr=False)
     sag_pg_database: str = "sag"
+
+    # MySQL 旧部署使用 SAG_SAG_PG_*；显式配置 MySQL 后整组切换，避免跨地址复用凭据。
+    sag_mysql_host: str = Field(default="localhost", min_length=1)
+    sag_mysql_port: int = Field(default=3306, ge=1, le=65535)
+    sag_mysql_user: str = Field(default="sag", min_length=1)
+    sag_mysql_password: str = Field(default="", repr=False)
+    sag_mysql_database: str = Field(default="sag", min_length=1)
+    sag_mysql_tls: dict[str, str] | None = Field(default=None, repr=False)
+
+    # OceanBase 单库默认共用连接配置。向量存储可覆盖地址、凭据和数据库。
+    sag_oceanbase_host: str = Field(default="localhost", min_length=1)
+    sag_oceanbase_port: int = Field(default=2881, ge=1, le=65535)
+    sag_oceanbase_user: str = Field(default="sag", min_length=1)
+    sag_oceanbase_password: str = Field(default="", repr=False)
+    sag_oceanbase_database: str = Field(default="sag", min_length=1)
+    sag_oceanbase_vector_host: str | None = Field(default=None, min_length=1)
+    sag_oceanbase_vector_port: int | None = Field(default=None, ge=1, le=65535)
+    sag_oceanbase_vector_user: str | None = Field(default=None, min_length=1)
+    sag_oceanbase_vector_password: str | None = Field(default=None, repr=False)
+    sag_oceanbase_vector_database: str | None = Field(default=None, min_length=1)
+    sag_oceanbase_tls: dict[str, str] | None = Field(default=None, repr=False)
+    sag_oceanbase_vector_tls: dict[str, str] | None = Field(default=None, repr=False)
+
+    sag_es_hosts: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["http://localhost:9200"], min_length=1,
+    )
+    sag_es_username: str | None = None
+    sag_es_password: str | None = Field(default=None, repr=False)
+    sag_es_verify_certs: bool = True
+    sag_es_ca_certs: str | None = None
+    sag_es_client_cert: str | None = None
+    sag_es_client_key: str | None = Field(default=None, repr=False)
 
     # ── LLM（答案生成 + 抽取）─────────────────────────────────────────
     # 协议、路由规则和技术默认值统一由 model_providers 注册表维护。
@@ -353,10 +385,10 @@ class Settings(BaseSettings):
         # Bind relative configuration once, before document or attachment paths are persisted.
         return str(absolute_path(value))
 
-    @field_validator("cors_origins", mode="before")
+    @field_validator("cors_origins", "sag_es_hosts", mode="before")
     @classmethod
-    def _split_origins(cls, v: object) -> object:
-        """允许用逗号分隔的字符串配置 CORS 源。"""
+    def _split_urls(cls, v: object) -> object:
+        """CORS 和 Elasticsearch 允许用逗号分隔或 JSON 数组指定多个地址。"""
         if isinstance(v, str):
             v = v.strip()
             if not v:
@@ -365,6 +397,66 @@ class Settings(BaseSettings):
                 return json.loads(v)
             return [o.strip() for o in v.split(",") if o.strip()]
         return v
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_mysql_connection(cls, values: object) -> object:
+        # Resolve once, before defaults are applied. A settings roundtrip must
+        # not turn implicit PG defaults into new MySQL credentials.
+        if not isinstance(values, dict) or values.get("sag_relational_provider") != "mysql":
+            return values
+        fields = ("host", "port", "user", "password", "database")
+        if (
+            values.get("sag_vector_provider") == "pgvector"
+            or any(f"sag_mysql_{key}" in values for key in fields)
+            or not any(f"sag_pg_{key}" in values for key in fields)
+        ):
+            return values
+        migrated = dict(values)
+        for key in fields:
+            name = f"sag_pg_{key}"
+            # A forwarded MySQL endpoint can explicitly use the default PG port.
+            if key != "port" or name in values:
+                migrated[f"sag_mysql_{key}"] = values.get(name, cls.model_fields[name].default)
+        return migrated
+
+    @field_validator("sag_es_hosts")
+    @classmethod
+    def _validate_es_hosts(cls, hosts: list[str]) -> list[str]:
+        for host in hosts:
+            try:
+                parsed = urlsplit(host)
+                port = parsed.port
+            except ValueError:
+                raise ValueError("Elasticsearch 地址格式无效") from None
+            if (
+                not host.startswith(("http://", "https://"))
+                or not parsed.hostname
+                or port == 0
+                or any(char.isspace() for char in host)
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError("Elasticsearch 地址必须是完整的 HTTP(S) URL，不能包含凭据、查询参数或片段")
+        return hosts
+
+    @field_validator("sag_es_username", "sag_es_password", "sag_es_ca_certs", "sag_es_client_cert", "sag_es_client_key")
+    @classmethod
+    def _blank_es_option(cls, value: str | None) -> str | None:
+        return value or None
+
+    @model_validator(mode="after")
+    def _validate_es_connection(self):
+        if bool(self.sag_es_username) != bool(self.sag_es_password):
+            raise ValueError("Elasticsearch 用户名和密码必须同时设置")
+        if bool(self.sag_es_client_cert) != bool(self.sag_es_client_key):
+            raise ValueError("Elasticsearch 客户端证书和私钥必须同时设置")
+        if self.sag_es_username or self.sag_es_client_cert or self.sag_es_ca_certs:
+            if not self.sag_es_verify_certs or any(not host.startswith("https://") for host in self.sag_es_hosts):
+                raise ValueError("使用 Elasticsearch 凭据或证书时，所有地址必须启用 HTTPS 并验证服务端证书")
+        return self
 
     @field_validator(
         "embedding_dimensions",

@@ -20,7 +20,7 @@ from aimlab.sag.exceptions import (
     StorageSchemaMismatchError,
 )
 from aimlab.sag.operations import OperationResult
-from aimlab.sag.pipeline.errors import SearchStageError
+from aimlab.sag.pipeline import SearchStageError
 
 from sag_api.core.error_taxonomy import ErrorCode, ErrorLayer, ErrorStage
 from sag_api.core.errors import (

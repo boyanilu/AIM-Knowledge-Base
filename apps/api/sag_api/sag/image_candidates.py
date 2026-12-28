@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
 
-from aimlab.sag.multimodal.fingerprints import IMAGE_MIME_TYPES
+from aimlab.sag.multimodal import IMAGE_MIME_TYPES
 
 from sag_api.core.paths import checked_image_stat, long_path
 from sag_api.parsing.mineru_artifacts import (

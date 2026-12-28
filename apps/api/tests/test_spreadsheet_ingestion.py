@@ -5,9 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from aimlab.sag.pipeline import DocumentSource
-from aimlab.sag.pipeline.chunk import ChunkStage
-from aimlab.sag.pipeline.parse import ParseStage
+from aimlab.sag.pipeline import ChunkStage, DocumentSource, ParseStage
 from document_requests import document_request
 from openpyxl import Workbook
 

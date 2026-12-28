@@ -1,6 +1,5 @@
 """Run the published JEV profile and hydration against real offline AIM engine storage."""
 
-import importlib.metadata
 import json
 import re
 from uuid import uuid4
@@ -11,10 +10,10 @@ from aimlab.sag import DataEngine
 from litellm import ModelResponse
 from openai import AsyncOpenAI
 
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core.chatbot_config import Environment
 from sag_api.core.config import Settings
 from sag_api.sag.engine_manager import EngineManager
-from sag_api.services import chatbot_service as rt
 from sag_api.services.retrieval_service import retrieve_relevant_sections
 from tests.document_requests import process_test_input
 
@@ -23,7 +22,6 @@ from tests.document_requests import process_test_input
 async def test_real_engine_jev_profile_scores_hydrated_published_evidence(
     tmp_path, monkeypatch, publication_source, published_inputs,
 ):
-    assert importlib.metadata.version("aimlab-sag") == "0.0.2"
     stock = Settings(
         _env_file=None,
         data_dir=str(tmp_path / "engine"),

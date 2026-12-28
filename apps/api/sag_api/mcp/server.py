@@ -246,7 +246,7 @@ def build_source_mcp(
                 from sag_api.sag.image_vectors import is_image_embedding_enabled
                 from sag_api.services.image_retrieval import ImageQuery, recall_images
 
-                runtime_settings = getattr(scope.engine_manager, "_settings", runtime_defaults)
+                runtime_settings = getattr(scope.engine_manager, "settings", runtime_defaults)
                 if is_image_embedding_enabled(runtime_settings):
                     request = ImageQuery(
                         text=normalized,
@@ -552,11 +552,11 @@ def _stdio_vector_reader(engine_manager: EngineManager, deployment: Settings) ->
 
 async def serve_stdio(source_id: str | None = None) -> None:
     """运行 stdio server；未提供 source_id 时开放全部未隐藏信源。"""
+    from sag_api.core.chatbot_runtime import SettingsView
     from sag_api.core.config import settings
     from sag_api.core.db import SessionLocal
     from sag_api.core.litellm_policy import install_litellm_policy, uninstall_litellm_policy
     from sag_api.sag import EngineManager
-    from sag_api.services.chatbot_service import SettingsView
     from sag_api.services.settings_service import apply_startup_overrides
     from sag_api.services.source_service import list_mcp_scope_sources
     from sag_api.upgrades.active_engine import ActiveEngineStore

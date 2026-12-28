@@ -310,8 +310,8 @@ export function SearchPanel({
   }, [search]);
 
   function changeStrategy(value: SearchStrategy) {
-    if (value === search.strategy) return;
     search.setStrategy(value);
+    if (value === search.strategy) return;
     const activeQuery = search.query.trim() || (search.imageAttachment ? "" : search.lastQuery);
     if ((search.result !== null || search.busy) && (activeQuery || search.imageAttachment)) {
       void executeSearch({

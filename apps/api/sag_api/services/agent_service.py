@@ -90,7 +90,7 @@ async def _image_evidence_current(context: HostToolContext, trace: list[dict]) -
         return True
 
     def same_generation() -> bool:
-        runtime_settings = getattr(context.engine_manager, "_settings", settings)
+        runtime_settings = getattr(context.engine_manager, "settings", settings)
         return context.image_generation == getattr(runtime_settings, "active_vector_generation", None)
 
     if not same_generation():
@@ -163,7 +163,7 @@ async def generate_stream(
         async with session_factory() as current:
             return await resolve_sources(current, agent, plan.source_ids)
 
-    runtime_settings = getattr(engine_manager, "_settings", settings)
+    runtime_settings = getattr(engine_manager, "settings", settings)
     image_turn = None
     if plan.attachments:
         from sag_api.services.chat_image_retrieval import ImageTurn

@@ -357,7 +357,7 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
         from sag_api.tools.builtin import SearchContextTool, knowledge_search_strategy
 
         knowledge_search = isinstance(host_tool, SearchContextTool)
-        configuration = getattr(host_context.engine_manager, "_settings", settings)
+        configuration = getattr(host_context.engine_manager, "settings", settings)
         strategy = knowledge_search_strategy(host_context.persona, configuration)
         # Keep this run's mode stable while the model prepares the tool call.
         host_context = replace(host_context, persona={**host_context.persona, "search_strategy": strategy})

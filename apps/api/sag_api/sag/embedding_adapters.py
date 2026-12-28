@@ -1,6 +1,6 @@
 """Select the engine's native adapter or retain the configured text provider."""
 
-from aimlab.sag.multimodal.embedding import DashScopeEmbeddingAdapter, is_qwen_vl_embedding
+from aimlab.sag.multimodal import DashScopeEmbeddingAdapter, is_qwen_vl_embedding
 
 from sag_api.core.embedding_policy import with_embedding_batch_limit
 

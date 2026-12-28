@@ -20,6 +20,7 @@ from sqlalchemy.orm import aliased, undefer
 from sag_api import __version__
 from sag_api.branding import DEFAULT_AGENT_AVATAR, DEFAULT_AGENT_NAME
 from sag_api.core.attachments import ATTACHMENT_ID_RE, attachment_path, media_type_for_attachment
+from sag_api.core.chatbot_runtime import query_operation
 from sag_api.core.config import settings
 from sag_api.core.error_taxonomy import ErrorCode
 from sag_api.core.errors import ConfigurationError, ConflictError, NotFoundError, ValidationError
@@ -29,7 +30,6 @@ from sag_api.enums import BindingTargetType, MessageRole, MessageStatus
 from sag_api.generation import build_agent_messages, build_prompt_preview
 from sag_api.generation.prompt import estimate_tokens, prepare_image_input
 from sag_api.sag import EngineManager
-from sag_api.services.chatbot_service import query_operation
 from sag_api.services.source_service import search_source_candidates
 
 _DEFAULT_TITLES = {"新会话", "New chat"}
@@ -153,7 +153,7 @@ async def create_agent(session: AsyncSession, *, name: str, avatar: str = "", pe
     if not name:
         raise ValidationError("Agent 名称不能为空")
     if persona is not None and persona.get("search_strategy") == "multi_jev":
-        EngineManager.require_jev_capabilities(settings)
+        await EngineManager.require_jev_capabilities(settings)
     agent = Agent(name=name, avatar=avatar or name[:1], persona=persona or {})
     session.add(agent)
     await session.commit()
@@ -171,7 +171,7 @@ async def update_agent(
 ) -> Agent:
     agent = await get_agent(session, agent_id)
     if persona is not None and persona.get("search_strategy") == "multi_jev":
-        EngineManager.require_jev_capabilities(settings)
+        await EngineManager.require_jev_capabilities(settings)
     if name is not None:
         agent.name = name
     if avatar is not None:
@@ -598,7 +598,7 @@ async def prepare_ask(
 
     history = await _history(session, thread.id, exclude_id=user_msg.id)
     # 历史预算 = 上下文窗口的 40%（其余留给工具轮/回答）
-    from sag_api.services.chatbot_service import manager, operation
+    from sag_api.core.chatbot_runtime import manager, operation
 
     active = operation.get() or manager.snapshot()
     history = await compress_history(history, llm=llm, budget_tokens=int(active.settings.llm_context_window * 0.4))

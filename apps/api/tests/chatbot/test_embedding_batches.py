@@ -5,9 +5,9 @@ import json
 import httpx
 import pytest
 from aimlab.sag.config import EmbeddingConfig
-from aimlab.sag.core.adapters import registry
 
 from sag_api.core.chatbot_config import Environment
+from sag_api.sag.adapters import build_adapters
 
 VL_PATH = "/services/embeddings/multimodal-embedding/multimodal-embedding"
 
@@ -67,7 +67,7 @@ def create_adapter(isolate, model, endpoint, *, query=False, keyless=False):
                 "SAG_CHATBOT_EMBEDDING_BASE_URL": endpoint,
             }
         )
-    return registry.create_embedding(
+    return build_adapters().create_embedding(
         config=EmbeddingConfig(
             model=model,
             api_key="durable-key",

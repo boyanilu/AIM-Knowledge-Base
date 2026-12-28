@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tomllib
 from importlib.metadata import distribution
@@ -12,6 +13,13 @@ from PyInstaller.utils.hooks import (
 )
 
 project_root = Path(SPECPATH).parent
+
+# In a venv based on Conda, _ssl.pyd and the OpenSSL DLLs live in
+# different directories. Resolve dependencies from that interpreter before
+# searching unrelated installations inherited from the build host.
+conda_bin = Path(sys.base_prefix) / "Library" / "bin"
+if sys.platform == "win32" and conda_bin.is_dir():
+    os.environ["PATH"] = os.pathsep.join((str(conda_bin), os.environ.get("PATH", "")))
 
 # Different AIM commits can share a version. Check the locked source before
 # collecting modules, including when PyInstaller is invoked without Electron.

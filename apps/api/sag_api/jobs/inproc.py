@@ -397,6 +397,16 @@ class InProcessAsyncQueue(JobQueue):
             self._maintenance.dispatched.pop(source_id, None)
         return bool(active)
 
+    async def _release_maintenance_lease(self, source_id: str) -> None:
+        """Retry the original admission pause even if the source was switched or deleted."""
+        leases = self._maintenance.leases
+        if source_id not in leases:
+            return
+        lease = leases[source_id]
+        await self._engine_manager.end_document_maintenance(lease)
+        if leases.get(source_id) is lease:
+            leases.pop(source_id, None)
+
     async def _coordinate_source_maintenance(self, source_id: str) -> None:
         """Wait for a maintenance window without consuming a job worker."""
         from sag_api.db.models import Source
@@ -412,16 +422,13 @@ class InProcessAsyncQueue(JobQueue):
                     if source is None:
                         return
                     source_config_id = source.sag_source_config_id
-                await self._engine_manager.begin_document_maintenance(
+                self._maintenance.leases[source_id] = await self._engine_manager.begin_document_maintenance(
                     source_config_id,
                     source=source,
                 )
                 window_open = True
                 if not self.source_maintenance_requested(source_id):
-                    await self._engine_manager.end_document_maintenance(
-                        source_config_id,
-                        source=source,
-                    )
+                    await self._release_maintenance_lease(source_id)
                     return
                 self._maintenance.ready.add(source_id)
                 await self._dispatch_next_maintenance(source_id)
@@ -438,10 +445,7 @@ class InProcessAsyncQueue(JobQueue):
             except asyncio.CancelledError:
                 if window_open and source is not None:
                     try:
-                        await self._engine_manager.end_document_maintenance(
-                            source_config_id,
-                            source=source,
-                        )
+                        await self._release_maintenance_lease(source_id)
                     except Exception:  # noqa: BLE001 - stop() retries ready windows
                         self._maintenance.ready.add(source_id)
                         log.exception(
@@ -459,10 +463,7 @@ class InProcessAsyncQueue(JobQueue):
                     self._maintenance.ready.add(source_id)
                     while source_id in self._maintenance.ready:
                         try:
-                            await self._engine_manager.end_document_maintenance(
-                                source_config_id,
-                                source=source,
-                            )
+                            await self._release_maintenance_lease(source_id)
                             self._maintenance.ready.discard(source_id)
                         except asyncio.CancelledError:
                             raise
@@ -653,7 +654,6 @@ class InProcessAsyncQueue(JobQueue):
                             blocked.payload = payload
                             candidate_ready_ids.add(blocked.id)
                         await session.commit()
-                    source = candidate_source
                     ready_ids = candidate_ready_ids
                     break
                 except asyncio.CancelledError:
@@ -668,12 +668,9 @@ class InProcessAsyncQueue(JobQueue):
             # Persist wake-ups before reopening engine admission. A restart can
             # recover this durable state even if cancellation happens before the
             # in-memory enqueue below.
-            while source_id in self._maintenance.ready and source is not None:
+            while source_id in self._maintenance.leases:
                 try:
-                    await self._engine_manager.end_document_maintenance(
-                        source.sag_source_config_id,
-                        source=source,
-                    )
+                    await self._release_maintenance_lease(source_id)
                     break
                 except asyncio.CancelledError:
                     raise
@@ -805,26 +802,11 @@ class InProcessAsyncQueue(JobQueue):
         self._retry_tasks.clear()
         self._workers.clear()
 
-        ready_source_ids = tuple(self._maintenance.ready)
-        if ready_source_ids:
-            from sag_api.db.models import Source
-
-            sources = {}
+        for source_id in tuple(self._maintenance.leases):
             try:
-                async with self._session_factory() as session:
-                    sources = {source_id: await session.get(Source, source_id) for source_id in ready_source_ids}
-            except Exception:  # noqa: BLE001 - shutdown must continue closing resources
-                log.exception("停机读取信源维护窗口失败，继续关闭队列")
-            for source_id, source in sources.items():
-                if source is None:
-                    continue
-                try:
-                    await self._engine_manager.end_document_maintenance(
-                        source.sag_source_config_id,
-                        source=source,
-                    )
-                except Exception:  # noqa: BLE001 - one source must not abort shutdown
-                    log.exception("停机释放信源维护窗口失败 source=%s", source_id)
+                await self._release_maintenance_lease(source_id)
+            except Exception:  # noqa: BLE001 - one source must not abort shutdown
+                log.exception("停机释放信源维护窗口失败 source=%s", source_id)
         self._universe_user_locks.clear()
         self._maintenance.jobs.clear()
         self._maintenance.ready.clear()

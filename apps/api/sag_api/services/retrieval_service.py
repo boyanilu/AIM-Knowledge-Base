@@ -354,7 +354,7 @@ async def retrieve_relevant_sections(
     """One retrieval contract for search UI and the Agent's search_context tool."""
 
     total_start = time.perf_counter()
-    configuration = getattr(engine_manager, "_settings", settings)
+    configuration = getattr(engine_manager, "settings", settings)
     requested_strategy = strategy or configuration.search_strategy
     mode = normalize_search_strategy(requested_strategy)
     if mode == "multi_jev":

@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
-
-from aimlab.sag.core.ai.jev import JevClient
+from aimlab.sag.core.adapters import probe_jev
 from aimlab.sag.exceptions import AIAuthError, AIInvalidRequestError, AITransientError, LLMContextLengthError
 from pydantic import BaseModel
 
@@ -20,22 +18,11 @@ async def probe_jev_connection(configuration: Settings) -> JevConnectionTestResu
     """Score synthetic evidence without persisting settings or exposing provider errors."""
     if not configuration.jev_endpoint:
         return JevConnectionTestResult(ok=False, message="尚未配置 JEV 完整服务地址")
-    client = JevClient(
-        endpoint=configuration.jev_endpoint,
-        model=configuration.jev_model,
-        api_key=configuration.jev_api_key or "",
-        timeout=configuration.jev_ranking_timeout_seconds,
-        max_retries=0,
-    )
     try:
-        await asyncio.wait_for(
-            client.score(
-                "In this synthetic example, where is Cedar's headquarters?",
-                [
-                    {"id": "0", "text": "In this synthetic example, Cedar is headquartered in Harbor City."},
-                    {"id": "1", "text": "A triangle is a shape with three sides."},
-                ],
-            ),
+        await probe_jev(
+            endpoint=configuration.jev_endpoint,
+            model=configuration.jev_model,
+            api_key=configuration.jev_api_key or "",
             timeout=configuration.jev_ranking_timeout_seconds,
         )
         return JevConnectionTestResult(ok=True, message=f"JEV 连接成功 · {configuration.jev_model}")
@@ -49,5 +36,3 @@ async def probe_jev_connection(configuration: Settings) -> JevConnectionTestResu
         return JevConnectionTestResult(ok=False, message="JEV 连接超时、限流或服务暂时不可用")
     except Exception:  # noqa: BLE001 -- provider bodies and URLs can contain credentials.
         return JevConnectionTestResult(ok=False, message="JEV 连接测试失败，请检查服务地址和评分协议")
-    finally:
-        await client.aclose()

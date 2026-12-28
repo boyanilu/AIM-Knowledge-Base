@@ -4,6 +4,7 @@ import asyncio
 import logging
 import time
 import uuid
+from contextlib import AsyncExitStack
 from unittest.mock import AsyncMock
 
 import httpx
@@ -260,8 +261,15 @@ async def test_uploaded_document_reaches_ready_through_background_queue():
                 "time_buckets": [],
             }
 
+    async def remove_record(model, row_id):
+        async with SessionLocal.begin() as session:
+            row = await session.get(model, row_id)
+            if row is not None:
+                await session.delete(row)
+
+    # Drain the queue before cleanup, even when a failed assertion interrupts the upload.
     transport = httpx.ASGITransport(app=app)
-    async with app.router.lifespan_context(app):
+    async with AsyncExitStack() as cleanup, app.router.lifespan_context(app):
         app.state.job_queue._engine_manager = OfflineDocumentEngine()
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
             registered = await client.post(
@@ -274,6 +282,7 @@ async def test_uploaded_document_reaches_ready_through_background_queue():
             )
             assert registered.status_code == 201
             user_id = registered.json()["user"]["id"]
+            cleanup.push_async_callback(remove_record, User, user_id)
             headers = {"Authorization": f"Bearer {registered.json()['access_token']}"}
             created = await client.post(
                 "/api/v1/sources",
@@ -282,6 +291,7 @@ async def test_uploaded_document_reaches_ready_through_background_queue():
             )
             assert created.status_code == 201
             source_id = created.json()["id"]
+            cleanup.push_async_callback(remove_record, Source, source_id)
 
             uploaded = await client.post(
                 f"/api/v1/sources/{source_id}/documents",
@@ -335,27 +345,25 @@ async def test_uploaded_document_reaches_ready_through_background_queue():
             assert source.chunk_count == 2
             assert source.event_count == 2
 
-            for _ in range(200):
+            # Each user in the shared test database gets a refresh. Poll a
+            # single ID until the workers drain before deleting the fixtures.
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
                 async with SessionLocal() as session:
-                    active_universe_jobs = list(
-                        (
-                            await session.scalars(
-                                select(Job).where(
-                                    Job.type == JobType.INDEX_UNIVERSE,
-                                    Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
-                                )
-                            )
-                        ).all()
-                    )
-                if not active_universe_jobs:
+                    active_refresh = await session.scalar(select(Job.id).where(
+                        Job.type == JobType.INDEX_UNIVERSE,
+                        Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+                    ).limit(1))
+                if active_refresh is None:
                     break
-                await asyncio.sleep(0.01)
+                await asyncio.sleep(0.05)
             else:
-                pytest.fail("follow-up universe jobs did not finish")
+                pytest.fail(f"follow-up universe job {active_refresh} did not finish")
 
             async with SessionLocal() as session:
-                source = await session.get(Source, source_id)
-                user = await session.get(User, user_id)
-                await session.delete(source)
-                await session.delete(user)
-                await session.commit()
+                refresh = await session.scalar(select(Job).where(
+                    Job.type == JobType.INDEX_UNIVERSE,
+                    Job.payload["user_id"].as_string() == user_id,
+                ).order_by(Job.created_at.desc(), Job.id.desc()).limit(1))
+                assert refresh is not None and refresh.status is JobStatus.SUCCEEDED
+                assert refresh.payload.get("overview_id")

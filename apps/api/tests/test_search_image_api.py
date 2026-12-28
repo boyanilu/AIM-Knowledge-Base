@@ -32,10 +32,15 @@ _URL = "/api/v1/search/image"
 @pytest.fixture
 async def image_client(publication_body, tmp_path, monkeypatch):
     manager, source, doc = publication_body
-    for config in (settings, manager.settings):
-        monkeypatch.setattr(config, "upload_dir", str(tmp_path))
-        monkeypatch.setattr(config, "embedding_model", "qwen3-vl-embedding")
-        monkeypatch.setattr(config, "embedding_base_url", "https://embedding.invalid/v1")
+    updates = {
+        "upload_dir": str(tmp_path),
+        "embedding_model": "qwen3-vl-embedding",
+        "embedding_base_url": "https://embedding.invalid/v1",
+    }
+    for key, value in updates.items():
+        monkeypatch.setattr(settings, key, value)
+    # publication_body already provisioned the source using the original embedding model.
+    await manager.apply_settings(manager.settings.model_copy(update=updates), reset_engines=True)
     app = create_app()
     app.state.engine_manager = manager
     app.state.llm = None

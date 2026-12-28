@@ -57,7 +57,7 @@ async def workspace(tmp_path, monkeypatch, controller_identity):
     monkeypatch.setattr(tasks, "SessionLocal", sessions)
     monkeypatch.setattr(inproc, "settings", settings)
     engine = UncommittedDocumentManager()
-    engine.settings = engine._settings = settings
+    engine.settings = settings
     engine.get_operation_status = AsyncMock(return_value=None)
     engine.document_processing_identity = AsyncMock(side_effect=AssertionError("unexpected original input check"))
 

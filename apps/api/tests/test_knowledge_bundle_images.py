@@ -122,7 +122,7 @@ async def library(bundle_sessions, tmp_path, monkeypatch, request):
                     heading="Manual", content=markdown, raw_content=markdown, rank=0, chunk_length=len(markdown),
                 ))
             await rebuild_vectors(
-                partition, {}, session_factory=sessions, vector_store=await engine._vector_store(partition, source),
+                partition, {}, session_factory=sessions, vector_store=await engine.get_vector_store(partition, source),
                 embedding_client=await engine.get_sag_embedding(partition, source),
             )
             adapter = image_vectors.build_multimodal_embedding_adapter(config)
@@ -198,6 +198,41 @@ async def _hits(engine, doc, query=_FIRST):
         publications_by_source={doc.source_id: (doc.sag_source_id,)},
         generation=engine.settings.active_vector_generation,
     )
+
+
+async def test_rebuild_reacquires_resources_after_the_staged_partition_is_evicted(library, tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    session, manager, storage, _, doc, _ = library
+    transfer, _ = await _confirm(library, await _export(library, doc.source_id))
+    partition = transfer.checkpoint["restore_targets"][0]["source_config_id"]
+    monkeypatch.setattr(manager, "_cache_size", 1)
+    commit = session.commit
+    evicted = False
+
+    async def commit_and_evict():
+        nonlocal evicted
+        await commit()
+        if transfer.status == OctxTransferStatus.INDEXING and not evicted:
+            other = SimpleNamespace(config={"engine": {"data_dir": str(tmp_path / "other")}})
+            await manager.provision("other", source=other)
+            assert partition not in manager._slots
+            evicted = True
+
+    async def rebuild(partition_id, checkpoint, **kwargs):
+        slot = manager._slots[partition_id]
+        resources = slot.engine.resources
+        assert evicted and kwargs["session_factory"] is resources.relational.session_factory()
+        assert kwargs["embedding_client"] is resources.embedding and kwargs["vector_store"] is resources.vector
+        assert slot.maintenance_requests
+        return await rebuild_vectors(partition_id, checkpoint, **kwargs)
+
+    monkeypatch.setattr(session, "commit", commit_and_evict)
+    monkeypatch.setattr(importer, "rebuild_vectors", rebuild)
+    async with asyncio.timeout(90):
+        await importer.execute_import(session, transfer, storage=storage, engine_manager=manager)
+    assert transfer.status == OctxTransferStatus.READY
 
 
 @pytest.mark.parametrize("action", ["new", "update"])

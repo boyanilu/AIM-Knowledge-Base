@@ -58,10 +58,12 @@ async def main():
                 write(root / "prepared.json", {"checkpoint": event.checkpoint})
                 await asyncio.Event().wait()
 
-    def actual_engine(*args, **kwargs):
-        return DataEngine(*args, observer=observer, **kwargs)
+    original_bind = manager_module.EngineRuntime.bind
 
-    manager_module.DataEngine = actual_engine
+    def actual_bind(*args, **kwargs):
+        return original_bind(*args, observer=observer, **kwargs)
+
+    manager_module.EngineRuntime.bind = actual_bind
     # Public SDK lease configuration only. Business leases retain the real
     # 60-second default; no clock/table/checkpoint is changed after SIGKILL.
     tasks.OperationContext = lambda **kwargs: OperationContext(**kwargs, lease_seconds=30)

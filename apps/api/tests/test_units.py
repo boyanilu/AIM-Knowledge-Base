@@ -336,8 +336,8 @@ def test_litellm_policy_preserves_explicit_reasoning_and_allowed_params():
 
 def test_plain_policy_uses_request_local_settings():
     """Limiting the request context to Responses sends live options to ordinary models."""
+    from sag_api.core.chatbot_runtime import SettingsView
     from sag_api.generation.responses.routing import request_settings
-    from sag_api.services.chatbot_service import SettingsView
 
     stock = Settings(
         _env_file=None, llm_provider="openai", llm_model="plain-test",

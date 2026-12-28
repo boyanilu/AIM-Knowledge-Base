@@ -41,7 +41,7 @@ async def chat(tmp_path, monkeypatch):
         thread = await agent_domain.create_thread(session, agent)
         yield SimpleNamespace(
             session=session, agent=agent, thread=thread, image=image,
-            manager=SimpleNamespace(_settings=settings.model_copy(update={
+            manager=SimpleNamespace(settings=settings.model_copy(update={
                 "embedding_model": "qwen3-vl-embedding", "embedding_base_url": "https://embedding.invalid/v1",
                 "active_vector_generation": None,
             })),
@@ -263,9 +263,9 @@ async def test_formula_verification_sends_only_requested_crop_to_model(chat, pub
 
 @pytest.mark.parametrize("separate", [False, True])
 async def test_model_refusal_survives_provider_sanitization(chat, monkeypatch, caplog, separate):
+    from sag_api.core import chatbot_runtime as rt
     from sag_api.core.chatbot_config import Environment
     from sag_api.generation.chatbot import QueryLLM
-    from sag_api.services import chatbot_service as rt
 
     stock = settings.model_copy(update={"llm_model": "stock-model", "llm_api_key": "stock-key"})
     environment = Environment({
@@ -349,7 +349,7 @@ async def test_tool_turns_do_not_leak_into_final_image_answer(chat, publication_
                 current.hidden = True
                 await chat.session.commit()
             elif outcome == "generation":
-                chat.manager._settings.active_vector_generation = "b" * 32
+                chat.manager.settings.active_vector_generation = "b" * 32
             elif outcome == "replaced":
                 doc.sag_source_id = "replacement"
                 await chat.session.commit()

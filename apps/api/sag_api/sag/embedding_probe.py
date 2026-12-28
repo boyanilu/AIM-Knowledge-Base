@@ -6,7 +6,7 @@ import math
 from typing import NotRequired, TypedDict
 
 from aimlab.sag.config import EmbeddingConfig
-from aimlab.sag.core.adapters.defaults import OpenAIEmbeddingAdapter
+from aimlab.sag.core.adapters import AdapterRegistry
 from aimlab.sag.exceptions import AIAuthError, AIError, AIInvalidRequestError, AITransientError
 
 from sag_api.core.config import Settings
@@ -35,7 +35,8 @@ async def probe_embedding_connection(configuration: Settings) -> EmbeddingConnec
             max_tokens=configuration.embedding_max_tokens,
             timeout=configuration.embedding_timeout,
         )
-        adapter = apply_embedding_policy(OpenAIEmbeddingAdapter(config=config), config)
+        original = AdapterRegistry().create_embedding("openai", config=config)
+        adapter = apply_embedding_policy(original, config)
         try:
             vector = await adapter.generate("SAG embedding connection test")
             if not all(math.isfinite(value) for value in vector):

@@ -1,10 +1,11 @@
 """Chat hydrates only the events selected by JEV, using the real graph reader."""
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
+from aimlab.sag.db.models import Entity, EventEntity, SAGDataSourceManifest, SAGSourceManifest, SourceEvent
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateTable
 
@@ -18,20 +19,18 @@ from sag_api.tools.base import ToolContext
 async def chat_runtime(monkeypatch):
     database = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with database.begin() as connection:
-        for model in (SourceEvent, Entity, EventEntity):
+        for model in (SourceEvent, Entity, EventEntity, SAGDataSourceManifest, SAGSourceManifest):
             await connection.execute(CreateTable(model.__table__))
     sessions = async_sessionmaker(database, expire_on_commit=False)
 
     class Access:
-        async def ensure_read_runtime(self, *_args, **_kwargs):
-            pass
-
-        async def relational_session_factory(self, *_args):
-            return sessions
+        @asynccontextmanager
+        async def relational_groups(self, sources):
+            yield [(sources, sessions)]
 
     reader = ContentReader(Access())
     manager = SimpleNamespace(
-        _settings=SimpleNamespace(search_strategy="multi_jev"),
+        settings=SimpleNamespace(search_strategy="multi_jev"),
         graph_for_sections=reader.graph_for_sections,
     )
     source = SimpleNamespace(id="source", name="Knowledge", sag_source_config_id="cfg")
@@ -199,7 +198,7 @@ async def test_jev_failure_never_starts_parallel_event_recall(monkeypatch, chat_
 
 async def test_non_jev_chat_keeps_vector_event_recall_and_prioritization(monkeypatch, chat_runtime):
     manager, sessions, _source = chat_runtime
-    manager._settings.search_strategy = "vector"
+    manager.settings.search_strategy = "vector"
     async with sessions() as session:
         session.add_all([event("chunk-event"), event("vector-event", rank=1)])
         await session.commit()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from unittest.mock import Mock
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -241,3 +242,69 @@ def test_bad_input_cannot_clear_document_and_read_errors_are_safe(tmp_path, monk
     with pytest.raises(RuntimeError, match="读取失败") as exc:
         index.verify(_SCOPE, 2, {("book.assets", "a.png"): "abc"})
     assert "sensitive" not in str(exc.value)
+
+
+@pytest.mark.parametrize("provider", ["es", "oceanbase"])
+def test_server_images_follow_generation_and_never_use_local_files(tmp_path, monkeypatch, provider):
+    from sag_api.core.config import Settings
+
+    active, parked = uuid4().hex, uuid4().hex
+    config = Settings(
+        _env_file=None, data_dir=str(tmp_path), sag_vector_provider=provider, active_vector_generation=active,
+        sag_es_hosts=["https://es.example:9243"], sag_oceanbase_vector_database="owned_vectors",
+    )
+    base = store.image_index(config, generation=None)
+    current = store.image_index(config)
+    if provider == "es":
+        assert base.store.config.hosts == ["https://es.example:9243"]
+        assert base.store.index == "document_images"
+        assert current.store.index == f"{store.generation_name(active)}-document_images"
+    else:
+        assert base.store.config.database == "owned_vectors"
+        assert current.store.config.database == store.generation_name(active)
+        monkeypatch.setattr(store.ImageIndex, "database_exists", lambda self, name: name == "existing")
+        assert not store.generation_exists(config, parked)
+
+    names = [store.generation_name(active), store.generation_name(parked), "other", "aim_vectors_bad"]
+    monkeypatch.setattr(store.ImageIndex, "generation_names", lambda self: names)
+    indexes = list(store.deletion_indexes(config, str(tmp_path), None, all_generations=True))
+    assert len(indexes) == 3 and all(type(index.store) is type(base.store) for index in indexes)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("provider", ["lancedb", "pgvector", "es", "oceanbase"])
+def test_single_generation_deletion_uses_the_same_destination_as_reads(tmp_path, monkeypatch, provider):
+    from sag_api.core.config import Settings
+    from sag_api.sag.image_vectors import delete_by_document, delete_by_documents, delete_by_source
+
+    config = Settings(
+        _env_file=None, data_dir=str(tmp_path), sag_vector_provider=provider, active_vector_generation=uuid4().hex,
+    )
+    opened = Mock()
+    monkeypatch.setattr(store.ImageIndex, "open", opened)
+    for selection in ({}, {"generation": None}, {"generation": uuid4().hex}):
+        store.image_index(config, **selection)
+        expected = opened.call_args
+        for delete, target in (
+            (delete_by_document, _DOCUMENT), (delete_by_documents, [_DOCUMENT]), (delete_by_source, _SOURCE),
+        ):
+            opened.reset_mock()
+            delete(str(tmp_path), target, settings=config, strict=True, all_generations=False, **selection)
+            assert opened.call_args_list == [expected]
+
+
+def test_postgres_generation_registration_keeps_the_original_owner(tmp_path, monkeypatch):
+    from sag_api.core.config import Settings
+
+    active = uuid4().hex
+    config = Settings(
+        _env_file=None, data_dir=str(tmp_path), sag_vector_provider="pgvector",
+        sag_pg_database="original", active_vector_generation=active,
+    )
+    open_index = Mock()
+    open_index.return_value.register_generation.return_value = False
+    monkeypatch.setattr(store.ImageIndex, "open", open_index)
+    with pytest.raises(store.DatabaseError, match="目标库不存在"):
+        store.register_image_generation(config, active)
+    assert open_index.call_args.args[0].connection.database == "original"
+    open_index.return_value.register_generation.assert_called_once_with(store.generation_name(active))

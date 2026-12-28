@@ -5,7 +5,6 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from aimlab.sag.core.adapters.models import VectorRecord
 from aimlab.sag.db.models import (
     Article,
     ArticleSection,
@@ -17,6 +16,7 @@ from aimlab.sag.db.models import (
     SourceChunk,
     SourceEvent,
 )
+from aimlab.sag.storage import VectorRecord
 from sqlalchemy import delete, insert, select
 
 from sag_api.core.config import Settings
@@ -26,7 +26,6 @@ from sag_api.enums import DocumentStatus
 from sag_api.sag import EngineManager
 from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
 from sag_api.sag.source_version import capture, drop_partition, materialize, verify_partition
-from sag_api.sag.source_version_vectors import SnapshotVectorBatch
 from tests.test_document_durable_processing import admitted_document_task as admitted_document_task
 
 
@@ -34,7 +33,7 @@ async def _graph(manager):
     source = Source(id="demo", name="资料", sag_source_config_id=uuid4().hex)
     config = source.sag_source_config_id
     sessions = await manager.get_sag_session_factory(config, source)
-    vector = await manager._vector_store(config, source)
+    vector = await manager.get_vector_store(config, source)
     docs = [
         Document(
             source_id=source.id, sag_source_id=key, is_active=True, status=DocumentStatus.READY,
@@ -185,8 +184,8 @@ async def test_native_version_reuses_vectors_and_restores_only_visible_records(
             assert records[new].payload["data_source_id"] == target
     # Even on an ID collision the fast path may never overwrite live entries.
     legacy.vectors["content_vector"] = _VECTOR
-    with pytest.raises(ValueError, match="batch insert"):
-        await vector.upsert("source_chunks", SnapshotVectorBatch([legacy]))
+    receipt = await vector.insert_many("source_chunks", [legacy])
+    assert receipt.failure_count == 1 and not receipt.succeeded_ids
     unchanged, = await vector.get_many("source_chunks", ["c-legacy"])
     assert unchanged.vectors["content_vector"] == _VECTOR[::-1]
     del record.vectors["content_vector"]
@@ -225,19 +224,122 @@ async def test_missing_vectors_require_rebuild_and_incomplete_graph_is_rejected(
     await verify_partition(manager, source, target, {mapping["new"]: (1, 2), mapping["legacy"]: (1, 0)})
 
 
-async def test_sweep_finds_partial_bulk_writes_after_refresh():
-    from types import SimpleNamespace
+async def test_managed_version_delete_needs_no_second_sweep(manager, monkeypatch):
     from unittest.mock import AsyncMock
 
-    from sag_api.sag.source_version import _sweep_orphans
+    source, _, sessions, vector = await _graph(manager)
+    retired = uuid4().hex
+    async with sessions.begin() as session:
+        session.add(DataSource(id=retired, name=retired))
+    record = VectorRecord("partial", {"data_source_id": retired}, {"vector": _VECTOR})
+    assert (await vector.upsert("entity_vectors", [record])).success_count == 1
+    extra_sweep = AsyncMock()
+    monkeypatch.setattr("sag_api.sag.source_version.sweep_partition_vectors", extra_sweep)
+    await drop_partition(manager, source, retired)
+    extra_sweep.assert_not_awaited()
+    assert not await vector.get_many("entity_vectors", ["partial"])
 
-    vector = AsyncMock()
-    vector.schema_object_names.return_value = {"source_chunks"}
-    hit = SimpleNamespace(id="partial", payload={"data_source_id": "failed"})
-    vector.query.side_effect = lambda *_: [hit] if vector.publish.await_count and not vector.delete.await_count else []
-    vector.delete.return_value = SimpleNamespace(success_count=1, failure_count=0)
-    await _sweep_orphans(vector, "failed")
-    vector.delete.assert_awaited_once_with("source_chunks", ("partial",))
+
+async def test_version_gc_cannot_follow_a_reset_to_a_different_store(manager, monkeypatch, tmp_path):
+    from aimlab.sag.storage import partition_exists
+
+    from sag_api.core.errors import ConfigurationError
+
+    source, *_ = await _graph(manager)
+    retired = uuid4().hex
+    await manager.provision(retired, source)
+    delete = manager.delete_data
+
+    async def reset_before_admission(request, **kwargs):
+        moved = manager.settings.model_copy(update={"data_dir": str(tmp_path / "other")})
+        await manager.apply_settings(moved, reset_engines=True)
+        await manager.provision(retired, source)
+        return await delete(request, **kwargs)
+
+    monkeypatch.setattr(manager, "delete_data", reset_before_admission)
+    with pytest.raises(ConfigurationError, match="存储配置已变化"):
+        await drop_partition(manager, source, retired, resource_id=uuid4().hex)
+    async with manager.read(retired, source) as current:
+        assert await partition_exists(current.resources.relational.session_factory(), retired)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_version_gc_replays_interrupted_range_delete(manager, monkeypatch, legacy):
+    from lancedb.table import AsyncTable
+
+    from sag_api.core.errors import ConflictError, UpstreamError
+
+    source, _, sessions, vector = await _graph(manager)
+    retired, resource_id = uuid4().hex, uuid4().hex
+    async with sessions.begin() as session:
+        session.add(DataSource(id=retired, name=retired))
+    await vector.upsert("entity_vectors", [
+        VectorRecord(key, {"data_source_id": partition}, {"vector": _VECTOR})
+        for key, partition in (("retired", retired), ("active", source.sag_source_config_id))
+    ])
+    original = AsyncTable.delete
+
+    async def lose_ack(table, predicate):
+        result = await original(table, predicate)
+        if table.name == "entity_vectors":
+            raise OSError("lost vector acknowledgement")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncTable, "delete", lose_ack)
+        with pytest.raises(UpstreamError) as failed:
+            await drop_partition(manager, source, retired, resource_id=None if legacy else resource_id)
+    assert failed.value.retryable
+    await manager.release(retired)
+    async with sessions() as session:
+        assert await session.get(DataSource, retired) is not None
+
+    if not legacy:
+        with pytest.raises(ConflictError, match="快照资源不匹配"):
+            await drop_partition(manager, source, retired, resource_id=uuid4().hex)
+    await drop_partition(manager, source, retired, resource_id=resource_id)
+    async with sessions() as session:
+        assert await session.get(DataSource, retired) is None
+    assert [row.id for row in await vector.get_many("entity_vectors", ["retired", "active"])] == ["active"]
+
+
+async def test_version_gc_recovers_after_relation_commit_without_recreating_owner(manager):
+    from aimlab.sag.db import SAGOperation
+    from aimlab.sag.exceptions import StorageError
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    from sag_api.core.errors import UpstreamError
+
+    source, _, sessions, _ = await _graph(manager)
+    retired, resource = uuid4().hex, uuid4().hex
+    async with sessions.begin() as session:
+        session.add(DataSource(id=retired, name=retired))
+
+    def interrupt_receipt(session, *_):
+        for row in session.dirty:
+            if isinstance(row, SAGOperation) and row.data_source_id == retired and row.checkpoint == "ready":
+                raise StorageError("final receipt unavailable", retryable=True)
+
+    event.listen(Session, "before_flush", interrupt_receipt)
+    try:
+        with pytest.raises(UpstreamError) as failed:
+            await drop_partition(manager, source, retired, resource_id=resource)
+        assert failed.value.retryable
+    finally:
+        event.remove(Session, "before_flush", interrupt_receipt)
+    await manager.release(retired)
+    operations = select(SAGOperation).where(SAGOperation.data_source_id == retired)
+    async with sessions() as session:
+        assert await session.get(DataSource, retired) is None
+        interrupted = (await session.scalars(operations)).one()
+        assert interrupted.checkpoint == "relations_deleted"
+    await drop_partition(manager, source, retired, resource_id=resource)
+    async with sessions() as session:
+        assert await session.get(DataSource, retired) is None
+        completed = (await session.scalars(operations)).one()
+        assert completed.operation_id == interrupted.operation_id
+        assert completed.status == "succeeded" and completed.checkpoint == "ready"
 
 
 async def test_orphan_vector_cleanup_never_provisions_a_retired_partition(manager):
@@ -300,7 +402,7 @@ async def test_version_holding_source_lease_can_finish_during_delete_maintenance
             while slot.concurrent_allowed.is_set():
                 await asyncio.sleep(0)
             assert not pending.done() and not slot.idle.is_set()
-        await pending
+        lease = await pending
     try:
         async with asyncio.timeout(3), manager.version_resources(source):
             assert slot.lock.locked() and slot.concurrent_users == 0
@@ -318,11 +420,12 @@ async def test_version_holding_source_lease_can_finish_during_delete_maintenance
             async with manager.version_resources(source):
                 pytest.fail("storage configured for a different directory was borrowed")
     finally:
-        await manager.end_document_maintenance(active, source)
+        await manager.end_document_maintenance(lease)
     assert slot.concurrent_allowed.is_set() and slot.maintenance_requests == 0
 
 
-async def test_invalid_publication_and_dangling_links_never_become_versions(tmp_path, manager):
+@pytest.mark.parametrize("chunk_id", ["c-old", "c-legacy"])
+async def test_invalid_publication_and_dangling_links_never_become_versions(tmp_path, manager, chunk_id):
     source, docs, sessions, _ = await _graph(manager)
     docs[0].control_revision = 0
     with pytest.raises(ValueError, match="inputs"):
@@ -330,7 +433,7 @@ async def test_invalid_publication_and_dangling_links_never_become_versions(tmp_
     docs[0].control_revision = 1
     async with sessions.begin() as session:
         event = await session.get(SourceEvent, "child")
-        event.chunk_id = "c-old"
+        event.chunk_id = chunk_id
     with pytest.raises(ValueError, match="reference"):
         await capture(manager, source, docs, tmp_path, include_vectors=False)
 

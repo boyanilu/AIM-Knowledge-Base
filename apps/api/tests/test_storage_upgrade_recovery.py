@@ -7,10 +7,48 @@ from pathlib import Path
 
 import pytest
 
+from sag_api.upgrades import detector
 from sag_api.upgrades.backup import create_backup, create_sqlite_backup
 from sag_api.upgrades.detector import _relational_probe
 from sag_api.upgrades.fresh_workspace import _metadata_snapshot_is_valid
 from sag_api.upgrades.types import StorageLayout
+
+
+def test_probe_sees_committed_wal_without_checkpointing_or_reading_uncommitted_changes(tmp_path: Path) -> None:
+    path = tmp_path / "sag.db"
+    wal = tmp_path / "sag.db-wal"
+    with closing(sqlite3.connect(path)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE sag_schema_meta (id INTEGER PRIMARY KEY, schema_version TEXT)")
+        writer.execute("INSERT INTO sag_schema_meta VALUES (1, 'previous')")
+        writer.commit()
+        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        writer.execute("UPDATE sag_schema_meta SET schema_version='current'")
+        writer.commit()
+        writer.execute("UPDATE sag_schema_meta SET schema_version='pending'")
+        before = path.read_bytes(), wal.read_bytes()
+        assert _relational_probe(path)[1] == "current"
+        assert (path.read_bytes(), wal.read_bytes()) == before
+
+
+def test_probe_rejects_stale_schema_if_a_writer_arrives_during_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "sag.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE documents (id INTEGER)")
+    read_columns = detector._table_columns
+
+    def add_table(db: sqlite3.Connection, table: str) -> set[str]:
+        columns = read_columns(db, table)
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute("CREATE TABLE changes (id INTEGER)")
+        return columns
+
+    monkeypatch.setattr(detector, "_table_columns", add_table)
+    with pytest.raises(sqlite3.OperationalError, match="changed during storage inspection"):
+        _relational_probe(path)
 
 
 def test_storage_probe_and_backup_treat_uri_characters_as_filename_data(tmp_path: Path) -> None:

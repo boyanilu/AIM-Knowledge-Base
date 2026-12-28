@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import zipfile
@@ -422,7 +423,7 @@ async def test_fresh_workspace_repairs_the_same_target_after_interrupted_initial
         await _seed_all_domains(session_factory)
 
         with pytest.raises(RuntimeError, match="interrupted"):
-            await adapter.create(context)
+            await asyncio.wait_for(adapter.create(context), timeout=60)
 
         journal = json.loads(journal_path.read_text(encoding="utf-8"))
         target = Path(journal["target_engine"])

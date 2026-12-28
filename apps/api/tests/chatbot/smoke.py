@@ -63,9 +63,10 @@ import litellm
 from openai import AsyncOpenAI
 
 from sag_api.api.v1.system import _capabilities
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core.config import settings
 from sag_api.main import create_app
-from sag_api.services import chatbot_service as rt
+from sag_api.sag.query_adapters import ScopedAdapter
 
 requests = []
 clients = []
@@ -105,34 +106,35 @@ async def run():
     async with app.router.lifespan_context(app):
         assert rt.manager.loaded and app.state.llm.configured
         from aimlab.sag.config import EmbeddingConfig, LLMConfig
-        from aimlab.sag.core.adapters import registry
 
-        durable = registry.create_llm(
+        from sag_api.sag.adapters import build_adapters
+
+        durable = build_adapters().create_llm(
             config=LLMConfig(
                 provider="litellm",
                 model=settings.routed_llm_model,
                 api_key=settings.llm_api_key,
             )
         )
-        embedding = registry.create_embedding(
+        embedding = build_adapters().create_embedding(
             config=EmbeddingConfig(
                 model=settings.embedding_model,
                 api_key=settings.embedding_api_key,
                 schema_dimensions=3,
             )
         )
-        assert isinstance(durable, rt.ScopedAdapter)
+        assert isinstance(durable, ScopedAdapter)
         assert durable.original._model_config["api_key"] == "stock-key"
         assert embedding.original._config.api_key == "stock-embedding-key"
         if mode == "disabled":
-            assert _capabilities()["llm_model"] == "stock-model"
+            assert (await _capabilities())["llm_model"] == "stock-model"
             assert rt.manager.snapshot().settings.routed_llm_model == settings.routed_llm_model
         else:
             with patch("openai.AsyncOpenAI", sdk), patch("sag_api.generation.llm._litellm_completion", completion):
                 async with rt.manager.scope(query=True):
                     assert await app.state.llm.complete([{"role": "user", "content": "ping"}]) == "smoke-ok"
                     assert await embedding.generate("query") == [1.0, 2.0, 3.0]
-                    assert _capabilities()["context_window"] == 111000
+                    assert (await _capabilities())["context_window"] == 111000
                 assert {request.url.host for request in requests} == {"query.invalid", "query-embedding.invalid"}
                 assert all(client.is_closed for client in clients)
             assert settings.llm_api_key == "stock-key"

@@ -9,20 +9,24 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from aimlab.sag.pipeline import RankingOptions, SearchOptions, SearchOutputOptions, SearchRequest, SearchScope
+from aimlab.sag.pipeline import (
+    RankingOptions,
+    SearchOptions,
+    SearchOutputOptions,
+    SearchRequest,
+    SearchScope,
+    VectorRecallResult,
+)
 
+from sag_api.core.chatbot_runtime import query_operation
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
-from sag_api.core.errors import ServiceUnavailableError
+from sag_api.core.errors import ConfigurationError, ServiceUnavailableError
 from sag_api.core.logging import get_logger
-from sag_api.sag._timings_probe import capture_scope as _timings_capture_scope
-from sag_api.sag._timings_probe import release_scope as _timings_release_scope
 from sag_api.sag.dto import RetrievedSection, SearchOutcome
 from sag_api.sag.errors import map_sag_errors
-from sag_api.services.chatbot_service import query_operation
 
 if TYPE_CHECKING:
     from sag_api.core.config import Settings
@@ -45,18 +49,6 @@ def _jev_sort_key(section: RetrievedSection) -> tuple[int, float]:
     channel = section.metadata.get("score_source")
     priority = {"jev": 0, "event_score": 1, "query_chunk_fallback": 2}.get(channel, 3)
     return priority, -section.score if priority < 3 else 0.0
-
-
-def _input_scope_filter(data_source_ids: list[str], source_ids_by_config: dict[str, tuple[str, ...]] | None):
-    """Keep each input allowlist bound to its storage range before vector limits."""
-    from aimlab.sag.core.adapters.models import Filter
-
-    if source_ids_by_config is None:
-        return Filter.one_of("data_source_id", tuple(data_source_ids))
-    return Filter.any(*(
-        Filter.all(Filter.eq("data_source_id", scid), Filter.one_of("source_id", source_ids_by_config[scid]))
-        for scid in data_source_ids if source_ids_by_config.get(scid)
-    ))
 
 
 class SearchReader:
@@ -96,7 +88,7 @@ class SearchReader:
             # The timeout must include waiting for the per-source lock. Otherwise
             # concurrent searches can queue forever before the timed region starts.
             with map_sag_errors(stage=ErrorStage.RETRIEVE, search_strategy=strategy):
-                async with self._access.use(source_config_id, source) as engine:
+                async with self._access.read(source_config_id, source) as engine:
                     return await engine.search(
                         SearchRequest(
                             query=query,
@@ -113,8 +105,6 @@ class SearchReader:
                         )
                     )
 
-        # 开一个 timings 桶,捕获 SAG 检索链内部的每 step 耗时(见 _timings_probe)。
-        bucket, token = _timings_capture_scope()
         try:
             result = await asyncio.wait_for(run(), timeout)
         except TimeoutError as error:
@@ -123,8 +113,6 @@ class SearchReader:
                     "JEV 检索超时，请稍后重试", layer=ErrorLayer.ENGINE, stage=ErrorStage.RETRIEVE,
                 ) from error
             raise
-        finally:
-            _timings_release_scope(token)
         outcome = SearchOutcome.from_result(result)
         if strategy == "multi_jev":
             ranking = outcome.stats.get("ranking") or {}
@@ -136,10 +124,6 @@ class SearchReader:
                     section.metadata["score_source"] = "jev" if ranked else "event_score"
                 else:
                     section.metadata["score_source"] = "unknown"
-        if bucket:
-            merged_stats = dict(outcome.stats)
-            merged_stats["engine_timings"] = dict(bucket)
-            outcome = SearchOutcome(query=outcome.query, sections=outcome.sections, stats=merged_stats)
         return outcome
 
     @query_operation
@@ -160,7 +144,8 @@ class SearchReader:
         回退把这类退化收敛为一次快速向量检索，可经 `search_fallback_vector=false` 关闭。
         """
         requested_strategy = strategy or self._access.settings.search_strategy
-        strategy = self._access.effective_search_strategy(strategy)
+        target = (source_config_id, source) if source_ids is None or source_ids else None
+        strategy = await self._access.effective_search_strategy(strategy, target)
         top_k = top_k or self._access.settings.search_top_k
         search_options: dict[str, Any] = {
             "source": source,
@@ -200,6 +185,8 @@ class SearchReader:
                     },
                 )
             log.info("精确检索空结果，回退快速检索 source_config_id=%s", source_config_id)
+        except ConfigurationError:
+            raise
         except TimeoutError:
             if strategy in {"vector", "multi_jev"} or not self._access.settings.search_fallback_vector:
                 raise
@@ -248,13 +235,13 @@ class SearchReader:
     ) -> SearchOutcome:
         """有界并发检索；JEV 任一源失败则取消其他源并报告整次失败。"""
         requested_strategy = strategy or self._access.settings.search_strategy
-        strategy = self._access.effective_search_strategy(strategy)
         top_k = top_k or self._access.settings.search_top_k
         per_source_k = max(top_k, 4)
         requested_sources = len(targets)
         targets = targets[: self._access.settings.search_source_candidate_limit]
         if source_ids_by_config is not None:
             targets = [(scid, source) for scid, source in targets if source_ids_by_config.get(scid)]
+        strategy = await self._access.effective_search_strategy(strategy, targets[0] if targets else None)
 
         if strategy == "vector" and not include_ranked_candidates and targets:
             try:
@@ -273,7 +260,7 @@ class SearchReader:
                     "effective_strategy": strategy,
                     "fallback_used": True,
                 }})
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, ConfigurationError):
                 raise
             except TimeoutError:
                 log.warning("批量块向量召回超时，保留并行词法结果")
@@ -306,6 +293,8 @@ class SearchReader:
                         options["source_ids"] = source_ids_by_config[scid]
                     outcome = await self._access.search(scid, query, **options)
                     return scid, outcome
+                except ConfigurationError:
+                    raise
                 except Exception as e:  # noqa: BLE001
                     if strategy == "multi_jev":
                         raise
@@ -400,6 +389,38 @@ class SearchReader:
             stats=stats,
         )
 
+    async def _recall_vectors(
+        self,
+        query: str | list[float],
+        sources_by_config: dict[str, Source | None],
+        source_ids_by_config: dict[str, tuple[str, ...]] | None,
+        *,
+        top_k: int,
+        return_type: Literal["chunk", "event"],
+    ) -> VectorRecallResult:
+        groups = self._access.read_groups(sources_by_config) if len(sources_by_config) > 1 else [sources_by_config]
+        results = []
+        async with asyncio.timeout(max(1.0, self._access.settings.search_source_timeout)):
+            for group in groups:
+                # Each store sees only its own partitions and their published inputs.
+                scope = {
+                    scid: None if source_ids_by_config is None else source_ids_by_config.get(scid, ())
+                    for scid in group
+                }
+                async with self._access.read_batch(group) as engine:
+                    with map_sag_errors(stage=ErrorStage.RETRIEVE):
+                        result = await engine.recall_vectors(query, sources=scope, return_type=return_type, top_k=top_k)
+                if len(groups) == 1:
+                    return result
+                results.append(result)
+        # The caller applies one global ranking and limit across the stores.
+        return VectorRecallResult(
+            content=tuple(hit for result in results for hit in result.content),
+            title=tuple(hit for result in results for hit in result.title),
+            embedding_ms=sum(result.embedding_ms for result in results),
+            search_ms=sum(result.search_ms for result in results),
+        )
+
     @query_operation
     async def _search_chunk_vectors(
         self,
@@ -411,88 +432,8 @@ class SearchReader:
         source_ids_by_config: dict[str, tuple[str, ...]] | None = None,
     ) -> SearchOutcome:
         """Recall chunks across all selected sources with one query embedding."""
-
-        sources_by_config = {
-            scid: source for scid, source in targets
-            if source_ids_by_config is None or source_ids_by_config.get(scid)
-        }
-        source_config_ids = list(sources_by_config)
-        if not source_config_ids:
-            return SearchOutcome(query=query, sections=[], stats={"candidates": 0})
-        await self._access.ensure_read_runtime(sources_by_config)
-        from aimlab.sag.core.adapters.models import VectorQuery
-
-        async def recall() -> tuple[list[Any], dict[str, float]]:
-            timings: dict[str, float] = {}
-            t0 = time.perf_counter()
-            # 0.8.2:向量检索经引擎注入的 VectorStore,payload 键为 data_source_id。
-            primary_config_id = source_config_ids[0]
-            slot = await self._access.slot(primary_config_id, sources_by_config[primary_config_id])
-            engine = slot.engine
-            query_vector = await engine.resources.embedding.generate(query)
-            timings["vector.embedding"] = round((time.perf_counter() - t0) * 1000, 2)
-            t1 = time.perf_counter()
-            filters = _input_scope_filter(source_config_ids, source_ids_by_config)
-            hits = await engine.resources.vector.query(
-                "source_chunks",
-                VectorQuery(
-                    vector=query_vector,
-                    vector_field="content_vector",
-                    filters=filters,
-                    limit=top_k,
-                ),
-            )
-            timings["vector.search"] = round((time.perf_counter() - t1) * 1000, 2)
-            timings["vector.total"] = round((time.perf_counter() - t0) * 1000, 2)
-            return hits, timings
-
-        hits, batch_timings = await asyncio.wait_for(
-            recall(),
-            timeout=max(1.0, self._access.settings.search_source_timeout),
-        )
-        allowed_sources = set(source_config_ids)
-        sections: dict[tuple[str, str], RetrievedSection] = {}
-        loose: list[RetrievedSection] = []
-        for hit in hits:
-            payload = dict(getattr(hit, "payload", None) or {})
-            source_config_id = str(payload.get("data_source_id") or "").strip()
-            if source_config_id not in allowed_sources:
-                continue
-            score = float(getattr(hit, "score", 0.0) or 0.0)
-            if not math.isfinite(score):
-                continue
-            section = RetrievedSection(
-                chunk_id=str(getattr(hit, "id", "") or "").strip() or None,
-                heading=str(payload.get("heading") or "").strip(),
-                content=str(payload.get("content") or "").strip(),
-                score=max(0.0, min(1.0, score)),
-                rank=int(payload.get("rank") or 0),
-                source_id=str(payload.get("source_id") or "").strip() or None,
-                source_config_id=source_config_id,
-            )
-            if not section.chunk_id:
-                loose.append(section)
-                continue
-            key = (source_config_id, section.chunk_id)
-            previous = sections.get(key)
-            if previous is None or section.score > previous.score:
-                sections[key] = section
-
-        merged = sorted(
-            [*sections.values(), *loose],
-            key=lambda section: (-section.score, section.source_config_id or "", section.chunk_id or ""),
-        )[:top_k]
-        return SearchOutcome(
-            query=query,
-            sections=merged,
-            stats={
-                "sources": len(targets),
-                "sources_requested": requested_sources,
-                "source_limit_applied": requested_sources > len(targets),
-                "candidates": len(sections) + len(loose),
-                "chunk_recall": "batch-vector",
-                "engine_timings": batch_timings,
-            },
+        return await self._recall_chunks(
+            targets, query, top_k=top_k, requested_sources=requested_sources, source_ids_by_config=source_ids_by_config,
         )
 
     @query_operation
@@ -506,68 +447,62 @@ class SearchReader:
         requested_sources: int,
         source_ids_by_config: dict[str, tuple[str, ...]] | None = None,
     ) -> SearchOutcome:
-        """Recall text chunks directly from an external multimodal query vector (image-to-text)."""
+        """Recall text chunks directly from a multimodal query vector."""
+        return await self._recall_chunks(
+            targets, query_vector, query_label=query_label, top_k=top_k,
+            requested_sources=requested_sources, source_ids_by_config=source_ids_by_config,
+        )
+
+    async def _recall_chunks(
+        self,
+        targets: list[tuple[str, Source | None]],
+        query: str | list[float],
+        *,
+        query_label: str = "",
+        top_k: int,
+        requested_sources: int,
+        source_ids_by_config: dict[str, tuple[str, ...]] | None,
+    ) -> SearchOutcome:
+        if isinstance(query, str):
+            query_label = query
         sources_by_config = {
             scid: source for scid, source in targets
             if source_ids_by_config is None or source_ids_by_config.get(scid)
         }
-        source_config_ids = list(sources_by_config)
-        if not source_config_ids:
+        if not sources_by_config:
             return SearchOutcome(query=query_label, sections=[], stats={"candidates": 0})
-        await self._access.ensure_read_runtime(sources_by_config)
-        from aimlab.sag.core.adapters.models import VectorQuery
-
-        async def recall() -> list[Any]:
-            primary_config_id = source_config_ids[0]
-            slot = await self._access.slot(primary_config_id, sources_by_config[primary_config_id])
-            engine = slot.engine
-            filters = _input_scope_filter(source_config_ids, source_ids_by_config)
-            return await engine.resources.vector.query(
-                "source_chunks",
-                VectorQuery(
-                    vector=query_vector,
-                    vector_field="content_vector",
-                    filters=filters,
-                    limit=top_k,
-                ),
-            )
-
-        hits = await asyncio.wait_for(
-            recall(),
-            timeout=max(1.0, self._access.settings.search_source_timeout),
+        started = time.perf_counter()
+        result = await self._recall_vectors(
+            query, sources_by_config, source_ids_by_config, top_k=top_k, return_type="chunk",
         )
-        allowed_sources = set(source_config_ids)
+        timings = {
+            "vector.embedding": round(result.embedding_ms, 2),
+            "vector.search": round(result.search_ms, 2),
+            "vector.total": round((time.perf_counter() - started) * 1000, 2),
+        }
         sections: dict[tuple[str, str], RetrievedSection] = {}
-        loose: list[RetrievedSection] = []
-        for hit in hits:
-            payload = dict(getattr(hit, "payload", None) or {})
-            source_config_id = str(payload.get("data_source_id") or "").strip()
-            if source_config_id not in allowed_sources:
-                continue
-            score = float(getattr(hit, "score", 0.0) or 0.0)
-            if not math.isfinite(score):
-                continue
+        for hit in result.content:
+            payload = hit.payload
+            source_config_id = payload["data_source_id"]
             section = RetrievedSection(
-                chunk_id=str(getattr(hit, "id", "") or "").strip() or None,
+                chunk_id=hit.id,
                 heading=str(payload.get("heading") or "").strip(),
                 content=str(payload.get("content") or "").strip(),
-                score=max(0.0, min(1.0, score)),
+                score=max(0.0, min(1.0, hit.score)),
                 rank=int(payload.get("rank") or 0),
-                source_id=str(payload.get("source_id") or "").strip() or None,
+                source_id=payload["source_id"],
                 source_config_id=source_config_id,
             )
-            if not section.chunk_id:
-                loose.append(section)
-                continue
-            key = (source_config_id, section.chunk_id)
+            key = (source_config_id, hit.id)
             previous = sections.get(key)
             if previous is None or section.score > previous.score:
                 sections[key] = section
 
         merged = sorted(
-            [*sections.values(), *loose],
+            sections.values(),
             key=lambda section: (-section.score, section.source_config_id or "", section.chunk_id or ""),
         )[:top_k]
+        text_query = isinstance(query, str)
         return SearchOutcome(
             query=query_label,
             sections=merged,
@@ -575,8 +510,9 @@ class SearchReader:
                 "sources": len(targets),
                 "sources_requested": requested_sources,
                 "source_limit_applied": requested_sources > len(targets),
-                "candidates": len(sections) + len(loose),
-                "chunk_recall": "multimodal-vector",
+                "candidates": len(sections),
+                "chunk_recall": "batch-vector" if text_query else "multimodal-vector",
+                **({"engine_timings": timings} if text_query else {}),
             },
         )
 
@@ -596,15 +532,12 @@ class SearchReader:
         chunks from degrading into chunk-only search results.
         """
 
-        if source_ids_by_config is not None:
-            sources_by_config = {
-                scid: source for scid, source in sources_by_config.items() if source_ids_by_config.get(scid)
-            }
+        sources_by_config = {
+            scid: sources_by_config[scid] for scid in sorted(sources_by_config)
+            if scid.strip() and (source_ids_by_config is None or source_ids_by_config.get(scid))
+        }
         query = query.strip()
-        source_config_ids = sorted(
-            source_config_id.strip() for source_config_id in sources_by_config if source_config_id.strip()
-        )
-        if not query or not source_config_ids:
+        if not query or not sources_by_config:
             return {}
 
         bounded_limit = max(
@@ -613,63 +546,15 @@ class SearchReader:
         )
         candidate_limit = min(200, max(bounded_limit * 4, 24))
 
-        await self._access.ensure_read_runtime(sources_by_config)
-        from aimlab.sag.core.adapters.models import VectorQuery
-
-        async def recall_vectors() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-            slot = await self._access.slot(source_config_ids[0], sources_by_config[source_config_ids[0]])
-            engine = slot.engine
-            query_vector = await engine.resources.embedding.generate(query)
-            store = engine.resources.vector
-            filters = _input_scope_filter(source_config_ids, source_ids_by_config)
-
-            async def channel(field: str, k: int) -> list[dict[str, Any]]:
-                hits = await store.query(
-                    "event_vectors_wide",
-                    VectorQuery(vector=query_vector, vector_field=field, filters=filters, limit=k),
-                )
-                return [
-                    {
-                        "event_id": str(getattr(hit, "id", "")),
-                        "source_config_id": str((getattr(hit, "payload", None) or {}).get("data_source_id") or ""),
-                        "score": float(getattr(hit, "score", 0.0) or 0.0),
-                    }
-                    for hit in hits
-                ]
-
-            return await asyncio.gather(
-                channel("title_vector", candidate_limit),
-                channel("content_vector", candidate_limit),
-            )
-
-        title_hits, content_hits = await asyncio.wait_for(
-            recall_vectors(),
-            timeout=max(1.0, self._access.settings.search_source_timeout),
+        result = await self._recall_vectors(
+            query, sources_by_config, source_ids_by_config, top_k=candidate_limit, return_type="event",
         )
-
-        allowed_sources = set(source_config_ids)
         scores: dict[tuple[str, str], float] = {}
         channels: dict[tuple[str, str], int] = {}
-        for channel, weight, hits in (
-            (1, 1.0, title_hits),
-            (2, 0.95, content_hits),
-        ):
+        for channel, weight, hits in ((1, 1.0, result.title), (2, 0.95, result.content)):
             for hit in hits:
-                event_id = str(hit.get("event_id") or hit.get("id") or "").strip()
-                source_config_id = str(hit.get("source_config_id") or "").strip()
-                if not event_id or source_config_id not in allowed_sources:
-                    continue
-                try:
-                    score_value = hit.get("_score")
-                    if score_value is None:
-                        score_value = hit.get("score", 0.0)
-                    raw_score = float(score_value or 0.0)
-                except (TypeError, ValueError):
-                    continue
-                if not math.isfinite(raw_score):
-                    continue
-                key = (source_config_id, event_id)
-                score = max(0.0, min(1.0, raw_score)) * weight
+                key = (hit.payload["data_source_id"], hit.id)
+                score = max(0.0, min(1.0, hit.score)) * weight
                 scores[key] = max(scores.get(key, 0.0), score)
                 channels[key] = channels.get(key, 0) | channel
 
