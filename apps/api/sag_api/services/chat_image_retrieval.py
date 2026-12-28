@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from sag_api.core.config import settings as default_settings
-from sag_api.core.embedding_policy import is_qwen_vl_embedding
+from sag_api.sag.embedding_adapters import is_qwen_vl_embedding
 from sag_api.sag.image_vectors import DEFAULT_IMAGE_TOP_K, ImageSearchHit, is_image_embedding_enabled
 from sag_api.services import image_evidence, image_identity
 from sag_api.services.image_retrieval import (
@@ -200,7 +200,7 @@ async def _resolve(
     cache: dict, stats: dict,
 ) -> dict[str, list[ImageEvidence]]:
     """Evaluate each input separately and locate a shared published figure only once."""
-    settings = getattr(manager, "settings", getattr(manager, "_settings", default_settings))
+    settings = getattr(manager, "settings", default_settings)
     mode = settings.chat_image_verification
     stats["image_verification"] = mode
     selected = {}

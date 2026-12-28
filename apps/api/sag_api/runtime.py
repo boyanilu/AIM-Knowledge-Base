@@ -36,7 +36,7 @@ class _RuntimeFactory:
             return await recover_octx_state(session)
 
     def install_litellm_policy(self) -> Any:
-        from sag_api.services.chatbot_service import SettingsView
+        from sag_api.core.chatbot_runtime import SettingsView
 
         return install_litellm_policy(SettingsView(self.settings))
 
@@ -78,7 +78,7 @@ class _RuntimeFactory:
             return None
         stack = AsyncExitStack()
         try:
-            await stack.enter_async_context(source_mcp.session_manager.run())
+            await stack.enter_async_context(source_mcp.run())
         except Exception as error:  # noqa: BLE001
             await stack.aclose()
             log.warning("MCP 会话管理器启动失败（/mcp 不可用）：%s", error)
@@ -131,6 +131,19 @@ class KnowledgeRuntime:
                 await self._cleanup()
             self._app = app
             try:
+                if getattr(self._settings, "sag_vector_provider", None) == "pgvector":
+                    from sag_api.sag.image_index_store import migrate_legacy_images
+
+                    try:
+                        copied = await asyncio.to_thread(migrate_legacy_images, self._settings)
+                    except Exception as error:
+                        log.error(
+                            "旧图片向量迁移失败，已暂停该代图片索引读写。请检查存储并重启或重建全部向量。类型 %s",
+                            type(error).__name__,
+                        )
+                    else:
+                        if copied:
+                            log.info("已迁移 %d 条图片向量到 PostgreSQL", copied)
                 await self._factory.seed_default_agent()
                 recovery = await self._factory.recover_octx_state()
                 if any(recovery.values()):
@@ -299,19 +312,26 @@ async def _warmup_engines(engine_manager: EngineManager, settings: Any, session_
             rows = (
                 (
                     await session.execute(
-                        select(Source).order_by(Source.updated_at.desc()).limit(settings.engine_warmup_count)
+                        select(Source)
+                        .where(Source.is_deleting.is_(False))
+                        .order_by(Source.updated_at.desc())
+                        .limit(settings.engine_warmup_count)
                     )
                 )
                 .scalars()
                 .all()
             )
+        warmed = 0
         for source in rows:
             try:
-                await engine_manager.provision(source.sag_source_config_id, source)
+                # A delete or snapshot switch may have retired this partition
+                # since selection. Only a live writer may register its owner.
+                async with engine_manager.read(source.sag_source_config_id, source):
+                    warmed += 1
             except Exception as error:  # noqa: BLE001
                 log.warning("预热引擎失败 source=%s: %s", source.id, error)
-        if rows:
-            log.info("已预热 %d 个信源引擎", len(rows))
+        if warmed:
+            log.info("已预热 %d 个信源引擎", warmed)
     except asyncio.CancelledError:
         raise
     except Exception as error:  # noqa: BLE001

@@ -13,8 +13,8 @@ from tests.test_document_parsing import _simple_docx, _simple_pdf
 
 @pytest.mark.asyncio
 async def test_read_returns_parsed_markdown_for_binary_documents(tmp_path):
+    from aimlab.sag.db.models import Article, ArticleParseStatus, DataSource
     from sqlalchemy import select
-    from zleap.sag.db.models import Article, ArticleParseStatus, DataSource
 
     from sag_api.core.db import SessionLocal
     from sag_api.db.models import Document, Source
@@ -148,7 +148,7 @@ async def test_read_returns_parsed_markdown_for_binary_documents(tmp_path):
 
 @pytest.fixture
 async def octx_read_context(tmp_path):
-    from zleap.sag.db.models import Article, ArticleParseStatus, DataSource
+    from aimlab.sag.db.models import Article, ArticleParseStatus, DataSource
 
     from sag_api.core.config import Settings
     from sag_api.db.models import Document, Source

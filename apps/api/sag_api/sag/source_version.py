@@ -10,54 +10,31 @@ from __future__ import annotations
 
 import re
 import struct
-from datetime import datetime
-from decimal import Decimal
 from pathlib import Path
-from typing import Any
-from uuid import uuid4
 
 import aiosqlite
 import orjson
-from sqlalchemy import DateTime, Numeric, String, and_, bindparam, delete, func, insert, inspect, or_, select, update
-from sqlalchemy.orm import aliased, selectinload
-from zleap.sag.core.storage.repositories.bundle import build_repository_bundle
-from zleap.sag.db.models import (
-    Article,
-    ArticleSection,
-    DataSource,
-    Entity,
-    EntityType,
-    EventEntity,
-    SAGDataSourceManifest,
-    SAGSourceManifest,
-    SourceChunk,
-    SourceEvent,
-)
-from zleap.sag.modules.extract.saver import EventSaver
+from aimlab.sag import storage as sag_storage
+from aimlab.sag.operations import DeleteDataSourceRequest
+from aimlab.sag.partitions import PARTITION_KINDS, PublishedPartition, restore_partition
 
+from sag_api.core.errors import ConflictError
 from sag_api.core.paths import long_path, sqlite_file_uri
 from sag_api.db.models import Document, Source
+from sag_api.sag.adapters import build_adapters
 from sag_api.sag.engine_manager import EngineManager
-from sag_api.sag.octx_vector_protocol import ROLE_STORAGE
 from sag_api.sag.octx_vector_rebuilder import _effective_reuse_batch_size, rebuild_vectors
+from sag_api.sag.partition import (
+    require_delete_completion,
+    sweep_partition_vectors,
+    validate_retired_request,
+    version_delete_request,
+)
 from sag_api.sag.source_version_vectors import OPTIONAL_HEADING, vector_batch
-from sag_api.sag.vector_reset import _CheckedEmbedding, published_queries
+from sag_api.sag.vector_reset import _CheckedEmbedding
 
 _FILE = "graph.sqlite3"
 _BATCH = 384
-_TABLES = {
-    "articles": Article,
-    "sections": ArticleSection,
-    "chunks": SourceChunk,
-    "events": SourceEvent,
-    "types": EntityType,
-    "entities": Entity,
-    "event_entities": EventEntity,
-}
-_TARGETS = {
-    "source_id": "articles", "article_id": "articles", "entity_type_id": "types",
-    "chunk_id": "chunks", "event_id": "events", "entity_id": "entities", "parent_id": "events",
-}
 _ROLES = {
     "chunks": ("chunk.content", "chunk.heading"),
     "events": ("event.title", "event.content"),
@@ -65,64 +42,6 @@ _ROLES = {
     "event_entities": ("event_entity.relation",),
 }
 Inputs = dict[str, tuple[int, int]]
-
-
-def _queries(partition: str, inputs: Inputs) -> dict[str, Any]:
-    """Select only current generations, including legacy generation-less imports."""
-    queries = published_queries(partition, list(inputs))
-    queries["events"] = queries["events"].where(SourceEvent.not_deleted())
-    links = queries["event_entities"].where(SourceEvent.not_deleted())
-    queries["event_entities"] = links
-    entities = select(Entity).where(
-        Entity.data_source_id == partition, Entity.id.in_(links.with_only_columns(EventEntity.entity_id))
-    )
-    queries["entities"] = entities
-    queries["types"] = select(EntityType).where(
-        EntityType.id.in_(entities.with_only_columns(Entity.entity_type_id)),
-        or_(EntityType.data_source_id == partition, EntityType.data_source_id.is_(None)),
-    )
-    manifest = SAGSourceManifest
-    selected = bindparam("articles", value=list(inputs), expanding=True, literal_execute=True, type_=String())
-    generation = and_(manifest.data_source_id == partition, manifest.source_id == Article.id)
-    articles = select(Article).outerjoin(manifest, generation).where(
-        Article.id.in_(selected),
-        Article.data_source_id == partition,
-        or_(
-            manifest.source_id.is_(None),
-            and_(manifest.status == "ready", manifest.active_generation_id.is_not(None)),
-        ),
-    )
-    queries["articles"] = articles
-    queries["sections"] = select(ArticleSection).outerjoin(
-        manifest, and_(manifest.data_source_id == partition, manifest.source_id == ArticleSection.article_id)
-    ).where(
-        ArticleSection.article_id.in_(selected),
-        or_(
-            and_(manifest.source_id.is_(None), ArticleSection.generation_id.is_(None)),
-            and_(manifest.status == "ready", ArticleSection.generation_id == manifest.active_generation_id),
-        ),
-    )
-    return queries
-
-
-async def _check_inputs(session, partition: str, inputs: Inputs, queries: dict[str, Any]) -> None:
-    active = select(DataSource.id).outerjoin(
-        SAGDataSourceManifest, SAGDataSourceManifest.data_source_id == DataSource.id,
-    ).where(
-        DataSource.id == partition,
-        or_(SAGDataSourceManifest.data_source_id.is_(None), SAGDataSourceManifest.active.is_(True)),
-    )
-    if not inputs or not await session.scalar(active):
-        raise ValueError("Source version has no active inputs")
-    articles = await session.scalars(queries["articles"].with_only_columns(Article.id))
-    if set(articles) != inputs.keys():
-        raise ValueError("Source version is missing published articles")
-    for i, kind in enumerate(("chunks", "events")):
-        model = _TABLES[kind]
-        query = queries[kind].with_only_columns(model.source_id, func.count()).group_by(model.source_id)
-        counts = dict((await session.execute(query)).all())
-        if any(counts.get(key, 0) != expected[i] for key, expected in inputs.items()):
-            raise ValueError(f"Source version has incomplete {kind}")
 
 
 async def _capture_vectors(db, vector, partition: str, dimensions: int) -> bool:
@@ -141,55 +60,15 @@ async def _capture_vectors(db, vector, partition: str, dimensions: int) -> bool:
     return True
 
 
-async def _copy_graph(db, session, queries) -> dict[str, int]:
-    # Keep only keys in memory. A broken edge into a previous generation or
-    # another source must fail the save, before the version can be selected.
-    keys = {kind: set() for kind in _TABLES}
-    parents = set()
-    for kind, model in _TABLES.items():
-        query = queries[kind].with_only_columns(*model.__table__.c)
-        if kind == "articles":
-            query = query.add_columns(SAGSourceManifest.active_generation_id)
-        if kind == "events":
-            parent = aliased(SourceEvent)
-            query = query.outerjoin(parent, and_(
-                parent.id == SourceEvent.parent_id, parent.data_source_id == SourceEvent.data_source_id,
-            )).add_columns(parent.source_id.label("parent_source"))
-        records = await session.stream(query.execution_options(yield_per=_BATCH))
-        async for batch in records.mappings().partitions(_BATCH):
-            encoded = []
-            for row in batch:
-                item = dict(row)
-                keys[kind].add(item["id"])
-                if kind == "articles":
-                    active = item.pop("active_generation_id")
-                    generation = ((item.get("extra_data") or {}).get("sag_pipeline") or {}).get("generation_id")
-                    if generation and generation != active:
-                        raise ValueError("Source version article has an unpublished generation")
-                if kind in {"chunks", "events"}:
-                    if item.get("conversation_id") or item.get("article_id") not in (None, item["source_id"]):
-                        raise ValueError("Unexpected source version input binding")
-                if kind == "events":
-                    # An imported parent can be in an excluded article. Keep
-                    # the selected child as a root without importing its parent.
-                    parent_source = item.pop("parent_source")
-                    if parent_source and parent_source not in keys["articles"]:
-                        item.update(parent_id=None, level=0)
-                if kind == "chunks" and item.get("generation_id"):
-                    if any(key not in keys["sections"] for key in item.get("references") or ()):
-                        raise ValueError("Source version has a dangling section reference")
-                for field, target in _TARGETS.items():
-                    if (value := item.get(field)) is None:
-                        continue
-                    if field == "parent_id":
-                        parents.add(value)
-                    elif value not in keys[target]:
-                        raise ValueError(f"Source version has a dangling {target} reference")
-                encoded.append((kind, item["id"], orjson.dumps(item, default=str)))
-            await db.executemany("INSERT INTO graph VALUES (?, ?, ?)", encoded)
-    if not parents <= keys["events"]:
-        raise ValueError("Source version has a dangling parent reference")
-    return {kind: len(ids) for kind, ids in keys.items()}
+async def _copy_graph(db, view: PublishedPartition) -> dict[str, int]:
+    counts = dict.fromkeys(PARTITION_KINDS, 0)
+    async for kind, rows in view.snapshot():
+        await db.executemany(
+            "INSERT INTO graph VALUES (?, ?, ?)",
+            [(kind, row["id"], orjson.dumps(row, default=str)) for row in rows],
+        )
+        counts[kind] += len(rows)
+    return counts
 
 
 async def capture(
@@ -203,7 +82,6 @@ async def capture(
     if not inputs or len(inputs) != len(documents):
         raise ValueError("Invalid or duplicate source version inputs")
     partition = source.sag_source_config_id
-    queries = _queries(partition, inputs)
     path = long_path(directory / _FILE)
     path.touch(mode=0o600, exist_ok=False)
     async with manager.maintenance(partition, source=source) as engine, aiosqlite.connect(path) as db:
@@ -213,8 +91,9 @@ async def capture(
             CREATE TABLE manifest(data BLOB NOT NULL);
         """)
         async with engine.resources.relational.session_factory()() as session:
-            await _check_inputs(session, partition, inputs, queries)
-            counts = await _copy_graph(db, session, queries)
+            view = PublishedPartition(session, partition, list(inputs))
+            await view.validate(inputs)
+            counts = await _copy_graph(db, view)
         await db.commit()
         dimensions = manager.settings.effective_embedding_schema_dimensions
         stored = include_vectors and await _capture_vectors(db, engine.resources.vector, partition, dimensions)
@@ -227,78 +106,28 @@ async def capture(
     return stored
 
 
-def _references(value: Any, ids: dict[str, dict[str, str]]) -> Any:
-    if isinstance(value, list):
-        return [_references(item, ids) for item in value]
-    if isinstance(value, dict):
-        return {key: _references(item, ids) for key, item in value.items()}
-    if isinstance(value, str):
-        return ids["sections"].get(value, ids["chunks"].get(value, value))
-    return value
+async def _restore_graph(db, session, source, partition, manifest):
+    async def keys():
+        async with db.execute("SELECT kind, id FROM graph") as cursor:
+            while batch := await cursor.fetchmany(2048):
+                for kind, key in batch:
+                    yield kind, key
 
+    async def records():
+        for kind in PARTITION_KINDS:
+            async with db.execute("SELECT id, record FROM graph WHERE kind=?", (kind,)) as cursor:
+                while batch := await cursor.fetchmany(_BATCH):
+                    rows = []
+                    for key, encoded in batch:
+                        row = orjson.loads(encoded)
+                        if row.get("id") != key:
+                            raise ValueError("Source version record does not match its archive key")
+                        rows.append(row)
+                    yield kind, rows
 
-def _materialized_row(kind, encoded, ids, partition):
-    row = orjson.loads(encoded)
-    for column in _TABLES[kind].__table__.c:
-        value = row[column.name]
-        if value is not None:
-            if isinstance(column.type, DateTime):
-                row[column.name] = datetime.fromisoformat(value)
-            elif isinstance(column.type, Numeric):
-                row[column.name] = Decimal(value)
-    row["id"] = ids[kind][row["id"]]
-    if "data_source_id" in row:
-        row["data_source_id"] = partition
-    if "generation_id" in row:
-        # The new articles are complete, unmanaged publications. Copying an
-        # old generation without its operation ledger would hide them in SAG.
-        row["generation_id"] = None
-    if kind == "articles":
-        pipeline = (row.get("extra_data") or {}).get("sag_pipeline")
-        if isinstance(pipeline, dict):
-            pipeline["generation_id"] = None
-    if kind == "types" and not row.get("article_id"):
-        # A global definition must never become another workspace default.
-        row.update(scope="source", is_default=False)
-    if kind in {"chunks", "events"}:
-        if row.get("conversation_id") or row.get("article_id") not in (None, row["source_id"]):
-            raise ValueError("Unexpected source version input binding")
-        row["references"] = _references(row.get("references"), ids)
-    for field, target in _TARGETS.items():
-        if row.get(field) is not None:
-            row[field] = ids[target][row[field]]
-    return row
-
-
-async def _restore_graph(db, session, source, partition, counts):
-    ids = {kind: {} for kind in _TABLES}
-    async with db.execute("SELECT kind, id FROM graph") as cursor:
-        while batch := await cursor.fetchmany(2048):
-            for kind, key in batch:
-                ids[kind][key] = str(uuid4())
-    if {kind: len(mapping) for kind, mapping in ids.items()} != counts:
-        raise ValueError("Incomplete source version graph")
-
-    # Reserve by INSERT, not by opening a slot that implicitly creates the
-    # partition. An occupied ID is never an invitation to append or replace.
-    await session.execute(insert(DataSource.__table__), {"id": partition, "name": source.name[:100]})
-    for kind, model in _TABLES.items():
-        parents = []
-        async with db.execute("SELECT record FROM graph WHERE kind=?", (kind,)) as cursor:
-            while batch := await cursor.fetchmany(_BATCH):
-                rows = [_materialized_row(kind, item[0], ids, partition) for item in batch]
-                if kind == "events":
-                    for row in rows:
-                        if row.get("parent_id"):
-                            parents.append({"child": row["id"], "parent": row["parent_id"]})
-                            row["parent_id"] = None
-                await session.execute(insert(model.__table__), rows)
-        # A child may occur before its parent or in a different batch.
-        if parents:
-            await session.execute(
-                update(SourceEvent.__table__).where(SourceEvent.id == bindparam("child"))
-                .values(parent_id=bindparam("parent"), updated_time=SourceEvent.updated_time), parents,
-            )
+    ids = await restore_partition(session, partition, source.name, manifest["counts"], keys(), records())
+    if ids["articles"].keys() != manifest["inputs"].keys():
+        raise ValueError("Unexpected source version inputs")
     return ids
 
 
@@ -322,14 +151,12 @@ def _vector_reader(db, ids, dimensions: int):
     return read
 
 
-async def _verify_vectors(session, vector, partition, queries) -> dict[str, int]:
+async def _verify_vectors(view: PublishedPartition, vector, partition) -> dict[str, int]:
     # Project keys and routing, not the vectors themselves. A count alone can't
     # distinguish a lost input from stale records elsewhere in the partition.
     counts = dict.fromkeys(_ROLES, 0)
     for kind, roles in _ROLES.items():
-        query = queries[kind].with_only_columns(_TABLES[kind].id)
-        keys = await session.stream_scalars(query.execution_options(yield_per=1024))
-        async for batch in keys.partitions(1024):
+        async for batch in view.id_batches(kind):
             if await vector_batch(vector, roles, list(batch), partition) is None:
                 raise ValueError(f"Missing or misrouted source version {kind} vectors")
             counts[kind] += len(batch)
@@ -337,16 +164,16 @@ async def _verify_vectors(session, vector, partition, queries) -> dict[str, int]
 
 
 async def _verify(resources, partition: str, inputs: Inputs, expected: dict[str, int] | None = None):
-    queries = _queries(partition, inputs)
     async with resources.relational.session_factory()() as session:
-        await _check_inputs(session, partition, inputs, queries)
-        counts = await _verify_vectors(session, resources.vector, partition, queries)
+        view = PublishedPartition(session, partition, list(inputs))
+        await view.validate(inputs)
+        counts = await _verify_vectors(view, resources.vector, partition)
         if expected is not None:
             # A deleted association can make both itself and its entity vanish
             # from the visible queries. Check against the sealed graph inventory.
             counts["articles"] = len(inputs)
             for kind in ("sections", "types"):
-                counts[kind] = await session.scalar(queries[kind].with_only_columns(func.count(_TABLES[kind].id)))
+                counts[kind] = await view.count(kind)
             if counts != expected:
                 raise ValueError("Incomplete source version graph")
 
@@ -361,7 +188,7 @@ async def _manifest(db, source_id: str) -> dict:
     manifest = orjson.loads(encoded[0])
     if (
         manifest["format"] != 1 or manifest["source_id"] != source_id
-        or not isinstance(manifest["counts"], dict) or manifest["counts"].keys() != _TABLES.keys()
+        or not isinstance(manifest["counts"], dict) or manifest["counts"].keys() != set(PARTITION_KINDS)
     ):
         raise ValueError("Unexpected source version manifest")
     return manifest
@@ -402,25 +229,16 @@ async def materialize(
         sessions = resources.relational.session_factory()
         manifest = await _manifest(db, source.id)
         async with sessions.begin() as session:
-            ids = await _restore_graph(db, session, source, target_config_id, manifest["counts"])
+            ids = await _restore_graph(db, session, source, target_config_id, manifest)
         inputs = {ids["articles"][key]: counts for key, counts in manifest["inputs"].items()}
-        queries = published_queries(target_config_id, list(inputs))
-        queries["events"] = queries["events"].options(
-            selectinload(SourceEvent.event_associations).selectinload(EventEntity.entity)
-        )
-        queries["event_entities"] = queries["event_entities"].options(selectinload(EventEntity.event))
         dimensions = manager.settings.effective_embedding_schema_dimensions
         reader = None
         if reuse_vectors and manifest["dimensions"] == dimensions:
             reader = _vector_reader(db, ids, dimensions)
-        saver = EventSaver(
-            sessions, build_repository_bundle(resources.relational, resources.vector, storage_mode="normal"),
-            resources.embedding,
-        )
         counts = await rebuild_vectors(
             target_config_id, {}, session_factory=sessions, vector_store=resources.vector,
             embedding_client=_CheckedEmbedding(resources.embedding, dimensions), enable_vector_reuse=False,
-            published_queries=queries, event_payload=saver._build_event_document,
+            document_ids=list(inputs),
             local_embedding_identity={"dimensions": dimensions}, native_vectors=reader, reuse_batch_size=900,
         )
         if any(counts.get(kind) != manifest["counts"][kind] for kind in _ROLES):
@@ -429,87 +247,129 @@ async def materialize(
         return ids["articles"]
 
 
-async def _sweep_orphans(vector, partition: str) -> None:
-    from zleap.sag.core.adapters.models import Filter, VectorQuery
-
-    names = await vector.schema_object_names()
-    collections = sorted({collection for collection, _ in ROLE_STORAGE.values()} & names)
-    # A failed Elasticsearch bulk write can leave unrefreshed rows that
-    # would otherwise appear only after the sweep has returned.
-    if collections:
-        await vector.publish(collections)
-    request = VectorQuery(filters=Filter.eq("data_source_id", partition), limit=512)
-    for collection in collections:
-        previous = None
-        while hits := await vector.query(collection, request):
-            ids = tuple(hit.id for hit in hits)
-            if ids == previous or any(hit.payload.get("data_source_id") != partition for hit in hits):
-                raise RuntimeError("Source version vector sweep did not converge")
-            result = await vector.delete(collection, ids)
-            if result.failure_count or result.success_count != len(ids):
-                raise RuntimeError("Incomplete source version vector deletion")
-            await vector.publish((collection,))
-            previous = ids
-
-
 async def _has_partition(relational, config, partition: str) -> bool:
     if config.provider == "sqlite" and not Path(config.path).is_file():
         return False
-    async with relational.session_factory()() as session:
-        connection = await session.connection()
-        if not await connection.run_sync(lambda conn: inspect(conn).has_table(DataSource.__tablename__)):
-            return False
-        existing = await session.scalar(select(DataSource.id).where(DataSource.id == partition))
-        if existing is not None and existing != partition:
-            raise ValueError("Ambiguous source version partition")
-        return existing is not None
+    return await sag_storage.partition_exists(relational.session_factory(), partition)
 
 
 async def drop_import_partition(manager: EngineManager, partition_id: str) -> None:
     """Remove only a claimed unpublished ZIP partition from the existing stores."""
-    from zleap.sag.core.resources import build_storage
-    from zleap.sag.db.models import KBDocument
-
     if not re.fullmatch(r"kb_[0-9a-f]{24}", partition_id):
         raise ValueError("Invalid bundle partition")
     # An interrupted first import can leave only some indexes, or the operator
     # may have changed dimensions. Opening an engine would provision new tables.
     await manager.release(partition_id)
     config = manager._config_for(None)
-    storage = build_storage(config)
+    storage = sag_storage.build_storage(config, adapters=build_adapters())
     try:
         if config.vector.provider != "lancedb" or Path(config.vector.path).is_dir():
-            await _sweep_orphans(storage.vector, partition_id)
+            await sweep_partition_vectors(storage.vector, partition_id)
         if await _has_partition(storage.relational, config.relational, partition_id):
-            async with storage.relational.session_factory().begin() as session:
-                # Events and entities restrict deletion of their parents.
-                # KBDocument has no FK. The other imported rows cascade.
-                for model in (SourceEvent, Entity, KBDocument):
-                    await session.execute(delete(model).where(model.data_source_id == partition_id))
-                await session.execute(delete(DataSource).where(DataSource.id == partition_id))
+            await sag_storage.delete_unpublished_partition_rows(storage.relational.session_factory(), partition_id)
     finally:
         await storage.aclose()
 
 
-async def drop_partition(manager: EngineManager, source: Source, partition_id: str) -> None:
+async def prepare_retired_delete(
+    manager: EngineManager, source: Source, partition_id: str, resource_id: str, *,
+    job_id: str, bound: DeleteDataSourceRequest,
+) -> DeleteDataSourceRequest | None:
+    """Under the source lease, keep a bound job or finish the prior GC command."""
+    if not _distinct_partition(source, partition_id):
+        raise ConflictError("当前索引不可回收")
+    validate_retired_request(bound, job_id, source.id, partition_id, resource_id)
+    config = manager._config_for(source)
+    storage = sag_storage.build_storage(config, adapters=build_adapters())
+    try:
+        sessions = storage.relational.session_factory()
+        async with manager.read(partition_id, source) as engine:
+            existing = await engine.get_operation_status(bound.context.operation_id)
+        if existing is not None:
+            if existing.status == "succeeded":
+                require_delete_completion(bound, existing)
+                if await _has_partition(storage.relational, config.relational, partition_id):
+                    raise ConflictError("已删除分区再次被使用")
+            elif bound != await sag_storage.pending_partition_delete(
+                sessions, partition_id, owner_id=bound.context.owner_id, request_digest=bound.context.request_digest,
+            ):
+                raise ConflictError("已绑定的分区删除请求无法恢复")
+            return bound
+        if bound.context.owner_id != job_id:
+            raise ConflictError("已绑定的分区删除操作不存在")
+        request, pending = await version_delete_request(
+            sessions, source.id, partition_id, resource_id,
+        )
+        if pending:
+            return request
+        # A committed receipt can outlive the original owner. Check it before
+        # treating a row at the same key as a fresh delete target.
+        async with manager.read(partition_id, source) as engine:
+            receipt = await engine.get_operation_status(request.context.operation_id)
+        managed = await _has_partition(storage.relational, config.relational, partition_id)
+        if receipt is not None:
+            require_delete_completion(request, receipt)
+            if managed:
+                raise ConflictError("已删除分区再次被使用")
+            return request
+        if managed:
+            return bound
+        # A legacy terminal command has no discoverable owner or operation ID.
+        # Treat only an independently verified orphan like ordinary snapshot GC.
+        await _sweep_orphan(manager, source, partition_id, resource_id, config)
+        return None
+    finally:
+        await storage.aclose()
+
+
+async def _sweep_orphan(manager, source, partition_id, resource_id, config) -> None:
+    if config.vector.provider == "lancedb" and not Path(config.vector.path).is_dir():
+        return
+    # Wait for readers and keep resets out through the final ownership check
+    # and the sweep, without re-registering a retired source.
+    async with manager.maintenance(partition_id, source=source, provision_source=False) as engine:
+        if config != manager._config_for(source):
+            raise ConflictError("回收期间存储配置已变化")
+        resources = engine.resources
+        request, pending = await version_delete_request(
+            resources.relational.session_factory(), source.id, partition_id, resource_id,
+        )
+        if pending or await _has_partition(resources.relational, config.relational, partition_id):
+            raise ConflictError("回收期间分区状态已变化")
+        receipt = await engine.get_operation_status(request.context.operation_id) if resource_id else None
+        if receipt is not None:
+            require_delete_completion(request, receipt)
+        else:
+            await sweep_partition_vectors(resources.vector, partition_id)
+    await manager.release(partition_id)
+
+
+async def drop_partition(
+    manager: EngineManager, source: Source, partition_id: str, *, resource_id: str | None = None,
+) -> None:
     """Retire exactly the reserved partition. Replays must never re-create a missing source."""
-    from zleap.sag.core.resources import build_storage
-
-    from sag_api.jobs.tasks import _require_delete_completion
-    from sag_api.services.source_service import _range_delete_request
-
     if not _distinct_partition(source, partition_id):
         raise ValueError("Refusing to drop the active source version")
     config = manager._config_for(source)
-    storage = build_storage(config)
+    storage = sag_storage.build_storage(config, adapters=build_adapters())
     try:
-        if await _has_partition(storage.relational, config.relational, partition_id):
-            request = _range_delete_request(partition_id, "source-version-gc")
-            _require_delete_completion(request, await manager.delete_data(request, source=source))
-        await manager.release(partition_id)
-        # A partially failed installation or an interrupted delete can leave
-        # vectors without relational rows. Sweep by partition, in bounded pages.
-        if config.vector.provider != "lancedb" or Path(config.vector.path).is_dir():
-            await _sweep_orphans(storage.vector, partition_id)
+        managed = await _has_partition(storage.relational, config.relational, partition_id)
+        request, pending = await version_delete_request(
+            storage.relational.session_factory(), source.id, partition_id, resource_id,
+        )
+        # The relation commit may already have removed the owner before the
+        # final receipt was written. Only the guarded operation can finish it.
+        if managed or pending:
+            if managed and not pending and resource_id:
+                async with manager.read(partition_id, source) as engine:
+                    receipt = await engine.get_operation_status(request.context.operation_id)
+                if receipt is not None and receipt.status == "succeeded":
+                    raise ConflictError("已删除分区再次被使用")
+            result = await manager.delete_data(request, source=source, expected_config=config)
+            require_delete_completion(request, result)
+            await manager.release(partition_id)
+            return
+        # An interrupted installation can leave vectors without a relational owner.
+        await _sweep_orphan(manager, source, partition_id, resource_id, config)
     finally:
         await storage.aclose()

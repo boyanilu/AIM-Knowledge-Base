@@ -6,14 +6,14 @@
 
 预设 `1.0.2` 基于 DeepSeek Harness `0.3.0-rc.2` 的[标准预设](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/bundle/web-app/presets/standard.patch.yml)，已在 `0.3.0-rc.4` Web 上验证。无需构建。通过命令行安装时可使用 Node.js 24.22.3。
 
-从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `local-dsh-no-web-search-preset-*.tgz`，在下载目录执行 `dsh plugin --profile web add ./local-dsh-no-web-search-preset-1.0.2.tgz`。请按实际文件名调整版本号。也可直接从源码目录安装。
+从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `aimlab-dsh-no-web-search-preset-*.tgz`，在下载目录执行 `dsh plugin --profile web add ./aimlab-dsh-no-web-search-preset-1.0.2.tgz`。请按实际文件名调整版本号。也可直接从源码目录安装。
 
 - **桌面版**：在「插件」页点击「添加插件」，输入本目录的绝对路径。如果已从其他目录安装同名包，请先切回「标准」，再从插件页移除旧包并重新安装。
 - **Web 版**：在仓库根目录执行 `dsh plugin --profile web add ./integrations/dsh-no-web-search-preset`。
 
-重启智能体，新建会话并选择「无联网搜索」。目录安装会链接到本地文件，使用期间请保留该目录。若希望安装后可以移走源码，在预设目录执行 `npm pack`，用生成的 `local-dsh-no-web-search-preset-1.0.2.tgz` 路径替换安装命令中的目录路径。
+重启智能体，新建会话并选择「无联网搜索」。目录安装会链接到本地文件，使用期间请保留该目录。若希望安装后可以移走源码，在预设目录执行 `npm pack`，用生成的 `aimlab-dsh-no-web-search-preset-1.0.2.tgz` 路径替换安装命令中的目录路径。
 
-卸载时先切回「标准」。桌面版从插件页移除 `@local/dsh-no-web-search-preset`；Web 版执行 `dsh plugin --profile web remove @local/dsh-no-web-search-preset`。
+卸载时先切回「标准」。桌面版从插件页移除 `@aimlab/dsh-no-web-search-preset`；Web 版执行 `dsh plugin --profile web remove @aimlab/dsh-no-web-search-preset`。
 
 ## 工具行为
 
@@ -23,7 +23,7 @@
 
 ## 验证与升级
 
-Web 版通过目录安装的用户，更新原目录并重启 DSH 即可。使用旧版压缩包的用户，请在原 profile 中执行一次 `dsh plugin --profile web add ./local-dsh-no-web-search-preset-1.0.2.tgz`，然后重启 DSH。
+从 `@local/dsh-no-web-search-preset` 升级时，请先切回「标准」。Web 用户执行 `dsh plugin --profile web remove @local/dsh-no-web-search-preset`，桌面用户从插件页移除旧包。然后在原 profile 中安装 `@aimlab/dsh-no-web-search-preset`，重启 DSH 并重新选择「无联网搜索」。
 
 安装本版后，DSH 在 `>=0.3.0-rc.1 <1.0.0-0` 范围内升级（含预发布版）时，无需同步升级预设。
 

@@ -1,6 +1,7 @@
 import type { SubprocessHandle, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { KgRuntimeClient } from './client.js'
 import {
+  REQUIRED_ENGINE_DISTRIBUTION,
   REQUIRED_ENGINE_VERSION,
   RPC_PROTOCOL_VERSION,
   type InitializeResult,
@@ -83,6 +84,9 @@ export class KgRuntimeSupervisor {
       const ready = initializeResult(await client.request('initialize', { protocolVersion: RPC_PROTOCOL_VERSION }))
       if (ready.protocolVersion !== RPC_PROTOCOL_VERSION) {
         throw new Error(`KG runtime protocol ${RPC_PROTOCOL_VERSION} is required`)
+      }
+      if (ready.engineDistribution !== REQUIRED_ENGINE_DISTRIBUTION) {
+        throw new Error(`Embedded KG requires ${REQUIRED_ENGINE_DISTRIBUTION}. Run setup-runtime.mjs and set pythonCommand to the returned Python path.`)
       }
       if (ready.engineVersion !== REQUIRED_ENGINE_VERSION) {
         throw new Error(`KG engine ${REQUIRED_ENGINE_VERSION} is required; sidecar reported ${ready.engineVersion}`)

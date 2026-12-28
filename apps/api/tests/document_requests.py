@@ -7,14 +7,14 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from zleap.sag.operations import (
+from aimlab.sag.operations import (
     DeleteDataSourceRequest,
     DeleteSourceRequest,
     OperationContext,
     OperationResult,
     ProcessSourceRequest,
 )
-from zleap.sag.pipeline import ChunkSetRef, DocumentSource, EventSetRef, FileSource, SourceDescriptor
+from aimlab.sag.pipeline import ChunkSetRef, DocumentSource, EventSetRef, FileSource, SourceDescriptor
 
 
 class RecordingQueue:

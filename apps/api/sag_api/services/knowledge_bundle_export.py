@@ -17,11 +17,13 @@ from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, BinaryIO, TypeVar
+from urllib.parse import parse_qsl, urlsplit
 
 from fastapi import UploadFile
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sag_api.core.async_io import finish_io
 from sag_api.core.config import settings
 from sag_api.core.errors import (
     ConflictError,
@@ -45,7 +47,7 @@ from sag_api.parsing.document_paths import is_publication_directory
 from sag_api.parsing.mineru_artifacts import assets_dir_for
 from sag_api.sag.bundle_image_vectors import export_images
 from sag_api.sag.octx_importer import extraction_model_metadata
-from sag_api.sag.octx_snapshot import export_snapshot
+from sag_api.sag.octx_snapshot import export_snapshot, is_sensitive_metadata_key
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
 from sag_api.services.deletion_cleanup import remove_path_strict
 from sag_api.services.octx_checkpoint import merge_checkpoint
@@ -65,19 +67,6 @@ BUNDLE_VERSION = "1.0"
 TRANSFER_KIND = "knowledge_bundle"
 ARTIFACT_PREFIX = "knowledge-bundles/artifacts/"
 _SAFE_COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:+-]*$")
-_SENSITIVE_KEY_TOKENS = (
-    "api_key",
-    "apikey",
-    "secret",
-    "token",
-    "password",
-    "passwd",
-    "credential",
-    "authorization",
-    "auth_header",
-    "private_key",
-    "access_key",
-)
 
 
 def is_knowledge_bundle_transfer(transfer: OctxTransfer) -> bool:
@@ -88,20 +77,59 @@ def artifact_key_for(transfer_id: str) -> str:
     return f"{ARTIFACT_PREFIX}{transfer_id}/knowledge-bundle-{transfer_id}.zip"
 
 
+def _private_key(key: str) -> bool:
+    name = key.casefold().replace("-", "_")
+    return is_sensitive_metadata_key(name) or name in {
+        "authority", "auth", "cookie", "set_cookie", "accesskey", "privatekey", "authheader",
+        "data_dir", "upload_dir", "storage_path", "database_url",
+    }
+
+
+def _portable_web_url(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        url = urlsplit(value.strip())
+    except ValueError:
+        return False
+    if url.scheme not in ("http", "https") or not url.netloc or url.username is not None:
+        return False
+    return not any(
+        _private_key(key) or key.casefold() in {"key", "signature", "sig", "x-amz-signature", "x-goog-signature"}
+        for field in (url.query, url.fragment) for key, _ in parse_qsl(field)
+    )
+
+
 def sanitize_config(value: Any) -> Any:
     if isinstance(value, dict):
-        sanitized = {}
-        for key, item in value.items():
-            if not isinstance(key, str):
-                continue
-            lowered = key.casefold()
-            if lowered == "authority" or any(token in lowered for token in _SENSITIVE_KEY_TOKENS):
-                continue
-            sanitized[key] = sanitize_config(item)
-        return sanitized
+        return {
+            key: sanitize_config(item) for key, item in value.items()
+            if isinstance(key, str) and not _private_key(key)
+        }
     if isinstance(value, list):
         return [sanitize_config(item) for item in value]
     return value
+
+
+def portable_source_config(value: Any) -> dict[str, Any]:
+    """Keep source metadata portable across stores, including pre-upgrade ZIPs."""
+    config = sanitize_config(value) if isinstance(value, dict) else {}
+    # Only the language override travels. The destination controls all storage.
+    engine = config.pop("engine", None)
+    if isinstance(engine, dict) and engine.get("language") in ("en", "zh"):
+        config["engine"] = {"language": engine["language"]}
+    # The web connector accepts lists and comma/newline-separated URL strings.
+    for key in ("url", "urls"):
+        raw = config.pop(key, None)
+        urls = re.split(r"[,\n]", raw) if isinstance(raw, str) else raw
+        if not isinstance(urls, list):
+            continue
+        safe = [url for url in urls if _portable_web_url(url)]
+        if safe == urls:
+            config[key] = raw
+        elif safe:
+            config[key] = "\n".join(safe) if isinstance(raw, str) else safe
+    return config
 
 
 def _json(value: Any) -> str:
@@ -307,18 +335,14 @@ async def _selected_sources(
     source_ids: list[str] | None,
     all_sources: bool,
 ) -> list[Source]:
+    query = select(Source).execution_options(populate_existing=True)
     if all_sources:
-        return list(
-            (
-                await session.scalars(
-                    select(Source).where(Source.is_deleting.is_(False)).order_by(Source.created_at, Source.id)
-                )
-            ).all()
-        )
+        query = query.where(Source.is_deleting.is_(False)).order_by(Source.created_at, Source.id)
+        return list((await session.scalars(query)).all())
     ordered = list(dict.fromkeys(source_ids or []))
     if not ordered:
         raise ValidationError("select source_ids or all_sources")
-    sources = list((await session.scalars(select(Source).where(Source.id.in_(ordered)))).all())
+    sources = list((await session.scalars(query.where(Source.id.in_(ordered)))).all())
     by_id = {source.id: source for source in sources}
     missing = [source_id for source_id in ordered if source_id not in by_id or by_id[source_id].is_deleting]
     if missing:
@@ -686,7 +710,7 @@ async def run_bundle_step(
             stop.set()
         else:
             task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        await finish_io(asyncio.gather(task, return_exceptions=True))
         raise
 
 
@@ -778,7 +802,8 @@ async def _build_export(
 
     for index, selection in enumerate(selections):
         await _ensure_transfer_active(session, transfer, stage="before_snapshot")
-        source = await session.get(Source, selection["source_id"])
+        # The source may have moved to another store while the export waited for its lease.
+        source = await session.get(Source, selection["source_id"], populate_existing=True)
         if source is None or source.is_deleting:
             raise ConflictError("an export source is no longer available")
         documents, pending_images = await _export_documents(session, source)
@@ -791,14 +816,6 @@ async def _build_export(
         ):
             raise ConflictError("READY document selection changed after export was queued")
         selected_documents = [by_id[item] for item in expected_ids]
-        vector_store = None
-        if include_vectors:
-            try:
-                vector_store = await engine_manager._vector_store(source.sag_source_config_id, source)
-            except Exception:
-                logger.warning("knowledge bundle vector storage unavailable source=%s", source.id, exc_info=True)
-                warnings.append({"source_id": source.id, "code": "vectors_unavailable"})
-        session_factory = await engine_manager.get_sag_session_factory(source.sag_source_config_id, source)
         producer_state = snapshots / f"{source.id}.json"
         snapshot_workspace = snapshots / source.id
         save_progress = _source_progress_callback(
@@ -809,14 +826,21 @@ async def _build_export(
             source_count=len(selections),
         )
 
-        async with engine_manager.maintenance(source.sag_source_config_id, source=source):
+        async with engine_manager.maintenance(source.sag_source_config_id, source=source) as engine:
+            vector_store = None
+            if include_vectors:
+                try:
+                    vector_store = engine.resources.vector
+                except Exception:
+                    logger.warning("knowledge bundle vector storage unavailable source=%s", source.id, exc_info=True)
+                    warnings.append({"source_id": source.id, "code": "vectors_unavailable"})
             stats = await export_snapshot(
                 source,
                 selected_documents,
                 snapshot_workspace,
                 selected_article_ids=list(selection["article_ids"]),
                 producer_state_path=producer_state,
-                session_factory=session_factory,
+                session_factory=engine.resources.relational.session_factory(),
                 vector_store=vector_store,
                 embedding_client=None,
                 vector_identity=_embedding_profile(source, selected_documents) if include_vectors else None,
@@ -895,7 +919,7 @@ async def _build_export(
                 "description": source.description,
                 "source_type": source.source_type.value,
                 "connector_kind": source.connector_kind.value,
-                "config": sanitize_config(source.config),
+                "config": portable_source_config(source.config),
                 "created_at": source.created_at.isoformat(),
                 "updated_at": source.updated_at.isoformat(),
                 "documents": document_models,

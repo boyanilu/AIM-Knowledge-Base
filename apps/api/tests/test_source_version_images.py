@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from aimlab.sag.multimodal.lance import LanceImageStore
+from aimlab.sag.multimodal.types import IMAGE_DELETE_BATCH_SIZE
 
 from sag_api.api.v1.search import _recall_images
 from sag_api.core.config import Settings
@@ -179,7 +181,7 @@ async def test_parked_image_does_not_consume_top_k(configured, monkeypatch):
     await _index(configured, _document("active", "after"), _SECOND)
     monkeypatch.setattr(images, "embed_query_vector", AsyncMock(return_value=_FIRST))
     result = await _recall_images(
-        SimpleNamespace(_settings=configured),
+        SimpleNamespace(settings=configured),
         [
             SimpleNamespace(id="src", name="Manual", sag_source_config_id="cfg"),
             SimpleNamespace(id="other", name="Other", sag_source_config_id="other-cfg"),
@@ -281,12 +283,15 @@ async def test_hot_switch_checks_verified_markdown_without_rebuilding_text(confi
 async def test_retired_image_cleanup_opens_each_generation_once_and_preserves_neighbors(configured, monkeypatch):
     for doc in ("retired", "kept", "retired-last"):
         await _index(configured, _document(doc, f"pub-{doc}"), _FIRST)
+    legacy = configured.model_copy(update={"active_vector_generation": None})
+    await _index(legacy, _document("retired-legacy", "pub-legacy"), _FIRST)
     data_dir = configured.effective_data_dir
-    open_table = Mock(wraps=images._open_image_table)
-    monkeypatch.setattr(images, "_open_image_table", open_table)
-    retired = ["retired", *(f"missing-{i}" for i in range(images._DELETE_BATCH_SIZE)), "retired-last"]
+    open_table = Mock(wraps=LanceImageStore.open_table)
+    monkeypatch.setattr(LanceImageStore, "open_table", lambda self: open_table(self))
+    retired = ["retired", "retired-legacy", *(f"missing-{i}" for i in range(IMAGE_DELETE_BATCH_SIZE)), "retired-last"]
     images.delete_by_documents(data_dir, retired)
-    # Default generation has no image table. The populated generation takes two batches.
+    # Each existing generation handles both batches through one table handle.
     assert open_table.call_count == 2
+    assert not await images.search_images(data_dir, _FIRST, generation=None)
     hits = await images.search_images(data_dir, _FIRST, generation=configured.active_vector_generation)
     assert [hit.document_id for hit in hits] == ["kept"]

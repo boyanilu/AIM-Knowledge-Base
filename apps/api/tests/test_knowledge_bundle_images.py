@@ -12,8 +12,8 @@ from uuid import uuid4
 
 import pyarrow as pa
 import pytest
+from aimlab.sag.db.models import Article, ArticleParseStatus, SourceChunk
 from sqlalchemy import select
-from zleap.sag.db.models import Article, ArticleParseStatus, SourceChunk
 
 from sag_api.core.config import Settings
 from sag_api.core.errors import ValidationError
@@ -122,7 +122,7 @@ async def library(bundle_sessions, tmp_path, monkeypatch, request):
                     heading="Manual", content=markdown, raw_content=markdown, rank=0, chunk_length=len(markdown),
                 ))
             await rebuild_vectors(
-                partition, {}, session_factory=sessions, vector_store=await engine._vector_store(partition, source),
+                partition, {}, session_factory=sessions, vector_store=await engine.get_vector_store(partition, source),
                 embedding_client=await engine.get_sag_embedding(partition, source),
             )
             adapter = image_vectors.build_multimodal_embedding_adapter(config)
@@ -198,6 +198,41 @@ async def _hits(engine, doc, query=_FIRST):
         publications_by_source={doc.source_id: (doc.sag_source_id,)},
         generation=engine.settings.active_vector_generation,
     )
+
+
+async def test_rebuild_reacquires_resources_after_the_staged_partition_is_evicted(library, tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    session, manager, storage, _, doc, _ = library
+    transfer, _ = await _confirm(library, await _export(library, doc.source_id))
+    partition = transfer.checkpoint["restore_targets"][0]["source_config_id"]
+    monkeypatch.setattr(manager, "_cache_size", 1)
+    commit = session.commit
+    evicted = False
+
+    async def commit_and_evict():
+        nonlocal evicted
+        await commit()
+        if transfer.status == OctxTransferStatus.INDEXING and not evicted:
+            other = SimpleNamespace(config={"engine": {"data_dir": str(tmp_path / "other")}})
+            await manager.provision("other", source=other)
+            assert partition not in manager._slots
+            evicted = True
+
+    async def rebuild(partition_id, checkpoint, **kwargs):
+        slot = manager._slots[partition_id]
+        resources = slot.engine.resources
+        assert evicted and kwargs["session_factory"] is resources.relational.session_factory()
+        assert kwargs["embedding_client"] is resources.embedding and kwargs["vector_store"] is resources.vector
+        assert slot.maintenance_requests
+        return await rebuild_vectors(partition_id, checkpoint, **kwargs)
+
+    monkeypatch.setattr(session, "commit", commit_and_evict)
+    monkeypatch.setattr(importer, "rebuild_vectors", rebuild)
+    async with asyncio.timeout(90):
+        await importer.execute_import(session, transfer, storage=storage, engine_manager=manager)
+    assert transfer.status == OctxTransferStatus.READY
 
 
 @pytest.mark.parametrize("action", ["new", "update"])
@@ -565,7 +600,7 @@ async def test_bundle_image_options(library, case):
 async def test_only_changed_wire_text_needs_a_new_vector(library, monkeypatch):
     _, engine, _, _, original, calls = library
     # A deterministic tokenizer boundary, independent of the machine's offline BPE cache.
-    monkeypatch.setattr("sag_api.sag.embedding_adapters.truncate_for_embedding", lambda text, limit: text[:limit])
+    monkeypatch.setattr("aimlab.sag.multimodal.embedding.truncate_for_embedding", lambda text, limit: text[:limit])
     artifact = await _export(library, original.source_id)
     engine.settings.embedding_max_tokens = len("Manual Figure 2. Detail")
     transfer, preview = await _confirm(library, artifact)
@@ -840,7 +875,7 @@ async def test_failed_image_restore_diagnostics_preserve_live_publication(librar
 
     with monkeypatch.context() as patch:
         if mismatch:
-            patch.setattr(image_index_store, "reusable_fingerprints", wrong_width)
+            patch.setattr(image_index_store.ImageIndex, "reusable_fingerprints", wrong_width)
         else:
             patch.setattr(importer, "_restore_document_files", missing_image)
         with pytest.raises(VectorSchemaConflict if mismatch else BundleImagesIncomplete) as failure:

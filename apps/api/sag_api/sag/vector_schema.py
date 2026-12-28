@@ -1,30 +1,16 @@
-"""Inspect local fixed-width vector columns without provisioning a store."""
+"""Inspect fixed-width vector columns without provisioning a store."""
 
 from __future__ import annotations
 
-import sqlite3
-from contextlib import closing
-from dataclasses import dataclass
+import asyncio
 from pathlib import Path
 
-import lancedb
-import pyarrow as pa
-from zleap.sag.core.storage.lancedb_store import LanceDBStore
+from aimlab.sag.storage import LanceDBInspection as VectorSchema
+from aimlab.sag.storage import inspect_lancedb_indexes, inspect_vector_dimensions, sqlite_has_content
 
 from sag_api.core.config import Settings
-from sag_api.core.paths import sqlite_file_uri
 from sag_api.sag.config_builder import build_engine_config
-from sag_api.sag.image_index_store import IMAGE_TABLE_NAME, _lancedb_dir, image_table_dimensions
-from sag_api.sag.octx_vector_protocol import ROLE_STORAGE
-
-_MAIN_TABLES = {table for table, _ in ROLE_STORAGE.values()}
-_CONTENT_TABLES = ("source_chunk", "source_event", "entity", "event_entity", "article", "kb_document")
-
-
-@dataclass(frozen=True)
-class VectorSchema:
-    dimensions: frozenset[int]
-    populated: bool
+from sag_api.sag.image_index_store import _lancedb_dir, image_index
 
 
 def _exists(path: Path) -> bool:
@@ -36,65 +22,35 @@ def _exists(path: Path) -> bool:
     return True
 
 
-def _table_dimensions(name: str, schema: pa.Schema, store: LanceDBStore) -> int:
-    if name == IMAGE_TABLE_NAME:
-        width = image_table_dimensions(schema)
-    else:
-        widths = {schema.field(col).type.list_size for table, col in ROLE_STORAGE.values() if table == name}
-        if len(widths) != 1:
-            raise ValueError("Inconsistent vector column widths")
-        width = widths.pop()
-    if width <= 0 or width > 8192:
-        raise ValueError("Unsupported vector column width")
-    if name != IMAGE_TABLE_NAME:
-        # Compare at the stored width so a missing column or wrong element
-        # type is never mistaken for a simple dimension change.
-        expected = store._declared_schema(name, width)
-        if any(schema.field(field.name).type != field.type for field in expected):
-            raise ValueError("Incompatible vector table schema")
-    return width
-
-
 def inspect_lancedb(
     data_dirs: tuple[str, ...], generation: str | None, *, main_only: bool = False,
 ) -> VectorSchema:
-    """Only open existing namespaces. LanceDB creates __manifest even for list_tables()."""
+    """Combine all source directories for the active vector generation."""
     widths: set[int] = set()
     populated = False
     for data_dir in data_dirs:
-        root = _lancedb_dir(data_dir, generation)
-        if not _exists(root):
-            continue
-        tables = {entry.stem for entry in root.iterdir() if entry.suffix == ".lance"}
-        if not tables:
-            continue
-        main_tables = tables & _MAIN_TABLES
-        if main_tables and main_tables != _MAIN_TABLES:
-            raise ValueError("Incomplete LanceDB schema")
-        if not (root / "__manifest").is_dir() or tables - _MAIN_TABLES - {IMAGE_TABLE_NAME}:
-            raise ValueError("Unrecognized LanceDB namespace")
-        db = lancedb.connect(str(root))
-        declared = LanceDBStore(str(root))
-        for name in tables:
-            if main_only and name == IMAGE_TABLE_NAME:
-                continue
-            table = db.open_table(name)
-            widths.add(_table_dimensions(name, table.schema, declared))
-            populated = populated or table.count_rows() > 0
+        current = inspect_lancedb_indexes(
+            _lancedb_dir(data_dir, generation), include_images=not main_only, max_dimensions=8192,
+        )
+        widths.update(current.dimensions)
+        populated = populated or current.populated
     return VectorSchema(frozenset(widths), populated)
+
+
+async def inspect_server_dimensions(target: Settings) -> frozenset[int]:
+    """Inspect the active generation even when the configured model width is wrong."""
+    widths = await inspect_vector_dimensions(build_engine_config(target))
+    image_width = await asyncio.to_thread(image_index(target).dimensions, strict=True)
+    if image_width is not None:
+        widths = widths.union({image_width})
+    if any(width <= 0 or width > 8192 for width in widths):
+        raise ValueError("Unsupported vector column width")
+    return widths
 
 
 def has_relational_content(data_dirs: tuple[str, ...]) -> bool:
     """Include shadow partitions and legacy rows that have no published application document."""
-    for data_dir in data_dirs:
-        path = Path(data_dir) / "sag.db"
-        if not _exists(path):
-            continue
-        with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as db:
-            for table in _CONTENT_TABLES:
-                if db.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone():
-                    return True
-    return False
+    return any(sqlite_has_content(data_dir) for data_dir in data_dirs)
 
 
 async def prepare_empty_indexes(target: Settings, data_dirs: tuple[str, ...]) -> None:

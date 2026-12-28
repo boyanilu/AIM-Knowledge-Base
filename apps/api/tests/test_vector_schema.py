@@ -46,7 +46,7 @@ async def profile(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_service, "_MODEL_CONFIG_SAVE_LOCK", asyncio.Lock())
     monkeypatch.setattr(settings_service, "_MODEL_CONFIG_SOURCES", dict(settings_service._MODEL_CONFIG_SOURCES))
     monkeypatch.setattr(system, "settings", settings)
-    monkeypatch.setattr(system, "_capabilities", lambda **_: {})
+    monkeypatch.setattr(system, "_capabilities", AsyncMock(return_value={}))
     try:
         async with sessions() as session:
             yield SimpleNamespace(root=root, settings=settings, manager=manager, request=request,
@@ -258,3 +258,40 @@ async def test_engine_reports_only_verified_physical_dimensions(profile):
         await manager.provision(new_id())
     error = failure.value.to_envelope()["error"]
     assert error["code"] == "vector_schema_incompatible" and "details" not in error
+
+
+@pytest.mark.parametrize("provider", ["pgvector", "es", "oceanbase"])
+async def test_server_dimensions_follow_the_active_generation_and_block_local_repair(profile, provider, monkeypatch):
+    from sag_api.sag.vector_generation import generation_name
+
+    p = profile
+    generation = new_id()
+    target = p.settings.model_copy(update={"sag_vector_provider": provider, "active_vector_generation": generation})
+    main = AsyncMock(return_value=frozenset({1024}))
+    monkeypatch.setattr(vector_schema, "inspect_vector_dimensions", main)
+    image = SimpleNamespace(dimensions=lambda *, strict: None)
+    monkeypatch.setattr(vector_schema, "image_index", lambda _: image)
+    assert (await indexes.inspect(p.session, target))[0].status == "compatible"
+    config = main.await_args.args[0].vector
+    assert (config.namespace if provider == "es" else config.connection.database) == generation_name(generation)
+
+    image.dimensions = lambda *, strict: 16
+    status, roots = await indexes.inspect(p.session, target)
+    assert (status.status, status.index_dimensions, roots) == ("rebuild_required", [16, 1024], ())
+    with pytest.raises(ConflictError):
+        await indexes.check_reset_scope(p.session, target, "images_only")
+    await indexes.check_reset_scope(p.session, target, "all")
+    with pytest.raises(ConflictError):
+        await indexes.initialize_if_needed(p.session, target, p.runtime, AsyncMock(), repair_only=True)
+    assert not p.root.exists()
+
+
+async def test_unreadable_server_schema_does_not_look_like_a_missing_index(profile, monkeypatch):
+    p = profile
+    target = p.settings.model_copy(update={"sag_vector_provider": "pgvector"})
+    read = AsyncMock(side_effect=PermissionError("private details"))
+    monkeypatch.setattr(vector_schema, "inspect_vector_dimensions", read)
+    assert (await indexes.inspect(p.session, target))[0].status == "unknown"
+    with pytest.raises(ConflictError):
+        await indexes.check_reset_scope(p.session, target, "all")
+    assert not p.root.exists()

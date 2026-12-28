@@ -8,6 +8,32 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+## [0.0.8] - 2026-12-28
+
+### Upgrade notes
+
+- Stop writers and back up the database, uploads, configuration and engine data together. Keep existing paths and volumes. For Docker Compose, rebuild both API and Web. Restore the previous version and its matching backup together to roll back (#86, #94, #96).
+- The API, Desktop and both DSH embedded runtimes now use [AIM Knowledge Engine 0.1.1 from PyPI](https://pypi.org/project/aimlab-sag/0.1.1/) (`aimlab-sag`). Local SQLite and LanceDB libraries reuse existing documents, conversations and vectors. No full reindex is needed. The first lexical search on each column can take longer while LanceDB replaces its full-text index with ICU. Chinese matches and ranking can change (#85, #86, #94, #96).
+- For pgvector, keep the original data volume mounted at the same path. Startup copies existing local image vectors without model calls only when the destination image table is absent. Check legacy MySQL 8 timeline indexes before upgrading. Incompatible Elasticsearch or OceanBase trial stores require a fresh import, which can incur model charges. See the [backend upgrade guide](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.8/docs/engine-backends.md#upgrades) (#86, #94).
+- The personal CLI and all three DSH packages moved to `@aimlab` with unchanged package versions. Remove the corresponding old package before installing its replacement. For DSH, switch to the standard preset before removing the old preset, keep `DSH_HOME` and restart each affected profile. See the [package upgrade instructions](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.8/integrations/dsh-kg/docs/releasing.md) (#89).
+- DSH embedded users need to update the Python sidecar and point `pythonCommand` or `DSH_KG_PYTHON` at the new interpreter. Local mode continues to use the server API (#85, #94, #96).
+
+### Changed
+
+- Web and DSH local-mode citations can show the original MinerU crop for a selected display equation. Vision-capable agents can check ambiguous symbols on demand (#88).
+- DSH embedded mode can search `lite` libraries through event vectors. Use `--postgres` during sidecar setup for an existing pgvector store (#85, #94).
+- Web and Windows now display 火箭设计知识库. Windows retains the existing application ID and upgrade path (#87, #90).
+- A confirmation explains what deleting a document or a source removes. Deleting an individual document keeps existing snapshots (#91).
+- Contributors can pair Knowledge Base and engine worktrees on the same branch with `scripts/pair_worktree.py` (#95).
+
+### Fixed
+
+- Searches keep each source paired with its active revision. Web, agents and MCP recheck publication and visibility before returning evidence, including after partition switches on long-lived MCP connections. On pgvector, ParadeDB and OceanBase, filtered vector searches rank eligible rows by exact distance. Broad filters can take longer (#94, #96).
+- New sources become visible after configuration checks and storage initialization. Interrupted deletions keep retired data hidden. Transfers preserve OCTX references and zero-weight graph links. Replaying affected local writes repairs duplicate vector rows (#94, #96).
+- Retrieval keeps Responses endpoint settings and credentials together. Text and image searches use the selected query embedding connection. Image search stops retrying permanent provider errors (#96).
+- SQLite chat history keeps rapid messages in order in both the UI and model context. Pages requested with a pre-upgrade cursor no longer repeat messages at the same timestamp (#97).
+- Closing the app during document processing no longer leaves a worker waiting for another job. Interrupted work stays available for recovery on restart. Cancelled tasks release their database locks and processing leases.
+
 ## [0.0.7] - 2026-12-26
 
 ### Upgrade notes

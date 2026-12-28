@@ -48,7 +48,7 @@ def configure_logging(level: str = "INFO") -> None:
         "LiteLLM Proxy",
     ):
         logging.getLogger(noisy).setLevel(logging.WARNING)
-    logging.getLogger("zleap.sag.ai.openai").setLevel(logging.INFO)
+    logging.getLogger("aimlab.sag.ai.openai").setLevel(logging.INFO)
     _CONFIGURED = True
 
 

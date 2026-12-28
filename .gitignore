@@ -10,6 +10,7 @@ venv/
 
 # Local application and engine data
 .data/
+.zleap/
 .sag/
 .sag_*/
 *.db

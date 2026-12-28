@@ -20,7 +20,7 @@ function size(path) {
 }
 
 const manifest = JSON.parse(read("package.json"));
-check(manifest.name === "@aim-lab/dsh-brand", "package name must be @aim-lab/dsh-brand");
+check(manifest.name === "@aimlab/dsh-brand", "package name must be @aimlab/dsh-brand");
 check(/^\d+\.\d+\.\d+$/.test(manifest.version), "version must be semver");
 check(manifest.type === "module", "package must be an ES module");
 check(Boolean(manifest.dsh?.bundle?.patch), "dsh.bundle.patch is required");

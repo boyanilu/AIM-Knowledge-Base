@@ -28,6 +28,7 @@ def test_default_agent_gets_builtin_tools():
         "get_time",
         "search_context",
         "get_entity",
+        "read_formula_image",
         "web_search",
         "open_webpage",
     ]
@@ -40,6 +41,7 @@ def test_default_agent_gets_builtin_tools():
         "get_time",
         "search_context",
         "get_entity",
+        "read_formula_image",
         "web_search",
         "open_webpage",
         "echo",
@@ -48,6 +50,7 @@ def test_default_agent_gets_builtin_tools():
         "get_time",
         "search_context",
         "get_entity",
+        "read_formula_image",
     ]
 
 

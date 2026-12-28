@@ -18,7 +18,7 @@ import { toolHost } from './tool-host.ts'
 class FakeSubprocess extends SubprocessRuntime {
   spawned = 0
   terminated = 0
-  engineVersion = '0.15.0'
+  engineVersion = '0.1.1'
 
   async resolveExecutable(): Promise<string> {
     return '/fake/python'
@@ -38,7 +38,7 @@ class FakeSubprocess extends SubprocessRuntime {
         const value = JSON.parse(line)
         if (value.method === 'initialize') {
           stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: value.id, result: {
-            protocolVersion: '1.0', engineVersion: this.engineVersion, health: 'available',
+            protocolVersion: '1.0', engineDistribution: 'aimlab-sag', engineVersion: this.engineVersion, health: 'available',
             evidenceRead: true, namespaces: ['product-docs'],
           } })}\n`)
         }
@@ -115,6 +115,7 @@ function fakeAgent(): Agent {
 
 function deleteGateway(onDelete: () => void): KgGateway {
   return {
+    readFormula: () => Promise.reject(new Error('unused')),
     health: () => Promise.resolve(), ready: () => Promise.resolve(),
     capabilities: () => Promise.reject(new Error('unused')), listSources: () => Promise.resolve([{ id: 'source', name: 'Source' }]),
     createSource: () => Promise.reject(new Error('unused')), search: () => Promise.reject(new Error('unused')),
@@ -229,10 +230,10 @@ describe('Cordis lifecycle', () => {
 
   it('rolls back without registering tools when readiness fails', async () => {
     const ctx = await base()
-    ctx.subprocess.engineVersion = '0.9.0'
+    ctx.subprocess.engineVersion = '0.0.2'
     const fork = ctx.plugin(DshKg, config)
 
-    await expect(fork).rejects.toThrow(/0\.15\.0/)
+    await expect(fork).rejects.toThrow(/0\.1\.1 is required.*reported 0\.0\.2/)
     expect(ctx.tools.get('kg_search')).toBeUndefined()
     expect(ctx.subprocess.terminated).toBe(1)
   })

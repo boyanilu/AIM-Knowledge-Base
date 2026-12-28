@@ -2,11 +2,7 @@
 
 含事件-实体图构建（`graph_for_sections` / `source_graph`）、实体列举与上下文、
 以及分块标题、文档 Markdown、分块检索与单块读取。经由 `_EngineAccess` 取引擎
-槽与关系会话工厂。
-
-按读取路径设计，唯一例外是 `source_graph`：当引擎里的事件数证明旧版断点抽取
-把先前的块隐藏了时，它会就地修复这些事件的可见状态（该修复逻辑在拆分前即存在
-于 `EngineManager`，此处原样保留）。
+槽与关系会话工厂。只读查询统一尊重已发布世代及删除状态。
 """
 
 from __future__ import annotations
@@ -14,9 +10,9 @@ from __future__ import annotations
 import math
 import re
 from typing import TYPE_CHECKING, Any, NamedTuple
-from urllib.parse import quote
 
-from sag_api.core.logging import get_logger
+from aimlab.sag.readers import ContentQueries, GraphQueries
+
 from sag_api.sag.dto import (
     ChunkInfo,
     EntityInfo,
@@ -30,8 +26,6 @@ if TYPE_CHECKING:
     from sag_api.db.models import Source
     from sag_api.sag.engine_access import EngineAccess
 
-log = get_logger("sag")
-
 _IMAGE_REFERENCE_LIMIT = 64
 
 
@@ -41,7 +35,7 @@ class ImageReferenceChunks(NamedTuple):
 
 
 class ContentReader:
-    """图谱与分块内容的查询（唯一写入路径见 `source_graph` 的就地修复）。"""
+    """图谱与分块内容的只读查询。"""
 
     def __init__(self, access: EngineAccess) -> None:
         self._access = access
@@ -61,11 +55,15 @@ class ContentReader:
         bounded_event_limit = max(1, min(int(event_limit), 100))
         bounded_entity_limit = max(1, min(int(entity_limit), 100))
         bounded_edge_limit = max(1, min(int(edge_limit), 300))
+        allowed = {
+            scid: tuple(ids) for scid, ids in source_ids_by_config.items()
+            if scid in sources_by_config and scid.strip() and ids
+        }
+        if not allowed:
+            return SourceGraphInfo()
         direct_event_scores: dict[tuple[str, str], float] = {}
-        for (raw_source_config_id, raw_event_id), raw_score in (event_scores or {}).items():
-            source_config_id = raw_source_config_id.strip()
-            event_id = raw_event_id.strip()
-            if not source_config_id or not event_id:
+        for (source_config_id, event_id), raw_score in (event_scores or {}).items():
+            if source_config_id not in allowed or not event_id.strip():
                 continue
             try:
                 score = float(raw_score)
@@ -79,9 +77,11 @@ class ContentReader:
         chunk_scores: dict[tuple[str, str], float] = {}
         chunk_ids_by_config: dict[str, set[str]] = {}
         for section in sections:
-            source_config_id = (section.source_config_id or "").strip()
-            chunk_id = (section.chunk_id or "").strip()
-            if not source_config_id or not chunk_id:
+            source_config_id = section.source_config_id or ""
+            chunk_id = section.chunk_id or ""
+            if source_config_id not in allowed or not chunk_id.strip():
+                continue
+            if section.source_id and section.source_id not in allowed[source_config_id]:
                 continue
             key = (source_config_id, chunk_id)
             chunk_scores[key] = max(chunk_scores.get(key, 0.0), section.score)
@@ -91,30 +91,6 @@ class ContentReader:
         if not requested_config_ids:
             return SourceGraphInfo()
 
-        await self._access.ensure_read_runtime(
-            {source_config_id: sources_by_config.get(source_config_id) for source_config_id in requested_config_ids}
-        )
-
-        from sqlalchemy import and_, func, or_, select
-        from zleap.sag.db.models import Entity, EventEntity, SourceEvent
-
-        section_filters = [
-            and_(
-                SourceEvent.data_source_id == source_config_id,
-                SourceEvent.source_id.in_(source_ids_by_config.get(source_config_id, ())),
-                SourceEvent.chunk_id.in_(chunk_ids),
-            )
-            for source_config_id, chunk_ids in chunk_ids_by_config.items()
-        ]
-        event_filters = [
-            and_(
-                SourceEvent.data_source_id == source_config_id,
-                SourceEvent.source_id.in_(source_ids_by_config.get(source_config_id, ())),
-                SourceEvent.id.in_(event_ids),
-            )
-            for source_config_id, event_ids in direct_event_ids_by_config.items()
-        ]
-        candidate_filters = [*section_filters, *event_filters]
         candidate_limit = min(
             200,
             max(
@@ -128,76 +104,39 @@ class ContentReader:
             1,
             min(8, math.ceil(candidate_limit / max(1, len(chunk_scores)))),
         )
-        chunk_rank = (
-            func.row_number()
-            .over(
-                partition_by=(SourceEvent.data_source_id, SourceEvent.chunk_id),
-                order_by=(SourceEvent.rank.asc(), SourceEvent.id.asc()),
-            )
-            .label("chunk_rank")
-        )
-        ranked_events = (
-            select(
-                SourceEvent.id.label("id"),
-                SourceEvent.data_source_id.label("source_config_id"),
-                SourceEvent.source_id.label("source_id"),
-                SourceEvent.title.label("title"),
-                SourceEvent.summary.label("summary"),
-                SourceEvent.content.label("content"),
-                SourceEvent.category.label("category"),
-                SourceEvent.rank.label("rank"),
-                SourceEvent.parent_id.label("parent_id"),
-                SourceEvent.chunk_id.label("chunk_id"),
-                SourceEvent.start_time.label("start_time"),
-                chunk_rank,
-            )
-            .where(
-                or_(*candidate_filters),
-                (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
-            )
-            .subquery()
-        )
-        direct_event_ids = {event_id for _source_config_id, event_id in direct_event_scores}
-        rank_condition = ranked_events.c.chunk_rank <= per_chunk_limit
-        if direct_event_ids:
-            rank_condition = or_(
-                rank_condition,
-                ranked_events.c.id.in_(direct_event_ids),
-            )
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
-            event_rows = (
-                (
-                    await session.execute(
-                        select(ranked_events)
-                        .where(rank_condition)
-                        .order_by(
-                            ranked_events.c.chunk_rank.asc(),
-                            ranked_events.c.rank.asc(),
-                            ranked_events.c.id.asc(),
-                        )
-                        .limit(candidate_limit)
+        targets = {scid: sources_by_config[scid] for scid in requested_config_ids}
+        async with self._access.relational_groups(targets) as groups:
+            event_rows = []
+            for group, open_session in groups:
+                scope = {scid: allowed[scid] for scid in group}
+                async with open_session() as session:
+                    rows = await GraphQueries(session, scope).candidates(
+                        chunks={scid: chunk_ids_by_config[scid] for scid in group if scid in chunk_ids_by_config},
+                        events={
+                            scid: direct_event_ids_by_config[scid]
+                            for scid in group if scid in direct_event_ids_by_config
+                        },
+                        limit=candidate_limit,
+                        per_chunk=per_chunk_limit,
                     )
-                )
-                .mappings()
-                .all()
-            )
+                    event_rows.extend(rows)
+
             events_by_chunk: dict[tuple[str, str], list[Any]] = {}
             for row in event_rows:
-                key = (row["source_config_id"], row["chunk_id"] or "")
+                key = (row.data_source_id, row.chunk_id or "")
                 events_by_chunk.setdefault(key, []).append(row)
             for rows in events_by_chunk.values():
-                rows.sort(key=lambda row: (int(row["rank"] or 0), row["id"]))
+                rows.sort(key=lambda row: (int(row.rank or 0), row.id))
 
             direct_rows = sorted(
-                (row for row in event_rows if (row["source_config_id"], row["id"]) in direct_event_scores),
+                (row for row in event_rows if (row.data_source_id, row.id) in direct_event_scores),
                 key=lambda row: (
-                    -direct_event_scores[(row["source_config_id"], row["id"])],
-                    int(row["rank"] or 0),
-                    row["id"],
+                    -direct_event_scores[(row.data_source_id, row.id)],
+                    int(row.rank or 0),
+                    row.id,
                 ),
             )
-            selected_direct_keys = {(row["source_config_id"], row["id"]) for row in direct_rows}
+            selected_direct_keys = {(row.data_source_id, row.id) for row in direct_rows}
 
             # 每个高相关分块先贡献一个事件，再进入下一轮，避免单个长分块占满结果。
             ordered_chunk_keys = sorted(
@@ -220,70 +159,67 @@ class ContentReader:
 
             # 重复上传或重叠分块会抽取出同名事件；同一信源只保留相关度最高的一条。
             seen_titles: set[tuple[str, str]] = set()
+            # The public graph identifies nodes by ID. Keep the highest ranked
+            # occurrence if independent stores reused an event ID.
+            event_owners: dict[str, str] = {}
             event_rows = []
             for row in [
                 *direct_rows,
-                *(row for row in balanced_rows if (row["source_config_id"], row["id"]) not in selected_direct_keys),
+                *(row for row in balanced_rows if (row.data_source_id, row.id) not in selected_direct_keys),
             ]:
-                normalized_title = re.sub(r"\s+", "", str(row["title"] or "")).casefold()
-                title_key = (row["source_config_id"], normalized_title or row["id"])
-                if title_key in seen_titles:
+                normalized_title = re.sub(r"\s+", "", str(row.title or "")).casefold()
+                title_key = (row.data_source_id, normalized_title or row.id)
+                if title_key in seen_titles or row.id in event_owners:
                     continue
                 seen_titles.add(title_key)
+                event_owners[row.id] = row.data_source_id
                 event_rows.append(row)
                 if len(event_rows) >= bounded_event_limit:
                     break
             events = [
                 GraphEventInfo(
-                    id=row["id"],
-                    source_config_id=row["source_config_id"],
-                    source_id=row["source_id"],
-                    title=row["title"] or "未命名事件",
-                    summary=str(row["summary"] or "")[:800],
-                    content=str(row["content"] or "")[:4000],
-                    category=row["category"] or "",
-                    rank=int(row["rank"] or 0),
-                    parent_id=row["parent_id"],
-                    chunk_id=row["chunk_id"],
-                    start_time=row["start_time"],
+                    id=row.id,
+                    source_config_id=row.data_source_id,
+                    source_id=row.source_id,
+                    title=row.title or "未命名事件",
+                    summary=str(row.summary or "")[:800],
+                    content=str(row.content or "")[:4000],
+                    category=row.category or "",
+                    rank=int(row.rank or 0),
+                    parent_id=row.parent_id if event_owners.get(row.parent_id) == row.data_source_id else None,
+                    chunk_id=row.chunk_id,
+                    start_time=row.start_time,
                     score=direct_event_scores.get(
-                        (row["source_config_id"], row["id"]),
+                        (row.data_source_id, row.id),
                         chunk_scores.get(
-                            (row["source_config_id"], row["chunk_id"] or ""),
+                            (row.data_source_id, row.chunk_id or ""),
                             0.0,
                         ),
                     ),
                 )
                 for row in event_rows
             ]
-            event_ids = [event.id for event in events]
-            if not event_ids:
+            if not events:
                 return SourceGraphInfo(events=events)
 
             association_limit = min(
                 bounded_edge_limit,
                 max(bounded_event_limit * 4, bounded_entity_limit * 3),
             )
-            association_rows = (
-                await session.execute(
-                    select(
-                        EventEntity.event_id,
-                        EventEntity.entity_id,
-                        EventEntity.weight,
-                        EventEntity.description,
-                        Entity.name,
-                        Entity.type,
-                        Entity.description.label("entity_description"),
-                    )
-                    .join(Entity, Entity.id == EventEntity.entity_id)
-                    .where(
-                        EventEntity.event_id.in_(event_ids),
-                        Entity.data_source_id.in_(requested_config_ids),
-                    )
-                    .order_by(EventEntity.weight.desc(), EventEntity.created_time.asc())
-                    .limit(association_limit)
-                )
-            ).all()
+            association_rows = []
+            entity_stores: dict[str, int] = {}
+            for index, (group, open_session) in enumerate(groups):
+                selected = {key for key, scid in event_owners.items() if scid in group}
+                if not selected:
+                    continue
+                scope = {scid: allowed[scid] for scid in group}
+                async with open_session() as session:
+                    links = await GraphQueries(session, scope).associations(selected, limit=association_limit)
+                for link in links:
+                    if entity_stores.setdefault(link.entity_id, index) == index:
+                        association_rows.append(link)
+            association_rows.sort(key=lambda link: float(link.weight or 0), reverse=True)
+            association_rows = association_rows[:association_limit]
 
         heat: dict[str, int] = {}
         entity_rows: dict[str, tuple[str, str, str]] = {}
@@ -316,7 +252,7 @@ class ContentReader:
             GraphAssociationInfo(
                 event_id=event_id,
                 entity_id=entity_id,
-                weight=float(weight or 1.0),
+                weight=1.0 if weight is None else float(weight),
                 description=str(description or "")[:240],
             )
             for event_id, entity_id, weight, description, *_rest in association_rows
@@ -339,40 +275,19 @@ class ContentReader:
         limit: int = 100,
     ) -> list[EntityInfo]:
         """读取该源的事件—实体图谱，按热度（关联事件数）排序。extract 后才有数据。"""
-        await self._access.slot(source_config_id, source)  # 确保引擎 / DB 已初始化
-        from sqlalchemy import func, select
-        from zleap.sag.db.models import Entity, EventEntity, SourceEvent
-
-        heat = func.count(EventEntity.id)
-        conds = [
-            Entity.data_source_id == source_config_id,
-            SourceEvent.data_source_id == source_config_id,
-            SourceEvent.source_id.in_(source_ids),
-            SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED"),
-        ]
-        if types:
-            conds.append(Entity.type.in_(list(types)))
-        stmt = (
-            select(Entity, heat.label("heat"))
-            .join(EventEntity, EventEntity.entity_id == Entity.id)
-            .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-            .where(*conds)
-            .group_by(Entity.id)
-            .order_by(heat.desc(), Entity.name, Entity.id)
-            .limit(limit)
-        )
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as s:
-            rows = (await s.execute(stmt)).all()
+        if not source_ids:
+            return []
+        async with self._access.relational_read({source_config_id: source}) as session:
+            rows = await GraphQueries(session, {source_config_id: source_ids}).entities(types=types, limit=limit)
         return [
             EntityInfo(
                 id=e.id,
                 name=e.name or "",
                 type=e.type or "",
                 description=e.description or "",
-                heat=int(h or 0),
+                heat=int(e.heat or 0),
             )
-            for e, h in rows
+            for e in rows
         ]
 
     async def source_graph(
@@ -389,143 +304,35 @@ class ContentReader:
 
         图谱只读取本次展示文档对应的引擎 source_id。事件使用窗口排名轮询各文档，
         避免单篇长文占满配额；关联边覆盖优先并限制密度，避免高基数图谱拖垮浏览器。
+        保留 expected_event_count 兼容旧调用方。文档计数无法证明已删除事件属于当前世代。
         """
-        await self._access.slot(source_config_id, source)
-        from sqlalchemy import func, select, update
-        from zleap.sag.db.models import Entity, EventEntity, SourceEvent
-
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as s:
-            if not source_ids:
-                return SourceGraphInfo()
-
-            event_scope = (
-                SourceEvent.data_source_id == source_config_id,
-                SourceEvent.source_id.in_(source_ids),
-            )
-            visible_event = SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")
-
-            # 旧版断点抽取逐块保存，上游却把每次保存都视为整篇替换，导致先前块被隐藏。
-            # 只有 Web 完成数能证明引擎中的全部事件属于本次抽取时才修复，避免恢复旧版本。
-            if expected_event_count and expected_event_count > 0:
-                total_event_count, visible_event_count = (
-                    await s.execute(
-                        select(
-                            func.count(SourceEvent.id),
-                            func.count(SourceEvent.id).filter(visible_event),
-                        ).where(*event_scope)
-                    )
-                ).one()
-                if (
-                    int(visible_event_count or 0) < expected_event_count
-                    and int(total_event_count or 0) == expected_event_count
-                ):
-                    repaired = await s.execute(
-                        update(SourceEvent)
-                        .where(*event_scope, SourceEvent.status == "DELETED")
-                        .values(status="COMPLETED")
-                    )
-                    await s.commit()
-                    log.warning(
-                        "已恢复分块抽取中被上游隐藏的事件 source_config_id=%s count=%d",
-                        source_config_id,
-                        int(repaired.rowcount or 0),
-                    )
-
-            # 实体总量必须与当前文档范围一致；否则单文档筛选会把整个信源的
-            # 实体数当成分母，错误显示为“已截断”。
-            total_entities = int(
-                (
-                    await s.execute(
-                        select(func.count(func.distinct(EventEntity.entity_id)))
-                        .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                        .where(*event_scope, visible_event)
-                    )
-                ).scalar_one()
-                or 0
-            )
-
-            # 每个文档先取 rank 较小的事件，再在文档之间轮询，兼顾层级根节点与覆盖面。
-            source_rank = (
-                func.row_number()
-                .over(
-                    partition_by=SourceEvent.source_id,
-                    order_by=(SourceEvent.rank.asc(), SourceEvent.created_time.desc()),
-                )
-                .label("source_rank")
-            )
-            ranked = (
-                select(
-                    SourceEvent.id.label("id"),
-                    SourceEvent.source_id.label("source_id"),
-                    SourceEvent.title.label("title"),
-                    SourceEvent.summary.label("summary"),
-                    SourceEvent.category.label("category"),
-                    SourceEvent.rank.label("rank"),
-                    SourceEvent.parent_id.label("parent_id"),
-                    SourceEvent.chunk_id.label("chunk_id"),
-                    SourceEvent.start_time.label("start_time"),
-                    SourceEvent.created_time.label("created_time"),
-                    source_rank,
-                )
-                .where(
-                    *event_scope,
-                    visible_event,
-                )
-                .subquery()
-            )
-            event_rows = (
-                (
-                    await s.execute(
-                        select(ranked)
-                        .order_by(ranked.c.source_rank.asc(), ranked.c.created_time.desc())
-                        .limit(event_limit)
-                    )
-                )
-                .mappings()
-                .all()
-            )
+        if not source_ids:
+            return SourceGraphInfo()
+        async with self._access.relational_read({source_config_id: source}) as session:
+            queries = GraphQueries(session, {source_config_id: source_ids})
+            total_entities, event_rows = await queries.events_by_input(limit=event_limit)
+            event_ids = {row.id for row in event_rows}
             events = [
                 GraphEventInfo(
-                    id=row["id"],
+                    id=row.id,
                     source_config_id=source_config_id,
-                    source_id=row["source_id"],
-                    title=row["title"] or "未命名事件",
-                    summary=str(row["summary"] or "")[:800],
-                    category=row["category"] or "",
-                    rank=int(row["rank"] or 0),
-                    parent_id=row["parent_id"],
-                    chunk_id=row["chunk_id"],
-                    start_time=row["start_time"],
+                    source_id=row.source_id,
+                    title=row.title or "未命名事件",
+                    summary=str(row.summary or "")[:800],
+                    category=row.category or "",
+                    rank=int(row.rank or 0),
+                    parent_id=row.parent_id if row.parent_id in event_ids else None,
+                    chunk_id=row.chunk_id,
+                    start_time=row.start_time,
                 )
                 for row in event_rows
             ]
-            event_ids = [event.id for event in events]
             if not event_ids:
                 return SourceGraphInfo(events=events, total_entities=total_entities)
 
             relation_limit = min(12_000, max(300, event_limit * 2, entity_limit * 2))
             association_limit = min(24_000, relation_limit * 4)
-            association_rows = (
-                await s.execute(
-                    select(
-                        EventEntity.event_id,
-                        EventEntity.entity_id,
-                        EventEntity.weight,
-                        EventEntity.description,
-                        Entity.name,
-                        Entity.type,
-                        Entity.description.label("entity_description"),
-                    )
-                    .join(Entity, Entity.id == EventEntity.entity_id)
-                    .where(
-                        EventEntity.event_id.in_(event_ids),
-                        Entity.data_source_id == source_config_id,
-                    )
-                    .order_by(EventEntity.weight.desc(), EventEntity.created_time.asc())
-                    .limit(association_limit)
-                )
-            ).all()
+            association_rows = await queries.associations(event_ids, limit=association_limit)
 
         # 热度在当前图谱切片中计算；优先保留跨事件出现的实体。
         heat: dict[str, int] = {}
@@ -575,7 +382,7 @@ class ContentReader:
             GraphAssociationInfo(
                 event_id=event_id,
                 entity_id=entity_id,
-                weight=float(weight or 1.0),
+                weight=1.0 if weight is None else float(weight),
                 description=str(description or "")[:240],
             )
             for event_id, entity_id, weight, description, *_rest in selected_rows
@@ -597,28 +404,15 @@ class ContentReader:
         limit: int = 20,
     ) -> list[str]:
         """某实体关联事件的文本片段（用于生成人格）。"""
-        await self._access.slot(source_config_id, source)
-        from sqlalchemy import select
-        from zleap.sag.db.models import EventEntity, SourceEvent
-
-        stmt = (
-            select(SourceEvent.title, SourceEvent.summary, SourceEvent.content)
-            .join(EventEntity, EventEntity.event_id == SourceEvent.id)
-            .where(
-                EventEntity.entity_id == entity_id,
-                SourceEvent.data_source_id == source_config_id,
-                SourceEvent.source_id.in_(source_ids),
-                SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED"),
-            )
-            .limit(limit)
-        )
-        sf = await self._access.relational_session_factory(source_config_id)
+        if not source_ids:
+            return []
+        async with self._access.relational_read({source_config_id: source}) as session:
+            rows = await GraphQueries(session, {source_config_id: source_ids}).context(entity_id, limit=limit)
         snippets: list[str] = []
-        async with sf() as s:
-            for title, summary, content in (await s.execute(stmt)).all():
-                text = summary or content or title
-                if text:
-                    snippets.append(str(text)[:500])
+        for title, summary, content in rows:
+            text = summary or content or title
+            if text:
+                snippets.append(str(text)[:500])
         return snippets
 
     async def list_chunk_headings(
@@ -630,22 +424,9 @@ class ContentReader:
         limit: int = 300,
     ) -> list[dict]:
         """分块大纲：heading + rank（可限定单文档），供 MCP outline。"""
-        await self._access.slot(source_config_id, source)
-        from sqlalchemy import select
-        from zleap.sag.db.models import SourceChunk
-
-        conds = [SourceChunk.data_source_id == source_config_id]
-        if doc_sag_id:
-            conds.append(SourceChunk.source_id == doc_sag_id)
-        stmt = (
-            select(SourceChunk.id, SourceChunk.heading, SourceChunk.rank)
-            .where(*conds)
-            .order_by(SourceChunk.rank)
-            .limit(limit)
-        )
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as s:
-            rows = (await s.execute(stmt)).all()
+        async with self._access.relational_read({source_config_id: source}) as session:
+            ids = (doc_sag_id,) if doc_sag_id else None
+            rows = await ContentQueries(session, {source_config_id: ids}).headings(limit=limit)
         return [{"chunk_id": cid, "heading": (h or "").strip(), "rank": int(r or 0)} for cid, h, r in rows]
 
     async def get_document_markdown(
@@ -656,18 +437,8 @@ class ContentReader:
         source: Source | None = None,
     ) -> str | None:
         """读取成功入库时保存的整篇 Markdown；不存在或内容为空时返回 None。"""
-        await self._access.slot(source_config_id, source)
-        from sqlalchemy import select
-        from zleap.sag.db.models import Article
-
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
-            content = await session.scalar(
-                select(Article.content).where(
-                    Article.id == article_id,
-                    Article.data_source_id == source_config_id,
-                )
-            )
+        async with self._access.relational_read({source_config_id: source}) as session:
+            content = await ContentQueries(session, {source_config_id: (article_id,)}).article(article_id)
         return str(content) if content else None
 
     async def grep_chunks(
@@ -682,31 +453,8 @@ class ContentReader:
         """精确文本匹配（LIKE，大小写不敏感）：语义检索之外的确定性查找。"""
         if source_ids is not None and not source_ids:
             return []
-        await self._access.ensure_read_runtime({source_config_id: source})
-        from sqlalchemy import select
-        from zleap.sag.db.models import SourceChunk
-
-        needle = pattern.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        conditions = [
-            SourceChunk.data_source_id == source_config_id,
-            SourceChunk.content.ilike(f"%{needle}%", escape="\\"),
-        ]
-        if source_ids is not None:
-            conditions.append(SourceChunk.source_id.in_(source_ids))
-        stmt = (
-            select(
-                SourceChunk.id,
-                SourceChunk.heading,
-                SourceChunk.content,
-                SourceChunk.source_id,
-            )
-            .where(*conditions)
-            .order_by(SourceChunk.rank)
-            .limit(limit)
-        )
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as s:
-            rows = (await s.execute(stmt)).all()
+        async with self._access.relational_read({source_config_id: source}) as session:
+            rows = await ContentQueries(session, {source_config_id: source_ids}).grep(pattern, limit=limit)
         out = []
         for cid, heading, content, document_source_id in rows:
             text = content or ""
@@ -764,43 +512,13 @@ class ContentReader:
         source: Source,
     ) -> ImageReferenceChunks:
         """Return one bounded page and whether it covers all possible references."""
-        from sqlalchemy import case, or_, select
-        from zleap.sag.db.models import SourceChunk
-
         paths = {path for path in image_paths if path}
         if not paths or not publication_id:
             return ImageReferenceChunks([], True)
-        await self._access.ensure_read_runtime({source_config_id: source})
-
-        columns = (SourceChunk.content, SourceChunk.raw_content)
-
-        def mentions(values: set[str]):
-            terms = {spelling for value in values for spelling in (value, quote(value, safe="/"))}
-            return or_(*(
-                column.contains(term, autoescape=True) for column in columns for term in sorted(terms)
-            ))
-
-        # A partially percent-encoded filename may match neither spelling.
-        # HTML can also use character references, even in the /images/ separator.
-        # Only the Markdown parser in the caller can prove an exact reference.
-        possible = or_(
-            mentions({path.rsplit("/", 1)[-1] for path in paths}),
-            *(column.like("%/images/%!%%", escape="!") for column in columns),
-            *(column.ilike("%<img%&%") for column in columns),
-        )
-        stmt = (
-            select(SourceChunk.id, SourceChunk.heading, SourceChunk.content, SourceChunk.raw_content, SourceChunk.rank)
-            .where(
-                SourceChunk.data_source_id == source_config_id,
-                SourceChunk.source_id == publication_id,
-                possible,
+        async with self._access.relational_read({source_config_id: source}) as session:
+            rows = await ContentQueries(session, {source_config_id: (publication_id,)}).image_references(
+                paths, limit=_IMAGE_REFERENCE_LIMIT + 1,
             )
-            .order_by(case((mentions(paths), 0), else_=1), SourceChunk.rank, SourceChunk.id)
-            .limit(_IMAGE_REFERENCE_LIMIT + 1)
-        )
-        factory = await self._access.relational_session_factory(source_config_id)
-        async with factory() as session:
-            rows = (await session.execute(stmt)).all()
         chunks = [
             ChunkInfo(
                 chunk_id=row.id, publication_id=publication_id, heading=row.heading or "",
@@ -820,44 +538,26 @@ class ContentReader:
     ):
         """读取某分块的完整原文（引用/搜索溯源）。不存在返回 None。"""
 
-        await self._access.slot(source_config_id, source)
-        from sqlalchemy import select
-        from zleap.sag.db.models import SourceChunk
-
-        conditions = [SourceChunk.id == chunk_id, SourceChunk.data_source_id == source_config_id]
-        if source_ids is not None:
-            conditions.append(SourceChunk.source_id.in_(source_ids))
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as s:
-            row = (await s.execute(select(SourceChunk).where(*conditions))).scalar_one_or_none()
-            if row is None:
-                return None
-            raw = row.raw_content or ""
-            span = None
-            # A split table repeats its header. Only the data rows are contiguous
-            # in the published Markdown. Keep the original offsets when available.
-            metadata = row.extra_data if isinstance(row.extra_data, dict) else {}
-            if (
-                metadata.get("header_repeated") and isinstance(row.references, list)
-                and all(isinstance(ref, str) for ref in row.references)
-            ):
-                from zleap.sag.db.models import ArticleSection
-
-                sections = await s.execute(
-                    select(ArticleSection.raw_content, ArticleSection.extra_data)
-                    .where(ArticleSection.article_id == row.source_id, ArticleSection.id.in_(row.references))
-                    .order_by(ArticleSection.order_index)
-                )
-                rows = []
-                for text, extra in sections:
-                    info = extra.get("section_metadata") if isinstance(extra, dict) else None
-                    if text and isinstance(info, dict) and info.get("role") == "table_row":
-                        rows.append((text, info))
-                if rows:
-                    raw = "".join(text for text, _ in rows)
-                    start, end = rows[0][1].get("start_index"), rows[-1][1].get("end_index")
-                    if type(start) is int and type(end) is int:
-                        span = (start, end)
+        if source_ids is not None and not source_ids:
+            return None
+        async with self._access.relational_read({source_config_id: source}) as session:
+            row = await ContentQueries(session, {source_config_id: source_ids}).chunk(chunk_id)
+        if row is None:
+            return None
+        raw = row.raw_content or ""
+        span = None
+        # A split table repeats its header. Only the data rows are contiguous
+        # in the published Markdown. Keep the original offsets when available.
+        rows = []
+        for text, extra in row.repeated_header_sections:
+            info = extra.get("section_metadata") if isinstance(extra, dict) else None
+            if text and isinstance(info, dict) and info.get("role") == "table_row":
+                rows.append((text, info))
+        if rows:
+            raw = "".join(text for text, _ in rows)
+            start, end = rows[0][1].get("start_index"), rows[-1][1].get("end_index")
+            if type(start) is int and type(end) is int:
+                span = (start, end)
         return ChunkInfo(
             chunk_id=row.id,
             publication_id=row.source_id,

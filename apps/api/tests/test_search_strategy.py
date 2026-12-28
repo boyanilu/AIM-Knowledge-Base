@@ -254,72 +254,33 @@ async def test_search_many_caps_candidates_and_concurrency(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_vector_search_many_uses_one_cross_source_embedding(monkeypatch):
-    from types import SimpleNamespace
+async def test_vector_search_many_uses_one_cross_source_embedding(monkeypatch, document_engine_manager):
+    from unittest.mock import AsyncMock
 
-    from sag_api.core.config import settings
-    from sag_api.sag.engine_manager import EngineManager
+    from aimlab.sag.core.adapters import VectorHit
 
-    manager = EngineManager(settings)
-    embedding_queries: list[str] = []
-    store_calls: list[tuple[str, object]] = []
+    manager = document_engine_manager
+    first = next(iter(manager._slots))
+    resources = manager._slots[first].engine.resources
+    embed = AsyncMock(return_value=[0.1, 0.2])
+    store = AsyncMock(return_value=[
+        VectorHit(
+            id="chunk-2", score=0.88,
+            payload={
+                "source_id": "document-2", "data_source_id": "source-2",
+                "heading": "跨源命中", "content": "只生成一次查询向量。", "rank": 3,
+            },
+        ),
+    ])
+    monkeypatch.setattr(resources.embedding, "generate", embed)
+    monkeypatch.setattr(resources.vector, "query", store)
 
-    class _Embedding:
-        async def generate(self, query):
-            embedding_queries.append(query)
-            return [0.1, 0.2]
+    outcome = await manager.search_many([(first, None), ("source-2", None)], "跨源查询", strategy="vector", top_k=9)
 
-    class _VectorStore:
-        async def query(self, collection, request):
-            store_calls.append((collection, request))
-            return [
-                SimpleNamespace(
-                    id="chunk-2",
-                    score=0.88,
-                    payload={
-                        "chunk_id": "chunk-2",
-                        "source_id": "document-2",
-                        "data_source_id": "source-2",
-                        "heading": "跨源命中",
-                        "content": "只生成一次查询向量。",
-                        "rank": 3,
-                    },
-                )
-            ]
-
-    slot = SimpleNamespace(
-        engine=SimpleNamespace(
-            resources=SimpleNamespace(
-                embedding=_Embedding(),
-                vector=_VectorStore(),
-            )
-        )
-    )
-
-    async def runtime_ready(_sources):
-        return None
-
-    async def fake_slot(*_args, **_kwargs):
-        return slot
-
-    monkeypatch.setattr(manager, "_ensure_read_runtime", runtime_ready)
-    monkeypatch.setattr(manager, "_slot", fake_slot)
-
-    outcome = await manager.search_many(
-        [("source-1", None), ("source-2", None)],
-        "跨源查询",
-        strategy="vector",
-        top_k=9,
-    )
-
-    assert embedding_queries == ["跨源查询"]
-    assert len(store_calls) == 1
-    collection, request = store_calls[0]
-    assert collection == "source_chunks"
-    assert request.vector_field == "content_vector"
-    assert request.limit == 9
-    assert request.filters.field == "data_source_id"
-    assert request.filters.value == ("source-1", "source-2")
+    embed.assert_awaited_once_with("跨源查询")
+    store.assert_awaited_once()
+    collection, request = store.await_args.args
+    assert (collection, request.vector_field, request.limit) == ("source_chunks", "content_vector", 9)
     assert outcome.sections[0].chunk_id == "chunk-2"
     assert outcome.stats["chunk_recall"] == "batch-vector"
 
@@ -364,7 +325,7 @@ async def test_single_source_timeout_includes_lock_queue(monkeypatch):
         await asyncio.Event().wait()
         yield  # pragma: no cover - timeout must happen before acquisition
 
-    monkeypatch.setattr(manager, "use", blocked_use)
+    monkeypatch.setattr(manager, "read", blocked_use)
     started = time.monotonic()
     with pytest.raises(TimeoutError):
         await manager._search_raw(
@@ -419,13 +380,13 @@ async def test_search_source_candidates_use_database_limit_and_explicit_order(mo
 
 
 @pytest.mark.asyncio
-async def test_multi_es_fast_uses_zleap_082_typed_search_contract(monkeypatch):
+async def test_multi_es_fast_uses_typed_engine_search_contract(monkeypatch):
     """门面 multi_es_fast → 0.8.2 pruned_expand_rff typed SearchRequest。
 
     这是 vector vs multi_es_fast 评测能真的分出差异的前提:如果翻译层错把 multi_es_fast
     折成 vector,eval-compare 会给出两列相同结果。
     """
-    from zleap.sag.pipeline import SearchHit, SearchRequest, SearchResult
+    from aimlab.sag.pipeline import SearchHit, SearchRequest, SearchResult
 
     from sag_api.core.config import settings
     from sag_api.sag.engine_manager import EngineManager
@@ -464,7 +425,7 @@ async def test_multi_es_fast_uses_zleap_082_typed_search_contract(monkeypatch):
 
         yield _Engine()
 
-    monkeypatch.setattr(manager, "use", fake_use)
+    monkeypatch.setattr(manager, "read", fake_use)
 
     outcome = await manager.search(
         "cfg-1",
@@ -523,8 +484,8 @@ async def test_search_many_aggregates_ranked_candidates_with_source_provenance(m
     ]
 
 
-@pytest.mark.asyncio
-async def test_multi_es_fast_gated_by_lexical_capability(monkeypatch):
+@pytest.mark.parametrize("strategy", ["multi", "multi_es_fast", "atomic"])
+def test_mixed_search_gated_by_lexical_capability(monkeypatch, strategy):
     """provider 不支持 lexical_search 时,门面策略必须回退到 settings.search_strategy(通常是 vector)。
 
     Web 端灰置只是提示,后端必须自己拦住,否则会打到不支持 BM25 的向量库。
@@ -533,14 +494,14 @@ async def test_multi_es_fast_gated_by_lexical_capability(monkeypatch):
     from sag_api.sag.engine_manager import EngineManager
 
     monkeypatch.setattr(settings, "sag_vector_provider", "pgvector")
-    monkeypatch.setattr(settings, "search_strategy", "vector")
+    monkeypatch.setattr(settings, "search_strategy", "multi")
     manager = EngineManager(settings)
 
-    effective = manager._effective_search_strategy("multi_es_fast")
-    assert effective == "vector"
+    assert manager._effective_search_strategy(strategy) == "vector"
+    assert manager._effective_search_strategy(None) == "vector"
 
 
-def test_strategies_capability_report_marks_multi_es_disabled_on_pgvector(monkeypatch):
+def test_strategies_capability_report_marks_mixed_search_disabled_on_pgvector(monkeypatch):
     """capabilities API 直接透传的形状。UI 灰置 + tooltip 靠这里返回的 disabled map。"""
     from sag_api.core.config import settings
     from sag_api.sag.engine_manager import EngineManager
@@ -548,11 +509,11 @@ def test_strategies_capability_report_marks_multi_es_disabled_on_pgvector(monkey
     monkeypatch.setattr(settings, "sag_vector_provider", "pgvector")
     report = EngineManager.strategies_capability_report(settings)
 
-    assert set(report["enabled"]) == {"vector", "multi"}
-    assert "multi_es_fast" in report["disabled"]
-    disabled_entry = report["disabled"]["multi_es_fast"]
-    assert disabled_entry["reason"] == "vector_provider_lacks_lexical"
-    assert "pgvector" in disabled_entry["message"]
+    assert report["enabled"] == ["vector"]
+    for strategy in ("multi", "multi_es_fast", "multi_jev"):
+        disabled_entry = report["disabled"][strategy]
+        assert disabled_entry["reason"] == "vector_provider_lacks_lexical"
+        assert "pgvector" in disabled_entry["message"]
 
     monkeypatch.setattr(settings, "sag_vector_provider", "lancedb")
     ok_report = EngineManager.strategies_capability_report(settings)
@@ -566,16 +527,17 @@ async def test_capabilities_endpoint_exposes_disabled_strategies(monkeypatch):
     from sag_api.core.config import settings
     from sag_api.main import app
 
-    monkeypatch.setattr(settings, "sag_vector_provider", "pgvector")
-
     transport = httpx.ASGITransport(app=app)
     async with app.router.lifespan_context(app):
+        # Preview pgvector capabilities without starting a PostgreSQL deployment.
+        monkeypatch.setattr(settings, "sag_vector_provider", "pgvector")
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
             response = await client.get("/api/v1/system/capabilities")
 
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert "multi_es_fast" not in payload["search_strategies"]
+    assert payload["search_strategies"] == ["vector"]
+    assert payload["search_strategies_disabled"]["multi"]["reason"] == "vector_provider_lacks_lexical"
     assert "multi_es_fast" in payload["search_strategies_disabled"]
     assert (
         payload["search_strategies_disabled"]["multi_es_fast"]["reason"]
@@ -615,7 +577,7 @@ async def test_eval_compare_returns_two_strategies_and_skips_judge(monkeypatch, 
             source_config_id = targets[0][0] if targets else "cfg-0"
             assert source_ids_by_config == {source_config_id: ("eval-document",)}
             # Vector vs multi_es_fast: 用不同 heading 让两列可视化上真的不一样,
-            # 从而证明翻译层能触达 zleap 引擎、而不是折成同一个 pipeline。
+            # 从而证明翻译层能触达 SAG 引擎、而不是折成同一个 pipeline。
             heading = (
                 "vector-hit" if strategy == "vector" else "multi_es-hit"
             )
@@ -703,91 +665,67 @@ async def _register_eval(client: httpx.AsyncClient) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
-async def test_vector_search_binds_published_inputs_to_their_ranges_before_top_k(
-    monkeypatch,
-):
-    from types import SimpleNamespace
+async def test_vector_search_binds_published_inputs_to_their_ranges_before_top_k(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
 
-    from sag_api.core.config import settings
+    from aimlab.sag.core.adapters import VectorRecord
+    from aimlab.sag.db.models import SAGSourceManifest
+
+    from sag_api.core.config import Settings
     from sag_api.sag.engine_manager import EngineManager
 
-    captured: dict[str, object] = {}
-
-    class _Embedding:
-        async def generate(self, _query):
-            return [0.1, 0.2]
-
-    class _VectorStore:
-        async def query(self, collection, request):
-            captured["collection"] = collection
-            captured["request"] = request
-            return [
-                SimpleNamespace(
-                    id="visible-chunk",
-                    score=0.9,
-                    payload={
-                        "chunk_id": "visible-chunk",
-                        "source_id": "visible-document",
-                        "data_source_id": "source-1",
-                        "heading": "健康文档",
-                        "content": "删除失败的文档不能占满候选。",
-                        "rank": 0,
-                    },
-                )
-            ]
-
-    manager = EngineManager(settings)
-
-    slot = SimpleNamespace(
-        engine=SimpleNamespace(
-            resources=SimpleNamespace(
-                embedding=_Embedding(),
-                vector=_VectorStore(),
-            )
+    query = [1.0, 0.0] * 8
+    weaker = [0.8, 0.6] * 8
+    targets = [("first", None), ("second", None)]
+    published = {"first": ("doc",), "second": ("other",)}
+    manager = EngineManager(Settings(
+        _env_file=None, data_dir=str(tmp_path), embedding_schema_dimensions=len(query),
+        llm_model="offline", llm_api_key="test-key", llm_base_url="https://example.invalid/v1",
+    ))
+    try:
+        await manager.provision("first")
+        resources = manager._slots["first"].engine.resources
+        embed = AsyncMock(return_value=query)
+        monkeypatch.setattr(resources.embedding, "generate", embed)
+        async with resources.relational.session_factory().begin() as session:
+            session.add(SAGSourceManifest(
+                data_source_id="first", source_id="doc", source_type="ARTICLE", active_generation_id="now",
+                operation_id="test", fence_scope="test", fence_token=1, status="ready",
+            ))
+        for collection in ("source_chunks", "event_vectors_wide"):
+            records = []
+            for record_id, partition, generation, vector in (
+                ("wrong-document", "second", None, query),
+                ("obsolete", "first", "old", query),
+                ("visible", "first", "now", weaker),
+            ):
+                payload = {"data_source_id": partition, "source_id": "doc", "generation_id": generation}
+                vectors = {"content_vector": vector}
+                if collection == "event_vectors_wide":
+                    vectors["title_vector"] = vector
+                records.append(VectorRecord(record_id, payload, vectors))
+            assert (await resources.vector.upsert(collection, records)).failure_count == 0
+        text = await manager.search_many(
+            targets, "目标主题", strategy="vector", top_k=1, source_ids_by_config=published,
         )
-    )
-
-    async def runtime_ready(_sources):
-        return None
-
-    async def fake_slot(*_args, **_kwargs):
-        return slot
-
-    monkeypatch.setattr(manager, "_ensure_read_runtime", runtime_ready)
-    monkeypatch.setattr(manager, "_slot", fake_slot)
-
-    outcome = await manager.search_many(
-        [("source-1", None), ("source-2", None)],
-        "目标主题",
-        strategy="vector",
-        top_k=8,
-        source_ids_by_config={
-            "source-1": ("visible-document",),
-            "source-2": ("other-document",),
-        },
-    )
-
-    assert [section.chunk_id for section in outcome.sections] == ["visible-chunk"]
-    request = captured["request"]
-    filters = request.filters
-    # Each input belongs to its own range; a global union could cross-leak
-    # equal opaque IDs from another knowledge collection.
-    assert request.limit == 8
-    assert filters.operator == "or"
-    assert len(filters.children) == 2
-    first, second = filters.children
-    assert first.operator == second.operator == "and"
-    assert [(part.field, part.value) for part in first.children] == [
-        ("data_source_id", "source-1"), ("source_id", ("visible-document",)),
-    ]
-    assert [(part.field, part.value) for part in second.children] == [
-        ("data_source_id", "source-2"), ("source_id", ("other-document",)),
-    ]
+        image = await manager.search_chunk_vectors_by_vector(
+            targets, query, top_k=1, requested_sources=2, source_ids_by_config=published,
+        )
+        scores = await manager.search_event_scores("目标主题", dict(targets), source_ids_by_config=published)
+        assert text.stats["chunk_recall"] == "batch-vector"
+        assert image.stats["chunk_recall"] == "multimodal-vector"
+        for result in (text, image):
+            assert [section.chunk_id for section in result.sections] == ["visible"]
+        assert list(scores) == [("first", "visible")]
+        assert scores["first", "visible"] == pytest.approx(0.93)
+        assert embed.await_count == 2
+    finally:
+        await manager.aclose_all()
 
 
 @pytest.mark.asyncio
 async def test_grep_scopes_published_document_before_limit():
-    from zleap.sag.db.models import SourceChunk
+    from aimlab.sag.db.models import SourceChunk
 
     from sag_api.core.config import settings
     from sag_api.sag.engine_manager import EngineManager

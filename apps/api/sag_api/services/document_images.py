@@ -163,7 +163,7 @@ async def _prepare(
     if not artifacts.complete or not artifacts.markdown or artifacts.origin == "published":
         raise image_vectors.ImageIndexError(0, 0, "ImageArtifactsUnavailable")
     return await asyncio.to_thread(
-        image_vectors.prepare_image_index, data_dir=settings.effective_data_dir,
+        image_vectors.prepare_image_index, settings=settings, data_dir=settings.effective_data_dir,
         generation=settings.active_vector_generation, source_id=source.id, document_id=doc.id,
         publication_id=doc.sag_source_id, upload_dir=settings.upload_dir, markdown=artifacts.markdown,
         adapter=adapter, published_parent=artifacts.published_parent, expected_assets_dir=artifacts.expected_assets_dir,
@@ -206,12 +206,8 @@ class DocumentImageError(ApiError):
         )
 
 
-def _runtime_settings(engine_manager: EngineManager) -> Settings:
-    return getattr(engine_manager, "settings", None) or engine_manager._settings
-
-
 def _check_target(engine_manager: EngineManager, checkpoint: dict) -> None:
-    if checkpoint["target"] != vector_target(_runtime_settings(engine_manager)):
+    if checkpoint["target"] != vector_target(engine_manager.settings):
         raise image_vectors.ImageIndexError(0, 0, "ImageTargetChanged")
 
 
@@ -303,7 +299,7 @@ async def advance_document_images(
 
     try:
         await guard()
-        target = _runtime_settings(engine_manager).model_copy(deep=True)
+        target = engine_manager.settings.model_copy(deep=True)
         adapter = image_vectors.build_multimodal_embedding_adapter(target)
         if adapter is not None:
             try:
@@ -331,7 +327,7 @@ async def recover_document_images(
     """Startup can verify an existing publication locally, but must never start a model request."""
     checkpoint = dict(job.image_checkpoint)
     _check_target(engine_manager, checkpoint)
-    target = _runtime_settings(engine_manager)
+    target = engine_manager.settings
     adapter = image_vectors.build_multimodal_embedding_adapter(target)
     complete = not checkpoint["target"]["images"]
     if adapter is not None:

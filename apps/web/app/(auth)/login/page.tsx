@@ -72,7 +72,7 @@ export default function LaunchPage() {
       <header className="relative z-30 flex items-center justify-between gap-4">
         <div className="flex items-center gap-2.5" aria-label={productName}>
           {AIM_DESKTOP ? (
-            <Image src={PRODUCT_ICON} alt="" width={32} height={32} priority />
+            <Image src={PRODUCT_ICON} alt="" width={32} height={32} priority className="rounded-full" />
           ) : (
             <span className="grid size-8 place-items-center rounded-md border bg-background/70 shadow-soft backdrop-blur-md">
               <Sparkles className="size-4" />

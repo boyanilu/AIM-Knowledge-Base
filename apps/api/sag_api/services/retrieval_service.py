@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
 from sag_api.core.logging import get_logger
@@ -30,6 +33,9 @@ class SearchSource(Protocol):
 
 EventScoreMap = dict[tuple[str, str], float]
 DocumentSourceScope = dict[str, tuple[str, ...]]
+PublicationCheck = Callable[[], Awaitable[bool]]
+# Owner, publication, engine partition, local document, publish operation.
+_PublicationRevisions = frozenset[tuple[str, str, str, str, str | None]]
 
 
 def event_scores_from_evidence(sections: list[RetrievedSection]) -> EventScoreMap:
@@ -49,36 +55,110 @@ def event_scores_from_evidence(sections: list[RetrievedSection]) -> EventScoreMa
 class PublicationSnapshot:
     inputs: DocumentSourceScope
     # A re-publish may retain the original engine publication ID.
-    revisions: frozenset[tuple[str, str, str, str, str | None]]
+    revisions: _PublicationRevisions
+
+    def _evidence_revisions(self, sections: list[RetrievedSection]) -> _PublicationRevisions | None:
+        keys = {(section.source_config_id, section.source_id) for section in sections}
+        expected = frozenset(row for row in self.revisions if (row[2], row[1]) in keys)
+        return expected if {(r[2], r[1]) for r in expected} == keys else None
+
+    async def lock_evidence(
+        self, session: AsyncSession, sections: list[RetrievedSection], *, include_hidden: bool,
+    ) -> bool:
+        """Revalidate the saved references inside the exploration write transaction."""
+        from sqlalchemy import tuple_
+
+        from sag_api.db.models import Document
+
+        expected = self._evidence_revisions(sections)
+        if not expected:
+            return not sections
+        # SQLite already holds the write lock after flushing the exploration.
+        # On PostgreSQL protect its sources and documents until commit.
+        owners = {(r[0], r[1]) for r in expected}
+        statement = _publication_query(revisions=True, include_hidden=include_hidden).where(
+            Document.has_publication.is_(True),
+            tuple_(Document.source_id, Document.sag_source_id).in_(owners),
+        ).with_for_update(read=True)
+        rows = await session.execute(statement)
+        return frozenset(tuple(row) for row in rows) == expected
+
+    def stream_check(self, sections: list[RetrievedSection], *, include_hidden: bool) -> PublicationCheck | None:
+        """Prepare one bounded query for the lifetime of this summary stream."""
+        from sqlalchemy import union_all
+
+        from sag_api.core.db import SessionLocal
+        from sag_api.db.models import Document
+
+        expected = self._evidence_revisions(sections)
+        if not expected or len(expected) > 50:
+            return None  # Incomplete or oversized metadata needs the full scope check.
+        # Point lookups stay indexed even when a cached plan predates a bulk
+        # import. Compare the complete revision, including its owner and partition.
+        base = _publication_query(revisions=True, include_hidden=include_hidden).where(Document.has_publication)
+        statement = union_all(*(base.where(Document.id == row[3]) for row in expected))
+
+        async def check() -> bool:
+            async with SessionLocal() as session:
+                rows = await session.execute(statement)
+                return frozenset(tuple(row) for row in rows) == expected
+
+        return check
+
+    def remains_current(self, current: PublicationSnapshot) -> bool:
+        """A fixed set of inputs survives additions, including during a long summary."""
+        return self.unchanged_inputs(current) == self.inputs
+
+    def unchanged_inputs(self, current: PublicationSnapshot) -> DocumentSourceScope:
+        """A change to one publication must not discard independent hits from another."""
+        if self == current:
+            return self.inputs
+        visible = {config: set(pubs) for config, pubs in current.inputs.items()}
+        for _, pub, config, *_ in self.revisions ^ current.revisions:
+            if config in visible:
+                visible[config].discard(pub)
+        return {
+            config: tuple(pub for pub in pubs if pub in visible.get(config, ()))
+            for config, pubs in self.inputs.items()
+        }
 
 
-async def publication_snapshot(sources: list[SearchSource], *, revisions: bool = True) -> PublicationSnapshot:
-    """Read qualified pointers and, for image requests, their document revisions in one query."""
+def _publication_query(*, revisions: bool, include_hidden: bool):
     from sqlalchemy import select
 
-    from sag_api.core.db import SessionLocal
     from sag_api.db.models import Document, Source
+
+    fields = [Document.source_id, Document.sag_source_id, Source.sag_source_config_id]
+    if revisions:
+        fields.extend((Document.id, Document.published_operation_id))
+    statement = select(*fields).join(Source, Document.source_id == Source.id).where(Source.is_deleting.is_(False))
+    if not include_hidden:
+        statement = statement.where(Source.hidden.is_(False))
+    return statement
+
+
+async def publication_snapshot(
+    sources: list[SearchSource], *, revisions: bool = True, include_hidden: bool = True,
+    document_id: str | None = None,
+) -> PublicationSnapshot:
+    """Read current publications only in the selected partitions, optionally with document revisions."""
+    from sag_api.core.db import SessionLocal
+    from sag_api.db.models import Document
 
     by_source = {source.id: source.sag_source_config_id for source in sources}
     values: dict[str, set[str]] = {source.sag_source_config_id: set() for source in sources}
     if not by_source:
         return PublicationSnapshot({}, frozenset())
-    fields = [Document.source_id, Document.sag_source_id]
-    if revisions:
-        fields.extend((Source.sag_source_config_id, Document.id, Document.published_operation_id))
+    statement = _publication_query(revisions=revisions, include_hidden=include_hidden).where(
+        Document.source_id.in_(by_source), Document.has_publication,
+    )
+    if document_id is not None:
+        statement = statement.where(Document.id == document_id)
     async with SessionLocal() as session:
-        rows = (
-            await session.execute(
-                select(*fields).join(Source, Document.source_id == Source.id).where(
-                    Document.source_id.in_(by_source),
-                    Document.has_publication,
-                    Source.is_deleting.is_(False),
-                )
-            )
-        ).all()
+        rows = (await session.execute(statement)).all()
     for row in rows:
         config = by_source[row.source_id]
-        if row.sag_source_id and (not revisions or row.sag_source_config_id == config):
+        if row.sag_source_id and row.sag_source_config_id == config:
             values[config].add(row.sag_source_id)
     return PublicationSnapshot(
         {scid: tuple(sorted(ids)) for scid, ids in values.items()},
@@ -103,10 +183,12 @@ def filter_images_by_publication(
     ]
 
 
-async def grep_published_chunks(engine_manager, source: SearchSource, pattern: str, *, limit: int) -> list[dict]:
+async def grep_published_chunks(
+    engine_manager, source: SearchSource, pattern: str, *, limit: int, include_hidden: bool = True,
+) -> list[dict]:
     """Apply current publication pointers before LIMIT and recheck before returning evidence."""
-    published = await published_document_inputs([source])
-    input_ids = published.get(source.sag_source_config_id, ())
+    published = await publication_snapshot([source], include_hidden=include_hidden)
+    input_ids = published.inputs.get(source.sag_source_config_id, ())
     if not input_ids:
         return []
     rows = await engine_manager.grep_chunks(
@@ -116,14 +198,14 @@ async def grep_published_chunks(engine_manager, source: SearchSource, pattern: s
         limit=limit,
         source_ids=input_ids,
     )
-    current = await published_document_inputs([source])
-    visible = current.get(source.sag_source_config_id, ())
+    current = await publication_snapshot([source], include_hidden=include_hidden)
+    visible = published.unchanged_inputs(current).get(source.sag_source_config_id, ())
     return [row for row in rows if row["source_id"] in visible]
 
 
-async def get_published_chunk(engine_manager, source: SearchSource, chunk_id: str):
-    published = await published_document_inputs([source])
-    input_ids = published.get(source.sag_source_config_id, ())
+async def get_published_chunk(engine_manager, source: SearchSource, chunk_id: str, *, include_hidden: bool = True):
+    published = await publication_snapshot([source], include_hidden=include_hidden)
+    input_ids = published.inputs.get(source.sag_source_config_id, ())
     if not input_ids:
         return None
     chunk = await engine_manager.get_chunk(
@@ -132,7 +214,8 @@ async def get_published_chunk(engine_manager, source: SearchSource, chunk_id: st
         source=source,
         source_ids=input_ids,
     )
-    return chunk if published == await published_document_inputs([source]) else None
+    current = await publication_snapshot([source], include_hidden=include_hidden)
+    return chunk if published.remains_current(current) else None
 
 
 _BOILERPLATE = (
@@ -354,7 +437,7 @@ async def retrieve_relevant_sections(
     """One retrieval contract for search UI and the Agent's search_context tool."""
 
     total_start = time.perf_counter()
-    configuration = getattr(engine_manager, "_settings", settings)
+    configuration = getattr(engine_manager, "settings", settings)
     requested_strategy = strategy or configuration.search_strategy
     mode = normalize_search_strategy(requested_strategy)
     if mode == "multi_jev":
@@ -648,11 +731,12 @@ async def stream_synthesize_search_answer(
     messages, evidence_count = _search_answer_messages(query, sections)
     parts: list[str] = []
     try:
-        async for delta in llm.stream_complete(messages):
-            if not delta:
-                continue
-            parts.append(delta)
-            yield SearchAnswerUpdate(kind="delta", text=delta)
+        async with aclosing(llm.stream_complete(messages)) as stream:
+            async for delta in stream:
+                if not delta:
+                    continue
+                parts.append(delta)
+                yield SearchAnswerUpdate(kind="delta", text=delta)
     except asyncio.CancelledError:
         raise
     except Exception as error:  # noqa: BLE001

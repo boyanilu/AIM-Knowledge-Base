@@ -1,4 +1,4 @@
-"""Exercise real LiteLLM and zleap boundaries in isolated processes, with controlled HTTP."""
+"""Exercise real LiteLLM and SAG boundaries in isolated processes, with controlled HTTP."""
 
 import os
 import subprocess

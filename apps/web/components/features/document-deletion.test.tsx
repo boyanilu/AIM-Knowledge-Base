@@ -35,6 +35,7 @@ let finished: boolean;
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   current = { ...documentRecord };
   requests = [];
   reads = 0;
@@ -68,6 +69,33 @@ function Controls({ variant }: { variant: "normal" | "compact" }) {
   return <DocumentList sourceId={source.id} sourceName={source.name} documents={state.documents ?? []}
     activities={state.documentActivities} onAction={state.mutateDocument} variant={variant} />;
 }
+
+it.each(["normal", "compact"] as const)("confirms the first deletion in the %s list", async (variant) => {
+  current = { ...documentRecord, status: "ready", has_publication: true, deletion_job: null };
+  await act(async () => root.render(<NextIntlClientProvider locale="zh-CN" timeZone="UTC" messages={messages}>
+    <OctxExportProvider><Controls variant={variant} /></OctxExportProvider>
+  </NextIntlClientProvider>));
+  const remove = container.querySelector<HTMLButtonElement>('button[title="删除"]')!;
+  const dialog = () => document.querySelector('[role="alertdialog"]');
+  async function choose(label: string) {
+    const button = [...dialog()!.querySelectorAll("button")].find((item) => item.textContent === label)!;
+    await act(async () => button.click());
+  }
+
+  await act(async () => remove.click());
+  expect(requests).toEqual([]);
+  for (const detail of [current.filename, "派生知识", "中断", "快照", "保留", "无法撤销"]) {
+    expect(dialog()?.textContent).toContain(detail);
+  }
+  await choose("取消");
+  expect(dialog()).toBeNull();
+  expect(requests).toEqual([]);
+
+  await act(async () => remove.click());
+  await choose("删除文档");
+  expect(requests).toEqual(["/api/v1/sources/source-1/documents/document-1"]);
+  expect(dialog()).toBeNull();
+});
 
 it.each(["normal", "compact"] as const)("discovers paused cleanup and continues manually in the %s list", async (variant) => {
   await act(async () => root.render(<NextIntlClientProvider locale="zh-CN" timeZone="UTC" messages={messages}>

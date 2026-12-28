@@ -1,11 +1,13 @@
 <h1 align="center">AIM Knowledge Base</h1>
 
+**Upgrading from 0.0.7 to 0.0.8** keeps existing documents, chat history and vectors with the default SQLite and LanceDB storage. Leave embedding settings unchanged to reuse the vectors. The first keyword search on each text column may take longer as LanceDB updates its full-text index. See [backend upgrades](docs/engine-backends.md#upgrades) before updating a server with external storage.
+
 <p align="center">
   <strong>English</strong> · <a href="README-CN.md">简体中文</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.7-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.8-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -55,7 +57,7 @@ Upload a document once. AIM Knowledge Base parses it, splits it into chunks, emb
 | Source tracing | Open any result or citation back to the exact original chunk |
 | Knowledge graph | Inspect events, entities, and their queryable associations |
 | Agent chat | Multi-turn answers grounded in selected sources, with clickable citations |
-| Integration | Self-hosted REST/OpenAPI, OpenAI-compatible chat, MCP, and the `zleap-sag` Python package |
+| Integration | Self-hosted REST/OpenAPI, OpenAI-compatible chat, MCP, and the `aimlab-sag` Python package |
 
 The product is deliberately local-first and single-user. It starts with SQLite and LanceDB, requires no external database, and keeps a clear path to PostgreSQL/pgvector and other production backends.
 
@@ -216,12 +218,12 @@ To connect directly to the backend, open **Settings → Integrations → Knowled
 
 ### Use KG in DeepSeek Harness
 
-Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aim-lab/dsh-kg`. The plugin has its own version. Plugin **0.0.5** was tested with **DeepSeek Harness 0.3.0-rc.4**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
+Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aimlab/dsh-kg`. The plugin has its own version. Plugin **0.0.5** was tested with **DeepSeek Harness 0.3.0-rc.4**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
 
-Start KG. Download the plugin from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it locally](integrations/dsh-kg/docs/releasing.md). **For the equation and citation fixes in AIM 0.0.7, install the bundled plugin even if you already have version 0.0.5.** Save the archive in a new directory because its filename is unchanged. Run `add` there for each [active profile](integrations/dsh-kg/docs/usage.md#install-and-start) and restart DSH.
+Start KG. Download the matching archive from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it locally](integrations/dsh-kg/docs/releasing.md). If your Web profile contains `@aim-lab/dsh-kg`, run `dsh plugin --profile web remove @aim-lab/dsh-kg` first. Install the new archive in each [active profile](integrations/dsh-kg/docs/usage.md#install-and-start) and restart DSH. For older releases, use the filename in that release's notes.
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -249,9 +251,9 @@ SAG can connect to Dify's **Connect to an External Knowledge Base** feature thro
 
 ### Operate and update
 
-**Upgrading from 0.0.6 to 0.0.7** requires no file moves or index rebuild. Leave document and snapshot directories under their original names. AIM reads both the old UUID names and the new [Base32 names (Chinese)](docs/document-storage-plan.md#原地升级).
+**Upgrading from 0.0.6 to 0.0.7** requires no file moves or index rebuild. Leave document and snapshot directories under their original names. AIM reads both the old UUID names and the new [Base32 names (Chinese)](docs/document-storage.md#原地升级).
 
-Pause writes and back up the database, uploads and engine data together. Keep the existing `.env`, Compose project name and volumes. These commands assume the default deployment. Keep your original `-f` options if you use PostgreSQL or Dify.
+Pause writes and back up the database, uploads and engine data together. Keep the existing `.env`, Compose project name and volumes. These commands assume the default deployment. Keep all original Compose options for other deployments. The [trial backends](docs/engine-backends.md) have additional backup requirements and may need a fresh index after an upgrade.
 
 ```bash
 docker compose ps                  # api and web should be healthy
@@ -274,6 +276,10 @@ Default persistence:
 | Docker default | SQLite | SQLite + LanceDB | Docker volume `sagdata` |
 | Local development | SQLite | SQLite + LanceDB | `apps/api/.data/` |
 | PostgreSQL override | PostgreSQL | PostgreSQL + pgvector | `pgdata` and `sagdata` volumes |
+
+Text and image vectors share the selected vector backend. Keep `sagdata` for originals and parsed files, plus `pgdata` for a PostgreSQL deployment. Preserve their container paths. On pgvector, startup [copies legacy LanceDB image vectors](docs/multimodal-qa.md#升级图片向量存储) without calling the model. Local installations keep the existing LanceDB image table. Use a [knowledge bundle](docs/multimodal-qa.md#用知识包迁移图片索引) when changing operating systems or upload directories.
+
+**Chinese search upgrade** · Back up the installation before upgrading. LanceDB replaces each old full-text index with an ICU index on first lexical use. The first query may take longer, and rankings may change. This step reuses the embeddings. Old Elasticsearch mappings without `cjk` and `standard` analysis require a [fresh trial deployment and reimport](docs/engine-backends.md#upgrades). ES and OceanBase do not import legacy local image vectors automatically.
 
 `docker compose down` preserves data. **`docker compose down -v` permanently deletes the database, knowledge index, and uploaded files.**
 
@@ -300,9 +306,11 @@ On first launch, `password` mode guides you through creating an email and passwo
 
 ## Developer Guide
 
+See the [product requirements (Chinese)](docs/product-requirements.md) for expected behavior when verifying sources, documents, search, chat and integrations.
+
 ### System boundaries
 
-SAG has a separated Next.js frontend and FastAPI backend. The backend is a reference application built on the public `zleap-sag` Python engine. You can reuse the complete backend from another frontend, or embed `zleap-sag` directly in a Python service of your own.
+AIM Knowledge Base uses Next.js for the frontend and FastAPI for the backend. You can connect a different frontend to this API or embed [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) in your own Python service.
 
 ### Repository map
 
@@ -316,7 +324,7 @@ apps/
     │   ├── connectors/     File/web source connectors and registry
     │   ├── parsing/        MarkItDown and MinerU normalization
     │   ├── jobs/           Background ingest → extract state machine
-    │   ├── sag/            zleap-sag adapter for engine lifecycle and queries
+    │   ├── sag/            aimlab-sag adapter for engine lifecycle and queries
     │   ├── generation/     Retrieved evidence → streamed cited answer
     │   ├── mcp/            Knowledge MCP server and HTTP mount
     │   ├── services/       Application/domain orchestration
@@ -365,14 +373,16 @@ cd apps/web && npm run build
 
 Stable releases build the Windows x64 installer after publishing the CLI and DSH packages. Download `AIM-Knowledge-Base-Setup-*-win-x64.exe` from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases). It bundles the Next.js workbench and local FastAPI backend. The [desktop guide](apps/desktop/README.md) covers installation, updates, data locations and release recovery.
 
-### Use `zleap-sag` directly
+### Use AIM Knowledge Engine directly
 
-[`zleap-sag`](https://pypi.org/project/zleap-sag/) is the continuously maintained Python engine behind the SAG application. Distribution name: `zleap-sag`; import path: `zleap.sag`; Python: 3.11+; license: MIT. The application currently requires `zleap-sag==0.15.0`.
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API, Windows desktop backend and embedded DSH runtime use [aimlab-sag 0.1.1 from PyPI](https://pypi.org/project/aimlab-sag/0.1.1/). Their lock files record the SHA-256 hashes of the wheel and source distribution.
 
-Install the zero-infrastructure local stack:
+From the platform root, install the locked version as shown below. Keep any extras your installation uses, including `--extra postgres` for PostgreSQL. The package rename preserves `SAG_` settings and storage formats. Existing indexes remain usable with the same model and vector dimensions.
 
 ```bash
-pip install zleap-sag==0.15.0
+cd apps/api
+uv sync --frozen --python 3.12
+uv run --no-sync python -c "import aimlab.sag as sag; print(sag.__version__)"
 ```
 
 With an existing `knowledge.md` and working model credentials, run the complete ingest → extract → search lifecycle:
@@ -381,9 +391,9 @@ With an existing `knowledge.md` and working model credentials, run the complete 
 import asyncio
 from pathlib import Path
 
-from zleap.sag import DataEngine, EngineConfig
-from zleap.sag.config import EmbeddingConfig, LLMConfig
-from zleap.sag.pipeline import SearchOptions, SearchRequest, SearchScope
+from aimlab.sag import DataEngine, EngineConfig
+from aimlab.sag.config import EmbeddingConfig, LLMConfig
+from aimlab.sag.pipeline import SearchOptions, SearchRequest, SearchScope
 
 
 async def main() -> None:
@@ -440,7 +450,7 @@ export EMBEDDING_MODEL=Qwen/Qwen3-Embedding-4B
 ```
 
 ```python
-from zleap.sag import EngineConfig
+from aimlab.sag import EngineConfig
 
 config = EngineConfig.from_env()
 ```
@@ -460,7 +470,7 @@ config = EngineConfig.from_env()
 | `await engine.search(request)` | Search with an explicit `SearchRequest` (query, scope, options); return a `SearchResult` with `chunks`, `events`, and `stats` |
 | `await engine.init_schema()` | Idempotently initialize production schemas; not needed for the default local stack |
 
-Pipeline request and result types are available from `zleap.sag.pipeline`: `ParsedSource`, `ChunkSet`, `ChunkSetRef`, `EventSetRef`, `SearchRequest`, and `SearchResult`. All engine exceptions derive from `SagError` in `zleap.sag.exceptions`, so application boundaries can catch one base type.
+Pipeline request and result types are available from `aimlab.sag.pipeline`: `ParsedSource`, `ChunkSet`, `ChunkSetRef`, `EventSetRef`, `SearchRequest`, and `SearchResult`. All engine exceptions derive from `SagError` in `aimlab.sag.exceptions`, so application boundaries can catch one base type.
 
 #### Retrieval modes
 
@@ -471,24 +481,29 @@ Pipeline request and result types are available from `zleap.sag.pipeline`: `Pars
 | Precise | `multi` | Combines entity relationships with LLM reranking for more complete results |
 | JEV reranking | `multi_jev` | Scores recalled and graph-expanded evidence through an independent JEV service |
 
-These are the application/API strategy names; the application maps `multi` to the Python engine's `full_expand` and `multi_es_fast` to `pruned_expand_rff`. Availability depends on storage capabilities: `multi_es_fast` requires lexical search support.
+The API maps `multi` to the engine's `full_expand` and `multi_es_fast` to `pruned_expand_rff`. Both need lexical search, including when entity extraction returns no matches. LanceDB and Elasticsearch support all four modes. OceanBase requires 4.3.5.1 or newer and verification of all seven NGRAM(2) full-text indexes. Until verification, on earlier releases and with pgvector, only `vector` is available. AIM falls back to `vector` for the two multi-channel modes and preserves the saved settings. An unavailable `multi_jev` request returns an error.
 
 Configure 302.AI, TypeSafe, or a custom JEV service in **Settings → Knowledge → Retrieval** (default model: `jev-latest`, separate API key), then select **JEV reranking**. Saving the service alone does not enable it. The default deadline is 30 seconds; failures return an error unless coarse fallback is enabled.
 
-JEV supports LanceDB and Elasticsearch. Support for pgvector is currently unavailable. PostgreSQL relational storage can use JEV with a supported vector backend. Existing retrieval settings remain until JEV is selected. Documents do not need reindexing. See the [historical SAG benchmark results and cost estimates](https://github.com/boyanilu/AIM-Knowledge-Base/blob/cc784f54203b6b2e169cf4c3100a4f158712a888/CHANGELOG.md#jev-reranking).
+Check `search_strategies` and `search_strategies_disabled` in `GET /api/v1/system/capabilities`. PostgreSQL relational storage can use JEV with a supported vector backend. Enabling JEV alone requires no reindexing. See the [historical SAG benchmark results and cost estimates](https://github.com/boyanilu/AIM-Knowledge-Base/blob/cc784f54203b6b2e169cf4c3100a4f158712a888/CHANGELOG.md#jev-reranking).
 
 #### Storage backends
 
 | Deployment | Relational storage | Vector storage | Package extra |
 | --- | --- | --- | --- |
 | Local default | SQLite | LanceDB | none |
-| Single database | PostgreSQL | pgvector | `zleap-sag[postgres]` |
-| Production split | MySQL/PostgreSQL/OceanBase | Elasticsearch | `zleap-sag[mysql]`, `[postgres]`, `[es]` |
-| Single database | OceanBase 4.3.3+ | OceanBase vector | `zleap-sag[mysql]` |
+| Single database | PostgreSQL | pgvector | `aimlab-sag[postgres]` |
+| Split storage (trial) | PostgreSQL | Elasticsearch 8.x | `aimlab-sag[postgres,es]` |
+| Split storage (trial) | MySQL or OceanBase | Elasticsearch 8.x | `aimlab-sag[mysql,es]` |
+| Single engine database (trial) | OceanBase | OceanBase vector | `aimlab-sag[mysql]` |
+
+See [Elasticsearch and OceanBase trials](docs/engine-backends.md) for Compose examples, API drivers, MySQL and OceanBase TLS options, search limits and backups. Back up the API metadata, uploads and all vector generations together.
+
+For PostgreSQL, set the embedding dimensions to match the model. pgvector keeps its cosine HNSW indexes for up to 2,000 dimensions. Wider vectors, including the 2,560-dimensional Compose preset, use full-precision exact search and may take longer on large collections.
 
 Changing `EngineConfig` changes the backend without changing ingest/extract/search calls. Each `DataEngine` instance owns its connections and resources; close it with `async with` or `aclose()`.
 
-For the full package configuration, extras, examples, and changelog, see the [`zleap-sag` package page](https://pypi.org/project/zleap-sag/).
+For the full package configuration, extras, examples, and changelog, see the [AIM Knowledge Engine repository](https://github.com/boyanilu/AIM-Knowledge-Engine).
 
 ### Build your own frontend with the SAG backend
 
@@ -567,14 +582,14 @@ For a frontend served from another origin, add it to `SAG_CORS_ORIGINS`. If the 
 
 ### PostgreSQL/pgvector deployment
 
-The optional production override moves application metadata and engine storage to PostgreSQL/pgvector:
+The optional override configures PostgreSQL for application metadata and engine storage, with pgvector for vectors. It does not copy data from a local deployment.
 
 ```bash
 cp .env.example .env
 openssl rand -hex 32   # set SAG_SECRET_KEY
 openssl rand -hex 24   # set POSTGRES_PASSWORD
 
-docker compose -f compose.yaml -f compose.postgres.yaml config
+docker compose -f compose.yaml -f compose.postgres.yaml config -q
 docker compose -f compose.yaml -f compose.postgres.yaml up -d --build
 ```
 

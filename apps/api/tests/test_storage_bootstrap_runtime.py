@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from zleap.sag import DataEngine
+from aimlab.sag import DataEngine
 
 from sag_api.core.config import settings
 from sag_api.runtime import KnowledgeRuntime
@@ -20,7 +20,6 @@ from sag_api.upgrades.contracts import (
 from sag_api.upgrades.coordinator import StorageBootstrapCoordinator
 from sag_api.upgrades.state import BootstrapState, BootstrapStateStore
 from sag_api.upgrades.types import StorageLayout
-from tests.document_requests import processing_parameters
 
 
 @pytest.fixture
@@ -399,7 +398,7 @@ async def test_runtime_settings_update_waits_for_real_document_admission(tmp_pat
         async def aclose(self):
             events.append("closed")
 
-    old_slot = _Slot(engine=Engine(), config=processing_parameters()[0])
+    old_slot = _Slot(engine=Engine(), config=manager._config_for(None))
     manager._slots["source"] = old_slot
     entered, release, writer_requested = asyncio.Event(), asyncio.Event(), asyncio.Event()
     original_write = manager._lifecycle_gate.write

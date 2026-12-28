@@ -2,7 +2,7 @@
 
 [English](usage.md) · [集成概览](../README.md)
 
-`@aim-lab/dsh-kg` 让 DeepSeek Harness 检索和阅读 KG 知识库，上传文件、保存文本，并管理知识库与文档。此 KG 版本作为本地安装包分发。
+`@aimlab/dsh-kg` 让 DeepSeek Harness 检索和阅读 KG 知识库，上传文件、保存文本，并管理知识库与文档。此 KG 版本作为本地安装包分发。
 
 默认 `local` 模式连接已经运行的 KG 应用，通过 KG REST 执行操作，并通过 MCP 检查检索能力。dsh 无需准备 Python 运行时。
 
@@ -20,17 +20,17 @@
 npm install --global @deepseek-ai/dsh@0.3.0-rc.4
 ```
 
-AIM 0.0.7 随附的插件修复了相邻公式显示和引用定位问题。安装包和 AIM 0.0.5、0.0.6 中的文件同名，请把新包保存到新目录，在该目录为各个使用中的 profile 执行 `add` 并重启 DSH。
+从 `@aim-lab/dsh-kg` 升级时，请先执行 `dsh plugin --profile web remove @aim-lab/dsh-kg`，再安装新包。保留原有 `DSH_HOME`，将 `cordis.patch.yml` 中显式指定的旧包名改为 `@aimlab/dsh-kg`。各个使用中的 profile 需分别操作。桌面版使用自带 CLI，将 `web` 换成 `desktop`。
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 `doctor` 显示 `KG 已连接` 后，即可在 dsh 对话中使用 KG。本机通常会自动连接，无需手工填写密钥。
 
-使用 DSH 桌面应用时，先打开一次应用以初始化配置，再从托盘完全退出。用桌面应用自带的 CLI 执行 `dsh plugin --profile desktop add ./aim-lab-dsh-kg-0.0.5.tgz`，安装后重新打开应用。请保留安装包的存放位置。Web 和桌面应用各自管理插件列表。
+使用 DSH 桌面应用时，先打开一次应用以初始化配置，再从托盘完全退出。用桌面应用自带的 CLI 执行 `dsh plugin --profile desktop add ./aimlab-dsh-kg-0.0.5.tgz`，安装后重新打开应用。请保留安装包的存放位置。Web 和桌面应用各自管理插件列表。
 
 ## 保存连接
 
@@ -108,6 +108,12 @@ Headless 命令行只接收文本任务，也没有图形预览。以图检索�
 
 需要显示图片时，将图片命中的原始 `imageUrl` 原样传给 `kg_read_image`；如果正文中有图注明确的 KG 资产图片链接，也可以使用该完整链接。插件只接受当前 KG 源下的图片资产地址，按 DSH 附件大小限制下载，并通过附件服务保存图片。浏览器视图使用会话级授权加载附件，不会暴露 Connector Token，也不要求公开图片 URL。
 
+### 核对公式原图
+
+在本地模式中打开一条引用，在原文顶部选择公式并点击「查看公式原图」。选项按该片段内独立公式的顺序排列。切换选项只加载选中的一张，收起后停止加载。打开引用、检索和读取正文时不会下载这些公式截图。
+
+需要模型复核时，可以直接说「请对照原图检查式（2-3）的上下标，说明与识别文本有什么差异」。支持 `knowledge.read.formula` 的服务允许 `kg_read_image` 使用 `{"evidence_ref":"<检索命中的引用>","formula_index":2}` 获取原图。序号 2 指完整分块中的第二个独立公式。核验需要能接收图片的对话模型。行内公式、缺少 MinerU 截图或无法唯一匹配的公式，请查阅原始文件。
+
 ## 问答 skill
 
 配套的 [kg-knowledge-qa](../../../skills/kg-knowledge-qa/SKILL.md) 根据问题和证据决定检索深度。用户指定的范围、次数和深度优先。没有指定时，skill 不设固定轮数或调用次数。证据充分时可以直接作答，关键依据仍有缺口时继续沿线索核实。
@@ -128,11 +134,13 @@ Headless 命令行只接收文本任务，也没有图形预览。以图检索�
 | --- | --- |
 | `query` | 文字检索必填，不能全为空白。本地接口最多 4,000 字符。保留对象、适用条件、专有名词和编号。可用原文中的特有措辞改写查询。 |
 | `image_index`（本地） | 当前用户消息中的图片序号，从 1 开始。传入后自动使用用户原文，忽略 `query`。改写的检索词可单独做文字检索。 |
-| `source_ids`（本地） | 把已选知识库 ID 放进同一非空数组，最多 256 个。仅知道库名时先用 `kg_list_sources` 解析 ID。书名放进 `query`。未限定知识库范围才省略。 |
+| `source_ids`（本地） | 传入非空的知识库 ID 数组。仅知道库名时先用 `kg_list_sources` 解析 ID。书名放进 `query`。省略时由服务端选择可见信源，仍受下方上限约束。 |
 | `strategy`（本地） | 日常语义检索优先 `vector`。需要词法实体匹配和多跳事项时可选 `multi_es_fast`，它跳过 LLM 精排。需要关系扩展和 LLM 精排时可选 `multi`。已配置 JEV 评分服务时可选 `multi_jev`。后端须支持词法检索才能用 `multi_es_fast` 或 `multi_jev`。 |
 | `namespaces`（嵌入） | 只传已配置的命名空间 ID 数组。省略时检索全部已配置空间。 |
-| `mode`（嵌入） | 省略时使用 `defaultMode`，默认 `fast` 做向量检索。需要完整扩展时用 `precise`。 |
+| `mode`（嵌入） | 省略时使用 `defaultMode`，默认 `fast` 做向量检索。LanceDB 等支持 BM25 的后端在 `precise` 模式下执行完整扩展。纯 pgvector 在两种模式下均执行向量检索。请沿用原库存储模式。`normal` 使用片段向量，`lite` 返回匹配事件关联的原文片段。 |
 | `limit` | 每次返回的证据条数上限。本地可传 1 至 50 的整数，省略时使用知识库的 `top_k`。嵌入模式使用正整数，省略或超过 `maxResults` 时取该上限，默认为 20。 |
+
+本地模式的文字和图片检索默认每次最多选择 16 个不同信源。部署方可将 `SAG_SEARCH_SOURCE_CANDIDATE_LIMIT` 设为 1 至 256。超限时服务端返回 `too_many_search_sources`，请按提示缩小范围。`limit` 只控制返回的证据条数。
 
 清单、比较或跨分块的问题可从一开始就调大 `limit`。如果命中重复、偏题或遗漏关键内容，可调整查询、结果条数或检索策略。下方示例中的数字仅用于演示。
 
@@ -156,7 +164,7 @@ Headless 命令行只接收文本任务，也没有图形预览。以图检索�
 | `kg_list_documents` | 无 | `source_id` 为一个 `sources[].id` 字符串。只在目标是默认库或唯一库时省略。 |
 | `kg_get_document` | `document_id` 为该库的 `documents[].id` 字符串 | `source_id` 同上。清单已给出所需状态时无需再查。 |
 | `kg_read` | `evidence_ref` 为单条命中的原始引用字符串 | `offset` 为从 0 开始的 Unicode 字符偏移量。正整数 `max_chars` 省略时取配置上限 `maxReadChars`，默认 40,000。仅嵌入模式可用布尔值 `include_events` 附带相关事件摘要，默认 `false`。 |
-| `kg_read_image` | `image_url` 为命中的完整 `imageUrl` 字符串，保留查询参数 | `caption` 为图注字符串，默认使用文件名。 |
+| `kg_read_image` | 插图传完整的 `image_url`，保留查询参数。公式传 `evidence_ref` 和从 1 起算的 `formula_index`。 | `caption` 为图注字符串，默认使用文件名。 |
 
 `kg_search` 的 `source_ids` 按知识库限定范围。书名和文件名是 `query` 中的检索词，搜索仍可能返回同库其他文档。只允许使用指定文件时，逐条核对标题和出处，只引用该文件，忽略其他命中。无法确认归属时说明缺项。
 
@@ -174,6 +182,7 @@ Headless 命令行只接收文本任务，也没有图形预览。以图检索�
 | 同轮查另一项独立依据 | `kg_search` | `{"query":"圆轴 扭转角","source_ids":["src-demo"],"strategy":"vector","limit":8}` |
 | 读取指定命中的前 500 个字符 | `kg_read` | `{"evidence_ref":"<evidence_ref>","offset":0,"max_chars":500}` |
 | 展示图片并自定图注 | `kg_read_image` | `{"image_url":"<imageUrl>","caption":"轴向变形示意图"}` |
+| 核对片段中的第二个独立公式 | `kg_read_image` | `{"evidence_ref":"<evidence_ref>","formula_index":2}` |
 | 查看库中文档 | `kg_list_documents` | `{"source_id":"src-demo"}` |
 | 查询某份文档的处理状态 | `kg_get_document` | `{"source_id":"src-demo","document_id":"doc-7"}` |
 | 仅嵌入模式，查已配置的命名空间 | `kg_search` | `{"query":"图纸比例","namespaces":["manual"],"mode":"fast","limit":8}` |
@@ -206,9 +215,13 @@ dsh 会使用已注册的工具执行这些任务。删除文档时会请求用�
 
 ## embedded 模式
 
-高级部署可以让 dsh 管理 Python 侧车，运行精确版本 `zleap-sag==0.15.0`。该模式只为已配置的 namespace 注册 `kg_search` 和 `kg_read`。
+高级部署可以让 dsh 管理 Python 侧车，运行精确版本 `aimlab-sag==0.1.1`。该模式只为已配置的 namespace 注册 `kg_search` 和 `kg_read`。
 
-参阅 [embedded 指南](../packages/dsh-kg/docs/embedded.md)，准备 Python 3.11+、uv、引擎环境和 namespace 配置。
+参阅 [embedded 指南](../packages/dsh-kg/docs/embedded.md)，准备 Python 3.11+、uv、引擎环境和 namespace 配置。已有侧车升级时，重新运行 `setup-runtime.mjs`，将 `pythonCommand` 指向输出的解释器，沿用原来的 `DATA_DIR`、向量模型和维度。
+
+如果建库时使用 `qwen3-vl-embedding`，请保留 `EMBEDDING_MODEL=qwen3-vl-embedding` 和原有向量服务端点。引擎会自动选择随侧车安装的 DashScope 客户端。embedded 模式仍只接受文本查询。
+
+要读取已有的 [PostgreSQL + pgvector 引擎库](../packages/dsh-kg/docs/embedded.md#postgresql--pgvector)，请在安装命令中加上 `--postgres`，使用输出的独立解释器。
 
 ## 开发与源码安装
 
@@ -217,7 +230,7 @@ dsh 会使用已注册的工具执行这些任务。删除文档时会请求用�
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.5.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。

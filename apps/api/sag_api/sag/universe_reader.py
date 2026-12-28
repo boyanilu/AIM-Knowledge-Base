@@ -13,6 +13,8 @@ import math
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from aimlab.sag.readers import EventQueries
+
 from sag_api.sag.dto import (
     UniverseExpansionInfo,
     UniverseSourceStatsInfo,
@@ -53,109 +55,23 @@ class UniverseReader:
         category_limit: int = 8,
     ) -> UniverseSourceStatsInfo:
         """Return aggregate-only statistics; never materialize event/entity rows."""
-        await self._access.slot(source_config_id, source)
-        from sqlalchemy import case, func, select
-        from zleap.sag.db.models import Entity, EventEntity, SourceEvent
-
+        if not source_ids:
+            return UniverseSourceStatsInfo()
         buckets = max(1, min(int(bucket_count), 24))
         categories = max(0, min(int(category_limit), 16))
-        event_time = func.coalesce(SourceEvent.start_time, SourceEvent.created_time)
-        active_event = SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
-            event_count, min_time, max_time = (
-                await session.execute(
-                    select(
-                        func.count(SourceEvent.id),
-                        func.min(event_time),
-                        func.max(event_time),
-                    ).where(
-                        SourceEvent.data_source_id == source_config_id,
-                        SourceEvent.source_id.in_(source_ids),
-                        active_event,
-                    )
-                )
-            ).one()
-            unique_relation_rows = (
-                select(EventEntity.event_id, EventEntity.entity_id)
-                .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                .join(Entity, Entity.id == EventEntity.entity_id)
-                .where(
-                    SourceEvent.data_source_id == source_config_id,
-                    SourceEvent.source_id.in_(source_ids),
-                    Entity.data_source_id == source_config_id,
-                    active_event,
-                )
-                .distinct()
-                .subquery()
+        async with self._access.relational_read({source_config_id: source}) as session:
+            stats = await EventQueries(session, {source_config_id: source_ids}).overview(
+                buckets=buckets, categories=categories, empty_category="未分类",
             )
-            entity_count = int(
-                await session.scalar(select(func.count(func.distinct(unique_relation_rows.c.entity_id)))) or 0
-            )
-            relation_count = int(
-                (await session.execute(select(func.count()).select_from(unique_relation_rows))).scalar_one() or 0
-            )
-            category_rows = []
-            if categories:
-                category = func.coalesce(func.nullif(SourceEvent.category, ""), "未分类")
-                category_rows = (
-                    await session.execute(
-                        select(category, func.count(SourceEvent.id).label("count"))
-                        .where(
-                            SourceEvent.data_source_id == source_config_id,
-                            SourceEvent.source_id.in_(source_ids),
-                            active_event,
-                        )
-                        .group_by(category)
-                        .order_by(func.count(SourceEvent.id).desc(), category.asc())
-                        .limit(categories)
-                    )
-                ).all()
-
-            time_buckets: list[UniverseTimeBucketInfo] = []
-            if min_time is not None and max_time is not None:
-                if max_time <= min_time:
-                    time_buckets.append(
-                        UniverseTimeBucketInfo(
-                            start=min_time,
-                            end=max_time,
-                            count=int(event_count or 0),
-                        )
-                    )
-                else:
-                    step = (max_time - min_time) / buckets
-                    boundaries = [min_time + step * index for index in range(buckets + 1)]
-                    count_columns = []
-                    for index in range(buckets):
-                        lower = boundaries[index]
-                        upper = boundaries[index + 1]
-                        condition = event_time >= lower
-                        condition &= event_time <= upper if index == buckets - 1 else event_time < upper
-                        count_columns.append(func.sum(case((condition, 1), else_=0)).label(f"bucket_{index}"))
-                    bucket_values = (
-                        await session.execute(
-                            select(*count_columns).where(
-                                SourceEvent.data_source_id == source_config_id,
-                                SourceEvent.source_id.in_(source_ids),
-                                active_event,
-                            )
-                        )
-                    ).one()
-                    time_buckets = [
-                        UniverseTimeBucketInfo(
-                            start=boundaries[index],
-                            end=boundaries[index + 1],
-                            count=int(bucket_values[index] or 0),
-                        )
-                        for index in range(buckets)
-                    ]
-
         return UniverseSourceStatsInfo(
-            event_count=int(event_count or 0),
-            entity_count=entity_count,
-            relation_count=relation_count,
-            category_counts={str(label or "未分类"): int(count or 0) for label, count in category_rows},
-            time_buckets=time_buckets,
+            event_count=stats.event_count,
+            entity_count=stats.entity_count,
+            relation_count=stats.relation_count,
+            category_counts=stats.category_counts,
+            time_buckets=[
+                UniverseTimeBucketInfo(start=b.start, end=b.end, count=b.count)
+                for b in stats.time_buckets
+            ],
         )
 
     async def _universe_entity_event_counts(
@@ -168,34 +84,9 @@ class UniverseReader:
         as_of_db: datetime,
     ) -> dict[str, int]:
         """Count factual source events for a batch of entities at one snapshot."""
-        if not entity_ids:
-            return {}
-        from sqlalchemy import func, select
-        from zleap.sag.db.models import EventEntity, SourceEvent
-
-        event_time = func.coalesce(SourceEvent.start_time, SourceEvent.created_time)
-        return {
-            str(entity_id): int(count or 0)
-            for entity_id, count in (
-                await session.execute(
-                    select(
-                        EventEntity.entity_id,
-                        func.count(func.distinct(EventEntity.event_id)),
-                    )
-                    .join(SourceEvent, SourceEvent.id == EventEntity.event_id)
-                    .where(
-                        EventEntity.entity_id.in_(entity_ids),
-                        EventEntity.created_time <= as_of_db,
-                        SourceEvent.data_source_id == source_config_id,
-                        SourceEvent.source_id.in_(source_ids),
-                        event_time <= as_of_db,
-                        SourceEvent.created_time <= as_of_db,
-                        (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
-                    )
-                    .group_by(EventEntity.entity_id)
-                )
-            ).all()
-        }
+        return await EventQueries(session, {source_config_id: source_ids}).entity_event_counts(
+            entity_ids, as_of=as_of_db,
+        )
 
     async def _universe_event_bundles(
         self,
@@ -208,74 +99,14 @@ class UniverseReader:
         entity_limit: int,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Hydrate event rows and their factual entity relations without N+1 reads."""
-        from sqlalchemy import func, select
-        from zleap.sag.db.models import Entity, EventEntity
-
         event_ids = [str(event["id"]) for event in events]
         if not event_ids:
             return [], []
 
         bounded_entities = max(4, min(int(entity_limit), 8))
-        # The API unit is one factual event/entity pair. Normalize at the query
-        # boundary so totals, ranking and returned relationships cannot diverge.
-        unique_relations = (
-            select(
-                EventEntity.event_id.label("event_id"),
-                EventEntity.entity_id.label("entity_id"),
-                func.max(EventEntity.weight).label("weight"),
-                func.max(EventEntity.description).label("relation_description"),
-            )
-            .select_from(EventEntity)
-            .join(Entity, Entity.id == EventEntity.entity_id)
-            .where(
-                EventEntity.event_id.in_(event_ids),
-                EventEntity.created_time <= as_of_db,
-                Entity.data_source_id == source_config_id,
-                Entity.created_time <= as_of_db,
-            )
-            .group_by(EventEntity.event_id, EventEntity.entity_id)
-            .subquery()
+        relation_rows = await EventQueries(session, {source_config_id: source_ids}).entity_links(
+            event_ids, as_of=as_of_db, per_event=bounded_entities,
         )
-        ranked_relations = select(
-            unique_relations.c.event_id,
-            unique_relations.c.entity_id,
-            unique_relations.c.weight,
-            unique_relations.c.relation_description,
-            func.count().over(partition_by=unique_relations.c.event_id).label("relation_total"),
-            func.row_number()
-            .over(
-                partition_by=unique_relations.c.event_id,
-                order_by=(
-                    unique_relations.c.weight.desc(),
-                    unique_relations.c.entity_id.asc(),
-                ),
-            )
-            .label("relation_rank"),
-        ).subquery()
-        relation_rows = (
-            await session.execute(
-                select(
-                    ranked_relations.c.event_id,
-                    ranked_relations.c.entity_id,
-                    ranked_relations.c.weight,
-                    ranked_relations.c.relation_description,
-                    ranked_relations.c.relation_total,
-                    ranked_relations.c.relation_rank,
-                    Entity.name,
-                    Entity.type,
-                    Entity.description.label("entity_description"),
-                )
-                .join(Entity, Entity.id == ranked_relations.c.entity_id)
-                .where(
-                    ranked_relations.c.relation_rank <= bounded_entities,
-                    Entity.data_source_id == source_config_id,
-                )
-                .order_by(
-                    ranked_relations.c.event_id,
-                    ranked_relations.c.relation_rank,
-                )
-            )
-        ).all()
 
         entity_ids = sorted({str(row.entity_id) for row in relation_rows})
         entity_counts = await self._access.universe_entity_event_counts(
@@ -362,9 +193,6 @@ class UniverseReader:
         Results always use canonical newest-to-oldest order. ``direction`` only
         selects which adjacent page to read from the supplied boundary cursor.
         """
-        await self._access.slot(source_config_id, source)
-        from sqlalchemy import and_, func, or_, select
-        from zleap.sag.db.models import SourceEvent
 
         bounded_limit = max(1, min(int(limit), 24))
         bounded_entities = max(4, min(int(entity_limit), 8))
@@ -414,133 +242,25 @@ class UniverseReader:
             self._access.settings.secret_key,
         )
         as_of_db = database_time(as_of)
-        event_time = func.coalesce(SourceEvent.start_time, SourceEvent.created_time)
-        filters = [
-            SourceEvent.data_source_id == source_config_id,
-            SourceEvent.source_id.in_(source_ids),
-            (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
-            event_time <= as_of_db,
-            SourceEvent.created_time <= as_of_db,
-        ]
-
-        def stored_event_time(event_id: str):
-            # Compare the same value used by ORDER BY. SQLite server defaults
-            # omit microseconds; rebinding a Python datetime adds .000000 and
-            # makes equal instants compare unequal, repeating a page boundary.
-            return (
-                select(event_time)
-                .where(
-                    SourceEvent.data_source_id == source_config_id,
-                    SourceEvent.source_id.in_(source_ids),
-                    SourceEvent.id == event_id,
-                )
-                .correlate(None)
-                .scalar_subquery()
-            )
-
-        # Canonical exploration order: newest first, then the extractor's
-        # source-wide narrative rank, then id. Rank is what makes a source whose
-        # events all share one instant (an imported book) explorable in reading
-        # order instead of uuid order — the counting axis keys on this sequence.
+        boundary = None
         if cursor_payload:
             boundary_time = database_time(cursor_datetime(cursor_payload, "time"))
             boundary_rank = cursor_int(cursor_payload, "rank")
             boundary_id = str(cursor_payload.get("id") or "")
             if boundary_time is None or not boundary_id:
                 raise ValueError("invalid universe cursor")
-            boundary_time = stored_event_time(boundary_id)
-            if direction == "older":
-                filters.append(
-                    or_(
-                        event_time < boundary_time,
-                        and_(event_time == boundary_time, SourceEvent.rank > boundary_rank),
-                        and_(
-                            event_time == boundary_time,
-                            SourceEvent.rank == boundary_rank,
-                            SourceEvent.id > boundary_id,
-                        ),
-                    )
-                )
-            else:
-                filters.append(
-                    or_(
-                        event_time > boundary_time,
-                        and_(event_time == boundary_time, SourceEvent.rank < boundary_rank),
-                        and_(
-                            event_time == boundary_time,
-                            SourceEvent.rank == boundary_rank,
-                            SourceEvent.id < boundary_id,
-                        ),
-                    )
-                )
+            boundary = (boundary_rank, boundary_id)
 
-        ordering = (
-            (event_time.desc(), SourceEvent.rank.asc(), SourceEvent.id.asc())
-            if direction == "older"
-            else (event_time.asc(), SourceEvent.rank.desc(), SourceEvent.id.desc())
-        )
-
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
-            event_rows = (
-                await session.execute(
-                    select(
-                        SourceEvent.id,
-                        SourceEvent.title,
-                        SourceEvent.summary,
-                        SourceEvent.category,
-                        SourceEvent.chunk_id,
-                        SourceEvent.start_time,
-                        SourceEvent.rank,
-                        event_time.label("event_time"),
-                    )
-                    .where(*filters)
-                    .order_by(*ordering)
-                    .limit(bounded_limit + 1)
-                )
-            ).all()
-            has_directional_more = len(event_rows) > bounded_limit
-            selected_rows = event_rows[:bounded_limit]
-            page = selected_rows if direction == "older" else list(reversed(selected_rows))
-
-            # Ordinals anchor the client's counting axis: within this snapshot,
-            # an event's depth is its position in the canonical order. One count
-            # for the page head; the page itself is contiguous in that order.
-            base_filters = [
-                SourceEvent.data_source_id == source_config_id,
-                SourceEvent.source_id.in_(source_ids),
-                (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
-                event_time <= as_of_db,
-                SourceEvent.created_time <= as_of_db,
-            ]
-            total_events = int(
-                await session.scalar(select(func.count()).select_from(SourceEvent).where(*base_filters)) or 0
+        if not source_ids:
+            return UniverseTimelineInfo(snapshot_id=stable_snapshot_id, direction=direction, as_of=utc_time(as_of))
+        async with self._access.relational_read({source_config_id: source}) as session:
+            result = await EventQueries(session, {source_config_id: source_ids}).timeline(
+                as_of=as_of_db, limit=bounded_limit, older=direction == "older", boundary=boundary,
             )
-            first_ordinal = 0
-            head = page[0] if page else None
-            if head is not None:
-                head_time = stored_event_time(str(head.id))
-                head_rank = int(head.rank or 0)
-                head_id = str(head.id)
-                first_ordinal = int(
-                    await session.scalar(
-                        select(func.count())
-                        .select_from(SourceEvent)
-                        .where(
-                            *base_filters,
-                            or_(
-                                event_time > head_time,
-                                and_(event_time == head_time, SourceEvent.rank < head_rank),
-                                and_(
-                                    event_time == head_time,
-                                    SourceEvent.rank == head_rank,
-                                    SourceEvent.id < head_id,
-                                ),
-                            ),
-                        )
-                    )
-                    or 0
-                )
+            page = result.rows
+            total_events = result.total
+            first_ordinal = result.first_ordinal
+            has_directional_more = result.has_more
 
             bundle_nodes, bundle_relations = await self._access.universe_event_bundles(
                 session,
@@ -677,9 +397,6 @@ class UniverseReader:
         before: datetime | None = None,
     ) -> UniverseExpansionInfo | None:
         """Read one explicit hop with a hard cap and stable keyset cursor."""
-        await self._access.slot(source_config_id, source)
-        from sqlalchemy import and_, func, or_, select
-        from zleap.sag.db.models import Entity, EventEntity, SourceEvent
 
         hard_limit = 8 if node_kind == "event" else 4
         bounded_limit = max(1, min(int(limit), hard_limit))
@@ -727,101 +444,26 @@ class UniverseReader:
             self._access.settings.secret_key,
         )
 
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
+        if not source_ids:
+            return None
+        async with self._access.relational_read({source_config_id: source}) as session:
             as_of_db = database_time(as_of)
+            queries = EventQueries(session, {source_config_id: source_ids})
             if node_kind == "event":
-                event_time = func.coalesce(
-                    SourceEvent.start_time,
-                    SourceEvent.created_time,
-                )
-                anchor = (
-                    await session.execute(
-                        select(
-                            SourceEvent.id,
-                            SourceEvent.title,
-                            SourceEvent.summary,
-                            SourceEvent.category,
-                            SourceEvent.chunk_id,
-                            SourceEvent.start_time,
-                        ).where(
-                            SourceEvent.id == node_id,
-                            SourceEvent.data_source_id == source_config_id,
-                            SourceEvent.source_id.in_(source_ids),
-                            (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
-                            event_time <= as_of_db,
-                            SourceEvent.created_time <= as_of_db,
-                        )
-                    )
-                ).one_or_none()
+                anchor = await queries.event(node_id, as_of=as_of_db)
                 if anchor is None:
                     return None
-                unique_event_relations = (
-                    select(
-                        EventEntity.entity_id.label("entity_id"),
-                        func.max(EventEntity.weight).label("weight"),
-                        func.max(EventEntity.description).label("relation_description"),
-                    )
-                    .where(
-                        EventEntity.event_id == node_id,
-                        EventEntity.created_time <= as_of_db,
-                    )
-                    .group_by(EventEntity.entity_id)
-                    .subquery()
-                )
-                related_count = int(
-                    (
-                        await session.execute(
-                            select(func.count())
-                            .select_from(unique_event_relations)
-                            .join(Entity, Entity.id == unique_event_relations.c.entity_id)
-                            .where(
-                                Entity.data_source_id == source_config_id,
-                                Entity.created_time <= as_of_db,
-                            )
-                        )
-                    ).scalar_one()
-                    or 0
-                )
-                filters = []
+                boundary = None
                 if cursor_payload:
                     last_weight = cursor_float(cursor_payload, "weight")
                     last_id = str(cursor_payload.get("id") or "")
                     if not last_id:
                         raise ValueError("invalid universe cursor")
-                    filters.append(
-                        or_(
-                            unique_event_relations.c.weight < last_weight,
-                            and_(
-                                unique_event_relations.c.weight == last_weight,
-                                unique_event_relations.c.entity_id > last_id,
-                            ),
-                        )
-                    )
-                rows = (
-                    await session.execute(
-                        select(
-                            unique_event_relations.c.entity_id,
-                            unique_event_relations.c.weight,
-                            unique_event_relations.c.relation_description,
-                            Entity.name,
-                            Entity.type,
-                            Entity.description.label("entity_description"),
-                        )
-                        .select_from(unique_event_relations)
-                        .join(Entity, Entity.id == unique_event_relations.c.entity_id)
-                        .where(
-                            *filters,
-                            Entity.data_source_id == source_config_id,
-                            Entity.created_time <= as_of_db,
-                        )
-                        .order_by(
-                            unique_event_relations.c.weight.desc(),
-                            unique_event_relations.c.entity_id.asc(),
-                        )
-                        .limit(bounded_limit + 1)
-                    )
-                ).all()
+                    boundary = (last_weight, last_id)
+                rows = await queries.entity_links(
+                    [node_id], as_of=as_of_db, per_event=bounded_limit + 1, boundary=boundary,
+                )
+                related_count = rows[0].relation_total if rows else 0
                 has_more = len(rows) > bounded_limit
                 page = rows[:bounded_limit]
                 entity_counts = await self._access.universe_entity_event_counts(
@@ -890,57 +532,11 @@ class UniverseReader:
 
             if node_kind != "entity":
                 return None
-            anchor = (
-                await session.execute(
-                    select(Entity.id, Entity.name, Entity.type, Entity.description).where(
-                        Entity.id == node_id,
-                        Entity.data_source_id == source_config_id,
-                        select(1)
-                        .select_from(EventEntity)
-                        .join(
-                            SourceEvent,
-                            SourceEvent.id == EventEntity.event_id,
-                        )
-                        .where(
-                            EventEntity.entity_id == Entity.id,
-                            SourceEvent.data_source_id == source_config_id,
-                            SourceEvent.source_id.in_(source_ids),
-                            SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED"),
-                            EventEntity.created_time <= as_of_db,
-                            SourceEvent.created_time <= as_of_db,
-                            func.coalesce(SourceEvent.start_time, SourceEvent.created_time) <= as_of_db,
-                        )
-                        .exists(),
-                        Entity.created_time <= as_of_db,
-                    )
-                )
-            ).one_or_none()
+            anchor = await queries.entity(node_id, as_of=as_of_db)
             if anchor is None:
                 return None
 
-            event_time = func.coalesce(SourceEvent.start_time, SourceEvent.created_time)
-            unique_entity_relations = (
-                select(
-                    EventEntity.event_id.label("event_id"),
-                    func.max(EventEntity.weight).label("weight"),
-                    func.max(EventEntity.description).label("relation_description"),
-                )
-                .where(
-                    EventEntity.entity_id == node_id,
-                    EventEntity.created_time <= as_of_db,
-                )
-                .group_by(EventEntity.event_id)
-                .subquery()
-            )
-            effective_after = after
-            base_filters = [
-                SourceEvent.data_source_id == source_config_id,
-                SourceEvent.source_id.in_(source_ids),
-                (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
-                event_time <= as_of_db,
-                SourceEvent.created_time <= as_of_db,
-            ]
-            after_db = database_time(effective_after)
+            after_db = database_time(after)
             before_db = database_time(before)
             expected_after = after_db.isoformat() if after_db is not None else None
             expected_before = before_db.isoformat() if before_db is not None else None
@@ -948,73 +544,18 @@ class UniverseReader:
                 cursor_payload.get("after") != expected_after or cursor_payload.get("before") != expected_before
             ):
                 raise ValueError("universe cursor does not match its time range")
-            if after_db is not None:
-                base_filters.append(event_time >= after_db)
-            if before_db is not None:
-                base_filters.append(event_time <= before_db)
-            related_count = int(
-                (
-                    await session.execute(
-                        select(func.count())
-                        .select_from(unique_entity_relations)
-                        .join(
-                            SourceEvent,
-                            SourceEvent.id == unique_entity_relations.c.event_id,
-                        )
-                        .where(*base_filters)
-                    )
-                ).scalar_one()
-                or 0
-            )
-            filters = list(base_filters)
+            boundary = None
             if cursor_payload:
-                last_time = cursor_datetime(cursor_payload, "time")
-                last_time_db = database_time(last_time)
+                cursor_datetime(cursor_payload, "time")
                 last_weight = cursor_float(cursor_payload, "weight")
                 last_id = str(cursor_payload.get("id") or "")
                 if not last_id:
                     raise ValueError("invalid universe cursor")
-                filters.append(
-                    or_(
-                        event_time < last_time_db,
-                        and_(
-                            event_time == last_time_db,
-                            unique_entity_relations.c.weight < last_weight,
-                        ),
-                        and_(
-                            event_time == last_time_db,
-                            unique_entity_relations.c.weight == last_weight,
-                            unique_entity_relations.c.event_id < last_id,
-                        ),
-                    )
-                )
-            rows = (
-                await session.execute(
-                    select(
-                        unique_entity_relations.c.event_id,
-                        unique_entity_relations.c.weight,
-                        unique_entity_relations.c.relation_description,
-                        SourceEvent.title,
-                        SourceEvent.summary,
-                        SourceEvent.category,
-                        SourceEvent.chunk_id,
-                        SourceEvent.start_time,
-                        event_time.label("event_time"),
-                    )
-                    .select_from(unique_entity_relations)
-                    .join(
-                        SourceEvent,
-                        SourceEvent.id == unique_entity_relations.c.event_id,
-                    )
-                    .where(*filters)
-                    .order_by(
-                        event_time.desc(),
-                        unique_entity_relations.c.weight.desc(),
-                        unique_entity_relations.c.event_id.desc(),
-                    )
-                    .limit(bounded_limit + 1)
-                )
-            ).all()
+                boundary = (last_weight, last_id)
+            related_count, rows = await queries.events_for_entity(
+                node_id, as_of=as_of_db, limit=bounded_limit + 1, after=after_db, before=before_db,
+                boundary=boundary,
+            )
             has_more = len(rows) > bounded_limit
             page = rows[:bounded_limit]
             next_cursor = None
@@ -1103,32 +644,12 @@ class UniverseReader:
         source: Source | None = None,
     ) -> dict[str, Any] | None:
         """Read node metadata only; graph neighborhoods are served by universe_expand."""
-        await self._access.slot(source_config_id, source)
-        from sqlalchemy import select
-        from zleap.sag.db.models import Entity, EventEntity, SourceEvent
-
-        sf = await self._access.relational_session_factory(source_config_id)
-        async with sf() as session:
+        if not source_ids:
+            return None
+        async with self._access.relational_read({source_config_id: source}) as session:
+            queries = EventQueries(session, {source_config_id: source_ids})
             if node_kind == "event":
-                event = (
-                    await session.execute(
-                        select(
-                            SourceEvent.id,
-                            SourceEvent.source_id,
-                            SourceEvent.title,
-                            SourceEvent.summary,
-                            SourceEvent.content,
-                            SourceEvent.category,
-                            SourceEvent.chunk_id,
-                            SourceEvent.start_time,
-                        ).where(
-                            SourceEvent.id == node_id,
-                            SourceEvent.data_source_id == source_config_id,
-                            SourceEvent.source_id.in_(source_ids),
-                            (SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED")),
-                        )
-                    )
-                ).one_or_none()
+                event = await queries.event(node_id)
                 if event is None:
                     return None
                 summary = str(event.summary or "").strip()
@@ -1148,27 +669,7 @@ class UniverseReader:
 
             if node_kind != "entity":
                 return None
-            entity = (
-                await session.execute(
-                    select(Entity.id, Entity.name, Entity.type, Entity.description).where(
-                        Entity.id == node_id,
-                        Entity.data_source_id == source_config_id,
-                        select(1)
-                        .select_from(EventEntity)
-                        .join(
-                            SourceEvent,
-                            SourceEvent.id == EventEntity.event_id,
-                        )
-                        .where(
-                            EventEntity.entity_id == Entity.id,
-                            SourceEvent.data_source_id == source_config_id,
-                            SourceEvent.source_id.in_(source_ids),
-                            SourceEvent.status.is_(None) | (SourceEvent.status != "DELETED"),
-                        )
-                        .exists(),
-                    )
-                )
-            ).one_or_none()
+            entity = await queries.entity(node_id)
             if entity is None:
                 return None
             return {

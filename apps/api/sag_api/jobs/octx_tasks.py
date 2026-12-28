@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import logging
+from contextlib import AsyncExitStack
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal
-from sag_api.core.errors import NotFoundError
+from sag_api.core.errors import ConflictError, NotFoundError
 from sag_api.db.models import Job, OctxTransfer
 from sag_api.db.models.octx import transition_transfer
 from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+from sag_api.jobs.control import JobYielded
+from sag_api.jobs.scheduling import SOURCE_BUSY
 from sag_api.octx.runner import OctxRunner
 from sag_api.services.knowledge_bundle_errors import import_failure
 from sag_api.services.knowledge_bundle_export import is_knowledge_bundle_transfer
@@ -22,7 +25,7 @@ from sag_api.services.octx_transfer_service import (
     execute_import,
     preflight_import,
 )
-from sag_api.services.source_operation_service import acquire_transfer_operation_lease
+from sag_api.services.source_operation_service import acquire_source_exclusive_lease, acquire_transfer_operation_lease
 
 log = logging.getLogger(__name__)
 
@@ -365,13 +368,16 @@ async def import_octx(session: AsyncSession, job: Job, *, engine_manager=None, j
 
 async def gc_octx_installation(session: AsyncSession, job: Job, *, engine_manager=None, job_queue=None) -> None:
     installation_id = str((job.payload or {}).get("installation_id") or "")
-    if not installation_id:
+    if not installation_id or not job.source_id:
         raise NotFoundError("OCTX installation not found")
-    await gc_installation(
-        session,
-        installation_id,
-        engine_manager=engine_manager,
-    )
+    async with AsyncExitStack() as admission:
+        try:
+            await admission.enter_async_context(
+                acquire_source_exclusive_lease(SessionLocal, job.source_id, f"octx-gc:{job.id}")
+            )
+        except ConflictError as error:
+            raise JobYielded(SOURCE_BUSY) from error
+        await gc_installation(session, installation_id, engine_manager=engine_manager, source_id=job.source_id)
     job.progress = 1.0
 
 

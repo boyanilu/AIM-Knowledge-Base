@@ -12,9 +12,9 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import text
-from zleap.sag import DataEngine
 
 from sag_api.core.paths import sqlite_file_uri
+from sag_api.sag.adapters import initialize_workspace
 from sag_api.sag.config_builder import build_engine_config
 from sag_api.upgrades.active_engine import ActiveEngineStore
 from sag_api.upgrades.backup import create_backup, create_sqlite_backup
@@ -312,14 +312,7 @@ class FreshKnowledgeWorkspaceAdapter:
             except StorageUpgradeError:
                 shutil.rmtree(journal.target_engine)
 
-        engine = DataEngine(
-            build_engine_config(settings, overrides={"data_dir": str(journal.target_engine)}),
-            health_check=False,
-        )
-        try:
-            await engine.start()
-        finally:
-            await engine.aclose()
+        await initialize_workspace(build_engine_config(settings, overrides={"data_dir": str(journal.target_engine)}))
 
         try:
             FreshKnowledgeWorkspaceAdapter._require_current_target(settings, journal)

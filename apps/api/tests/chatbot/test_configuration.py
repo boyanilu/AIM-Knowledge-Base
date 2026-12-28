@@ -3,9 +3,9 @@ import json
 import pytest
 from cryptography.fernet import Fernet
 
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core.chatbot_config import Environment
 from sag_api.core.errors import ConfigurationError, ForbiddenError
-from sag_api.services import chatbot_service as rt
 
 
 def enabled_env(**fields):

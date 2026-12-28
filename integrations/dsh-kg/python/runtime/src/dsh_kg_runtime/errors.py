@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from zleap.sag import SagError as KgError
+from aimlab.sag import SagError as KgError
 
 from .protocol import RpcErrorData
 

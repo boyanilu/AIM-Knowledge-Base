@@ -33,6 +33,7 @@ import {
   type DiagExport,
   type DiagLogFile,
 } from "@/lib/diagnostics";
+import { SOURCE_PROVISIONED_EVENT } from "@/lib/document-events";
 import { DEFAULT_TIME_ZONE } from "@/lib/format";
 import { PetAgent } from "@/lib/pet-agent";
 import {
@@ -569,6 +570,43 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       /* ignore */
     }
   }, []);
+
+  // An empty OceanBase library has no full-text indexes until the first write.
+  React.useEffect(() => {
+    const disabled = capabilities?.search_strategies_disabled;
+    if (capabilities?.vector_provider !== "oceanbase"
+      || disabled?.multi?.reason !== "vector_provider_lacks_lexical") return;
+
+    let pending = false;
+    let requested = false;
+    const recheck = async () => {
+      requested = true;
+      if (pending) return;
+      pending = true;
+      while (requested) {
+        requested = false;
+        const next = await api.capabilities().catch(() => null);
+        if (next?.vector_provider !== "oceanbase" || !next.search_strategies_disabled) continue;
+        // Only retry a negative report if another write finished during the check.
+        if (requested && next.search_strategies_disabled.multi?.reason === "vector_provider_lacks_lexical") continue;
+        // Preserve saved settings and discard a response superseded by a full refresh.
+        setCapabilities((current) => current && current.search_strategies_disabled === disabled
+          ? {
+            ...current,
+            search_strategies: next.search_strategies,
+            search_strategies_disabled: next.search_strategies_disabled,
+          }
+          : current);
+        break;
+      }
+      pending = false;
+    };
+    window.addEventListener(SOURCE_PROVISIONED_EVENT, recheck);
+    return () => {
+      requested = false;
+      window.removeEventListener(SOURCE_PROVISIONED_EVENT, recheck);
+    };
+  }, [capabilities?.search_strategies_disabled, capabilities?.vector_provider]);
 
   const updateTimezone = React.useCallback(async (nextTimezone: string) => {
     const preferences = await api.saveSystemPreferences({ timezone: nextTimezone });

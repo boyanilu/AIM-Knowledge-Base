@@ -1,0 +1,50 @@
+# Isolated, single-tenant trial. See docs/engine-backends.md before starting a new project.
+services:
+  oceanbase:
+    image: oceanbase/oceanbase-ce:4.3.5.6-106000012026040916
+    environment:
+      MODE: mini
+      OB_TENANT_NAME: aim
+      OB_SYS_PASSWORD: ${OB_SYS_PASSWORD:?Set the OceanBase system password}
+      OB_TENANT_PASSWORD: ${OB_TENANT_PASSWORD:?Set a separate trial tenant password}
+    volumes:
+      - obdata:/root/ob
+      - obcluster:/root/.obd/cluster
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$${OB_TENANT_PASSWORD}" obclient -h127.0.0.1 -P2881 -uroot@aim -Dtest -e 'SELECT 1' >/dev/null
+      interval: 10s
+      timeout: 8s
+      start_period: 90s
+      retries: 40
+    restart: unless-stopped
+
+  api:
+    build:
+      args:
+        SAG_API_EXTRAS: mysql
+    depends_on:
+      oceanbase:
+        condition: service_healthy
+    environment:
+      SAG_ENVIRONMENT: prod
+      SAG_SECRET_KEY: ${SAG_SECRET_KEY:?Set SAG_SECRET_KEY}
+      SAG_AUTH_MODE: password
+      SAG_SAG_RELATIONAL_PROVIDER: oceanbase
+      SAG_SAG_VECTOR_PROVIDER: oceanbase
+      SAG_SAG_OCEANBASE_HOST: oceanbase
+      SAG_SAG_OCEANBASE_PORT: "2881"
+      SAG_SAG_OCEANBASE_USER: root@aim
+      SAG_SAG_OCEANBASE_PASSWORD: ${OB_TENANT_PASSWORD:?Set a separate trial tenant password}
+      SAG_SAG_OCEANBASE_DATABASE: test
+      # Optional JSON for a TLS-enabled tenant. The same endpoint inherits relational TLS.
+      SAG_SAG_OCEANBASE_TLS: ${SAG_SAG_OCEANBASE_TLS:-null}
+      SAG_SAG_OCEANBASE_VECTOR_TLS: ${SAG_SAG_OCEANBASE_VECTOR_TLS:-null}
+      # Check the seven NGRAM(2) indexes via /api/v1/system/capabilities after first import.
+      SAG_SEARCH_STRATEGY: ${SAG_SEARCH_STRATEGY:-vector}
+
+volumes:
+  obdata:
+  obcluster:

@@ -3,8 +3,8 @@
 from uuid import uuid4
 
 import pytest
+from aimlab.sag.db.models import Article, ArticleParseStatus, DataSource
 from sqlalchemy import delete
-from zleap.sag.db.models import Article, ArticleParseStatus, DataSource
 
 from sag_api.api.v1.documents import get_parsed
 from sag_api.core.config import Settings
@@ -72,7 +72,7 @@ async def publication_body(tmp_path):
 
 @pytest.fixture
 async def publication_evidence(publication_body):
-    from zleap.sag.db.models import Entity, EntityType, EventEntity, SourceChunk, SourceEvent
+    from aimlab.sag.db.models import Entity, EntityType, EventEntity, SourceChunk, SourceEvent
 
     manager, source, document = publication_body
     entity_id, hidden_entity_id = uuid4().hex, uuid4().hex
@@ -167,8 +167,8 @@ async def publication_evidence(publication_body):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["stable", "none", "graph", "chunk", "graph_existing"])
 async def test_search_tool_graph_and_sparse_evidence_keep_one_publication(publication_evidence, stage, monkeypatch):
+    from aimlab.sag.db.models import SourceEvent
     from sqlalchemy import select
-    from zleap.sag.db.models import SourceEvent
 
     from sag_api.sag import RetrievedSection, SearchOutcome
     from sag_api.tools import builtin
@@ -253,8 +253,8 @@ async def test_search_tool_graph_and_sparse_evidence_keep_one_publication(public
 
 @pytest.mark.asyncio
 async def test_rest_event_graph_omits_unpublished_direct_event_hits(publication_evidence):
+    from aimlab.sag.db.models import SourceEvent
     from sqlalchemy import select
-    from zleap.sag.db.models import SourceEvent
 
     from sag_api.api.v1.search import _event_graph_fields
 
@@ -287,8 +287,8 @@ async def test_jev_search_events_follow_ranked_evidence_without_extra_chunk_even
     import json
 
     import httpx
+    from aimlab.sag.db.models import SourceEvent
     from sqlalchemy import select
-    from zleap.sag.db.models import SourceEvent
 
     from sag_api.core.deps import get_engine_manager
     from sag_api.main import app
@@ -475,8 +475,8 @@ async def test_universe_timeline_scopes_results_counts_and_entity_heat(publicati
 @pytest.mark.parametrize("entry", ["expand", "detail"])
 @pytest.mark.parametrize("kind,candidate", [("event", False), ("event", True), ("entity", False), ("entity", True)])
 async def test_universe_nodes_require_published_associations(publication_evidence, entry, kind, candidate):
+    from aimlab.sag.db.models import Entity, SourceEvent
     from sqlalchemy import select
-    from zleap.sag.db.models import Entity, SourceEvent
 
     from sag_api.services.universe_query import universe_expand, universe_node_detail
 
@@ -735,7 +735,7 @@ def test_citation_line_lookup_does_not_guess_from_rank(markdown, heading, expect
 
 @pytest.mark.asyncio
 async def test_citation_preview_uses_published_table_offsets_and_rechecks_version(publication_body, monkeypatch):
-    from zleap.sag.db.models import ArticleSection, SourceChunk
+    from aimlab.sag.db.models import ArticleSection, SourceChunk
 
     from sag_api.services.citation_preview import citation_chunk, citation_preview
 
@@ -784,7 +784,7 @@ async def test_citation_preview_uses_published_table_offsets_and_rechecks_versio
 @pytest.mark.parametrize("publication", ["published", "none", "switch_during_read"])
 async def test_grep_entries_filter_publications_before_limit(publication_body, entry, publication, monkeypatch):
     """An unfiltered entry exposes a candidate or lets it occupy the only result slot."""
-    from zleap.sag.db.models import SourceChunk
+    from aimlab.sag.db.models import SourceChunk
 
     manager, source, document = publication_body
     factory = await manager.get_sag_session_factory(source.sag_source_config_id)
@@ -1052,7 +1052,7 @@ async def test_paused_candidate_retains_published_source_counts(publication_body
 
 @pytest.mark.asyncio
 async def test_graph_reads_only_qualified_publications(publication_body):
-    from zleap.sag.db.models import SourceEvent
+    from aimlab.sag.db.models import SourceEvent
 
     from sag_api.services.insight_service import get_source_graph
 

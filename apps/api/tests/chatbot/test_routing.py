@@ -6,11 +6,12 @@ import httpx
 import pytest
 from litellm import ModelResponse
 
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core.chatbot_config import KEYLESS_API_KEY, Environment
 from sag_api.core.errors import ConfigurationError
 from sag_api.generation.chatbot import QueryLLM
+from sag_api.sag.query_adapters import ScopedAdapter
 from sag_api.sag.search_reader import SearchReader
-from sag_api.services import chatbot_service as rt
 from tests.document_requests import process_test_input
 
 
@@ -36,10 +37,11 @@ async def test_concurrent_durable_and_query_adapters(isolate, monkeypatch, keyle
             {**isolate.environment.env, "SAG_CHATBOT_LLM_API_KEY": "", "SAG_CHATBOT_EMBEDDING_API_KEY": ""}
         )
     import litellm
+    from aimlab.sag.config import EmbeddingConfig, LLMConfig
+    from aimlab.sag.core.ai.models import LLMMessage
     from openai import AsyncOpenAI
-    from zleap.sag.config import EmbeddingConfig, LLMConfig
-    from zleap.sag.core.adapters import registry
-    from zleap.sag.core.ai.models import LLMMessage
+
+    from sag_api.sag.adapters import build_adapters
 
     calls = []
 
@@ -73,7 +75,7 @@ async def test_concurrent_durable_and_query_adapters(isolate, monkeypatch, keyle
         )
 
     monkeypatch.setattr(litellm, "acompletion", complete)
-    original_llm = registry.create_llm(
+    original_llm = build_adapters().create_llm(
         config=LLMConfig(
             provider="litellm",
             model="openai/stock-model",
@@ -81,7 +83,7 @@ async def test_concurrent_durable_and_query_adapters(isolate, monkeypatch, keyle
             base_url="https://stock.invalid/v1",
         )
     )
-    original_embed = registry.create_embedding(
+    original_embed = build_adapters().create_embedding(
         config=EmbeddingConfig(
             model=isolate.stock.embedding_model,
             api_key="stock-embedding-key",
@@ -195,43 +197,38 @@ async def test_bad_query_vectors_rejected(isolate, vector):
     async with isolate.scope(query=True) as snapshot:
         snapshot.adapters["embedding"] = Adapter()
         with pytest.raises(ConfigurationError):
-            await rt.ScopedAdapter(Adapter(), "embedding").generate("q")
+            await ScopedAdapter(Adapter(), "embedding").generate("q")
 
 
 async def test_search_reader_scope_covers_raw_bulk_and_event_entries(isolate):
+    from aimlab.sag.pipeline import VectorRecallResult
+
     seen = []
 
-    class Embedding:
-        async def generate(self, _):
-            seen.append(rt.query_scope.get())
-            return [1, 2, 3]
-
-    class Vector:
-        async def query(self, *args):
-            return []
+    async def recall_vectors(*args, **kwargs):
+        seen.append(rt.query_scope.get())
+        return VectorRecallResult()
 
     async def engine_search(request):
         seen.append(rt.query_scope.get())
-        # SearchOutcome.from_result accepts a zleap-like chunk response.
+        # SearchOutcome.from_result accepts a SAG-like chunk response.
         return SimpleNamespace(query=request.query, chunks=[], stats={})
 
-    engine = SimpleNamespace(resources=SimpleNamespace(embedding=Embedding(), vector=Vector()), search=engine_search)
+    engine = SimpleNamespace(recall_vectors=recall_vectors, search=engine_search)
 
     class Access:
         settings = isolate.stock
 
         @asynccontextmanager
-        async def use(self, *args):
+        async def read(self, *args):
             yield engine
 
-        def zleap_engine_strategy(self, strategy):
+        def engine_strategy(self, strategy):
             return strategy
 
-        async def ensure_read_runtime(self, *args):
-            pass
-
-        async def slot(self, *args):
-            return SimpleNamespace(engine=engine)
+        @asynccontextmanager
+        async def read_batch(self, *_args):
+            yield engine
 
     reader = SearchReader(Access())
     await reader._search_raw("source", "q", source=None, strategy="vector", top_k=3)
@@ -243,6 +240,8 @@ async def test_search_reader_scope_covers_raw_bulk_and_event_entries(isolate):
 
 async def test_history_budget_and_capabilities_follow_snapshot(isolate, monkeypatch):
     from unittest.mock import AsyncMock
+
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from sag_api.api.v1 import system
     from sag_api.services import agent_domain
@@ -258,13 +257,15 @@ async def test_history_budget_and_capabilities_follow_snapshot(isolate, monkeypa
     monkeypatch.setattr(agent_domain, "_history", AsyncMock(return_value=[]))
     monkeypatch.setattr(agent_domain, "compress_history", compress)
     monkeypatch.setattr(agent_domain, "build_ask_context", lambda **kwargs: SimpleNamespace())
-    session = SimpleNamespace(add=lambda value: None, commit=AsyncMock(), refresh=AsyncMock())
+    session = AsyncMock(spec=AsyncSession)
+    session.get_bind.return_value.dialect.name = "sqlite"
+    session.scalar.return_value = None
     async with isolate.scope():
         await agent_domain.prepare_ask(
             session, agent=object(), thread=SimpleNamespace(id="thread", title="custom"), query="hi"
         )
         assert budgets == [int(123456 * 0.4)]
-        capabilities = system._capabilities()
+        capabilities = await system._capabilities()
         assert capabilities["context_window"] == 123456
         assert capabilities["llm_model"] == "query-model"
 
@@ -432,13 +433,13 @@ async def test_real_document_import_rebuild_and_concurrent_search(isolate, monke
 @pytest.mark.parametrize("fail_after_query", [False, True])
 async def test_stdio_loads_saved_connections_and_closes_policy(isolate, database, monkeypatch, fail_after_query):
     import litellm
+    from aimlab.sag.config import LLMConfig
+    from aimlab.sag.core.ai.models import LLMMessage
     from openai import AsyncOpenAI
-    from zleap.sag.config import LLMConfig
-    from zleap.sag.core.adapters import registry
-    from zleap.sag.core.ai.models import LLMMessage
 
     from sag_api.db.models import Source
     from sag_api.mcp import server
+    from sag_api.sag.adapters import build_adapters
     from sag_api.services import settings_service
 
     async with database() as session:
@@ -493,7 +494,7 @@ async def test_stdio_loads_saved_connections_and_closes_policy(isolate, database
 
     class Engines:
         def __init__(self, settings):
-            self.adapter = registry.create_llm(
+            self.adapter = build_adapters().create_llm(
                 config=LLMConfig(
                     provider="litellm",
                     model=settings.routed_llm_model,
@@ -572,7 +573,7 @@ async def test_keyless_embedding_batch_retry_order_and_sdk_cleanup(isolate, monk
     monkeypatch.setenv("OPENAI_API_KEY", "unrelated-sdk-key")
     monkeypatch.setattr("openai.AsyncOpenAI", sdk)
     async with isolate.scope(query=True):
-        adapter = rt.ScopedAdapter(None, "embedding")
+        adapter = ScopedAdapter(None, "embedding")
         if duplicate_indices:
             with pytest.raises(ConfigurationError, match="indices"):
                 await adapter.batch_generate(["first", "second"])

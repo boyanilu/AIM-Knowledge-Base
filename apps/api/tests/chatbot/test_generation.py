@@ -2,9 +2,9 @@ import pytest
 from litellm import ModelResponse
 
 from sag_agent import Agent, AgentTool, ToolResult, ToolSpec
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core.chatbot_config import KEYLESS_API_KEY, Environment
 from sag_api.generation.chatbot import QueryAgentRuntime, QueryLLM
-from sag_api.services import chatbot_service as rt
 
 
 class Stream:

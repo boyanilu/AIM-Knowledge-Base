@@ -13,6 +13,7 @@
 * `jobs`        —— 每个信源已登记的维护任务 id 集合（非空即「需要维护窗口」）
 * `tasks`       —— 每个信源在跑的协调器协程
 * `ready`       —— 维护窗口已开启、可派发任务的信源
+* `leases`      —— 每个窗口实际取得的维护凭据，关闭时无需再从数据库解析分区
 * `dispatched`  —— 每个信源当前已派发出去的维护任务 id
 * `closing`     —— 正在关闭维护窗口的信源（关闭期间拒绝新派发）
 * `stop_requested` —— 被请求尽快让路的信源（同步删除用）
@@ -22,6 +23,10 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from sag_api.sag.engine_manager import DocumentMaintenanceLease
 
 __all__ = ["SourceMaintenanceState"]
 
@@ -37,6 +42,7 @@ class SourceMaintenanceState:
     jobs: dict[str, set[str]] = field(default_factory=dict)
     tasks: dict[str, asyncio.Task] = field(default_factory=dict)
     ready: set[str] = field(default_factory=set)
+    leases: dict[str, DocumentMaintenanceLease] = field(default_factory=dict)
     dispatched: dict[str, str] = field(default_factory=dict)
     closing: set[str] = field(default_factory=set)
     stop_requested: set[str] = field(default_factory=set)

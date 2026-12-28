@@ -49,7 +49,7 @@ export function createSourceTools(manager: ConnectionManager, config: ResolvedLo
       description: { type: 'string', description: 'Optional description.' },
     },
     output: { schema: SOURCE, render: (_args, value) => jsonRender(value) },
-    timeoutMs: config.requestTimeoutMs,
+    timeoutMs: config.createSourceTimeoutMs,
     async execute(args, exec) {
       return localOperation(manager, exec.signal, async connection => {
         requireToolCapability(connection, 'kg_create_source')

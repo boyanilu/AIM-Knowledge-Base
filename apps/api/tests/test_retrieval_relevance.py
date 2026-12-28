@@ -750,7 +750,7 @@ async def test_image_attachment_preserves_requested_text_strategy(strategy, monk
     monkeypatch.setattr(search_routes, "recall_event_scores", AsyncMock(return_value={}))
     direct = AsyncMock()
     engine = SimpleNamespace(
-        _settings=Settings(_env_file=None, search_top_k=8),
+        settings=Settings(_env_file=None, search_top_k=8),
         search_chunk_vectors_by_vector=direct,
     )
     body = GlobalSearchRequest(query="attitude", image_attachment_id="query.png", strategy=strategy)
@@ -789,7 +789,7 @@ async def test_image_attachment_uses_disclosed_multimodal_fallback_only_after_em
         query="attitude", sections=[section], stats={"chunk_recall": "multimodal-vector"},
     ))
     engine = SimpleNamespace(
-        _settings=Settings(_env_file=None, search_top_k=8),
+        settings=Settings(_env_file=None, search_top_k=8),
         search_chunk_vectors_by_vector=direct,
     )
     body = GlobalSearchRequest(query="attitude", image_attachment_id="query.png", strategy="multi")

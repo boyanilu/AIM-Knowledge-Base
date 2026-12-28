@@ -7,6 +7,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core.chatbot_config import Environment
 from sag_api.core.config import Settings
 from sag_api.core.errors import ConfigurationError
@@ -14,7 +15,6 @@ from sag_api.db.models import OctxOperationLease, Setting
 from sag_api.generation.chatbot import QueryLLM
 from sag_api.generation.llm import LLMClient
 from sag_api.generation.responses.routing import register
-from sag_api.services import chatbot_service as rt
 from sag_api.services import settings_service
 
 
@@ -94,6 +94,59 @@ async def test_independent_responses_and_original_calls_do_not_share_credentials
     assert "".join([part async for part in llm.stream_complete(messages)]) == "done"
     assert stock.llm_provider == "openai" and stock.llm_api_key == "original-key"
     assert len(calls) == 3 and rt.operation.get() is None
+
+
+@pytest.mark.parametrize("old_key", ["first-key", ""])
+async def test_search_after_original_model_update_keeps_one_responses_connection(monkeypatch, old_key):
+    import litellm
+    from aimlab.sag.core.ai.models import LLMMessage
+
+    from sag_api.sag.adapters import build_adapters
+    from sag_api.sag.config_builder import build_engine_config
+
+    stock = Settings(
+        _env_file=None, llm_provider="responses", llm_model="same-model", llm_api_key=old_key,
+        llm_responses_endpoint="https://first.invalid/v1/responses",
+    )
+    manager = rt.Manager(Environment({}), stock)
+    monkeypatch.setattr(rt, "manager", manager)
+    calls = []
+
+    def transport(request):
+        calls.append((request.url.host, json.loads(request.content)["model"], request.headers.get("authorization")))
+        result = {
+            "id": "r", "status": "completed",
+            "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}],
+        }
+        return httpx.Response(200, json=result)
+
+    register()
+    router = next(
+        entry["custom_handler"] for entry in litellm.custom_provider_map if entry["provider"] == "sag_responses"
+    )
+    monkeypatch.setattr(router, "async_transport", httpx.MockTransport(transport))
+
+    async def search_call():
+        llm = build_adapters().create_llm(config=build_engine_config(stock).llm)
+        try:
+            async with manager.scope(query=True):
+                await llm.chat([LLMMessage(role="user", content="ping")])
+        finally:
+            await llm.close()
+
+    async with manager.scope():
+        # A later tool call in the same chat acquires a newly opened engine.
+        stock.llm_api_key = "second-key"
+        stock.llm_responses_endpoint = "https://second.invalid/v1/responses"
+        if old_key:
+            await search_call()
+        else:
+            with pytest.raises(ConfigurationError):
+                await search_call()
+    assert calls == ([("first.invalid", "same-model", "Bearer first-key")] if old_key else [])
+
+    await search_call()
+    assert calls[-1] == ("second.invalid", "same-model", "Bearer second-key")
 
 
 async def test_original_responses_validates_before_commit_and_clears_keys_on_endpoint_changes(monkeypatch, tmp_path):

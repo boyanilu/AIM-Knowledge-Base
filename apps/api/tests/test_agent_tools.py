@@ -162,7 +162,7 @@ def test_explicit_assistant_modes_retain_engine_alias_and_fallback_behavior(stra
 async def test_legacy_persona_does_not_block_tool_preparation_or_chat_without_sources(strategy):
     tool = _adapt_tool(
         SearchContextTool(),
-        ToolContext(engine_manager=SimpleNamespace(_settings=SimpleNamespace(search_strategy="multi")),
+        ToolContext(engine_manager=SimpleNamespace(settings=SimpleNamespace(search_strategy="multi")),
                     persona={"search_strategy": strategy}),
         [],
     )
@@ -528,6 +528,7 @@ def test_visible_sources_mount_builtin_knowledge_tools():
         "get_time",
         "search_context",
         "get_entity",
+        "read_formula_image",
         "web_search",
         "open_webpage",
     ]
@@ -631,7 +632,7 @@ async def test_open_web_page_extracts_public_html_as_traceable_evidence(monkeypa
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url == "https://weather.example/guangzhou"
-        assert request.headers["user-agent"].startswith("sag-bot/")
+        assert request.headers["user-agent"] == "aimlab-bot/0.1 (+https://github.com/boyanilu/AIM-Knowledge-Base)"
         return httpx.Response(
             200,
             headers={"content-type": "text/html; charset=utf-8"},

@@ -1,5 +1,6 @@
 {
-  "name": "@local/dsh-no-web-search-preset",
+  "name": "@aimlab/dsh-no-web-search-preset",
+  "author": "aimlab",
   "version": "1.0.2",
   "private": true,
   "description": "Agent preset that disables the built-in web_search and web_fetch tools.",

@@ -3,8 +3,8 @@
 from uuid import uuid4
 
 import pytest
+from aimlab.sag.operations import DeleteSourceRequest
 from sqlalchemy import delete
-from zleap.sag.operations import DeleteSourceRequest
 
 from sag_api.core.db import SessionLocal, init_db
 from sag_api.core.errors import ApiError
@@ -188,10 +188,10 @@ async def test_document_delete_management_resumes_the_same_bound_cleanup(deletin
 async def test_actual_public_delete_preserves_peer_and_shared_entity(
     admitted_document_task, monkeypatch, lost_response
 ):
+    from aimlab.sag import DataEngine
+    from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
+    from aimlab.sag.pipeline import SearchOptions, SearchRequest, SearchScope
     from sqlalchemy import select
-    from zleap.sag import DataEngine
-    from zleap.sag.db.models import Entity, EventEntity, SourceEvent
-    from zleap.sag.pipeline import SearchOptions, SearchRequest, SearchScope
 
     from sag_api.jobs import tasks
     from sag_api.services.document_service import delete_document

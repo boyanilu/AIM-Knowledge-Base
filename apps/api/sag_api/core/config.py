@@ -3,11 +3,11 @@
 所有配置项均可通过环境变量 `SAG_*` 或 `.env` 覆盖。设计上区分三类后端：
 
 - **sag 元数据库**（用户 / 信源 / 文档 / 会话）：`database_url`
-- **zleap-sag 存储**（分块 / 向量 / 事件图谱）：`sag_*` + `data_dir`
+- **aimlab-sag 存储**（分块 / 向量 / 事件图谱）：`sag_*` + `data_dir`
 - **LLM / embedding**（抽取与答案生成）：`llm_*` / `embedding_*`
 - **文档解析**（PDF / Office 等转 Markdown）：`document_parser` / `mineru_*`
 
-默认零依赖：SQLite 元数据 + zleap-sag 本地 LanceDB。生产可整体切到 Postgres。
+默认零依赖：SQLite 元数据 + aimlab-sag 本地 LanceDB。生产可整体切到 Postgres。
 """
 
 from __future__ import annotations
@@ -32,11 +32,11 @@ from sag_api.enums import SearchStrategy, normalize_search_strategy
 _DEFAULT_LLM_PROVIDER = get_model_provider("openai")
 MAX_JEV_RANKING_TIMEOUT_SECONDS = 120.0
 
-# zleap-sag 0.13.0 之前的默认向量维度：未显式配置时用它预建向量 schema，
+# 上游 SAG 0.13.0 之前的默认向量维度：未显式配置时用它预建向量 schema，
 # 保持既有知识库的向量空间不变（存量 LanceDB 向量与该维度绑定）。
 _DEFAULT_EMBEDDING_DIMENSIONS = 1024
 
-# 已知拒绝 OpenAI `dimensions` 请求参数的服务商/模型组合。zleap-sag 0.12.0 把
+# 已知拒绝 OpenAI `dimensions` 请求参数的服务商/模型组合。上游 SAG 0.12.0 把
 # schema 维度与请求参数混为同一字段，SAG 曾用「引擎初始化后改写私有属性」绕过；
 # 0.13.0 拆分后可在此直接表达为 request_dimensions 省略。
 _EMBEDDING_REQUEST_DIMENSIONS_UNSUPPORTED = ("api.siliconflow.cn", "baai/bge-m3")
@@ -123,7 +123,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./.data/sag.db"
 
     # ── 存储 ────────────────────────────────────────────────────────────
-    data_dir: str = "./.data/engine"  # zleap-sag data_dir（LanceDB + SQLite）
+    data_dir: str = "./.data/engine"  # aimlab-sag data_dir（LanceDB + SQLite）
     upload_dir: str = "./.data/uploads"  # 上传原始文件落盘
     max_upload_mb: int = 25  # 单文件上传上限
     job_concurrency: int = Field(default=2, ge=1)  # 后台处理并发
@@ -177,7 +177,7 @@ class Settings(BaseSettings):
     octx_reused_vector_batch_size: int = Field(default=500, ge=50, le=2000)
     octx_vector_progress_interval_seconds: float = Field(default=1.0, ge=0.1, le=10.0)
 
-    # ── zleap-sag 后端选择 ─────────────────────────────────────────────
+    # ── aimlab-sag 后端选择 ─────────────────────────────────────────────
     # None → 零基础设施（LanceDB + 内置 SQLite，落在 data_dir）
     sag_vector_provider: Literal["lancedb", "es", "pgvector", "oceanbase"] = "lancedb"
     sag_relational_provider: Literal["sqlite", "postgres", "mysql", "oceanbase"] | None = None
@@ -190,8 +190,40 @@ class Settings(BaseSettings):
     sag_pg_host: str = "localhost"
     sag_pg_port: int = 5432
     sag_pg_user: str = "sag"
-    sag_pg_password: str = "sag"
+    sag_pg_password: str = Field(default="sag", repr=False)
     sag_pg_database: str = "sag"
+
+    # MySQL 旧部署使用 SAG_SAG_PG_*；显式配置 MySQL 后整组切换，避免跨地址复用凭据。
+    sag_mysql_host: str = Field(default="localhost", min_length=1)
+    sag_mysql_port: int = Field(default=3306, ge=1, le=65535)
+    sag_mysql_user: str = Field(default="sag", min_length=1)
+    sag_mysql_password: str = Field(default="", repr=False)
+    sag_mysql_database: str = Field(default="sag", min_length=1)
+    sag_mysql_tls: dict[str, str] | None = Field(default=None, repr=False)
+
+    # OceanBase 单库默认共用连接配置。向量存储可覆盖地址、凭据和数据库。
+    sag_oceanbase_host: str = Field(default="localhost", min_length=1)
+    sag_oceanbase_port: int = Field(default=2881, ge=1, le=65535)
+    sag_oceanbase_user: str = Field(default="sag", min_length=1)
+    sag_oceanbase_password: str = Field(default="", repr=False)
+    sag_oceanbase_database: str = Field(default="sag", min_length=1)
+    sag_oceanbase_vector_host: str | None = Field(default=None, min_length=1)
+    sag_oceanbase_vector_port: int | None = Field(default=None, ge=1, le=65535)
+    sag_oceanbase_vector_user: str | None = Field(default=None, min_length=1)
+    sag_oceanbase_vector_password: str | None = Field(default=None, repr=False)
+    sag_oceanbase_vector_database: str | None = Field(default=None, min_length=1)
+    sag_oceanbase_tls: dict[str, str] | None = Field(default=None, repr=False)
+    sag_oceanbase_vector_tls: dict[str, str] | None = Field(default=None, repr=False)
+
+    sag_es_hosts: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["http://localhost:9200"], min_length=1,
+    )
+    sag_es_username: str | None = None
+    sag_es_password: str | None = Field(default=None, repr=False)
+    sag_es_verify_certs: bool = True
+    sag_es_ca_certs: str | None = None
+    sag_es_client_cert: str | None = None
+    sag_es_client_key: str | None = Field(default=None, repr=False)
 
     # ── LLM（答案生成 + 抽取）─────────────────────────────────────────
     # 协议、路由规则和技术默认值统一由 model_providers 注册表维护。
@@ -264,7 +296,7 @@ class Settings(BaseSettings):
     active_vector_generation: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     embedding_base_url: str | None = "https://api.302ai.cn/v1"
     embedding_api_key: str | None = None
-    # zleap-sag 0.13.0 起维度拆成两项独立语义（旧版共用一个 `dimensions` 字段）：
+    # 上游 SAG 0.13.0 起维度拆成两项独立语义（旧版共用一个 `dimensions` 字段）：
     #   schema_dimensions  —— 向量库 schema 与返回向量校验（决定向量空间）
     #   request_dimensions —— 请求体的 OpenAI `dimensions` 参数；None = 不发送
     # `embedding_dimensions` 保留为兼容别名，同时喂给上面两项（见 effective_* 属性）。
@@ -273,12 +305,12 @@ class Settings(BaseSettings):
     embedding_request_dimensions: int | None = None
     embedding_max_tokens: int = Field(default=512, ge=1)
     # Per-engine embedding HTTP concurrency. llama.cpp --parallel 1 cannot
-    # absorb the zleap default of 8; queued batches hit the client timeout
+    # absorb the SAG default of 8; queued batches hit the client timeout
     # and the indexer rolls the whole document back.
     embedding_concurrency: int = Field(default=8, ge=1, le=64)
     embedding_timeout: int = Field(default=60, ge=5, le=600)
 
-    # ── 文档解析（进入 zleap-sag 前统一转为 Markdown）─────────────────
+    # ── 文档解析（进入 aimlab-sag 前统一转为 Markdown）─────────────────
     # auto：PDF 优先 MinerU，未配置或 MinerU 失败时回退本地 MarkItDown。
     # anydoc：本地 AnyDoc 转换（不做 OCR），仅其不支持的文件回退 MarkItDown。
     document_parser: Literal["auto", "markitdown", "mineru", "anydoc"] = "auto"
@@ -353,10 +385,10 @@ class Settings(BaseSettings):
         # Bind relative configuration once, before document or attachment paths are persisted.
         return str(absolute_path(value))
 
-    @field_validator("cors_origins", mode="before")
+    @field_validator("cors_origins", "sag_es_hosts", mode="before")
     @classmethod
-    def _split_origins(cls, v: object) -> object:
-        """允许用逗号分隔的字符串配置 CORS 源。"""
+    def _split_urls(cls, v: object) -> object:
+        """CORS 和 Elasticsearch 允许用逗号分隔或 JSON 数组指定多个地址。"""
         if isinstance(v, str):
             v = v.strip()
             if not v:
@@ -365,6 +397,66 @@ class Settings(BaseSettings):
                 return json.loads(v)
             return [o.strip() for o in v.split(",") if o.strip()]
         return v
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_mysql_connection(cls, values: object) -> object:
+        # Resolve once, before defaults are applied. A settings roundtrip must
+        # not turn implicit PG defaults into new MySQL credentials.
+        if not isinstance(values, dict) or values.get("sag_relational_provider") != "mysql":
+            return values
+        fields = ("host", "port", "user", "password", "database")
+        if (
+            values.get("sag_vector_provider") == "pgvector"
+            or any(f"sag_mysql_{key}" in values for key in fields)
+            or not any(f"sag_pg_{key}" in values for key in fields)
+        ):
+            return values
+        migrated = dict(values)
+        for key in fields:
+            name = f"sag_pg_{key}"
+            # A forwarded MySQL endpoint can explicitly use the default PG port.
+            if key != "port" or name in values:
+                migrated[f"sag_mysql_{key}"] = values.get(name, cls.model_fields[name].default)
+        return migrated
+
+    @field_validator("sag_es_hosts")
+    @classmethod
+    def _validate_es_hosts(cls, hosts: list[str]) -> list[str]:
+        for host in hosts:
+            try:
+                parsed = urlsplit(host)
+                port = parsed.port
+            except ValueError:
+                raise ValueError("Elasticsearch 地址格式无效") from None
+            if (
+                not host.startswith(("http://", "https://"))
+                or not parsed.hostname
+                or port == 0
+                or any(char.isspace() for char in host)
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError("Elasticsearch 地址必须是完整的 HTTP(S) URL，不能包含凭据、查询参数或片段")
+        return hosts
+
+    @field_validator("sag_es_username", "sag_es_password", "sag_es_ca_certs", "sag_es_client_cert", "sag_es_client_key")
+    @classmethod
+    def _blank_es_option(cls, value: str | None) -> str | None:
+        return value or None
+
+    @model_validator(mode="after")
+    def _validate_es_connection(self):
+        if bool(self.sag_es_username) != bool(self.sag_es_password):
+            raise ValueError("Elasticsearch 用户名和密码必须同时设置")
+        if bool(self.sag_es_client_cert) != bool(self.sag_es_client_key):
+            raise ValueError("Elasticsearch 客户端证书和私钥必须同时设置")
+        if self.sag_es_username or self.sag_es_client_cert or self.sag_es_ca_certs:
+            if not self.sag_es_verify_certs or any(not host.startswith("https://") for host in self.sag_es_hosts):
+                raise ValueError("使用 Elasticsearch 凭据或证书时，所有地址必须启用 HTTPS 并验证服务端证书")
+        return self
 
     @field_validator(
         "embedding_dimensions",

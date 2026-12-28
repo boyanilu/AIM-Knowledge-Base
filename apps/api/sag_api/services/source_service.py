@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import json
-from hashlib import sha256
 from pathlib import Path
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from zleap.sag.operations import DeleteDataSourceRequest, OperationContext
 
 from sag_api.connectors import registry
+from sag_api.core.async_io import finish_io
 from sag_api.core.config import settings
 from sag_api.core.error_taxonomy import ErrorCode
-from sag_api.core.errors import ApiError, ConflictError, NotFoundError, ValidationError
+from sag_api.core.errors import ConflictError, NotFoundError, ValidationError
 from sag_api.core.logging import get_logger
 from sag_api.core.paths import source_directory_names
 from sag_api.db.base import new_id
@@ -23,6 +21,7 @@ from sag_api.enums import (
     DocumentStatus,
     JobStatus,
     JobType,
+    OctxInstallationStatus,
     OctxTransferStatus,
     SourceStatus,
     SourceType,
@@ -31,23 +30,10 @@ from sag_api.jobs import JobQueue
 from sag_api.jobs.scheduling import DELETE_PRIORITY, set_scheduler
 from sag_api.sag import EngineManager
 from sag_api.sag.octx_vector_protocol import initialize_vector_identity_state
+from sag_api.sag.partition import range_delete_request
 from sag_api.schemas.source import SourceCreate, SourceUpdate
 
 log = get_logger("services.source")
-
-
-def _range_delete_request(range_id: str, owner_id: str) -> DeleteDataSourceRequest:
-    operation_id = new_id()
-    digest = sha256(json.dumps(
-        {"operation_type": "delete_data_source", "data_source_id": range_id},
-        sort_keys=True, separators=(",", ":"),
-    ).encode()).hexdigest()
-    return DeleteDataSourceRequest(
-        context=OperationContext(
-            operation_id=operation_id, idempotency_key=operation_id, request_digest=digest,
-            fence_scope=range_id, fence_token=1, owner_id=owner_id, isolation="input",
-        ), data_source_id=range_id,
-    )
 
 
 async def list_sources(session: AsyncSession) -> list[Source]:
@@ -130,6 +116,12 @@ async def create_source(
 ) -> Source:
     connector = registry.get(data.connector_kind)
     connector.validate_config(data.config)
+    overrides = data.config.get("engine")
+    if overrides is not None:
+        if not isinstance(overrides, dict):
+            raise ValidationError("信源的 engine 配置必须是对象")
+        if "language" in overrides and overrides["language"] not in ("zh", "en"):
+            raise ValidationError("信源的 engine.language 仅支持 zh 或 en")
     source_type = CONNECTOR_SOURCE_TYPE.get(data.connector_kind, SourceType.DOCUMENT)
 
     source = Source(
@@ -140,19 +132,27 @@ async def create_source(
         sag_source_config_id=f"src_{new_id()[:16]}",
         config=initialize_vector_identity_state(data.config or {}),
     )
-    session.add(source)
-    await session.commit()
-    await session.refresh(source)
+    partition = source.sag_source_config_id
 
-    # Source 与知识引擎父记录必须同时可用。预建失败时补偿删除主库记录，
-    # 避免接口成功却留下无法上传、检索的半成品信源。
+    async def discard_if_unpublished() -> None:
+        await session.rollback()
+        # A lost commit acknowledgement can leave a fully published source.
+        # It may already have documents, so never remove a visible source.
+        if await session.scalar(select(Source.id).where(Source.sag_source_config_id == partition)) is None:
+            await engine_manager.discard_unpublished_source(partition, source)
+
     try:
-        await engine_manager.provision(source.sag_source_config_id, source)
-    except ApiError as e:
-        log.warning("信源引擎预建失败，回滚信源 %s：%s", source.sag_source_config_id, e.message)
-        await session.delete(source)
-        await session.commit()
+        # Keep the source private until it can accept its first document.
+        await engine_manager.provision(partition, source)
+        session.add(source)
+        await finish_io(session.commit())
+    except BaseException:
+        try:
+            await finish_io(discard_if_unpublished())
+        except Exception:  # noqa: BLE001 - preserve the original failure
+            log.exception("清理未发布的信源失败 %s", partition)
         raise
+    await session.refresh(source)
     return source
 
 
@@ -187,6 +187,21 @@ async def update_source(
         reason="source_updated",
     )
     return source
+
+
+def octx_delete_ranges(
+    installations: list[OctxInstallation], transfers: list[OctxTransfer],
+) -> tuple[set[str], set[str]]:
+    """Return live or staged partitions and the IDs whose physical cleanup already finished."""
+    collected = {
+        item.sag_source_config_id for item in installations if item.status == OctxInstallationStatus.GC
+    }
+    partitions = {item.sag_source_config_id for item in installations}
+    for transfer in transfers:
+        shadow = (transfer.checkpoint or {}).get("source_config_id")
+        if isinstance(shadow, str) and shadow:
+            partitions.add(shadow)
+    return partitions - collected, collected
 
 
 async def delete_source(
@@ -253,30 +268,25 @@ async def delete_source(
         active.payload = {**(active.payload or {}), "pause_requested": True}
         if active.status == JobStatus.QUEUED:
             active.status = JobStatus.PAUSED
-    range_ids = set(await session.scalars(
-        select(OctxInstallation.sag_source_config_id).where(OctxInstallation.source_id == source_id)
-    ))
-    source_ranges = set(await session.scalars(select(SnapshotResource.partition_id).where(
+    installations = list(await session.scalars(select(OctxInstallation).where(OctxInstallation.source_id == source_id)))
+    transfers = list(await session.scalars(select(OctxTransfer).where(OctxTransfer.target_source_id == source_id)))
+    range_ids, _ = octx_delete_ranges(installations, transfers)
+    range_ids.update(await session.scalars(select(SnapshotResource.partition_id).where(
         SnapshotResource.source_id == source_id, SnapshotResource.partition_id.is_not(None),
     )))
-    source_ranges.add(source.sag_source_config_id)
-    range_ids.update(source_ranges)
-    transfers = list(await session.scalars(select(OctxTransfer).where(OctxTransfer.target_source_id == source_id)))
+    range_ids.add(source.sag_source_config_id)
     for transfer in transfers:
         if transfer.status not in {OctxTransferStatus.READY, OctxTransferStatus.CANCELLED, OctxTransferStatus.EXPIRED}:
             transfer.cancellation_requested = True
-        shadow_range = (transfer.checkpoint or {}).get("source_config_id")
-        if isinstance(shadow_range, str) and shadow_range:
-            range_ids.add(shadow_range)
     job = Job(type=JobType.DELETE_SOURCE, source_id=source_id, status=JobStatus.QUEUED)
     session.add(job)
     await session.flush()
     requests = {}
     for range_id in sorted(range_ids):
-        requests[range_id] = _range_delete_request(range_id, job.id).model_dump(mode="json")
+        requests[range_id] = range_delete_request(range_id, job.id).model_dump(mode="json")
     job.payload = set_scheduler({
         "target_source_id": source_id, "delete_requests": requests,
-        "source_ranges": sorted(source_ranges),
+        "source_ranges": sorted(range_ids),
         "artifact_paths": sorted(paths), "candidate_directories": sorted(directories),
     }, priority=DELETE_PRIORITY)
     await touch_source_revision(session, source_id)

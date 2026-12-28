@@ -1,29 +1,27 @@
-"""Run the published JEV profile and hydration against real offline 0.15 storage."""
+"""Run the published JEV profile and hydration against real offline AIM engine storage."""
 
-import importlib.metadata
 import json
 import re
 from uuid import uuid4
 
 import httpx
 import pytest
+from aimlab.sag import DataEngine
 from litellm import ModelResponse
 from openai import AsyncOpenAI
-from zleap.sag import DataEngine
 
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core.chatbot_config import Environment
 from sag_api.core.config import Settings
 from sag_api.sag.engine_manager import EngineManager
-from sag_api.services import chatbot_service as rt
 from sag_api.services.retrieval_service import retrieve_relevant_sections
 from tests.document_requests import process_test_input
 
 
 @pytest.mark.asyncio
-async def test_real_015_jev_profile_scores_hydrated_published_evidence(
+async def test_real_engine_jev_profile_scores_hydrated_published_evidence(
     tmp_path, monkeypatch, publication_source, published_inputs,
 ):
-    assert importlib.metadata.version("zleap-sag") == "0.15.0"
     stock = Settings(
         _env_file=None,
         data_dir=str(tmp_path / "engine"),
@@ -143,7 +141,7 @@ async def test_real_015_jev_profile_scores_hydrated_published_evidence(
 
             return Response()
 
-    monkeypatch.setattr("zleap.sag.core.ai.jev.aiohttp.ClientSession", ScoringSession)
+    monkeypatch.setattr("aimlab.sag.core.ai.jev.aiohttp.ClientSession", ScoringSession)
     manager = EngineManager(stock)
     source = await publication_source("Cedar public", f"jev-public-{uuid4().hex[:12]}")
     private_config = f"jev-private-{uuid4().hex[:12]}"

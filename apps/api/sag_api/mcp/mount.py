@@ -11,12 +11,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs
 
 from mcp.server.transport_security import TransportSecuritySettings
 
+from sag_api.core.async_io import finish_io
 from sag_api.core.db import SessionLocal
 from sag_api.core.deps import authenticate_user_token
 from sag_api.core.logging import get_logger
@@ -26,6 +30,7 @@ from sag_api.services.source_service import list_mcp_scope_sources
 if TYPE_CHECKING:
     from fastapi import FastAPI
     from mcp.server.fastmcp import FastMCP
+    from starlette.types import ASGIApp
 
 log = get_logger("mcp.http")
 
@@ -53,13 +58,46 @@ def _bearer(scope) -> str | None:
 class ScopedKnowledgeMCP:
     """ASGI 包装：鉴权并注入全库或单信源作用域，再委托给 MCP 应用。"""
 
-    def __init__(self, parent_app: FastAPI, mcp_asgi) -> None:
+    def __init__(self, parent_app: FastAPI) -> None:
         self._parent = parent_app
-        self._mcp = mcp_asgi
+        self._mcp: ASGIApp | None = None
+
+    @asynccontextmanager
+    async def run(self) -> AsyncIterator[None]:
+        """Keep one single-use MCP manager in its own task for this runtime."""
+        ready = asyncio.get_running_loop().create_future()
+        shutdown = asyncio.Event()
+
+        async def serve() -> None:
+            server = _http_server()
+            transport = server.streamable_http_app()
+            # Upgrade completion and ASGI shutdown may run on different tasks.
+            # AnyIO requires the same task to enter and exit its cancel scope.
+            async with server.session_manager.run():
+                self._mcp = transport
+                try:
+                    ready.set_result(None)
+                    await shutdown.wait()
+                finally:
+                    self._mcp = None
+
+        owner = asyncio.create_task(serve(), name="mcp-http-sessions")
+        try:
+            # A failed startup must reach the caller without waiting for ready.
+            await asyncio.wait((ready, owner), return_when=asyncio.FIRST_COMPLETED)
+            if not owner.done():
+                yield
+        finally:
+            shutdown.set()
+            await finish_io(owner)
 
     async def __call__(self, scope, receive, send) -> None:
+        transport = self._mcp
         if scope["type"] != "http":
-            await self._mcp(scope, receive, send)
+            if transport is not None:
+                await transport(scope, receive, send)
+            elif scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1013})
             return
 
         params = parse_qs((scope.get("query_string") or b"").decode())
@@ -78,17 +116,26 @@ class ScopedKnowledgeMCP:
             await _send_json(send, 404, {"error": "信源不存在"})
             return
 
-        engine_manager = self._parent.state.engine_manager
-        with use_scope(engine_manager, sources):
-            await self._mcp(scope, receive, send)
+        engine_manager = getattr(self._parent.state, "engine_manager", None)
+        if transport is None or transport is not self._mcp or engine_manager is None:
+            await _send_json(send, 503, {"error": "MCP 服务尚未就绪"})
+            return
+        with use_scope(engine_manager, sources, include_hidden=bool(source_id)):
+            await transport(scope, receive, send)
 
 
-def attach_source_mcp(app: FastAPI) -> FastMCP:
-    """构造 HTTP 版知识库 MCP 并挂到 `/mcp`。
+def attach_source_mcp(app: FastAPI) -> ScopedKnowledgeMCP:
+    """将知识库 MCP 挂载一次，后续可以独立重启内部 HTTP 会话。
 
     内层 FastMCP 的路由改到根 `/`，外层用 `Mount("/mcp")` 承接——避免 `/mcp` 内再套 `/mcp`
     的双重路径。外部宿主使用带斜杠的 `/mcp/`；`source_id` 仅用于可选的单源兼容模式。
     """
+    endpoint = ScopedKnowledgeMCP(app)
+    app.mount("/mcp", endpoint)
+    return endpoint
+
+
+def _http_server() -> FastMCP:
     # FastMCP 默认把 host=127.0.0.1 解释为“只接受 localhost Host”。
     # 该 ASGI 应用实际挂在可通过局域网/反向代理访问的 FastAPI 下，并在外层强制
     # Bearer 鉴权，因此关闭 SDK 的 localhost 专用 Host 白名单。
@@ -97,6 +144,4 @@ def attach_source_mcp(app: FastAPI) -> FastMCP:
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     mcp.settings.streamable_http_path = "/"
-    mcp_asgi = mcp.streamable_http_app()  # 惰性创建 session_manager
-    app.mount("/mcp", ScopedKnowledgeMCP(app, mcp_asgi))
     return mcp

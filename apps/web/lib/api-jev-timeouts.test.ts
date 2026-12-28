@@ -46,6 +46,18 @@ function outcome<T>(request: Promise<T>) {
   return request.then(value => ({ value, error: undefined }), error => ({ value: undefined, error }));
 }
 
+it("lets the first source provision remote indexes while keeping list requests short", async () => {
+  const source = { id: "new-source", name: "Manuals" };
+  slowFetch(150_000, source);
+  const created = outcome(api.createSource({ name: source.name }));
+  const listed = outcome(api.listSources());
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect((await listed).error).toMatchObject({ code: "timeout" });
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect((await created).value).toEqual(source);
+  expect(AbortSignal.timeout).toHaveBeenCalledWith(300_000);
+});
+
 describe("JEV request deadlines", () => {
   it("allows a 35-second draft connection test when its ranking limit is longer", async () => {
     slowFetch(35_000, { ok: true, message: "Connected" });

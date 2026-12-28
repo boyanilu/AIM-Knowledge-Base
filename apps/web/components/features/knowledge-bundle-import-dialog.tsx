@@ -19,6 +19,7 @@ import {
 import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import { api, ApiError } from "@/lib/api";
+import { notifySourceProvisioned } from "@/lib/document-events";
 import { formatBytes } from "@/lib/format";
 import {
   isKnowledgeBundleTransferPending,
@@ -438,6 +439,7 @@ export function KnowledgeBundleImportDialog({
   React.useEffect(() => {
     if (!open || !transfer || !ready || completionNotified.current === transfer.id) return;
     completionNotified.current = transfer.id;
+    notifySourceProvisioned();
     onImported();
   }, [onImported, open, ready, transfer]);
 

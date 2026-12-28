@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core.chatbot_config import EmbeddingUpdate, LLMUpdate, OriginalEmbeddingDraft, TestDraft, Update
 from sag_api.core.config import expand_embedding_dimensions
 from sag_api.core.db import get_session
@@ -18,8 +19,8 @@ from sag_api.core.logging import get_logger
 from sag_api.core.model_providers import get_model_provider
 from sag_api.generation.chatbot import QueryLLM
 from sag_api.sag.embedding_probe import probe_embedding_connection
+from sag_api.sag.query_adapters import ScopedAdapter
 from sag_api.schemas.system import ModelConfigUpdate
-from sag_api.services import chatbot_service as rt
 
 
 def probe_result(target: str, result: dict) -> dict:
@@ -148,7 +149,7 @@ async def test_config(body: TestDraft, _user: Annotated[object, Depends(get_curr
                 await QueryLLM(snapshot.settings).complete([{"role": "user", "content": "ping"}])
                 message = f"连接成功 · {snapshot.settings.llm_provider} / {snapshot.settings.llm_model}"
             else:
-                adapter = rt.ScopedAdapter(snapshot.adapter("embedding"), "embedding")
+                adapter = ScopedAdapter(snapshot.adapter("embedding"), "embedding")
                 vector = await adapter.generate("ping")
                 message = f"Embedding connection successful · {len(vector)} dimensions"
         except Exception:  # noqa: BLE001 -- this boundary must hide every provider's error bodies.

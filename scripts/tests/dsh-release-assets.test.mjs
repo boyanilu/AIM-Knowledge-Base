@@ -6,14 +6,14 @@ import path from 'node:path';
 import test from 'node:test';
 import { dshPackages, verifyDshPackages } from '../dsh-release-assets.mjs';
 
-async function archives(t) {
+async function archives(t, author = 'aimlab') {
   const root = await mkdtemp(path.join(os.tmpdir(), 'aim-dsh-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const directory = path.join(root, 'assets');
   await mkdir(directory);
   await mkdir(path.join(root, 'package'));
   for (const { name, version, filename } of dshPackages) {
-    const manifest = { name, version, dsh: { bundle: { patch: './cordis.patch.yml' } } };
+    const manifest = { name, version, author, dsh: { bundle: { patch: './cordis.patch.yml' } } };
     await writeFile(path.join(root, 'package/package.json'), JSON.stringify(manifest));
     execFileSync('tar', ['-czf', filename, '-C', '..', 'package'], { cwd: directory });
   }
@@ -28,10 +28,16 @@ test('release notes link each package at its own version under the application t
   });
   assert.equal(dshPackages.length, 3);
   for (const { name, version } of dshPackages) {
+    assert.ok(name.startsWith('@aimlab/'));
     const filename = `${name.slice(1).replace('/', '-')}-${version}.tgz`;
     assert.ok(notes.includes(`[${filename}](${url}/${filename})`));
     assert.ok(notes.includes(`dsh plugin --profile web add ./${filename}`));
   }
+});
+
+test('publication rejects correctly named DSH packages from a different author', async (t) => {
+  const directory = await archives(t, 'other');
+  assert.throws(() => verifyDshPackages(directory), /Unexpected DSH package/);
 });
 
 test('publication rejects extra, missing, misnamed and swapped packages', async (t) => {

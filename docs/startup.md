@@ -5,7 +5,7 @@
 <details>
 <summary>首次运行时安装依赖（Python 3.12、uv、Node.js 24 和 npm）</summary>
 
-执行一次即可，已有的 `apps/api/.env` 会保留。
+在新检出的目录中执行一次。已有的 `apps/api/.env` 会保留。依赖锁文件变更时，在对应目录重新同步依赖。
 
 ```powershell
 if (-not (Test-Path apps/api/.env)) { Copy-Item apps/api/.env.example apps/api/.env }
@@ -18,7 +18,7 @@ npm --prefix apps/web ci
 ## API 后端（8000）
 
 ```powershell
-uv --directory apps/api run uvicorn sag_api.main:app --reload --host 0.0.0.0 --port 8000
+uv --directory apps/api run --no-sync uvicorn sag_api.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
 打开[就绪检查](http://127.0.0.1:8000/api/v1/system/ready)，`status` 为 `ready` 即可使用。仅限本机访问时，将 `0.0.0.0` 换成 `127.0.0.1`。

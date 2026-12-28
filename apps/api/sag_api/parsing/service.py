@@ -91,7 +91,7 @@ async def prepare_document(
     on_state: ParseStateCallback | None = None,
     should_pause: PauseCallback | None = None,
 ) -> PreparedDocument:
-    """返回可直接交给 zleap-sag 的 Markdown 路径，保留原始上传文件。"""
+    """返回可直接交给 aimlab-sag 的 Markdown 路径，保留原始上传文件。"""
     identity = document_parser_identity(path, settings)
     if identity["provider"] == "original":
         return PreparedDocument(path=path, provider="original")

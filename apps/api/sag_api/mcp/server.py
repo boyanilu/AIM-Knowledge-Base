@@ -10,8 +10,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Annotated, TypedDict
 
 from mcp.server.fastmcp import FastMCP
@@ -25,7 +25,7 @@ from sag_api.services.retrieval_service import (
     filter_images_by_publication,
     get_published_chunk,
     grep_published_chunks,
-    published_document_inputs,
+    publication_snapshot,
     retrieve_relevant_sections,
 )
 
@@ -112,6 +112,8 @@ class MCPScope:
     engine_manager: EngineManager
     sources: tuple[Source, ...]
     vector_read: VectorRead = contextlib.nullcontext
+    include_hidden: bool = False
+    load_sources: Callable[[], Awaitable[tuple[Source, ...]]] | None = None
 
 
 _scope: contextvars.ContextVar[MCPScope | None] = contextvars.ContextVar("sag_mcp_scope", default=None)
@@ -124,17 +126,32 @@ def _require_scope() -> MCPScope:
     return scope
 
 
+async def _tool_scope() -> MCPScope:
+    """A stdio connection can outlive source visibility and partition switches."""
+    scope = _require_scope()
+    sources = await scope.load_sources() if scope.load_sources else scope.sources
+    return replace(scope, sources=tuple(
+        s for s in sources
+        if not getattr(s, "is_deleting", False) and (scope.include_hidden or not getattr(s, "hidden", False))
+    ))
+
+
 @contextlib.contextmanager
 def use_scope(
     engine_manager: EngineManager, sources: Source | Iterable[Source], *,
     vector_read: VectorRead = contextlib.nullcontext,
+    include_hidden: bool | None = None,
+    load_sources: Callable[[], Awaitable[tuple[Source, ...]]] | None = None,
 ):
     """在上下文内绑定一个信源或一组信源。"""
     if hasattr(sources, "sag_source_config_id"):
         selected = (sources,)
     else:
         selected = tuple(sources)
-    token = _scope.set(MCPScope(engine_manager=engine_manager, sources=selected, vector_read=vector_read))
+    if include_hidden is None:
+        # In-process callers may already have resolved a single explicitly named hidden source.
+        include_hidden = len(selected) == 1 and bool(getattr(selected[0], "hidden", False))
+    token = _scope.set(MCPScope(engine_manager, selected, vector_read, include_hidden, load_sources))
     try:
         yield
     finally:
@@ -181,6 +198,13 @@ async def _document_in_scope(scope: MCPScope, document_id: str) -> tuple[Documen
     return (document, source) if source is not None else None
 
 
+async def _document_current(scope: MCPScope, document: Document, source: Source) -> bool:
+    current = await publication_snapshot([source], include_hidden=scope.include_hidden, document_id=document.id)
+    return (
+        source.id, document.sag_source_id, source.sag_source_config_id, document.id, document.published_operation_id,
+    ) in current.revisions
+
+
 def build_source_mcp(
     *,
     stateless_http: bool = False,
@@ -204,7 +228,7 @@ def build_source_mcp(
         annotations=READ_ONLY_TOOL_ANNOTATIONS,
     )
     async def list_sources() -> str:
-        scope = _require_scope()
+        scope = await _tool_scope()
         if not scope.sources:
             return "（知识库还没有信源）"
         return "\n".join(
@@ -225,7 +249,7 @@ def build_source_mcp(
         ] = 8,
         source_id: SourceId = "",
     ) -> str:
-        scope = _require_scope()
+        scope = await _tool_scope()
         selected = _selected_sources(scope, source_id)
         if not selected:
             return "（没有可检索的信源）" if not source_id else "（信源不存在或不在当前作用域）"
@@ -233,44 +257,38 @@ def build_source_mcp(
         if not normalized:
             return "（空查询）"
         async with scope.vector_read():
-            published = await published_document_inputs(selected)
+            snapshot = await publication_snapshot(selected)
+            published = snapshot.inputs
             outcome = await retrieve_relevant_sections(
                 scope.engine_manager,
                 selected,
                 normalized,
                 top_k=max(1, min(top_k, 50)),
             )
+            sections = outcome.sections
             image_hits = []
             try:
                 from sag_api.core.config import settings as runtime_defaults
-                from sag_api.sag.image_vectors import (
-                    DEFAULT_IMAGE_TOP_K,
-                    embed_query_vector,
-                    is_image_embedding_enabled,
-                    search_images,
-                )
+                from sag_api.sag.image_vectors import is_image_embedding_enabled
+                from sag_api.services.image_retrieval import ImageQuery, recall_images
 
-                runtime_settings = getattr(scope.engine_manager, "_settings", runtime_defaults)
+                runtime_settings = getattr(scope.engine_manager, "settings", runtime_defaults)
                 if is_image_embedding_enabled(runtime_settings):
-                    img_vector = await embed_query_vector(runtime_settings, text=normalized)
-                    if img_vector is not None:
-                        image_hits = await search_images(
-                            runtime_settings.effective_data_dir,
-                            img_vector,
-                            publications_by_source={s.id: published.get(s.sag_source_config_id, ()) for s in selected},
-                            top_k=DEFAULT_IMAGE_TOP_K,
-                            generation=getattr(runtime_settings, "active_vector_generation", None),
-                        )
+                    request = ImageQuery(
+                        text=normalized,
+                        image_path=None,
+                        publications_by_source={s.id: published.get(s.sag_source_config_id, ()) for s in selected},
+                        generation=getattr(runtime_settings, "active_vector_generation", None),
+                    )
+                    image_hits = (await recall_images(runtime_settings, request)).hits
             except Exception:  # noqa: BLE001 - MCP 旁路图片检索失败不阻断文本检索
                 image_hits = []
-            if image_hits:
-                current = await published_document_inputs(selected)
-                image_hits = (
-                    filter_images_by_publication(image_hits, selected, published)
-                    if current == published
-                    else []
-                )
-        text = _sections_to_text(outcome.sections, selected)
+            if sections or image_hits:
+                current = await publication_snapshot(selected, include_hidden=scope.include_hidden)
+                visible = snapshot.unchanged_inputs(current)
+                sections = [s for s in sections if s.source_id in visible.get(s.source_config_id or "", ())]
+                image_hits = filter_images_by_publication(image_hits, selected, visible)
+        text = _sections_to_text(sections, selected)
         if image_hits:
             source_names = {source.id: source.name for source in selected}
             image_lines = ["【相关知识库图片（多模态检索）】"]
@@ -296,7 +314,7 @@ def build_source_mcp(
         ],
         source_id: SourceId = "",
     ) -> str:
-        scope = _require_scope()
+        scope = await _tool_scope()
         selected = _selected_sources(scope, source_id)
         if not selected:
             return "（没有可查询的信源）" if not source_id else "（信源不存在或不在当前作用域）"
@@ -306,7 +324,9 @@ def build_source_mcp(
 
         async def _one(source: Source) -> str | None:
             try:
-                found = await find_entity_context(scope.engine_manager, source, target)
+                found = await find_entity_context(
+                    scope.engine_manager, source, target, include_hidden=scope.include_hidden,
+                )
                 if found is None:
                     return None
                 match, snippets = found
@@ -326,7 +346,7 @@ def build_source_mcp(
         annotations=READ_ONLY_TOOL_ANNOTATIONS,
     )
     async def list_documents(source_id: SourceId = "") -> str:
-        scope = _require_scope()
+        scope = await _tool_scope()
         selected = _selected_sources(scope, source_id)
         if not selected:
             return "（知识库还没有信源）" if not source_id else "（信源不存在或不在当前作用域）"
@@ -372,7 +392,7 @@ def build_source_mcp(
         annotations=READ_ONLY_TOOL_ANNOTATIONS,
     )
     async def outline(document_id: DocumentId) -> str:
-        scope = _require_scope()
+        scope = await _tool_scope()
         match = await _document_in_scope(scope, document_id)
         if match is None:
             return "（未找到该文档）"
@@ -391,6 +411,8 @@ def build_source_mcp(
             document.sag_source_id,
             source=source,
         )
+        if not await _document_current(scope, document, source):
+            return "（未找到该文档）"
         return render_outline_text(build_outline(markdown, rows))
 
     @mcp.tool(
@@ -409,7 +431,7 @@ def build_source_mcp(
         ] = 20,
         source_id: SourceId = "",
     ) -> str:
-        scope = _require_scope()
+        scope = await _tool_scope()
         selected = _selected_sources(scope, source_id)
         if not selected:
             return "（没有可查询的信源）" if not source_id else "（信源不存在或不在当前作用域）"
@@ -420,7 +442,9 @@ def build_source_mcp(
 
         async def _one(source: Source) -> list[dict]:
             try:
-                return await grep_published_chunks(scope.engine_manager, source, needle, limit=bounded_limit)
+                return await grep_published_chunks(
+                    scope.engine_manager, source, needle, limit=bounded_limit, include_hidden=scope.include_hidden,
+                )
             except Exception:
                 return []
 
@@ -456,7 +480,7 @@ def build_source_mcp(
             Field(description="本次读取多少行；默认 120，服务端最多返回 500 行。"),
         ] = 120,
     ) -> str:
-        scope = _require_scope()
+        scope = await _tool_scope()
         match = await _document_in_scope(scope, document_id)
         if match is None:
             return "（未找到该文档）"
@@ -469,6 +493,8 @@ def build_source_mcp(
             return "（文件读取失败）"
         if lines is None:
             return "（尚无可读文本：文档可能仍在处理中，或原始文件已清理）"
+        if not await _document_current(scope, document, source):
+            return "（未找到该文档）"
         start = max(0, offset - 1)
         page = lines[start : start + max(1, min(limit, 500))]
         if not page:
@@ -483,7 +509,7 @@ def build_source_mcp(
         annotations=READ_ONLY_TOOL_ANNOTATIONS,
     )
     async def get_chunk(chunk_id: ChunkId, source_id: SourceId = "") -> str:
-        scope = _require_scope()
+        scope = await _tool_scope()
         selected = _selected_sources(scope, source_id)
         if not selected:
             return "（没有可查询的信源）" if not source_id else "（信源不存在或不在当前作用域）"
@@ -493,7 +519,9 @@ def build_source_mcp(
 
         async def _one(source: Source):
             try:
-                chunk = await get_published_chunk(scope.engine_manager, source, cid)
+                chunk = await get_published_chunk(
+                    scope.engine_manager, source, cid, include_hidden=scope.include_hidden,
+                )
                 return source, chunk
             except Exception:
                 return source, None
@@ -558,11 +586,11 @@ def _stdio_vector_reader(engine_manager: EngineManager, deployment: Settings) ->
 
 async def serve_stdio(source_id: str | None = None) -> None:
     """运行 stdio server；未提供 source_id 时开放全部未隐藏信源。"""
+    from sag_api.core.chatbot_runtime import SettingsView
     from sag_api.core.config import settings
     from sag_api.core.db import SessionLocal
     from sag_api.core.litellm_policy import install_litellm_policy, uninstall_litellm_policy
     from sag_api.sag import EngineManager
-    from sag_api.services.chatbot_service import SettingsView
     from sag_api.services.settings_service import apply_startup_overrides
     from sag_api.services.source_service import list_mcp_scope_sources
     from sag_api.upgrades.active_engine import ActiveEngineStore
@@ -573,15 +601,22 @@ async def serve_stdio(source_id: str | None = None) -> None:
     active = ActiveEngineStore(layout.upgrades / "active-engine.json").resolve(layout.engine)
     await apply_startup_overrides(SessionLocal)
     engine_manager = EngineManager(settings.model_copy(update={"data_dir": str(active)}))
-    async with SessionLocal() as session:
-        sources = tuple(await list_mcp_scope_sources(session, source_id))
+
+    async def load_sources() -> tuple[Source, ...]:
+        async with SessionLocal() as session:
+            return tuple(await list_mcp_scope_sources(session, source_id))
+
+    sources = await load_sources()
     if source_id and not sources:
         raise SystemExit(f"信源不存在：{source_id}")
 
     mcp = get_source_mcp()
     policy = install_litellm_policy(SettingsView(settings))
     try:
-        with use_scope(engine_manager, sources, vector_read=_stdio_vector_reader(engine_manager, deployment)):
+        with use_scope(
+            engine_manager, sources, vector_read=_stdio_vector_reader(engine_manager, deployment),
+            include_hidden=bool(source_id), load_sources=load_sources,
+        ):
             await mcp.run_stdio_async()
     finally:
         try:

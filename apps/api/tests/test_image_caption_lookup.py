@@ -5,9 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from aimlab.sag.db.models import SAGDataSourceManifest, SAGSourceManifest, SourceChunk
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateTable
-from zleap.sag.db.models import SourceChunk
 
 from sag_api.parsing.image_captions import FigureCaption, image_captions
 from sag_api.parsing.mineru_artifacts import (
@@ -72,11 +72,10 @@ async def chunk_store(lookup):
     database = create_async_engine("sqlite+aiosqlite:///:memory:")
     try:
         async with database.begin() as connection:
-            await connection.execute(CreateTable(SourceChunk.__table__))
+            for model in (SourceChunk, SAGDataSourceManifest, SAGSourceManifest):
+                await connection.execute(CreateTable(model.__table__))
         sessions = async_sessionmaker(database)
-        access = SimpleNamespace(
-            ensure_read_runtime=AsyncMock(), relational_session_factory=AsyncMock(return_value=sessions),
-        )
+        access = SimpleNamespace(relational_read=lambda sources: sessions())
         manager.image_reference_chunks = ContentReader(access).image_reference_chunks
         async with sessions() as session:
             yield session

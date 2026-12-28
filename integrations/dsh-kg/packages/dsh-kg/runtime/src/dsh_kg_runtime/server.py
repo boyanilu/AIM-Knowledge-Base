@@ -7,6 +7,7 @@ from typing import Any
 
 from .errors import safe_error_data
 from .protocol import (
+    REQUIRED_ENGINE_DISTRIBUTION,
     RPC_PROTOCOL_VERSION,
     CancelRequest,
     InitializeRequest,
@@ -100,6 +101,7 @@ class RuntimeServer:
             self._state = "ready"
             return {
                 "protocolVersion": RPC_PROTOCOL_VERSION,
+                "engineDistribution": REQUIRED_ENGINE_DISTRIBUTION,
                 "engineVersion": self._engine_version,
                 "health": str(health_state),
                 "evidenceRead": True,

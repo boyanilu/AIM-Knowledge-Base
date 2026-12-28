@@ -2,7 +2,7 @@
 
 [简体中文](usage.zh.md) · [Integration overview](../README.md)
 
-`@aim-lab/dsh-kg` lets DeepSeek Harness search and read your KG knowledge base, upload files, save text, and manage sources and documents. This KG build is distributed as a local package archive.
+`@aimlab/dsh-kg` lets DeepSeek Harness search and read your KG knowledge base, upload files, save text, and manage sources and documents. This KG build is distributed as a local package archive.
 
 The default `local` mode connects to a running KG application. It uses KG REST operations and checks retrieval capabilities through MCP; no Python runtime is needed in dsh.
 
@@ -20,17 +20,17 @@ Start KG first. If you need to install dsh, run the following command.
 npm install --global @deepseek-ai/dsh@0.3.0-rc.4
 ```
 
-To get the equation and citation fixes in AIM 0.0.7, save the bundled archive in a new directory. Its filename is the same as in AIM 0.0.5 and 0.0.6. Run `add` there for each active profile and restart DSH.
+When moving from `@aim-lab/dsh-kg`, run `dsh plugin --profile web remove @aim-lab/dsh-kg` before installing the new archive. Keep the same `DSH_HOME` and change any explicit package names in `cordis.patch.yml` to `@aimlab/dsh-kg`. Repeat for each active profile. For Desktop, use its bundled CLI and replace `web` with `desktop`.
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 Once `doctor` reports `KG 已连接`, use KG in the dsh conversation. Local discovery usually connects automatically without manual credentials.
 
-For DSH Desktop, open the app once to initialize its profile, then quit it completely, including the tray process. Use the CLI bundled with the app to run `dsh plugin --profile desktop add ./aim-lab-dsh-kg-0.0.5.tgz` and reopen the app. Keep the archive in a stable location. The Web and Desktop profiles have separate plugin lists.
+For DSH Desktop, open the app once to initialize its profile, then quit it completely, including the tray process. Use the CLI bundled with the app to run `dsh plugin --profile desktop add ./aimlab-dsh-kg-0.0.5.tgz` and reopen the app. Keep the archive in a stable location. The Web and Desktop profiles have separate plugin lists.
 
 ## Save a connection
 
@@ -112,6 +112,12 @@ The plugin resolves selected images from this turn's results through the existin
 
 To inspect a particular image, call `kg_read_image` with the exact `imageUrl` from an image hit or a KG asset link verified beside its caption in source text. The plugin accepts only image asset addresses on the connected KG origin and enforces the DSH attachment size limit. The browser loads the attachment without exposing the connector token or requiring a public image URL.
 
+### Check a formula against its original image
+
+In local mode, open a citation, select the formula in the header and click **View original formula**. Search, text reads and opening the citation do not download formula images. Switching formulas while the image is visible loads only the selected crop.
+
+For a model check, ask a vision-capable model to compare the printed symbols with the recognized text. If the server advertises `knowledge.read.formula`, call `kg_read_image` with the hit's `evidence_ref` and a `formula_index`. Count display equations from 1 in the full chunk, regardless of the printed equation numbers. Use `kg_read` first if the excerpt omits part of the chunk. For inline math, missing MinerU crops or ambiguous matches, consult the original document.
+
 ## Question-answering skill
 
 The [kg-knowledge-qa skill](../../../skills/kg-knowledge-qa/SKILL.md) adapts retrieval to the question and the available evidence. It respects the user's scope, depth and call limits. Otherwise the skill sets no fixed number of rounds or calls. It can answer from sufficient evidence or follow promising leads to resolve gaps.
@@ -132,11 +138,13 @@ The Web agent can select a strategy through a persona or global JEV settings. As
 | --- | --- |
 | `query` | Required and nonblank for text search. The local API accepts up to 4,000 characters. Include the subject, conditions, proper names and exact identifiers. Distinctive wording from a hit can guide follow-up searches. |
 | `image_index` (local) | One-based image number in the current user message. The plugin uses the original user text and ignores `query`. Use a separate text search for rewritten terms. |
-| `source_ids` (local) | Supply up to 256 selected KB IDs in a nonempty array. Use `kg_list_sources` to resolve a named KB before searching. Put book titles in `query`. Omit this array only for unrestricted KB scope. |
+| `source_ids` (local) | Pass a nonempty array of KB IDs. Resolve names with `kg_list_sources`. Put book titles in `query`. If omitted, the server selects visible sources within the same cap. |
 | `strategy` (local) | Prefer `vector` for semantic Q&A. Use `multi_es_fast` for lexical entity matching and multi-hop events without LLM reranking, `multi` for relationship expansion with LLM reranking, or `multi_jev` for configured JEV scoring. Both `multi_es_fast` and `multi_jev` require lexical search support. |
 | `namespaces` (embedded) | Array of configured namespace IDs. Omit to search all configured namespaces. |
-| `mode` (embedded) | Omit to use `defaultMode`, normally `fast` for vector search. Choose `precise` for full expansion. |
+| `mode` (embedded) | Omit to use `defaultMode`, normally `fast` for vector search. `precise` uses full expansion on backends with BM25, such as LanceDB. On plain pgvector both modes use vector search. Keep the original storage mode. Vector search uses chunks in `normal` and returns source chunks linked to matching events in `lite`. |
 | `limit` | Maximum evidence items per request. Local accepts integers 1 through 50 and defaults to the server's `top_k`. Embedded accepts positive integers, capped at `maxResults` (default 20). Omitting it uses that cap. |
+
+Local text and image searches accept up to 16 distinct sources per request by default. Deployments can set `SAG_SEARCH_SOURCE_CANDIDATE_LIMIT` from 1 to 256. If the server returns `too_many_search_sources`, narrow the selection to the reported cap. `limit` controls the number of results only.
 
 For lists, comparisons or passages spanning chunks, consider a larger `limit` from the start. If results repeat, drift off topic or leave gaps, adjust the query, result count or retrieval strategy. The numbers in the examples below are illustrative.
 
@@ -162,7 +170,7 @@ For an explicitly requested figure, the model can embed the image path supplied 
 | `kg_list_documents` | None | `source_id` is one string from `sources[].id`. Omit it only for the intended default or sole KB. |
 | `kg_get_document` | `document_id` is a string from that KB's `documents[].id`. | Same `source_id` rule. Skip this call if the list already shows the requested status. |
 | `kg_read` | `evidence_ref` is the exact reference string from one hit. | `offset` counts Unicode characters from zero. The positive integer `max_chars` defaults to the configured `maxReadChars` cap (normally 40,000). Embedded mode also accepts the boolean `include_events` for related event summaries, default `false`. |
-| `kg_read_image` | `image_url` is the complete `imageUrl` string from a hit, including query parameters. | The optional `caption` string defaults to the filename. |
+| `kg_read_image` | For an illustration, pass the complete `image_url` including query parameters. For a formula, pass `evidence_ref` and a one-based `formula_index`. | The optional `caption` string defaults to the filename. |
 
 The `source_ids` array in `kg_search` restricts searches to knowledge bases. Book titles and filenames in `query` are search terms. Other documents in the same KB may still match. For a single-document request, check the title and provenance of each hit. Use only the requested document, ignore other hits and flag any gap you cannot verify.
 
@@ -180,6 +188,7 @@ Each row shows a separate call. Replace `src-demo` with a `sources[].id` from `k
 | Search for the independent relation in the same turn | `kg_search` | `{"query":"circular shaft angle of twist","source_ids":["src-demo"],"strategy":"vector","limit":8}` |
 | Read the first 500 characters of a requested hit | `kg_read` | `{"evidence_ref":"<evidence_ref>","offset":0,"max_chars":500}` |
 | Display an image with a custom caption | `kg_read_image` | `{"image_url":"<imageUrl>","caption":"Axial deformation"}` |
+| Verify the second display equation in a passage | `kg_read_image` | `{"evidence_ref":"<evidence_ref>","formula_index":2}` |
 | List documents in one KB | `kg_list_documents` | `{"source_id":"src-demo"}` |
 | Check the processing status of a document | `kg_get_document` | `{"source_id":"src-demo","document_id":"doc-7"}` |
 | Search a configured namespace in embedded mode | `kg_search` | `{"query":"drawing scale","namespaces":["manual"],"mode":"fast","limit":8}` |
@@ -212,9 +221,13 @@ dsh uses the registered tools to carry out these tasks. Document deletion prompt
 
 ## Embedded mode
 
-Advanced deployments can let dsh manage a Python sidecar running exactly `zleap-sag==0.15.0`. This mode registers only `kg_search` and `kg_read` for the configured namespaces.
+Advanced deployments can let dsh manage a Python sidecar running exactly `aimlab-sag==0.1.1`. This mode registers only `kg_search` and `kg_read` for the configured namespaces.
 
-Prepare Python 3.11+, uv, the engine environment and namespace configuration using the [embedded guide](../packages/dsh-kg/docs/embedded.md).
+Prepare Python 3.11+, uv, the engine environment and namespace configuration using the [embedded guide](../packages/dsh-kg/docs/embedded.md). When upgrading an existing sidecar, rerun `setup-runtime.mjs` and use the returned interpreter for `pythonCommand`. Keep the same `DATA_DIR`, embedding model and dimensions.
+
+For an index built with `qwen3-vl-embedding`, keep `EMBEDDING_MODEL=qwen3-vl-embedding` and the original embedding endpoint. The engine automatically selects the bundled DashScope client for text queries. Embedded mode still accepts text queries only.
+
+To read an existing PostgreSQL + pgvector engine store, add `--postgres` to the setup command and use the separate interpreter it prints. Set `RELATIONAL_PROVIDER=postgres` and `VECTOR_PROVIDER=pgvector` in the sidecar environment file. Supply `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` and `DB_NAME` for relational storage and `PGVECTOR_HOST`, `PGVECTOR_PORT`, `PGVECTOR_USER`, `PGVECTOR_PASSWORD` and `PGVECTOR_DATABASE` for vectors. Both connections need the engine's existing schema.
 
 ## Source installation for development
 
@@ -223,7 +236,7 @@ To develop or debug plugin changes, build a local package from the plugin worksp
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.5.tgz
 ```
 
 Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that profile.

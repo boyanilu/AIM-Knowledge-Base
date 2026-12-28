@@ -99,7 +99,7 @@ function createEmbeddedSearchTool(client: KgRuntimeClient, config: ResolvedEmbed
     parameters: {
       query: { type: 'string', required: true, description: 'Nonblank question, terms or identifier.' },
       namespaces: { type: 'array', items: { type: 'string' }, description: 'Configured namespace IDs. Omit for all configured namespaces.' },
-      mode: { type: 'string', enum: ['fast', 'precise'], description: `Fast vector search or precise expansion. Defaults to ${config.defaultMode}.` },
+      mode: { type: 'string', enum: ['fast', 'precise'], description: `Fast vector search or precise expansion. Backends without BM25, including plain pgvector, use vector search for both modes. Defaults to ${config.defaultMode}.` },
       limit: { type: 'integer', description: `Positive result count. Defaults to ${config.maxResults} and is capped there.` },
     },
     output: { schema: SEARCH_OUTPUT_SCHEMA, render: (_args, value) => [{ type: 'text', text: renderSearch(value as unknown as SearchResult, labels) }] },
@@ -128,7 +128,7 @@ function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnect
     parameters: {
       query: { type: 'string', description: 'Text search terms, including document titles. Required unless image_index is set. Up to 4,000 characters.' },
       image_index: { type: 'integer', description: 'One-based image number in the current user message. Uses the original user text, ignoring query. Only for requested KG image searches.' },
-      source_ids: { type: 'array', items: { type: 'string' }, description: '1–256 known KB IDs from kg_list_sources (sources[].id). Omit for unrestricted scope. Never pass names or titles.' },
+      source_ids: { type: 'array', items: { type: 'string' }, description: 'Nonempty array of KB IDs from kg_list_sources (sources[].id). The server caps distinct IDs at 16 by default (configurable from 1 to 256). Omit to let the server select visible sources within that cap. Never pass names or titles.' },
       strategy: { type: 'string', enum: ['vector', 'multi', 'multi_es_fast', 'multi_jev'], description: 'Use vector for fast Q&A. Omit for the configured KG default. JEV requires a configured scoring service and lexical search support.' },
       limit: { type: 'integer', description: 'Maximum results per query, 1–50. Omit to use KG top_k.' },
     },

@@ -1,6 +1,6 @@
 """文本文件编码识别与 UTF-8 规范化。
 
-浏览器 ``Response.text()`` 和 zleap-sag 的 Markdown loader 都以 UTF-8 为边界；
+浏览器 ``Response.text()`` 和 aimlab-sag 的 Markdown loader 都以 UTF-8 为边界；
 上传文件本身则可能来自 GBK/GB18030、Big5、Shift-JIS 或 Windows-1252。
 这里保留原始字节，只为解析与预览生成可靠的 Unicode 文本。
 """

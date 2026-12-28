@@ -1,19 +1,22 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from itertools import islice
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from aimlab.sag.partitions import PartitionConflict, PartitionWriter
 from octx import ArchiveLimits, open_octx
-from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sag_api.sag.octx_ids import relation_local_id
 from sag_api.sag.octx_plan_store import OctxPlanError, OctxPlanStore
+
+if TYPE_CHECKING:
+    from sag_api.db.models import Source
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,13 +36,6 @@ def import_segment_ends(total: int) -> tuple[int, ...]:
     return tuple((total * i + segments - 1) // segments for i in range(1, segments + 1))
 
 
-def _row_batches(rows: Iterable[Any]) -> Iterator[list[Any]]:
-    """Limit SQL parameter lists independently of transaction boundaries."""
-    iterator = iter(rows)
-    while batch := list(islice(iterator, 500)):
-        yield batch
-
-
 async def import_knowledge_package(
     package_path: str | Path,
     controlled_dir: str | Path,
@@ -47,12 +43,13 @@ async def import_knowledge_package(
     source_config_id: str,
     engine_manager: Any,
     checkpoint: dict,
+    source: Source | None = None,
     on_checkpoint: Callable[[dict], Awaitable[None]] | None = None,
     limits: ArchiveLimits | None = None,
 ) -> ImportStats:
     """Rebuild a knowledge-only package through the existing document pipeline."""
-    from zleap.sag.operations import OperationContext, ProcessSourceRequest
-    from zleap.sag.pipeline import ChunkSetRef, EventSetRef
+    from aimlab.sag.operations import OperationContext, ProcessSourceRequest
+    from aimlab.sag.pipeline import ChunkSetRef, EventSetRef
 
     from sag_api.core.error_taxonomy import ErrorStage
     from sag_api.db.base import new_id
@@ -117,6 +114,7 @@ async def import_knowledge_package(
             result = await engine_manager.process_document(
                 source_config_id,
                 bind_request,
+                source=source,
                 document_title=Path(document.path).stem,
             )
             if result is None or result.failure_code == "cancelled":
@@ -196,7 +194,7 @@ def _raw_title(document: dict[str, Any]) -> str:
     return Path(str(document.get("path") or "document.md")).stem
 
 
-# SAG column bounds — mirrors zleap.sag.db.models. Fields without a reversible
+# SAG column bounds — mirrors aimlab.sag.db.models. Fields without a reversible
 # adapter are rejected before opening the SAG session. Event titles are the one
 # exception: SAG stores a 255-character display value and preserves the complete
 # OCTX title in extra_data so a later export remains lossless.
@@ -422,6 +420,14 @@ def build_structured_plan(
     return StructuredPlanStats(counts=counts, document_ids=tuple(document_ids))
 
 
+@contextmanager
+def _partition_errors() -> Iterator[None]:
+    try:
+        yield
+    except PartitionConflict as exc:
+        raise OctxPlanError(str(exc)) from exc
+
+
 async def import_structured_plan(
     plan_path: str | Path,
     id_namespace: str,
@@ -433,92 +439,57 @@ async def import_structured_plan(
     resume: bool = False,
 ) -> ImportStats:
     """Build a private partition, optionally checkpointing verified prefixes for ZIP imports."""
-    from zleap.sag.db.models import (
-        Article,
-        ArticleParseStatus,
-        ArticleSection,
-        DataSource,
-        Entity,
-        EntityType,
-        EventEntity,
-        SourceChunk,
-        SourceEvent,
-    )
 
     if session_factory is None:
         raise RuntimeError("0.8.2 无全局会话工厂:import_structured_plan 必须注入 session_factory")
-    with OctxPlanStore(plan_path, id_namespace, create=False) as plan:
+    with OctxPlanStore(plan_path, id_namespace, create=False) as plan, _partition_errors():
         _validate_sag_compatibility(plan)
         # A segment is a prefix of this dependency order. The isolated SAG
         # partition is authoritative if the process died before the app commit.
-        models = {
-            "documents": ("document", Article),
-            "chunks": ("chunk", SourceChunk),
-            "entities": ("entity", Entity),
-            "events": ("event", SourceEvent),
-            "event_entities": ("event_entity", EventEntity),
+        kinds = {
+            "documents": ("document", "articles"),
+            "chunks": ("chunk", "chunks"),
+            "entities": ("entity", "entities"),
+            "events": ("event", "events"),
+            "event_entities": ("event_entity", "event_entities"),
         }
-        expected = {key: plan.count(kind) for key, (kind, _) in models.items()}
+        expected = {key: plan.count(kind) for key, (kind, _) in kinds.items()}
         total = sum(expected.values())
         boundaries = import_segment_ends(total) if on_commit else (total,)
-        counts = dict.fromkeys(models, 0)
+        type_ids = dict(plan.iter_entity_types())
         async with session_factory() as session:
-            source_config = await session.get(DataSource, source_config_id)
-            if source_config is not None:
-                prefix_complete = True
-                for key, (kind, model) in models.items():
-                    rows = select(func.count()).select_from(model)
-                    if model is EventEntity:
-                        rows = rows.join(SourceEvent, SourceEvent.id == model.event_id).where(
-                            SourceEvent.data_source_id == source_config_id,
-                        )
-                    else:
-                        rows = rows.where(model.data_source_id == source_config_id)
-                    count = int(await session.scalar(rows) or 0)
-                    if count > expected[key] or (count and not prefix_complete):
-                        raise OctxPlanError(f"refusing to overwrite existing SAG partition: {source_config_id}")
-                    if on_commit and count:
-                        # Count alone cannot distinguish a different namespace or a hole in the prefix.
-                        for ids in _row_batches(plan.prefix_ids(kind, count)):
-                            if await session.scalar(rows.where(model.id.in_(ids))) != len(ids):
-                                raise OctxPlanError("SAG partition does not match the saved import plan")
-                    counts[key] = count
-                    prefix_complete = prefix_complete and count == expected[key]
-                existing = sum(counts.values())
-                if existing and (existing not in boundaries or (existing != total and not resume)):
+            writer = PartitionWriter(session, source_config_id)
+            saved = await writer.reserve(source_name, "OCTX shadow installation", replay=True)
+            counts = {key: saved[model] for key, (_, model) in kinds.items()}
+            prefix_complete = True
+            for key, count in counts.items():
+                if count > expected[key] or (count and not prefix_complete):
                     raise OctxPlanError(f"refusing to overwrite existing SAG partition: {source_config_id}")
-                if existing and existing == total:
-                    if on_commit:
-                        await on_commit(existing, total)
-                    return ImportStats(counts=counts)
-                source_config.name = source_name[:100]
-                source_config.description = "OCTX shadow installation"
-            else:
-                session.add(
-                    DataSource(
-                        id=source_config_id,
-                        name=source_name[:100],
-                        description="OCTX shadow installation",
-                    )
-                )
-            await session.flush()
+                prefix_complete = prefix_complete and count == expected[key]
+            existing = sum(counts.values())
+            if existing and (existing not in boundaries or (existing != total and not resume)):
+                raise OctxPlanError(f"refusing to overwrite existing SAG partition: {source_config_id}")
+            if saved["sections"] != counts["chunks"] or saved["types"] != (len(type_ids) if counts["entities"] else 0):
+                raise OctxPlanError("SAG partition does not match the saved import plan")
 
-            completed = sum(counts.values())
+            # Replay from the beginning. The writer verifies persisted records
+            # including section/type companions before inserting the suffix.
+            completed = 0
 
-            async def remaining(key: str):
+            async def records(key: str):
                 nonlocal completed
-                kind, _ = models[key]
+                kind, _ = kinds[key]
                 iterator = plan.iter_relations if key == "event_entities" else plan.iter_records
-                for record in iterator(kind, offset=counts[key]):
+                for record in iterator(kind):
                     yield record
-                    counts[key] += 1
                     completed += 1
-                    if completed < total and completed in boundaries:
+                    if existing < completed < total and completed in boundaries:
+                        await writer.flush()
                         await session.commit()
                         if on_commit:
                             await on_commit(completed, total)
 
-            async for document in remaining("documents"):
+            async for document in records("documents"):
                 document_id = str(document["id"])
                 local_article_id = plan.local_id("document", document_id)
                 metadata = document.get("metadata")
@@ -527,27 +498,24 @@ async def import_structured_plan(
                     if isinstance(metadata, dict) and isinstance(metadata.get("description"), str)
                     else None
                 )
-                session.add(
-                    Article(
-                        id=local_article_id,
-                        data_source_id=source_config_id,
-                        title=_title(document),
-                        document_id=document_id,
-                        summary=description,
-                        content=str(document.get("body") or ""),
-                        status="COMPLETED",
-                        parse_status=ArticleParseStatus.COMPLETED,
-                        extra_data={
-                            "octx": {
-                                "record_id": document_id,
-                                "logical_path": document.get("path"),
-                            }
-                        },
-                    )
+                await writer.add(
+                    "articles",
+                    id=local_article_id,
+                    title=_title(document),
+                    document_id=document_id,
+                    summary=description,
+                    content=str(document.get("body") or ""),
+                    status="COMPLETED",
+                    parse_status="COMPLETED",
+                    extra_data={
+                        "octx": {
+                            "record_id": document_id,
+                            "logical_path": document.get("path"),
+                        }
+                    },
                 )
-            await session.flush()
 
-            async for chunk in remaining("chunks"):
+            async for chunk in records("chunks"):
                 chunk_id = str(chunk["id"])
                 document_id = str(chunk["document_id"])
                 local_chunk_id = plan.local_id("chunk", chunk_id)
@@ -556,77 +524,66 @@ async def import_structured_plan(
                 text = str(chunk.get("text") or "")
                 heading = str(chunk.get("heading") or "")
                 section_id = relation_local_id(id_namespace, "article_section", document_id, chunk_id)
-                session.add(
-                    ArticleSection(
-                        id=section_id,
-                        article_id=local_article_id,
-                        order_index=ordinal,
-                        render_group_index=ordinal,
-                        type="TEXT",
-                        rank=ordinal,
-                        heading=heading,
-                        content=text,
-                        raw_content=text,
-                        length=len(text),
-                        extra_data=_extra(chunk, record_id=chunk_id),
-                    )
+                await writer.add(
+                    "sections",
+                    id=section_id,
+                    article_id=local_article_id,
+                    order_index=ordinal,
+                    render_group_index=ordinal,
+                    type="TEXT",
+                    rank=ordinal,
+                    heading=heading,
+                    content=text,
+                    raw_content=text,
+                    length=len(text),
+                    extra_data=_extra(chunk, record_id=chunk_id),
                 )
-                session.add(
-                    SourceChunk(
-                        id=local_chunk_id,
-                        data_source_id=source_config_id,
-                        source_type="ARTICLE",
-                        source_id=local_article_id,
-                        article_id=local_article_id,
-                        content=text,
-                        raw_content=text,
-                        heading=heading or None,
-                        rank=ordinal,
-                        chunk_length=len(text),
-                        extra_data=_extra(chunk, record_id=chunk_id),
-                    )
+                await writer.add(
+                    "chunks",
+                    id=local_chunk_id,
+                    source_type="ARTICLE",
+                    source_id=local_article_id,
+                    article_id=local_article_id,
+                    content=text,
+                    raw_content=text,
+                    heading=heading or None,
+                    rank=ordinal,
+                    chunk_length=len(text),
+                    extra_data=_extra(chunk, record_id=chunk_id),
                 )
-            await session.flush()
 
-            type_ids = dict(plan.iter_entity_types())
-            for type_key, local_type_id in (() if counts["entities"] else type_ids.items()):
-                session.add(
-                    EntityType(
-                        id=local_type_id,
-                        scope="source",
-                        data_source_id=source_config_id,
-                        article_id=None,
-                        type=type_key,
-                        name=type_key,
-                        description="Imported from OCTX",
-                        weight=Decimal("1.00"),
-                        similarity_threshold=Decimal("0.800"),
-                        is_active=True,
-                        is_default=False,
-                        extra_data={"octx": {"type": type_key}},
-                    )
+            for type_key, local_type_id in type_ids.items():
+                await writer.add(
+                    "types",
+                    id=local_type_id,
+                    scope="source",
+                    article_id=None,
+                    type=type_key,
+                    name=type_key,
+                    description="Imported from OCTX",
+                    weight=Decimal("1.00"),
+                    similarity_threshold=Decimal("0.800"),
+                    is_active=True,
+                    is_default=False,
+                    extra_data={"octx": {"type": type_key}},
                 )
-            await session.flush()
 
-            async for entity in remaining("entities"):
+            async for entity in records("entities"):
                 entity_id = str(entity["id"])
                 type_key = str(entity["type"]).strip().casefold()
                 name = str(entity["name"])
-                session.add(
-                    Entity(
-                        id=plan.local_id("entity", entity_id),
-                        data_source_id=source_config_id,
-                        entity_type_id=type_ids[type_key],
-                        type=type_key,
-                        name=name,
-                        normalized_name=name.casefold(),
-                        description=entity.get("description"),
-                        extra_data=_extra(entity, record_id=entity_id),
-                    )
+                await writer.add(
+                    "entities",
+                    id=plan.local_id("entity", entity_id),
+                    entity_type_id=type_ids[type_key],
+                    type=type_key,
+                    name=name,
+                    normalized_name=name.casefold(),
+                    description=entity.get("description"),
+                    extra_data=_extra(entity, record_id=entity_id),
                 )
-            await session.flush()
 
-            async for event in remaining("events"):
+            async for event in records("events"):
                 event_id = str(event["id"])
                 title = str(event["title"])
                 chunk_ids = plan.chunk_ids_for_event(event_id)
@@ -637,9 +594,9 @@ async def import_structured_plan(
                 local_article_id = plan.local_id("document", document_id)
                 content = str(event.get("content") or "")
                 summary = str(event.get("summary") or content[:2000] or event["title"])
-                model = SourceEvent(
+                await writer.add(
+                    "events",
                     id=plan.local_id("event", event_id),
-                    data_source_id=source_config_id,
                     source_type="ARTICLE",
                     source_id=local_article_id,
                     article_id=local_article_id,
@@ -650,7 +607,10 @@ async def import_structured_plan(
                     keywords=event.get("keywords"),
                     rank=int(event.get("rank") or 0),
                     level=int(event.get("level") or 0),
-                    parent_id=None,
+                    parent_id=(
+                        plan.local_id("event", event["parent_id"])
+                        if existing == total and isinstance(event.get("parent_id"), str) else None
+                    ),
                     start_time=_datetime(event.get("start_time")),
                     end_time=_datetime(event.get("end_time")),
                     chunk_id=plan.local_id("chunk", chunk_ids[0]),
@@ -661,35 +621,28 @@ async def import_structured_plan(
                         **({"original_title": title} if len(title) > 255 else {}),
                     ),
                 )
-                session.add(model)
-            await session.flush()
 
-            async for relation in remaining("event_entities"):
+            async for relation in records("event_entities"):
                 event_id = str(relation["event_id"])
                 entity_id = str(relation["entity_id"])
-                session.add(
-                    EventEntity(
-                        id=relation_local_id(id_namespace, "event_entity", event_id, entity_id),
-                        event_id=plan.local_id("event", event_id),
-                        entity_id=plan.local_id("entity", entity_id),
-                        weight=_weight(relation.get("weight")),
-                        description=relation.get("description"),
-                        extra_data=_extra(relation, event_id=event_id, entity_id=entity_id),
-                    )
+                await writer.add(
+                    "event_entities",
+                    id=relation_local_id(id_namespace, "event_entity", event_id, entity_id),
+                    event_id=plan.local_id("event", event_id),
+                    entity_id=plan.local_id("entity", entity_id),
+                    weight=_weight(relation.get("weight")),
+                    description=relation.get("description"),
+                    extra_data=_extra(relation, event_id=event_id, entity_id=entity_id),
                 )
             # Parents can occur in a later segment. Link by stable ID only once
             # every event exists, inside the final transaction.
             parents = (
-                {
-                    "id": plan.local_id("event", str(event["id"])),
-                    "parent_id": plan.local_id("event", event["parent_id"]),
-                }
+                (plan.local_id("event", str(event["id"])), plan.local_id("event", event["parent_id"]))
                 for event in plan.iter_records("event") if isinstance(event.get("parent_id"), str)
             )
-            for links in _row_batches(parents):
-                await session.execute(update(SourceEvent), links)
+            await writer.finish(() if existing == total else parents)
             await session.commit()
             if on_commit:
                 await on_commit(completed, total)
 
-    return ImportStats(counts=counts)
+    return ImportStats(counts=expected)

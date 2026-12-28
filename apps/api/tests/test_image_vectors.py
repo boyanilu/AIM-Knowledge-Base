@@ -9,9 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Event
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
+from aimlab.sag.multimodal import ImageIndex
+from aimlab.sag.multimodal.lance import LanceImageStore
 from pydantic import ValidationError as PydanticValidationError
 
 from sag_api.core.config import Settings
@@ -93,15 +95,17 @@ async def test_batch_resume_uses_durable_rows_even_when_progress_lags(tmp_path, 
     adapter = inputs["adapter"]
     plan = prepare_image_index(**inputs)
     assert (plan.scan.references_found, plan.scan.filtered, len(plan.pending)) == (101, 2, 99)
-    original_read = store._reusable_rows
+    original_read = ImageIndex.rows
     reads = []
 
-    def record_read(*args):
-        current, total = original_read(*args)
+    def record_read(self, *args, **kwargs):
+        total = 0
+        for row in original_read(self, *args, **kwargs):
+            total += 1
+            yield row
         reads.append(total)
-        return current, total
 
-    monkeypatch.setattr(store, "_reusable_rows", record_read)
+    monkeypatch.setattr(ImageIndex, "rows", record_read)
     progress = []
 
     async def checkpoint(verified, total, failed):
@@ -148,7 +152,7 @@ async def test_cached_merges_are_independent_of_provider_batch_limit(tmp_path):
 
 
 async def test_rejected_batch_checks_each_request_and_saves_each_good_half(tmp_path):
-    from zleap.sag.exceptions import AIInvalidRequestError
+    from aimlab.sag.exceptions import AIInvalidRequestError
 
     inputs = _batch_inputs(tmp_path, 5)
     adapter = inputs["adapter"]
@@ -179,7 +183,7 @@ async def test_rejected_batch_checks_each_request_and_saves_each_good_half(tmp_p
 
 
 async def test_transient_error_and_write_guard_leave_only_completed_batches(tmp_path):
-    from zleap.sag.exceptions import AITransientError
+    from aimlab.sag.exceptions import AITransientError
 
     inputs = _batch_inputs(tmp_path, 5)
     adapter = inputs["adapter"]
@@ -215,14 +219,14 @@ async def test_cancelled_writer_drains_in_flight_merge_before_releasing_control(
     inputs = _batch_inputs(tmp_path, 5)
     loop = asyncio.get_running_loop()
     entered, release = asyncio.Event(), Event()
-    original_merge = store.merge_image_rows
+    original_merge = ImageIndex.merge
 
-    def delayed_merge(*args, **kwargs):
+    def delayed_merge(self, *args, **kwargs):
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(timeout=10)
-        return original_merge(*args, **kwargs)
+        return original_merge(self, *args, **kwargs)
 
-    monkeypatch.setattr(store, "merge_image_rows", delayed_merge)
+    monkeypatch.setattr(ImageIndex, "merge", delayed_merge)
     progress = AsyncMock()
     task = asyncio.create_task(index_document_images(**inputs, on_progress=progress))
     try:
@@ -461,6 +465,26 @@ def test_search_request_accepts_query_or_image_attachment():
 
 
 @pytest.mark.asyncio
+async def test_search_discards_query_vector_when_active_generation_changes(monkeypatch):
+    from uuid import uuid4
+
+    from sag_api.services.image_retrieval import ImageQuery, recall_images
+
+    settings = SimpleNamespace(active_vector_generation=None, effective_data_dir="unused")
+
+    async def switch_generation(*args, **kwargs):
+        settings.active_vector_generation = uuid4().hex
+        return [1.0, 0.0]
+
+    search = AsyncMock()
+    monkeypatch.setattr("sag_api.sag.image_vectors.embed_query_vector", switch_generation)
+    monkeypatch.setattr("sag_api.sag.image_vectors.search_images", search)
+    recall = await recall_images(settings, ImageQuery("query", None, {"src": ("pub",)}, None))
+    assert not recall.hits and recall.vector is None and recall.retryable
+    search.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_image_vectors_isolate_candidate_generation_and_dimensions(tmp_path: Path):
     from uuid import uuid4
 
@@ -505,6 +529,9 @@ async def test_image_vectors_isolate_candidate_generation_and_dimensions(tmp_pat
 
     old_hits = await search_images(data_dir, [1.0, 0.0, 0.0, 0.0], generation=None, top_k=3)
     new_hits = await search_images(data_dir, [0.0, 1.0, 0.0, 0.0, 0.0, 0.0], generation=new_generation, top_k=3)
+    active = SimpleNamespace(active_vector_generation=new_generation)
+    assert await search_images(data_dir, [1.0, 0.0, 0.0, 0.0], settings=active, generation=None) == old_hits
+    assert await search_images(data_dir, [0.0, 1.0, 0.0, 0.0, 0.0, 0.0], settings=active) == new_hits
     assert len(old_hits) == 1 and old_hits[0].image_url.endswith("?publication=pub-1")
     assert len(new_hits) == 1 and new_hits[0].image_url.endswith("?publication=pub-1")
     assert new_hits[0].publication_id == "pub-1"
@@ -665,7 +692,7 @@ async def test_search_context_tool_uses_image_attachment(tmp_path: Path, monkeyp
         )
     )
     engine_manager = SimpleNamespace(
-        _settings=runtime_settings, search_chunk_vectors_by_vector=fake_search.search_chunk_vectors_by_vector,
+        settings=runtime_settings, search_chunk_vectors_by_vector=fake_search.search_chunk_vectors_by_vector,
     )
     source = SimpleNamespace(id="src-1", name="导弹总体设计", sag_source_config_id="cfg-1")
     ctx = ToolContext(
@@ -776,16 +803,16 @@ async def test_reset_images_ignore_source_data_dir_override(tmp_path: Path, monk
 
 def test_first_concurrent_image_table_creation_keeps_both_documents(tmp_path: Path, monkeypatch):
     data_dir = str(tmp_path / "engine")
-    barrier = Barrier(2)
-    original_table_names = store._table_names
+    barrier = Barrier(2, timeout=15)
+    connection = type(store._open_lancedb(data_dir))
+    original_create = connection.create_table
+    created = []
 
-    def synchronized_table_names(db):
-        names = original_table_names(db)
-        if store.IMAGE_TABLE_NAME not in names:
-            barrier.wait(timeout=5)
-        return names
+    def record_create(db, name, **options):
+        created.append(name)
+        return original_create(db, name, **options)
 
-    monkeypatch.setattr(store, "_table_names", synchronized_table_names)
+    monkeypatch.setattr(connection, "create_table", record_create)
 
     def write(document_id: str):
         row = {
@@ -799,13 +826,20 @@ def test_first_concurrent_image_table_creation_keeps_both_documents(tmp_path: Pa
             "heading": "Manual",
             "vector": [1.0, 0.0, 0.0, 0.0],
         }
-        store.merge_image_rows(data_dir, None, "src-1", document_id, document_id, 4, [row], replace=True)
+        index = store.image_index(data_dir=data_dir)
+        # Both writers observe a fresh directory before either enters the
+        # engine's cross-process lock for table creation and the first merge.
+        assert index.store.open_table() is None
+        barrier.wait()
+        index.merge(("src-1", document_id, document_id), 4, [row], replace=True)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(write, ["doc-1", "doc-2"]))
 
     db = store._open_lancedb(data_dir)
-    assert db.open_table(store.IMAGE_TABLE_NAME).count_rows() == 2
+    assert created == [store.IMAGE_TABLE_NAME]
+    table = db.open_table(store.IMAGE_TABLE_NAME)
+    assert sorted(row["document_id"] for row in table.search().to_list()) == ["doc-1", "doc-2"]
 
 
 def test_image_hits_require_finite_distance_and_matching_local_asset(monkeypatch):
@@ -815,15 +849,14 @@ def test_image_hits_require_finite_distance_and_matching_local_asset(monkeypatch
         "id": "id", "document_id": "doc", "source_id": "src", "assets_dir": "book.assets", "image_path": "figure.png",
         "image_url": "/api/v1/sources/src/assets/book.assets/images/figure.png?publication=book",
     }
-    table = MagicMock()
-    table.search.return_value.metric.return_value.limit.return_value.to_list.return_value = [
+    raw_hits = [
         row, *[{**row, "_distance": d} for d in (None, "invalid", float("inf"), float("-inf"), float("nan"))],
         {**row, "_distance": 0, "source_id": "other"},
         {**row, "_distance": 0, "image_url": row["image_url"] + "&publication=other"},
         {**row, "_distance": 0, "image_path": "wrong.png"},
         {**row, "_distance": 0.125},
     ]
-    monkeypatch.setattr(image_vectors, "_open_image_table", lambda *_: table)
+    monkeypatch.setattr(LanceImageStore, "nearest", lambda self, scope, vector, limit: raw_hits)
     hit, = image_vectors._search_rows_sync("data", [1.0], top_k=12)
     assert hit.score == 0.875 and hit.asset_key == ("src", "doc", "book", "book.assets", "figure.png")
 

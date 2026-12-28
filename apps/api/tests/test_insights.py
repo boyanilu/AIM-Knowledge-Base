@@ -52,7 +52,7 @@ async def test_entity_read_path():
                 await s.commit()
 
             # 注入事件—实体图谱（模拟 extract 产物）
-            from zleap.sag.db.models import (
+            from aimlab.sag.db.models import (
                 Article,
                 ArticleParseStatus,
                 DataSource,
@@ -104,7 +104,7 @@ async def test_entity_read_path():
                 s.add(ev)
                 await s.flush()
                 event_id = ev.id
-                hidden_event = SourceEvent(
+                second_event = SourceEvent(
                     id=uuid.uuid4().hex,
                     data_source_id=scid,
                     source_type="doc",
@@ -114,11 +114,11 @@ async def test_entity_read_path():
                     content="桃园三结义。",
                     chunk_id="chunk-2",
                     rank=1,
-                    status="DELETED",
+                    status="COMPLETED",
                 )
-                s.add(hidden_event)
+                s.add(second_event)
                 await s.flush()
-                hidden_event_id = hidden_event.id
+                second_event_id = second_event.id
                 entity_id = ent.id
                 s.add(
                     SourceChunk(
@@ -142,7 +142,7 @@ async def test_entity_read_path():
                         content="刘备、关羽、张飞桃园结义。",
                     )
                 )
-                s.add(EventEntity(id=uuid.uuid4().hex, event_id=ev.id, entity_id=ent.id, weight=1.0))
+                s.add(EventEntity(id=uuid.uuid4().hex, event_id=ev.id, entity_id=ent.id, weight=0.0))
                 await s.commit()
 
             parsed = await c.get(
@@ -172,12 +172,11 @@ async def test_entity_read_path():
                 "contains",
                 "mentions",
             }
+            assert [r["weight"] for r in graph["relations"] if r["kind"] == "mentions"] == [0.0]
             assert graph["counts"]["events"] == 2
             assert graph["counts"]["shown_events"] == len(graph["events"]) == 2
             assert graph["counts"]["shown_relations"] == 3
             assert graph["truncated"] is False
-            async with sf() as s:
-                assert (await s.get(SourceEvent, hidden_event_id)).status == "COMPLETED"
 
             # 页面选择较小预算时，展示数可以缩小，但总量仍须与文档的事项统计一致；
             # 否则 3D 图谱会把“1 / 2”错误显示成“1 / 1”，看起来像漏掉了事项。
@@ -212,6 +211,7 @@ async def test_entity_read_path():
             assert search_graph.events[0].score == pytest.approx(0.91)
             assert search_graph.entities[0].name == "关羽"
             assert search_graph.associations[0].event_id == search_graph.events[0].id
+            assert search_graph.associations[0].weight == 0.0
 
             # 事项向量与块向量并行召回：即使事项所在 chunk-2 没进入块 top-k，
             # 也必须能通过事项 id 直接回表，并优先使用事项相似度排序。
@@ -225,7 +225,7 @@ async def test_entity_read_path():
                 ],
                 {scid: source},
                 source_ids_by_config={scid: ("d1",)},
-                event_scores={(scid, hidden_event_id): 0.97},
+                event_scores={(scid, second_event_id): 0.97},
             )
             assert direct_event_graph.events[0].title == "桃园结义"
             assert direct_event_graph.events[0].chunk_id == "chunk-2"
@@ -268,7 +268,7 @@ async def test_entity_read_path():
                 assert await s.get(SourceChunk, "chunk-1") is None
                 assert await s.get(SourceChunk, "chunk-2") is None
                 assert await s.get(SourceEvent, event_id) is None
-                assert await s.get(SourceEvent, hidden_event_id) is None
+                assert await s.get(SourceEvent, second_event_id) is None
                 assert await s.get(Entity, entity_id) is None
 
             empty_source = (await c.post("/api/v1/sources", headers=H, json={"name": "空信源"})).json()

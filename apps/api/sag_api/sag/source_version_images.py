@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import struct
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from itertools import chain
 from pathlib import Path
@@ -16,7 +16,7 @@ from sag_api.core.errors import ValidationError
 from sag_api.core.paths import long_path, sqlite_file_uri
 from sag_api.db.models import Document
 from sag_api.sag import image_vectors as images
-from sag_api.sag.image_index_store import valid_image_vector
+from sag_api.sag.image_index_store import ImageScope, image_index, valid_image_vector
 
 _CACHE = "image-vectors.sqlite3"
 
@@ -24,21 +24,17 @@ _CACHE = "image-vectors.sqlite3"
 def _source_images(source_id: str, publications: dict[str, str], *, vectors: bool) -> Iterator[dict]:
     if not publications:
         return
-    table = images._open_image_table(settings.effective_data_dir, settings.active_vector_generation)
-    if table is None or table.schema.field("vector").type.list_size != settings.effective_embedding_schema_dimensions:
+    index = image_index(settings)
+    if index.dimensions() != settings.effective_embedding_schema_dimensions:
         return
-    document_ids = ", ".join(images._sql_literal(value) for value in publications)
-    query = table.search().where(f"source_id = {images._sql_literal(source_id)} AND document_id IN ({document_ids})")
-    columns = ["document_id", "image_url", "assets_dir", "image_path"]
-    if "input_fingerprint" in table.schema.names:
-        columns.append("input_fingerprint")
+    scope = ImageScope(source_ids=(source_id,), document_ids=tuple(publications))
+    columns = ["document_id", "image_url", "assets_dir", "image_path", "input_fingerprint"]
     if vectors:
         columns.append("vector")
-    for batch in query.select(columns).to_batches(batch_size=128):
-        for row in batch.to_pylist():
-            publication = parse_qs(urlsplit(row["image_url"] or "").query).get("publication", [None])[0]
-            if publication and publications.get(row["document_id"]) == publication:
-                yield row
+    for row in index.rows(scope, columns=tuple(columns)):
+        publication = parse_qs(urlsplit(row["image_url"] or "").query).get("publication", [None])[0]
+        if publication and publications.get(row["document_id"]) == publication:
+            yield row
 
 
 def _capture(root: Path, source_id: str, publications: dict[str, str], vectors: bool) -> bool:
@@ -132,7 +128,7 @@ async def restore_images(
     parsed_paths: dict[str, str],
     *,
     reuse_vectors: bool,
-    parked_digest: str | None = None,
+    verify_cache: Callable[[], None] | None = None,
 ) -> None:
     """Prepare images for fresh or parked IDs before the source switches to them."""
     if not parsed_paths or not images.is_image_embedding_enabled(settings):
@@ -162,12 +158,10 @@ async def restore_images(
                 continue
             cached, fingerprints = {}, {}
             if cache is not None and plan.pending:
-                if parked_digest is not None:
+                if verify_cache is not None:
                     # Verify the archive on first use of a sealed vector during a hot switch.
-                    from sag_api.services.source_version_files import verify
-
-                    await asyncio.to_thread(verify, root, parked_digest)
-                    parked_digest = None
+                    await asyncio.to_thread(verify_cache)
+                    verify_cache = None
                 cached, fingerprints = await asyncio.to_thread(_load_images, cache, old_id)
             await images.index_document_images(
                 **inputs, plan=plan, cached_vectors=cached, cached_fingerprints=fingerprints,

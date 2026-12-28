@@ -20,6 +20,7 @@ RUN npm run build
 
 # ── runner（standalone）────────────────────────────────
 FROM node:24-alpine AS runner
+LABEL org.opencontainers.image.vendor="aimlab"
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
 RUN addgroup -g 1001 -S nodejs && adduser -S nextjs -u 1001

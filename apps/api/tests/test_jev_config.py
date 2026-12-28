@@ -232,7 +232,7 @@ async def test_jev_service_rejects_invalid_explicit_fields_before_persisting(jev
     ],
 )
 async def test_enabling_unavailable_jev_rejects_the_entire_save_without_runtime_changes(
-    jev_config_client, relational_provider, vector_provider, endpoint, expected_code,
+    jev_config_client, relational_provider, vector_provider, endpoint, expected_code, monkeypatch,
 ):
     from sag_api.core.db import SessionLocal
     from sag_api.db.models import Setting
@@ -241,6 +241,15 @@ async def test_enabling_unavailable_jev_rejects_the_entire_save_without_runtime_
     client, headers, resets = jev_config_client
     settings.sag_relational_provider = relational_provider
     settings.sag_vector_provider = vector_provider
+    if vector_provider == "oceanbase":
+        from unittest.mock import AsyncMock
+
+        from aimlab.sag.core.adapters import AdapterRegistry
+
+        # No connection to a local database in settings unit tests.
+        adapter = AdapterRegistry().create_vector_store("oceanbase")
+        monkeypatch.setattr(adapter, "detect_lexical_support", AsyncMock(return_value=False), raising=False)
+        monkeypatch.setattr(AdapterRegistry, "create_vector_store", lambda *args, **kwargs: adapter)
     settings.jev_endpoint = None
     response = await client.put(
         "/api/v1/system/model-config", headers=headers,
@@ -487,7 +496,7 @@ async def test_jev_draft_checks_protocol_without_mutating_saved_configuration(je
     runtime_before = app.state.knowledge_runtime._settings.model_dump()
     reset_count = len(resets)
     transport = JevHttpTransport()
-    monkeypatch.setattr("zleap.sag.core.ai.jev.aiohttp.ClientSession", transport.session)
+    monkeypatch.setattr("aimlab.sag.core.ai.jev.aiohttp.ClientSession", transport.session)
 
     response = await client.post(
         "/api/v1/system/model-config/jev/test", headers=headers,
@@ -527,12 +536,12 @@ async def test_jev_draft_failure_is_bounded_and_does_not_expose_credentials(jev_
     transport = JevHttpTransport()
     transport.status = 401 if failure == "auth" else 200
     transport.malformed = failure == "malformed"
-    monkeypatch.setattr("zleap.sag.core.ai.jev.aiohttp.ClientSession", transport.session)
+    monkeypatch.setattr("aimlab.sag.core.ai.jev.aiohttp.ClientSession", transport.session)
     if failure == "timeout":
         def time_out(**_kwargs):
             raise TimeoutError("synthetic-sensitive-provider-body")
 
-        monkeypatch.setattr("zleap.sag.core.ai.jev.aiohttp.ClientSession", time_out)
+        monkeypatch.setattr("aimlab.sag.core.ai.jev.aiohttp.ClientSession", time_out)
     response = await client.post(
         "/api/v1/system/model-config/jev/test", headers=headers,
         json={"jev_endpoint": "https://draft.example/score", "jev_api_key": "synthetic-draft-key"},
@@ -550,7 +559,7 @@ async def test_jev_draft_without_endpoint_fails_without_network(jev_config_clien
     def forbidden_transport(**_kwargs):
         pytest.fail("Missing JEV endpoint must be rejected before HTTP")
 
-    monkeypatch.setattr("zleap.sag.core.ai.jev.aiohttp.ClientSession", forbidden_transport)
+    monkeypatch.setattr("aimlab.sag.core.ai.jev.aiohttp.ClientSession", forbidden_transport)
     response = await client.post("/api/v1/system/model-config/jev/test", headers=headers, json={"jev_endpoint": None})
     assert response.status_code == 200, response.text
     assert response.json()["ok"] is False

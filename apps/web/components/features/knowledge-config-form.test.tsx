@@ -22,6 +22,11 @@ const config = {
 };
 const provider302Endpoint = "https://api.302.ai/typesafeai/v1/systemone";
 const officialEndpoint = "https://api.typesafe.ai/v1/systemone";
+const lexicalRequired = { reason: "vector_provider_lacks_lexical", message: "Lexical search required" };
+const vectorOnly: Partial<Capabilities> = {
+  vector_provider: "pgvector", search_strategies: ["vector"],
+  search_strategies_disabled: { multi: lexicalRequired, multi_es_fast: lexicalRequired, multi_jev: lexicalRequired },
+};
 let root: Root;
 let container: HTMLDivElement;
 let saved: Record<string, unknown> | undefined;
@@ -273,24 +278,17 @@ describe("JEV knowledge settings", () => {
     expect(tested).toBeUndefined();
   });
   it.each([
-    ["pgvector", "PostgreSQL (pgvector)"],
-    ["oceanbase", "OceanBase"],
-  ])("explains the %s JEV limitation without blocking ordinary settings or rewriting the stored strategy", async (provider, displayName) => {
-    state.capabilities = {
-      vector_provider: provider,
-      search_strategies: ["vector", "multi"],
-      search_strategies_disabled: {
-        multi_jev: { reason: "vector_provider_lacks_lexical", message: "Lexical search required" },
-        multi_es_fast: { reason: "vector_provider_lacks_lexical", message: "Lexical search required" },
-      },
-    };
-    vi.mocked(api.getModelConfig).mockResolvedValue({ ...config, search_strategy: "multi_es_fast", jev_endpoint: "invalid-persisted-endpoint", jev_ranking_timeout_seconds: -1 } as never);
+    ["pgvector", "PostgreSQL (pgvector)", "multi"],
+    ["oceanbase", "OceanBase", "multi_es_fast"],
+  ])("explains the %s vector fallback without rewriting the stored strategy", async (provider, displayName, strategy) => {
+    state.capabilities = { ...vectorOnly, vector_provider: provider };
+    vi.mocked(api.getModelConfig).mockResolvedValue({ ...config, search_strategy: strategy, jev_endpoint: "invalid-persisted-endpoint", jev_ranking_timeout_seconds: -1 } as never);
     await mount();
     expect(container.textContent).toContain(displayName);
     expect(container.textContent).toContain("requires lexical search");
     expect(container.textContent).toContain("Your existing retrieval settings remain unchanged");
     expect(container.textContent).toContain("No database or model changes are needed");
-    expect(container.querySelector("#kb-search-strategy")?.parentElement?.textContent).toContain("Currently using vector retrieval. You can keep using it or select another available strategy.");
+    expect(container.querySelector("#kb-legacy-vector-fallback")?.textContent).toContain("Currently using vector retrieval");
     expect(container.querySelector("#kb-jev-provider")).toBeNull();
     expect(container.querySelector("#kb-jev-endpoint")).toBeNull();
     expect(button("Test JEV connection")).toBeUndefined();
@@ -301,17 +299,15 @@ describe("JEV knowledge settings", () => {
     expect(saved).toMatchObject({ document_extract_concurrency: 12 });
     expect(saved).not.toHaveProperty("search_strategy");
     expect(Object.keys(saved!).filter(key => key.startsWith("jev_"))).toEqual([]);
-    await select("#kb-search-strategy", "Precise");
+    await select("#kb-search-strategy", "Fast (vector)");
     expect(container.querySelector("#kb-legacy-vector-fallback")).toBeNull();
   });
   it("lets a PostgreSQL user switch an unsupported stored JEV mode back to vector", async () => {
-    state.capabilities = {
-      vector_provider: "pgvector", search_strategies: ["vector", "multi"],
-      search_strategies_disabled: { multi_jev: { reason: "vector_provider_lacks_lexical", message: "Lexical search required" } },
-    };
+    state.capabilities = vectorOnly;
     vi.mocked(api.getModelConfig).mockResolvedValue({ ...config, search_strategy: "multi_jev", jev_endpoint: "invalid", jev_model: "", jev_ranking_timeout_seconds: -1 } as never);
     await mount();
-    expect(container.textContent).toContain("Choose Fast (vector) or Precise above and save");
+    expect(container.textContent).toContain("Choose Fast (vector) above and save");
+    expect(container.querySelector("#kb-legacy-vector-fallback")).toBeNull();
     expect(container.textContent).not.toContain("Your existing retrieval settings remain unchanged");
     await select("#kb-search-strategy", "Fast (vector)");
     expect(button("Save and apply").disabled).toBe(false);
@@ -322,16 +318,14 @@ describe("JEV knowledge settings", () => {
   it("disables the JEV option and rejects a draft enable when storage capabilities change", async () => {
     await mount();
     await select("#kb-search-strategy", "JEV");
-    state.capabilities = {
-      vector_provider: "pgvector", search_strategies: ["vector", "multi"],
-      search_strategies_disabled: { multi_jev: { reason: "vector_provider_lacks_lexical", message: "Lexical search required" } },
-    };
+    state.capabilities = vectorOnly;
     await mount();
     expect(button("Save and apply").disabled).toBe(true);
     const trigger = container.querySelector<HTMLElement>("#kb-search-strategy")!;
     await act(async () => trigger.dispatchEvent(pointerEvent("pointerdown")));
-    const jevOption = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.includes("JEV"))!;
-    expect(jevOption.getAttribute("aria-disabled")).toBe("true");
+    const enabled = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')]
+      .filter(item => item.getAttribute("aria-disabled") !== "true");
+    expect(enabled.map(item => item.textContent)).toEqual(["Fast (vector)"]);
     expect(saved).toBeUndefined();
   });
   it.each([["lancedb", "LanceDB"], ["es", "Elasticsearch"]])("keeps the JEV connection controls available with %s", async (provider, displayName) => {
@@ -342,6 +336,7 @@ describe("JEV knowledge settings", () => {
     expect(container.textContent).not.toContain("Currently using vector retrieval");
     expect(container.querySelector("#kb-jev-provider")).not.toBeNull();
     expect(button("Test JEV connection").disabled).toBe(false);
+    await select("#kb-search-strategy", "Precise");
     await select("#kb-search-strategy", "JEV");
     await act(async () => button("Save and apply").click());
     expect(saved).toMatchObject({ search_strategy: "multi_jev", jev_endpoint: provider302Endpoint });

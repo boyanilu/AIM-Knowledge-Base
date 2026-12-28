@@ -4,8 +4,8 @@ import asyncio
 from uuid import uuid4
 
 import pytest
+from aimlab.sag.operations import OperationContext
 from sqlalchemy import delete
-from zleap.sag.operations import OperationContext
 
 from sag_api.core.config import Settings
 from sag_api.core.db import SessionLocal, init_db

@@ -1,7 +1,8 @@
 {
   "name": "sag-web",
+  "author": "aimlab",
   "private": true,
-  "version": "0.0.7",
+  "version": "0.0.8",
   "packageManager": "npm@10.9.2",
   "engines": {
     "node": ">=20"

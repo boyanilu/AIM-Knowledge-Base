@@ -8,6 +8,7 @@ from sag_api.tools.builtin import (
     GetEntityTool,
     GetTimeTool,
     OpenWebPageTool,
+    ReadFormulaImageTool,
     SearchContextTool,
     WebSearchTool,
 )
@@ -45,6 +46,7 @@ class ToolRegistry:
 
 registry = ToolRegistry()
 registry.register(SearchContextTool())
+registry.register(ReadFormulaImageTool())
 registry.register(GetEntityTool())
 registry.register(GetTimeTool())
 registry.register(WebSearchTool())

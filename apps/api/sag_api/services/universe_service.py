@@ -37,7 +37,7 @@ from sag_api.db.models import (
 from sag_api.enums import JobStatus, JobType
 from sag_api.jobs import JobQueue
 from sag_api.sag import EngineManager
-from sag_api.services.retrieval_service import published_document_inputs
+from sag_api.services.retrieval_service import PublicationCheck, published_document_inputs
 from sag_api.services.universe_query import (
     _stable_unit,
     active_overview,
@@ -512,7 +512,8 @@ async def save_exploration(
     entities: list[dict],
     relations: list[dict],
     evidence: list[dict],
-) -> tuple[ExplorationSession, ExplorationStep]:
+    validate: PublicationCheck | None = None,
+) -> tuple[ExplorationSession, ExplorationStep] | None:
     title = query.strip()[:80] or "新探索"
     exploration = ExplorationSession(
         user_id=user_id,
@@ -521,6 +522,9 @@ async def save_exploration(
     )
     session.add(exploration)
     await session.flush()
+    if validate is not None and not await validate():
+        await session.rollback()
+        return None
     step = ExplorationStep(
         session_id=exploration.id,
         query=query,

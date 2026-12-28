@@ -1,5 +1,7 @@
 # AIM Knowledge Base 桌面版
 
+从 0.0.7 原地升级到 0.0.8 时，请沿用原安装目录和向量模型配置。默认本机库可继续查询旧文档、接着原对话提问，无需重新计算向量。首次在某列执行关键词检索时，LanceDB 会更新该列的全文索引，查询可能较慢。升级后可用一条之前查过的问题核对原文和引用。
+
 AIM Knowledge Base 桌面版用 Electron 承载现有 Next.js 工作台，并在本机管理两个随包运行的服务。
 
 - Next.js standalone 本地 Web 运行时；
@@ -41,7 +43,7 @@ Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启�
 
 桌面版仅发布 Windows x64 安装包。请在 [AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-<版本>-win-x64.exe`。正式版会先显示为 Latest，Windows 构建和质量检查通过后才会出现安装包。旧版本可能没有安装包。
 
-- 安装器使用 NSIS，当前未签名，Windows 可能显示“未知发布者”。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 对照同一版本的 `SHA256SUMS.txt`。
+- NSIS 安装器和 Windows「已安装的应用」中的发布方为 `aimlab`。安装器当前未签名，Windows 安全提示仍可能显示“未知发布者”。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 对照同一版本的 `SHA256SUMS.txt`。
 - 客户端后台检查更新。点击“下载更新”后才下载，完成后点击“重启并安装”才安装。普通退出或重启会保留原版本。
 
 ## GitHub 发布流程
@@ -52,7 +54,7 @@ Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启�
 
 ### 手动测试与补发
 
-需要提前验证打包或为支持 Windows 的旧流程补发时，打开 **[Actions → Desktop Release](https://github.com/boyanilu/AIM-Knowledge-Base/actions/workflows/desktop-release.yml) → Run workflow**。可选的 [Desktop Dependency Cache](../../.github/workflows/desktop-dependency-cache.yml) 在 `main` 预热依赖。
+需要提前验证打包或为支持 Windows 的旧流程补发时，打开 **[Actions → Desktop Release](https://github.com/boyanilu/AIM-Knowledge-Base/actions/workflows/desktop-release.yml) → Run workflow**。可选的 [Desktop Dependency Cache](../../.github/workflows/desktop-dependency-cache.yml) 在 `main` 预热依赖。需要比较缓存和打包耗时时，参见 [Windows 发布性能核对](../../docs/desktop-release-performance.md#核对-windows-构建耗时)。
 
 | 运行来源 | `publish_tag` | 结果 |
 | --- | --- | --- |
@@ -91,7 +93,7 @@ node ../../scripts/desktop-update-feed.mjs --verify "v$version" release
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `SAG_DESKTOP_APP_ID` | Windows `io.github.boyanilu.aimkb`，macOS `ai.zleap.sag` | 应用唯一标识；首次公开发布后不得随意修改 |
+| `SAG_DESKTOP_APP_ID` | Windows `io.github.boyanilu.aimkb`，macOS `ai.aimlab.sag` | 应用唯一标识。更新已签名的 macOS 发行版时，显式传入原有的 Bundle ID，避免改变签名身份。 |
 | `SAG_DESKTOP_API_PORT` | `8000` | 本地 API 首选端口，运行时自动处理冲突 |
 | `SAG_DESKTOP_WEB_PORT` | `32100` | 本地 Web 首选端口；被占用时向后寻找可用端口 |
 | `SAG_UPDATE_GITHUB_REPOSITORY` | 未设置 | GitHub 更新源，格式 `owner/repository`。正式流水线传入 `boyanilu/AIM-Knowledge-Base` |
@@ -99,7 +101,11 @@ node ../../scripts/desktop-update-feed.mjs --verify "v$version" release
 | `SAG_DESKTOP_PYTHON` | `apps/api/.venv` 中的 Python | 构建 sidecar 使用的解释器 |
 | `SAG_PYTHON_DIST_DIR` | API 默认冻结产物目录 | 复用 CI 中已构建的 sidecar |
 
-Windows 桌面壳和安装器使用 `assets/aim.png`、`assets/aim.ico`，本地工作台使用同源的 `apps/web/public/aim-kb.png`。Windows 资源打包会排除普通 Web 的徽标。
+桌面端与网页端统一显示「火箭设计知识库」。智能体名称由 [DSH 品牌插件](../../integrations/dsh-brand/README.md)单独设置。
+
+本地工作台沿用网页端的[商火标志](../web/public/shanghuo-emblem.png)、侧栏名称和版本号。启动页、工作区窗口和应用图标使用同一标志的 [PNG 版本](assets/shanghuo.png)，打包时由 electron-builder 生成系统和安装器图标。
+
+Windows 的桌面和开始菜单快捷方式显示「火箭设计知识库」。可执行文件、安装目录、用户配置目录和更新通道沿用 AIM Knowledge Base，升级时无需迁移数据。
 
 本机窗口通过受限的 preload 获取实际 API 地址。已有服务占用首选 API 端口时，主进程将空闲端口同时传给窗口、API 和 DSH。远程工作区继续使用各自的服务器和独立会话。
 
@@ -128,7 +134,7 @@ Windows 桌面壳和安装器使用 `assets/aim.png`、`assets/aim.ico`，本地
 - 旧版 AIM 已在 `%APPDATA%\AIM Knowledge Base\.data\` 存有知识库、所选目录还没有知识库时，继续从原位置读写，沿用旧版配置和日志目录。所选目录中已有知识库时优先使用它。不会自动导入 SAG、开发环境或远程服务器的数据。
 - 运行密钥、登录状态、工作区连接和本机端口授权仍由 Windows 用户配置 `%APPDATA%\AIM Knowledge Base\` 管理。需要完整备份时，请退出应用并一并备份实际数据目录、配置和用户配置，妥善保管其中的凭据。
 
-从 0.0.6 原地升级到 0.0.7 时，保留原有目录名即可。桌面端会将上传目录的绝对路径传给本机 API。旧文档、历史对话图片和快照仍从原位置读取，新文档和快照使用较短的 Base32 目录名。[两种目录可以共存](../../docs/document-storage-plan.md#原地升级)，无需搬动文件或重建索引。
+从 0.0.6 原地升级到 0.0.7 时，保留原有目录名即可。桌面端会将上传目录的绝对路径传给本机 API。旧文档、历史对话图片和快照仍从原位置读取，新文档和快照使用较短的 Base32 目录名。[两种目录可以共存](../../docs/document-storage.md#原地升级)，无需搬动文件或重建索引。
 
 macOS 继续使用 `~/Library/Application Support/SAG/`。直接运行 Windows 的 `win-unpacked` 仍使用用户配置目录，以免重新打包覆盖数据。
 

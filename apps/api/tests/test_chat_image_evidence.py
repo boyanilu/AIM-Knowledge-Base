@@ -6,7 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from zleap.sag.db.models import SourceChunk
+from aimlab.sag.db.models import SourceChunk
+from aimlab.sag.exceptions import AIAuthError, AIInvalidRequestError, AITransientError
 
 from sag_agent import ModelChunk, ToolCall
 from sag_api.core.db import SessionLocal
@@ -45,12 +46,17 @@ def test_panel_needs_a_unique_local_marker_and_legend():
     assert read(_GROUP.replace("book.assets", "different.assets")) == []
 
 
+async def _switch_embedding(manager, **updates):
+    # publication_body already opened a runtime. Use the same reset as a model or generation change in settings.
+    await manager.apply_settings(manager.settings.model_copy(update=updates), reset_engines=True)
+
+
 @pytest.fixture
 async def picture(publication_body, monkeypatch):
     manager, source, doc = publication_body
-    settings = manager.settings
-    monkeypatch.setattr(settings, "embedding_model", "qwen3-vl-embedding")
-    monkeypatch.setattr(settings, "embedding_base_url", "https://embedding.invalid/v1")
+    await _switch_embedding(
+        manager, embedding_model="qwen3-vl-embedding", embedding_base_url="https://embedding.invalid/v1",
+    )
     hit = image_vectors.ImageSearchHit(
         id="image", source_id=source.id, document_id=doc.id, publication_id=doc.sag_source_id,
         assets_dir=_ASSETS, image_path=_PATH, caption="", heading="样品说明", score=0.81,
@@ -122,7 +128,7 @@ async def test_image_only_first_lookup_ignores_model_guess_and_reuses_original(p
                 if change == "hidden":
                     visible.return_value = []
                 elif change == "generation":
-                    ctx.engine_manager.settings.active_vector_generation = "b" * 32
+                    await _switch_embedding(ctx.engine_manager, active_vector_generation="b" * 32)
                 yield ModelChunk(text_delta="蓝色样品 [1]", finish_reason="stop")
 
     events = [event async for event in agent_service.generate_stream(
@@ -306,7 +312,7 @@ async def test_terminal_rechecks_image_to_text_even_when_all_pictures_filtered(p
             if change == "hidden":
                 visible.return_value = []
             elif change == "generation":
-                ctx.engine_manager.settings.active_vector_generation = "c" * 32
+                await _switch_embedding(ctx.engine_manager, active_vector_generation="c" * 32)
             else:
                 async with SessionLocal() as session:
                     current = await session.get(Document, doc.id)
@@ -694,7 +700,7 @@ async def test_primary_lookup_resets_when_publication_or_generation_changes(pict
     tool = builtin.SearchContextTool()
     first = await tool.invoke({"query": "猜测"}, ctx)
     assert first.data["image_count"] == 1
-    ctx.engine_manager.settings.active_vector_generation = "a" * 32
+    await _switch_embedding(ctx.engine_manager, active_vector_generation="a" * 32)
     second = await tool.invoke({"query": "改写"}, ctx)
     assert image_vectors.search_images.await_args.kwargs["generation"] == "a" * 32
     assert second.data["image_count"] == 1
@@ -712,7 +718,7 @@ async def test_primary_lookup_resets_when_publication_or_generation_changes(pict
 async def test_missing_image_capability_never_replaces_image_only_with_a_guess(picture, reason):
     ctx, _, _ = picture
     if reason == "disabled":
-        ctx.engine_manager.settings.embedding_model = "text-only"
+        await _switch_embedding(ctx.engine_manager, embedding_model="text-only")
     elif reason == "attachment_unavailable":
         ctx.attachments[0].pop("path")
     else:
@@ -751,7 +757,17 @@ async def test_dual_retry_reuses_success_and_vector_and_merges_by_asset(picture)
     assert [call.args[1] for call in image_vectors.search_images.await_args_list] == [[1.0], [2.0], [2.0]]
 
 
-@pytest.mark.parametrize("failure,expected", [(OSError(), 2), (FileNotFoundError(), 1), (ValueError(), 1)])
+@pytest.mark.parametrize(
+    "failure,expected",
+    [
+        (OSError(), 2), (FileNotFoundError(), 1), (ValueError(), 1),
+        (AIInvalidRequestError(details={"status_code": 400}), 1),
+        (AIAuthError(details={"status_code": 401}), 1),
+        (AIAuthError(details={"status_code": 403}), 1),
+        (AITransientError(details={"status_code": 429}), 2),
+        (AITransientError(details={"status_code": 503}), 2),
+    ],
+)
 async def test_failed_initial_image_does_not_allow_guesses_or_unbounded_retries(picture, failure, expected):
     ctx, _, _ = picture
     image_vectors.embed_query_vector.side_effect = failure

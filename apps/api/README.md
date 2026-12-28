@@ -1,12 +1,12 @@
 # sag-api
 
-sag 的后端服务：FastAPI + `zleap-sag`。
+sag 的后端服务：FastAPI + `aimlab-sag`。
 
 ## 分层
 
 | 层 | 目录 | 职责 |
 |---|---|---|
-| 适配层 | `sag_api/sag/` | 按信源管理 `zleap-sag` 引擎实例，提供查询接口 |
+| 适配层 | `sag_api/sag/` | 按信源管理 `aimlab-sag` 引擎实例，提供查询接口 |
 | 连接器 | `sag_api/connectors/` | 采集抽象 + 注册表（文件上传 → 动态同步） |
 | 文档解析 | `sag_api/parsing/` | Markdown 直通；PDF 优先 MinerU、失败自动回退；`anydoc` 模式本机转换 DOCX/PPTX/EPUB/PDF/CSV（`parsing/anydoc.py`）；Excel 与其余格式由 MarkItDown 转换 |
 | 任务队列 | `sag_api/jobs/` | 后台处理编排（ingest → extract 状态机） |
@@ -20,13 +20,6 @@ sag 的后端服务：FastAPI + `zleap-sag`。
 
 ## 运行
 
-```bash
-python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
-cp .env.example .env
-uvicorn sag_api.main:app --reload --host 0.0.0.0 --port 8000
-```
+按[本地启动命令](../../docs/startup.md#api-后端8000)启动 API。首次运行先按该页顶部的说明安装依赖。已有的 `apps/api/.env` 包含当前实例的数据目录和连接设置，请保留它。
 
-文档 UI：http://localhost:8000/docs
-
-也可以在仓库根目录运行 `make api`。开发服务器默认监听全部本机网卡，便于从局域网地址访问 Web；生产环境请通过反向代理与访问控制暴露服务。
+启动后打开[就绪检查](http://127.0.0.1:8000/api/v1/system/ready)或[交互式接口文档](http://127.0.0.1:8000/docs)。在使用 POSIX shell 的开发环境中，也可以从仓库根目录运行 `make api`，该命令监听所有本机网卡。

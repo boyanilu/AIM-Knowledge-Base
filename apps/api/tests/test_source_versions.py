@@ -455,6 +455,25 @@ async def test_failed_switch_never_replaces_current_publication(workspace, monke
         engine.drop_partition.assert_awaited_once()
 
 
+async def test_file_cleanup_retry_does_not_delete_the_partition_twice(workspace, monkeypatch):
+    ws = workspace
+    partition = new_id()
+    async with ws.sessions() as session:
+        source = await session.get(Source, "source")
+        resource = cleanup.retire_partition(session, source.id, partition, [])
+        resource.documents = {"retired": new_id()}
+        await session.commit()
+        with monkeypatch.context() as patch:
+            patch.setattr(cleanup, "_remove_files", Mock(side_effect=PermissionError("busy")))
+            with pytest.raises(PermissionError):
+                await cleanup.collect_resource(session, source, resource, ws.manager)
+        await session.refresh(resource)
+        assert resource.partition_id is None and resource.documents
+        monkeypatch.setattr(cleanup, "_remove_files", Mock())
+        await cleanup.collect_resource(session, source, resource, ws.manager)
+        engine.drop_partition.assert_awaited_once_with(ws.manager, source, partition, resource_id=resource.id)
+
+
 async def test_unpublished_archive_and_failed_deletion_are_retried(workspace, monkeypatch):
     ws = workspace
     saved = await ws.complete()
@@ -567,7 +586,7 @@ async def test_delete_source_sweeps_both_active_and_parked_ranges(workspace):
     await ws.complete()
     await ws.complete(first)
     manager = AsyncMock()
-    manager._settings = settings
+    manager.settings = settings
     manager.delete_data.side_effect = lambda request, **_: deletion_receipt(request)
     async with ws.sessions() as session:
         source = await session.get(Source, "source")

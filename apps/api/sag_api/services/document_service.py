@@ -14,8 +14,6 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from zleap.sag.operations import OperationResult, ProcessSourceRequest
-from zleap.sag.pipeline import ChunkSetRef, EventSetRef
 
 from sag_api.core.errors import ConflictError, DocumentRestartRequiredError, NotFoundError, ValidationError
 from sag_api.core.paths import absolute_path, long_path, resolved_path, storage_id
@@ -31,6 +29,7 @@ from sag_api.sag.document_identity import processing_identity_restart_reason
 from sag_api.sag.document_vector_identity import record_document_vector_identity
 from sag_api.sag.dto import extraction_display_percent
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
+from sag_api.sag.operations import OperationResult, ProcessSourceRequest, document_references
 from sag_api.services.document_image_artifacts import image_checkpoint_matches
 from sag_api.services.document_image_artifacts import published_asset_image as published_asset_image
 from sag_api.services.document_images import image_checkpoint, owns_image_phase, vector_target
@@ -804,10 +803,7 @@ async def publish_document_result(
         return document.sag_source_id == result.source_id and (
             job.status == JobStatus.SUCCEEDED or owns_image_phase(document, job)
         )
-    chunks = ChunkSetRef.model_validate(result.result["chunk_ref"])
-    events = EventSetRef.model_validate(result.result["event_ref"])
-    if chunks.source_id != result.source_id or events.source_id != result.source_id:
-        raise ConflictError("文档结果引用与输入不一致")
+    chunks, events = document_references(result)
     target = target or job.payload.get("vector_target")
     checkpoint = (
         image_checkpoint(job, result.operation_id, result.source_id, target)
@@ -978,7 +974,7 @@ async def reconcile_document_receipt(
 
     async with document_vector_publication(session, admitted_writer=lease_lost is not None):
         bound = job.payload.get("vector_target")
-        runtime = getattr(engine_manager, "settings", None) or getattr(engine_manager, "_settings", None)
+        runtime = getattr(engine_manager, "settings", None)
         target = vector_target(runtime) if runtime is not None else bound
         if bound is not None and target != bound:
             raise DocumentRestartRequiredError("resume_configuration_changed")

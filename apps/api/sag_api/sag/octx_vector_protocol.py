@@ -9,9 +9,9 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from aimlab.sag.core.adapters import Capability, has_capability
+from aimlab.sag.multimodal import is_qwen_vl_embedding
 from octx import vector_profile_fingerprint
-
-from sag_api.core.embedding_policy import is_qwen_vl_embedding
 
 logger = logging.getLogger(__name__)
 
@@ -64,26 +64,6 @@ _VECTOR_IDENTITY_STATE_KEY = "octx_vector_identity_state"
 _EMPTY = "empty"
 _KNOWN = "known"
 _MIXED = "mixed"
-
-
-def _vector_backend(vector_store: Any) -> Any:
-    """Return the provider behind runtime limit and compatibility wrappers."""
-    backend = vector_store
-    seen: set[int] = set()
-    while id(backend) not in seen:
-        seen.add(id(backend))
-        inner = getattr(backend, "inner", None)
-        if inner is not None:
-            backend = inner
-            continue
-        raw = getattr(backend, "_raw", None)
-        if callable(raw):
-            unwrapped = raw()
-            if unwrapped is not backend:
-                backend = unwrapped
-                continue
-        break
-    return backend
 
 
 def _canonical_text(value: object) -> str:
@@ -398,20 +378,20 @@ def _normalize_arrow_vector_column(vectors: Any):
     import pyarrow.compute as pc
 
     if vectors.null_count:
-        raise ValueError("LanceDB vector column contains null values")
+        raise ValueError("Stored vector column contains null values")
     if pa.types.is_fixed_size_list(vectors.type):
         if not pa.types.is_float32(vectors.type.value_type):
-            raise ValueError("LanceDB vector column must use float32")
+            raise ValueError("Stored vector column must use float32")
         return vectors
     if not (pa.types.is_list(vectors.type) or pa.types.is_large_list(vectors.type)):
-        raise ValueError("LanceDB vector column has an unsupported type")
+        raise ValueError("Stored vector column has an unsupported type")
     if not pa.types.is_float32(vectors.type.value_type):
-        raise ValueError("LanceDB vector column must use float32")
+        raise ValueError("Stored vector column must use float32")
     lengths = pc.list_value_length(vectors)
     minimum = pc.min(lengths).as_py()
     maximum = pc.max(lengths).as_py()
     if minimum is None or minimum < 1 or minimum != maximum:
-        raise ValueError("LanceDB vector column has inconsistent dimensions")
+        raise ValueError("Stored vector column has inconsistent dimensions")
     return pa.FixedSizeListArray.from_arrays(vectors.flatten(), int(minimum))
 
 
@@ -443,7 +423,37 @@ def _role_records(workspace: Path) -> dict[str, list[tuple[str, dict[str, Any]]]
     }
 
 
-async def _iter_lancedb_vector_batches(
+async def _fetch_vector_fields(
+    vector_store: Any,
+    index: str,
+    record_ids: list[str],
+    fields: list[str],
+    *,
+    routing: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Small projections for validation and older public adapter implementations."""
+    if not record_ids:
+        return {}
+    reader = getattr(vector_store, "read_vector_batches", None)
+    if callable(reader):
+        rows = {}
+        async for batch in reader(
+            index, [name for name in fields if name != "data_source_id"],
+            ids=record_ids, data_source_id=routing, batch_size=len(record_ids),
+        ):
+            for row in batch.to_pylist():
+                rows[row["id"]] = row
+        return rows
+    custom = getattr(vector_store, "fetch_vector_fields", None)
+    if callable(custom):
+        return dict(await custom(index, record_ids, fields))
+    return {
+        row.id: {name: row.vectors.get(name, row.payload.get(name)) for name in ("data_source_id", *fields)}
+        for row in await vector_store.get_many(index, record_ids)
+    }
+
+
+async def _iter_vector_batches(
     vector_store: Any,
     index: str,
     vector_field: str,
@@ -454,112 +464,77 @@ async def _iter_lancedb_vector_batches(
     manifest: Any = None,
     records_by_local_id: dict[str, tuple[str, dict[str, Any]]] | None = None,
 ):
-    """Stream one LanceDB role in a single query without Python vector values."""
+    """Keep OCTX ID and recipe mapping here. Storage owns projections and partition scans."""
     import pyarrow as pa
     import pyarrow.compute as pc
-    from lancedb.query import ColumnOrdering
 
-    table = await vector_store._open_table(index)
-    if table is None:
-        return
-    if routing:
-        escaped_routing = routing.replace("'", "''")
-        predicate = f"data_source_id = '{escaped_routing}'"
-    else:
-        if records_by_local_id is None:
-            raise ValueError("LanceDB manifest export requires source routing")
-        record_ids = records_by_local_id.keys()
-        quoted = ",".join("'" + record_id.replace("'", "''") + "'" for record_id in record_ids)
-        predicate = f"id IN ({quoted})"
-    query = (
-        table.query()
-        .where(predicate)
-        .select(["id", vector_field])
-        .order_by([ColumnOrdering(column_name="id")])
-    )
-    reader = await query.to_batches(max_batch_length=batch_size)
     seen: set[str] = set()
-    async for batch in reader:
+
+    async def read_batches():
+        if routing and has_capability(vector_store, Capability.VECTOR_SCAN):
+            async for batch in vector_store.read_vector_batches(
+                index, [vector_field], data_source_id=routing, batch_size=batch_size,
+            ):
+                yield batch
+            return
+
+        if manifest is not None:
+            groups = (
+                [local_id for local_id, _, _ in group]
+                for group in manifest.iter_batches(role, batch_size=batch_size)
+            )
+        else:
+            local_ids = list(records_by_local_id or {})
+            groups = (local_ids[offset:offset + batch_size] for offset in range(0, len(local_ids), batch_size))
+        for keys in groups:
+            # Manifest pages and dictionary keys are disjoint. Retain deduplication
+            # across Arrow chunks of one read without retaining the entire manifest.
+            seen.clear()
+            reader = getattr(vector_store, "read_vector_batches", None)
+            if callable(reader):
+                async for batch in reader(
+                    index, [vector_field], ids=keys, data_source_id=routing, batch_size=batch_size,
+                ):
+                    yield batch
+            else:
+                rows = await _fetch_vector_fields(vector_store, index, keys, [vector_field], routing=routing)
+                values = [_float_vector(rows[key][vector_field]) for key in keys]
+                yield pa.record_batch({
+                    "id": keys,
+                    "data_source_id": [rows[key].get("data_source_id", routing) for key in keys],
+                    vector_field: _vector_array(values, dimension=len(values[0])),
+                })
+
+    async for batch in read_batches():
         ids = [str(value) for value in batch.column("id").to_pylist()]
         if manifest is not None:
             selected = manifest.lookup(role, ids)
         else:
             assert records_by_local_id is not None
             selected = {
-                local_id: (
-                    records_by_local_id[local_id][0],
-                    input_sha256(render_role_input(role, records_by_local_id[local_id][1])),
+                key: (
+                    records_by_local_id[key][0],
+                    input_sha256(render_role_input(role, records_by_local_id[key][1])),
                 )
-                for local_id in ids
-                if local_id in records_by_local_id
+                for key in ids if key in records_by_local_id
             }
-        batch_seen: set[str] = set()
-        positions: list[int] = []
-        for position, record_id in enumerate(ids):
-            if record_id not in selected or record_id in seen or record_id in batch_seen:
+        positions = []
+        partitions = batch.column("data_source_id").to_pylist()
+        for position, key in enumerate(ids):
+            if key not in selected or key in seen or (routing and partitions[position] != routing):
                 continue
-            batch_seen.add(record_id)
+            seen.add(key)
             positions.append(position)
-        selected_ids = [ids[position] for position in positions]
-        if not selected_ids:
+        if not positions:
             continue
-        seen.update(selected_ids)
-        vectors = _normalize_arrow_vector_column(batch.column(vector_field))
+        vectors = batch.column(vector_field)
         if len(positions) != batch.num_rows:
             vectors = pc.take(vectors, pa.array(positions, type=pa.int32()))
-        yield [selected[local_id] for local_id in selected_ids], vectors
-
-
-async def _fetch_vector_fields(
-    vector_store: Any,
-    index: str,
-    record_ids: list[str],
-    fields: list[str],
-    *,
-    routing: str | None = None,
-) -> dict[str, dict[str, Any]]:
-    custom = getattr(vector_store, "fetch_vector_fields", None)
-    if callable(custom):
-        return dict(await custom(index, record_ids, fields))
-    backend = _vector_backend(vector_store)
-    custom = getattr(backend, "fetch_vector_fields", None)
-    if callable(custom):
-        return dict(await custom(index, record_ids, fields))
-    module = type(backend).__module__
-    if module.endswith("lancedb_store"):
-        table = await backend._open_table(index)
-        if table is None:
-            return {}
-        quoted = ",".join("'" + record_id.replace("'", "''") + "'" for record_id in record_ids)
-        rows = await table.query().where(f"id IN ({quoted})").select(["id", *fields]).to_list()
-        return {str(row["id"]): dict(row) for row in rows}
-    if module.endswith(("pgvector_store", "oceanbase_store")):
-        from sqlalchemy import bindparam, text
-
-        quote = '"' if module.endswith("pgvector_store") else "`"
-        columns = ", ".join(f"{quote}{field}{quote}" for field in fields)
-        statement = text(
-            f"SELECT {quote}id{quote}, {columns} FROM {quote}{index}{quote} WHERE {quote}id{quote} IN :record_ids"
-        ).bindparams(bindparam("record_ids", expanding=True))
-        async with backend._engine().connect() as connection:
-            result = await connection.execute(statement, {"record_ids": record_ids})
-            return {str(row._mapping["id"]): dict(row._mapping) for row in result}
-    client = getattr(backend, "client", None)
-    mget = getattr(client, "mget", None)
-    if callable(mget):
-        documents = [
-            {
-                "_id": record_id,
-                "_source": fields,
-                **({"routing": routing} if routing else {}),
-            }
-            for record_id in record_ids
-        ]
-        response = await mget(index=index, docs=documents)
-        return {
-            str(item["_id"]): dict(item.get("_source") or {}) for item in response.get("docs", []) if item.get("found")
-        }
-    return {}
+        vectors = _normalize_arrow_vector_column(vectors)
+        values = vectors.flatten()
+        if values.null_count or not pc.all(pc.is_finite(values)).as_py():
+            raise ValueError("Invalid stored vector")
+        yield [selected[ids[position]] for position in positions], vectors
 
 
 async def write_existing_vector_payload(
@@ -589,12 +564,6 @@ async def write_existing_vector_payload(
     vectors_dir.mkdir(exist_ok=False)
     profiles: list[dict[str, Any]] = []
     written_roles: set[str] = set()
-    try:
-        vector_backend = _vector_backend(vector_store)
-    except Exception as error:
-        logger.warning("OCTX vector backend inspection failed error=%s", error)
-        vector_backend = vector_store
-    lance_arrow_native = type(vector_backend).__module__.endswith("lancedb_store")
     manifest = VectorExportManifest(manifest_path) if manifest_path is not None else None
     role_rows = _role_records(root) if manifest is None else {role: [] for role in ROLE_TARGETS}
     try:
@@ -611,157 +580,72 @@ async def write_existing_vector_payload(
             schema = None
             dimension: int | None = None
             complete = True
+            completed = 0
             try:
-                if lance_arrow_native:
-                    rows_by_local_id = None if manifest is not None else {
-                        role_sources[record_id]: (record_id, record)
-                        for record_id, record in rows
-                    }
-                    completed = 0
-                    vector_batches = _iter_lancedb_vector_batches(
-                        vector_backend,
-                        index,
-                        vector_field,
-                        role=role,
-                        routing=routing,
-                        batch_size=batch_size,
-                        manifest=manifest,
-                        records_by_local_id=rows_by_local_id,
-                    )
-                    async for output_records, vector_values in vector_batches:
-                        if on_progress is not None:
-                            await on_progress(
-                                {
-                                    "phase": "vectors",
-                                    "kind": role,
-                                    "completed": completed,
-                                    "total": total,
-                                }
-                            )
-                        current_dimension = vector_values.type.list_size
-                        if dimension is None:
-                            dimension = current_dimension
-                            schema = pa.schema(
-                                [
-                                    pa.field("record_id", pa.string(), nullable=False),
-                                    pa.field("input_sha256", pa.string(), nullable=False),
-                                    pa.field("vector", pa.list_(pa.float32(), dimension), nullable=False),
-                                ]
-                            )
-                            writer = ipc.new_file(sink, schema)
-                        if current_dimension != dimension:
-                            complete = False
-                            break
-                        assert writer is not None and schema is not None
-                        writer.write_batch(
-                            pa.RecordBatch.from_arrays(
-                                [
-                                    pa.array([record_id for record_id, _ in output_records], type=pa.string()),
-                                    pa.array([input_hash for _, input_hash in output_records], type=pa.string()),
-                                    vector_values,
-                                ],
-                                schema=schema,
-                            )
+                rows_by_local_id = None if manifest is not None else {
+                    role_sources[record_id]: (record_id, record)
+                    for record_id, record in rows
+                }
+                vector_batches = _iter_vector_batches(
+                    vector_store,
+                    index,
+                    vector_field,
+                    role=role,
+                    routing=routing,
+                    batch_size=batch_size,
+                    manifest=manifest,
+                    records_by_local_id=rows_by_local_id,
+                )
+                async for output_records, vector_values in vector_batches:
+                    if on_progress is not None:
+                        await on_progress(
+                            {
+                                "phase": "vectors",
+                                "kind": role,
+                                "completed": completed,
+                                "total": total,
+                            }
                         )
-                        completed += len(output_records)
-                        if on_progress is not None:
-                            await on_progress(
-                                {
-                                    "phase": "vectors",
-                                    "kind": role,
-                                    "completed": completed,
-                                    "total": total,
-                                }
-                            )
-                        del vector_values, output_records
-                        gc.collect()
-                        pa.default_memory_pool().release_unused()
-                    if completed != total:
-                        complete = False
-                else:
-                    if manifest is not None:
-                        batches = enumerate(manifest.iter_batches(role, batch_size=batch_size))
-                    else:
-                        batches = enumerate(
-                            rows[offset : offset + batch_size]
-                            for offset in range(0, len(rows), batch_size)
-                        )
-                    completed = 0
-                    for _, raw_batch in batches:
-                        if manifest is not None:
-                            local_ids = [local_id for local_id, _, _ in raw_batch]
-                            output_records = [(record_id, input_hash) for _, record_id, input_hash in raw_batch]
-                            batch = None
-                        else:
-                            batch = raw_batch
-                            local_ids = [role_sources[record_id] for record_id, _ in batch]
-                            output_records = [
-                                (record_id, input_sha256(render_role_input(role, record)))
-                                for record_id, record in batch
+                    current_dimension = vector_values.type.list_size
+                    if dimension is None:
+                        dimension = current_dimension
+                        schema = pa.schema(
+                            [
+                                pa.field("record_id", pa.string(), nullable=False),
+                                pa.field("input_sha256", pa.string(), nullable=False),
+                                pa.field("vector", pa.list_(pa.float32(), dimension), nullable=False),
                             ]
-                        if on_progress is not None:
-                            await on_progress(
-                                {
-                                    "phase": "vectors",
-                                    "kind": role,
-                                    "completed": completed,
-                                    "total": total,
-                                }
-                            )
-                        stored = await _fetch_vector_fields(
-                            vector_store,
-                            index,
-                            local_ids,
-                            [vector_field],
-                            routing=routing,
                         )
-                        if any(
-                            local_id not in stored or stored[local_id].get(vector_field) is None
-                            for local_id in local_ids
-                        ):
-                            complete = False
-                            break
-                        values = [_float_vector(stored[local_id][vector_field]) for local_id in local_ids]
-                        current_dimension = len(values[0])
-                        if dimension is None:
-                            dimension = current_dimension
-                            schema = pa.schema(
-                                [
-                                    pa.field("record_id", pa.string(), nullable=False),
-                                    pa.field("input_sha256", pa.string(), nullable=False),
-                                    pa.field("vector", pa.list_(pa.float32(), dimension), nullable=False),
-                                ]
-                            )
-                            writer = ipc.new_file(sink, schema)
-                        if current_dimension != dimension or any(len(vector) != dimension for vector in values):
-                            complete = False
-                            break
-                        assert writer is not None and schema is not None
-                        writer.write_batch(
-                            pa.RecordBatch.from_arrays(
-                                [
-                                    pa.array([record_id for record_id, _ in output_records], type=pa.string()),
-                                    pa.array([input_hash for _, input_hash in output_records], type=pa.string()),
-                                    _vector_array(values, dimension=dimension),
-                                ],
-                                schema=schema,
-                            )
-                        )
-                        completed += len(output_records)
-                        if on_progress is not None:
-                            await on_progress(
-                                {
-                                    "phase": "vectors",
-                                    "kind": role,
-                                    "completed": completed,
-                                    "total": total,
-                                }
-                            )
-                        del stored, values, output_records
-                        gc.collect()
-                        pa.default_memory_pool().release_unused()
-                    if completed != total:
+                        writer = ipc.new_file(sink, schema)
+                    if current_dimension != dimension:
                         complete = False
+                        break
+                    assert writer is not None and schema is not None
+                    writer.write_batch(
+                        pa.RecordBatch.from_arrays(
+                            [
+                                pa.array([record_id for record_id, _ in output_records], type=pa.string()),
+                                pa.array([input_hash for _, input_hash in output_records], type=pa.string()),
+                                vector_values,
+                            ],
+                            schema=schema,
+                        )
+                    )
+                    completed += len(output_records)
+                    if on_progress is not None:
+                        await on_progress(
+                            {
+                                "phase": "vectors",
+                                "kind": role,
+                                "completed": completed,
+                                "total": total,
+                            }
+                        )
+                    del vector_values, output_records
+                    gc.collect()
+                    pa.default_memory_pool().release_unused()
+                if completed != total:
+                    complete = False
             except Exception as error:
                 complete = False
                 logger.warning("OCTX vector role export skipped role=%s error=%s", role, error)

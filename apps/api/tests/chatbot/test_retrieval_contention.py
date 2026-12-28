@@ -16,13 +16,14 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from sag_api.api.v1.chatbot import save_config
+from sag_api.core import chatbot_runtime as rt
 from sag_api.core import db
 from sag_api.core.chatbot_config import Environment, Update
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal, init_db
 from sag_api.generation.chatbot import QueryLLM
 from sag_api.sag.engine_manager import EngineManager
-from sag_api.services import chatbot_service as rt
+from sag_api.sag.query_adapters import ScopedAdapter
 from sag_api.tools.base import ToolContext
 from sag_api.tools.builtin import SearchContextTool
 from tests.document_requests import process_test_input
@@ -277,9 +278,9 @@ async def test_search_during_extraction(
 
 @pytest.mark.asyncio
 async def test_saved_query_embedding_can_still_wait_for_shared_engine_capacity(monkeypatch):
-    from zleap.sag.config import RuntimeLimits
-    from zleap.sag.core.adapters.limited import LimitedEmbeddingAdapter
-    from zleap.sag.runtime import RuntimeGovernor, RuntimeResource
+    from aimlab.sag.config import RuntimeLimits
+    from aimlab.sag.core.adapters.limited import LimitedEmbeddingAdapter
+    from aimlab.sag.runtime import RuntimeGovernor, RuntimeResource
 
     stock = settings.model_copy(deep=True)
     stock.embedding_schema_dimensions = 16
@@ -296,7 +297,7 @@ async def test_saved_query_embedding_can_still_wait_for_shared_engine_capacity(m
 
     original = SimpleNamespace(generate=original_embedding)
     query_provider = SimpleNamespace(generate=AsyncMock(return_value=vector), close=AsyncMock())
-    embedding = LimitedEmbeddingAdapter(rt.ScopedAdapter(original, "embedding"), governor)
+    embedding = LimitedEmbeddingAdapter(ScopedAdapter(original, "embedding"), governor)
     durable = asyncio.create_task(embedding.generate("document"))
     query = None
     try:

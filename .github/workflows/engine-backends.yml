@@ -1,0 +1,123 @@
+name: Engine backends
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LITELLM_LOCAL_MODEL_COST_MAP: "True"
+  SAG_E2E_ENGINE_DATABASE: ci_engine
+  SAG_E2E_ENGINE_PASSWORD: local-ci-engine-only
+  UV_HTTP_RETRIES: "5"
+  UV_HTTP_TIMEOUT: "60"
+
+defaults:
+  run:
+    working-directory: apps/api
+
+jobs:
+  elasticsearch:
+    name: PostgreSQL and MySQL with Elasticsearch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: ci_engine
+          POSTGRES_USER: aim_ci
+          POSTGRES_PASSWORD: local-ci-engine-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U aim_ci -d ci_engine"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.0.39
+        env:
+          MYSQL_DATABASE: ci_engine
+          MYSQL_USER: aim_ci
+          MYSQL_PASSWORD: local-ci-engine-only
+          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd "mysqladmin ping --host=127.0.0.1 --user=aim_ci --password=local-ci-engine-only"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      es:
+        image: elasticsearch:8.11.3
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: "false"
+          ingest.geoip.downloader.enabled: "false"
+          ES_JAVA_OPTS: -Xms512m -Xmx512m -XX:ActiveProcessorCount=2
+        ports:
+          - 9200/tcp
+        options: >-
+          --health-cmd "curl -fsS http://127.0.0.1:9200/_cluster/health"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install uv==0.13.7
+      - run: uv sync --frozen --python 3.12 --extra dev --extra postgres --extra mysql --extra es
+      - name: Compare Docker's selected drivers and hashes with the API lock
+        run: |
+          docker build --target dependencies --build-arg SAG_API_EXTRAS=postgres,mysql,es -t aim-api-deps .
+          uv export --offline --locked --no-dev --no-emit-project --no-header --no-annotate \
+            --extra postgres --extra mysql --extra es > "$RUNNER_TEMP/expected.txt"
+          docker run --rm --network none aim-api-deps cat requirements.txt | diff -u "$RUNNER_TEMP/expected.txt" -
+      - name: Ingest, reopen, search and delete on both SQL backends
+        env:
+          SAG_E2E_ENGINE_BACKENDS: postgres,mysql
+          SAG_E2E_ENGINE_USER: aim_ci
+          SAG_E2E_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
+          SAG_E2E_MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
+          SAG_E2E_ES_PORT: ${{ job.services.es.ports['9200'] }}
+        run: uv run --no-sync python -m pytest -q tests/integration/test_engine_backends.py
+
+  oceanbase:
+    name: OceanBase single database
+    if: github.event_name == 'workflow_dispatch' || github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      ob:
+        image: oceanbase/oceanbase-ce:4.3.5.6-106000012026040916
+        env:
+          MODE: mini
+          OB_TENANT_NAME: aim_ci
+          OB_SYS_PASSWORD: local-ci-ob-system
+          OB_TENANT_PASSWORD: local-ci-engine-only
+        ports:
+          - 2881/tcp
+        options: >-
+          --health-cmd "obclient -h127.0.0.1 -P2881 -uroot@aim_ci -plocal-ci-engine-only -e 'SELECT 1'"
+          --health-interval 10s --health-timeout 5s --health-retries 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install uv==0.13.7
+      - run: uv sync --frozen --python 3.12 --extra dev --extra mysql
+      - name: Ingest, reopen, search and delete using OceanBase SQL and vectors
+        env:
+          OB_CONTAINER: ${{ job.services.ob.id }}
+          SAG_E2E_ENGINE_BACKENDS: oceanbase
+          SAG_E2E_ENGINE_USER: root@aim_ci
+          SAG_E2E_OCEANBASE_PORT: ${{ job.services.ob.ports['2881'] }}
+        run: |
+          docker exec "$OB_CONTAINER" obclient -h127.0.0.1 -P2881 -u"$SAG_E2E_ENGINE_USER" \
+            -p"$SAG_E2E_ENGINE_PASSWORD" -e "CREATE DATABASE ci_engine CHARACTER SET utf8mb4"
+          uv run --no-sync python -m pytest -q tests/integration/test_engine_backends.py

@@ -63,6 +63,11 @@ queries, and connection tests. Other model names, including Qwen text and
 namespaced models, keep the OpenAI-compatible adapter and their existing batch
 behavior.
 
+When **Query embedding** is enabled, text-to-image, image-only and combined
+queries use that connection too. Configure a query endpoint that accepts the
+same input types and vector dimensions. The original connection still handles
+document and image indexing.
+
 For `qwen3-vl-embedding`, set the embedding base URL to
 `https://dashscope.aliyuncs.com/compatible-mode/v1` (mapped to
 `https://dashscope.aliyuncs.com/api/v1`) or directly to the latter native URL,
@@ -165,6 +170,8 @@ Each request/agent operation captures immutable settings. Search reader entry
 points also capture settings for standalone calls. Nested and concurrent tool
 retrieval shares the active snapshot. A successful save affects subsequent
 operations without changing an in-flight tool loop or rebuilding document engines.
+Each Responses query uses the endpoint, model and credentials from the same
+snapshot, including when a later tool call opens a new engine.
 Optional UI saves publish after the database commit without waiting for extraction.
 Changing environment settings requires restart. UI updates are process-local;
 use one API process for this configuration workflow.
@@ -245,7 +252,7 @@ The tests create durable engine data; never use a serving database. Model transp
 remain mocked. No data migration is required; normal image rollback restores the
 preceding behavior.
 
-After updating zleap-sag, run the feature tests and affected generation, agent,
+After updating aimlab-sag, run the feature tests and affected generation, agent,
 retrieval, settings, and document-processing regressions. Review adapter registry
 factories, embedding client/request behavior, SearchReader entry points, AgentRuntime
 operation boundaries, and LiteLLM completion policy. These are ordinary native

@@ -43,7 +43,7 @@ async def test_chunk_endpoint_and_citation_refs():
 
             # 注入一个分块（模拟 ingest 产物）
             await app.state.engine_manager.provision(scid)
-            from zleap.sag.db.models import DataSource, SourceChunk
+            from aimlab.sag.db.models import DataSource, SourceChunk
 
             chunk_id = uuid.uuid4().hex
             full_text = "导出支持 Markdown / PDF / JSON。" * 30  # 远超引用预览上限

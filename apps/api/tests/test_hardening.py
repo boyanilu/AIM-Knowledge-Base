@@ -16,7 +16,8 @@ def test_test_runtime_disables_background_engine_warmup():
 
 
 @pytest.mark.asyncio
-async def test_source_creation_rolls_back_when_engine_provision_fails():
+@pytest.mark.parametrize("failure", ["upstream", "cancel"])
+async def test_source_creation_rolls_back_when_engine_provision_fails(failure):
     from sqlalchemy import select
 
     from sag_api.core.db import SessionLocal, init_db
@@ -25,13 +26,18 @@ async def test_source_creation_rolls_back_when_engine_provision_fails():
     from sag_api.schemas.source import SourceCreate
     from sag_api.services.source_service import create_source
 
+    error = UpstreamError if failure == "upstream" else asyncio.CancelledError
+
     class FailingEngineManager:
         async def provision(self, *_args, **_kwargs):
-            raise UpstreamError("engine unavailable")
+            raise error("engine unavailable")
+
+        async def discard_unpublished_source(self, _partition, _source):
+            pass
 
     await init_db()
     async with SessionLocal() as session:
-        with pytest.raises(UpstreamError, match="engine unavailable"):
+        with pytest.raises(error, match="engine unavailable"):
             await create_source(
                 session,
                 SourceCreate(name="must-not-be-partial"),
@@ -43,33 +49,84 @@ async def test_source_creation_rolls_back_when_engine_provision_fails():
         assert stored is None
 
 
+@pytest.mark.parametrize("interrupted", ["registration", "before_commit", "after_commit"])
+async def test_source_creation_only_publishes_after_provision(tmp_path, monkeypatch, interrupted):
+    from aimlab.sag.storage import partition_exists
+    from sqlalchemy import select
+
+    from sag_api.core.config import Settings
+    from sag_api.core.db import SessionLocal, init_db
+    from sag_api.db.models import Source
+    from sag_api.sag import EngineManager
+    from sag_api.schemas.source import SourceCreate
+    from sag_api.services.source_service import create_source
+
+    await init_db()
+    manager = EngineManager(
+        Settings(_env_file=None, data_dir=str(tmp_path), embedding_schema_dimensions=16, engine_cache_size=1)
+    )
+    register = manager._register_source
+    partitions = []
+    committed = interrupted == "after_commit"
+
+    async def visible():
+        async with SessionLocal() as reader:
+            return await reader.scalar(select(Source.id).where(Source.sag_source_config_id == partitions[0]))
+
+    async def create_owner(engine, partition, source):
+        await register(engine, partition, source)
+        if source is None:
+            return
+        partitions.append(partition)
+        assert await visible() is None
+        if interrupted == "registration":
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(manager, "_register_source", create_owner)
+    try:
+        async with SessionLocal() as session:
+            commit = session.commit
+
+            async def lost_ack():
+                if committed:
+                    await commit()
+                else:
+                    await manager.provision("peer")
+                    assert partitions[0] not in manager._slots
+                raise asyncio.CancelledError
+
+            monkeypatch.setattr(session, "commit", lost_ack)
+            with pytest.raises(asyncio.CancelledError):
+                await create_source(session, SourceCreate(name="publication boundary"), engine_manager=manager)
+        assert bool(await visible()) == committed
+        assert (partitions[0] in manager._slots) == committed
+        async with manager.read(partitions[0]) as handle:
+            assert await partition_exists(handle.resources.relational.session_factory(), partitions[0]) == committed
+    finally:
+        await manager.aclose_all()
+
+
 @pytest.mark.asyncio
-async def test_source_config_commit_retries_transient_sqlite_lock(monkeypatch):
-    from sqlalchemy.exc import OperationalError
+@pytest.mark.parametrize("overrides", ["zh", {"language": "ja"}])
+async def test_invalid_source_engine_config_never_publishes_a_source(overrides):
+    from sqlalchemy import select
 
-    from sag_api.sag.engine_manager import _commit_with_sqlite_lock_retry
+    from sag_api.core.config import Settings
+    from sag_api.core.db import SessionLocal, init_db
+    from sag_api.core.errors import ValidationError
+    from sag_api.db.models import Source
+    from sag_api.sag import EngineManager
+    from sag_api.schemas.source import SourceCreate
+    from sag_api.services.source_service import create_source
 
-    class Session:
-        def __init__(self):
-            self.commits = 0
-            self.rollbacks = 0
-
-        async def commit(self):
-            self.commits += 1
-            if self.commits < 3:
-                raise OperationalError("INSERT", {}, Exception("database is locked"))
-
-        async def rollback(self):
-            self.rollbacks += 1
-
-    async def no_wait(_delay):
-        return None
-
-    monkeypatch.setattr(asyncio, "sleep", no_wait)
-    session = Session()
-    await _commit_with_sqlite_lock_retry(session)
-    assert session.commits == 3
-    assert session.rollbacks == 2
+    await init_db()
+    manager = EngineManager(Settings(_env_file=None))
+    data = SourceCreate(name="invalid-engine-config", config={"engine": overrides})
+    async with SessionLocal() as session:
+        with pytest.raises(ValidationError):
+            await create_source(session, data, engine_manager=manager)
+    async with SessionLocal() as session:
+        assert await session.scalar(select(Source.id).where(Source.name == data.name)) is None
 
 
 async def _register(c, email="hard@t.com"):
@@ -99,7 +156,7 @@ async def test_health_ready_and_upload_whitelist():
 
             # 创建信源必须同步建立引擎父记录；增量加载器会直接写 article，
             # 缺少该记录时将触发 FOREIGN KEY constraint failed。
-            from zleap.sag.db import DataSource
+            from aimlab.sag.db import DataSource
 
             from sag_api.core.db import SessionLocal
             from sag_api.db.models import Source
@@ -263,13 +320,10 @@ async def test_engine_lru_eviction():
         mgr._slots[f"s{i}"] = _Slot(engine=eng, last_used=float(i), config=processing_parameters()[0])
 
     # s0 最久未用，但先把它锁住 → 应跳过它，逐出次久的 s1
-    await mgr._slots["s0"].lock.acquire()
-    try:
+    async with mgr._slots["s0"].lock.write():
         newest = FakeEngine()
         mgr._slots["s_new"] = _Slot(engine=newest, last_used=100.0, config=processing_parameters()[0])  # 现在 4 个 > 3
         await mgr._evict_lru(keep="s_new")
-    finally:
-        mgr._slots["s0"].lock.release()
 
     assert "s1" not in mgr._slots and engines["s1"].closed is True
     assert "s0" in mgr._slots  # 持锁被跳过
@@ -308,6 +362,57 @@ async def test_engine_close_all_waits_for_inflight_use():
     await use_task
     await close_task
     assert engine.closed is True
+
+
+@pytest.mark.asyncio
+async def test_searches_overlap_during_document_drain_and_yield_to_waiting_writer():
+    from types import SimpleNamespace
+
+    from sag_api.core.config import settings
+    from sag_api.sag.engine_manager import EngineManager, _Slot
+
+    manager = EngineManager(settings)
+    both_entered, release_reads = asyncio.Event(), asyncio.Event()
+    writing, release_write = asyncio.Event(), asyncio.Event()
+    running = 0
+
+    async def search(request):
+        nonlocal running
+        running += 1
+        if running == 2:
+            both_entered.set()
+        try:
+            await release_reads.wait()
+        finally:
+            running -= 1
+        return SimpleNamespace(query=request.query)
+
+    async def maintain():
+        async with manager.maintenance("source"):
+            assert running == 0
+            writing.set()
+            await release_write.wait()
+
+    async def read():
+        return await manager._search_raw("source", "查询", source=None, strategy="vector", top_k=1)
+
+    slot = manager._slots["source"] = _Slot(engine=SimpleNamespace(search=search), config=manager._config_for(None))
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        async with manager.use_concurrently("source"):
+            group.create_task(maintain())
+            while slot.concurrent_allowed.is_set():
+                await asyncio.sleep(0)
+            for _ in range(2):
+                group.create_task(read())
+            await both_entered.wait()
+        while not slot.lock._waiting_writers:
+            await asyncio.sleep(0)
+        late = group.create_task(read())
+        release_reads.set()
+        await writing.wait()
+        assert not late.done()
+        release_write.set()
+    assert late.result().query == "查询" and slot.concurrent_allowed.is_set()
 
 
 @pytest.mark.asyncio
@@ -497,7 +602,7 @@ async def test_document_waiting_for_engine_admission_yields_to_maintenance():
 
     manager = EngineManager(settings)
     manager._slots["source"] = _Slot(engine=FakeEngine(), config=processing_parameters()[0])
-    await manager.begin_document_maintenance("source")
+    lease = await manager.begin_document_maintenance("source")
     try:
 
         async def should_pause():
@@ -516,7 +621,7 @@ async def test_document_waiting_for_engine_admission_yields_to_maintenance():
         )
         assert outcome is None
     finally:
-        await manager.end_document_maintenance("source")
+        await manager.end_document_maintenance(lease)
 
 
 @pytest.mark.asyncio
@@ -565,7 +670,7 @@ async def test_search_falls_back_to_vector():
 
     async def run_case(engine):
         em = EngineManager(settings)
-        em._slots["scid"] = _Slot(engine=engine, config=processing_parameters()[0])
+        em._slots["scid"] = _Slot(engine=engine, config=em._config_for(None))
         return await em.search("scid", "q", strategy="multi")
 
     # 失败回退
@@ -585,7 +690,7 @@ async def test_search_falls_back_to_vector():
 
     em = EngineManager(settings)
     fv = FailVector(fail_multi=False)
-    em._slots["scid"] = _Slot(engine=fv, config=processing_parameters()[0])
+    em._slots["scid"] = _Slot(engine=fv, config=em._config_for(None))
     with pytest.raises(RuntimeError, match="vector down"):
         await em.search("scid", "q", strategy="vector")
     assert fv.calls == ["vector"]

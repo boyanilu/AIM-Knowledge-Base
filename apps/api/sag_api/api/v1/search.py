@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import aclosing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from io import BytesIO
@@ -54,6 +55,7 @@ from sag_api.services.image_retrieval import ImageQuery, ImageRecall, recall_ima
 from sag_api.services.retrieval_service import (
     DocumentSourceScope,
     EventScoreMap,
+    PublicationCheck,
     PublicationSnapshot,
     event_scores_from_evidence,
     filter_images_by_publication,
@@ -191,7 +193,7 @@ async def _recall_images(
     image_file: str | None = None,
 ) -> ImageRecall | None:
     """独立图片召回通道（不与文本分数混排）；同时支持纯文搜图、图搜图与图文融合。"""
-    configuration = getattr(engine_manager, "_settings", settings)
+    configuration = getattr(engine_manager, "settings", settings)
     if image_attachment_id or image_file:
         if not is_image_embedding_enabled(configuration):
             raise ValidationError("当前 Embedding 模型不支持以图搜图/图搜文，请配置 qwen3-vl-embedding")
@@ -258,7 +260,7 @@ async def _multimodal_search_outcome(
     published: dict[str, tuple[str, ...]],
     strategy: str,
 ) -> SearchOutcome:
-    configuration = getattr(engine_manager, "_settings", settings)
+    configuration = getattr(engine_manager, "settings", settings)
     outcome = await engine_manager.search_chunk_vectors_by_vector(
         [(source.sag_source_config_id, source) for source in sources],
         query_vector,
@@ -282,7 +284,7 @@ async def _retrieve_search_evidence(
     *,
     multimodal_vector: list[float] | None = None,
 ) -> tuple[SearchOutcome, EventScoreMap, bool]:
-    configuration = getattr(engine_manager, "_settings", settings)
+    configuration = getattr(engine_manager, "settings", settings)
     strategy = body.strategy or configuration.search_strategy
 
     if not body.query.strip():
@@ -339,32 +341,22 @@ async def _retrieve_search_evidence(
 
 
 @dataclass(frozen=True, slots=True)
-class _ImageScope:
+class _SearchScope:
     configuration: Settings
     generation: str | None
     published: PublicationSnapshot
     include_hidden: bool
+    has_image: bool
 
-    async def problem(
-        self, sources: list[Source], sections: list[RetrievedSection], response: SearchResponse,
-    ) -> str | None:
-        if self.published != await publication_snapshot(sources):
-            return "publication_changed"
-        # A source may have switched partitions without changing a publication ID.
-        expected = {s.id: s.sag_source_config_id for s in sources}
-        async with SessionLocal() as session:
-            visible = await search_source_candidates(session, list(expected), include_hidden=self.include_hidden)
-            if {s.id: s.sag_source_config_id for s in visible} != expected:
+    async def image_problem(self, sections: list[RetrievedSection], response: SearchResponse) -> str | None:
+        # The snapshot already checks every component of the citation revision,
+        # including partition and publish operation. Resolve descriptors only once.
+        hits = (*response.sections, *response.images)
+        if any(hit.citation is None for hit in hits):
+            async with SessionLocal() as session:
+                await attach_citations(session, sections, response)
+            if any(hit.citation is None for hit in hits):
                 return "publication_changed"
-            # Rebuild the descriptors in one batch. The same publication ID
-            # can now point at a new document or a different publish operation.
-            previous = [(hit, hit.citation) for hit in (*response.sections, *response.images)]
-            for hit, _ in previous:
-                hit.citation = None
-            await attach_citations(session, sections, response)
-            for hit, old in previous:
-                if not hit.citation or (old and hit.citation.revision != old.revision):
-                    return "publication_changed"
         if self.generation != self.configuration.active_vector_generation:
             return "generation_changed"
         return None
@@ -375,7 +367,7 @@ class _PreparedGlobalSearch:
     sources: list[Source]
     outcome: SearchOutcome
     response: SearchResponse
-    scope: _ImageScope | None = None
+    scope: _SearchScope | None = None
 
     @property
     def summary_query(self) -> str:
@@ -384,17 +376,36 @@ class _PreparedGlobalSearch:
             return ""
         return self.outcome.query
 
-    async def recheck(self) -> bool:
+    async def recheck(
+        self, *, initial: bool = False, check: PublicationCheck | None = None, writer: AsyncSession | None = None,
+    ) -> bool:
         if self.scope is None:
             return True
         if not self.sources:
             return False
-        reason = await self.scope.problem(self.sources, self.outcome.sections, self.response)
+        if writer is not None:
+            valid = await self.scope.published.lock_evidence(
+                writer, self.outcome.sections, include_hidden=self.scope.include_hidden,
+            )
+        elif check is not None:
+            valid = await check()
+        else:
+            current = await publication_snapshot(self.sources, include_hidden=self.scope.include_hidden)
+            original = self.scope.published
+            # Retrieval combines independent reads. Once their result is fixed,
+            # publishing a new document cannot invalidate the existing evidence.
+            valid = original == current if initial else original.remains_current(current)
+        reason = None
+        if not valid:
+            reason = "publication_changed"
+        elif self.scope.has_image:
+            reason = await self.scope.image_problem(self.outcome.sections, self.response)
         if not reason:
             return True
         self.sources = []
         self.outcome = SearchOutcome(query=self.response.query, sections=[])
-        self.response = SearchResponse(query=self.response.query, sections=[], stats={"image_error": reason})
+        stats = {"image_error": reason} if self.scope.has_image else {}
+        self.response = SearchResponse(query=self.response.query, sections=[], stats=stats)
         return False
 
 
@@ -431,16 +442,14 @@ async def _prepare_search(
         )
 
     refs = {source.sag_source_config_id: source for source in sources}
-    snapshot = await publication_snapshot(sources) if has_image else None
-    published = snapshot.inputs if snapshot else await published_document_inputs(sources)
-    scope = None
-    configuration = getattr(engine_manager, "_settings", settings)
+    snapshot = await publication_snapshot(sources)
+    published = snapshot.inputs
+    configuration = getattr(engine_manager, "settings", settings)
     single_source = not isinstance(body, (GlobalSearchRequest, ConnectorImageSearchRequest))
-    if snapshot:
-        scope = _ImageScope(
-            configuration, configuration.active_vector_generation, snapshot,
-            include_hidden=single_source or bool(body.source_ids),
-        )
+    scope = _SearchScope(
+        configuration, getattr(configuration, "active_vector_generation", None), snapshot,
+        include_hidden=single_source or bool(body.source_ids), has_image=has_image,
+    )
     images = _recall_images(
         engine_manager, sources, query=body.query, image_attachment_id=attachment_id,
         top_k=body.image_top_k, publications=published, image_file=image_file,
@@ -465,10 +474,7 @@ async def _prepare_search(
         evidence_events_only=is_jev,
     )
     image_hits = []
-    if not has_image and published != await published_document_inputs(sources):
-        outcome = outcome.model_copy(update={"sections": []})
-        graph_fields = {"events": [], "entities": [], "relations": []}
-    elif result and result.hits and body.image_top_k:
+    if result and result.hits and body.image_top_k:
         image_hits = await _search_images(
             engine_manager, sources, published, outcome.sections, result, body.image_top_k,
         )
@@ -527,7 +533,7 @@ async def _prepare_search(
             stats=stats,
         ),
     )
-    await prepared.recheck()
+    await prepared.recheck(initial=True)
     return prepared
 
 
@@ -556,7 +562,7 @@ async def _complete_global_search(
             }
             for index, item in enumerate(response.sections, 1)
         ]
-        exploration, _step = await save_exploration(
+        saved = await save_exploration(
             session,
             user_id=user.id,
             query=prepared.outcome.query,
@@ -566,8 +572,14 @@ async def _complete_global_search(
             entities=[item.model_dump(mode="json") for item in response.entities],
             relations=[item.model_dump(mode="json") for item in response.relations],
             evidence=section_refs,
+            validate=lambda: prepared.recheck(writer=session),
         )
-        exploration_id = exploration.id
+        if saved is None:
+            return prepared.response
+        exploration_id = saved[0].id
+        # save_exploration refreshes its rows after committing. Release that read
+        # transaction before rechecking the publication in a fresh session.
+        await session.commit()
         if not await prepared.recheck():
             return prepared.response
 
@@ -610,6 +622,8 @@ async def global_search(
     prepared = await _prepare_global_search(session, engine_manager, body)
     if request.state.auth_kind == "connector":
         await attach_citations(session, prepared.outcome.sections, prepared.response)
+        await session.commit()
+        await prepared.recheck()
         return prepared.response.model_copy(
             update={"summary": "", "exploration_id": None},
         )
@@ -696,7 +710,7 @@ async def connector_image_search(
     """Search one connector upload without creating an attachment, summary or exploration."""
     if request.state.auth_kind != "connector":
         raise ForbiddenError("仅允许本地连接器使用一次性图片搜索")
-    if not is_image_embedding_enabled(getattr(engine_manager, "_settings", settings)):
+    if not is_image_embedding_enabled(getattr(engine_manager, "settings", settings)):
         raise ValidationError("当前模型未启用图片搜索")
     await session.commit()
     try:
@@ -739,16 +753,28 @@ async def global_search_stream(
             # the browser starts a newer search or disconnects.
             prepared = await _prepare_global_search(session, engine_manager, body)
             yield _sse("result", prepared.response.model_dump(mode="json"))
+            if prepared.outcome.sections and not await prepared.recheck():
+                yield _sse("completed", prepared.response.model_dump(mode="json"))
+                return
             summary = ""
-            async for update in stream_synthesize_search_answer(
+            check = None
+            if prepared.scope and prepared.outcome.sections:
+                check = prepared.scope.published.stream_check(
+                    prepared.outcome.sections, include_hidden=prepared.scope.include_hidden,
+                )
+            updates = stream_synthesize_search_answer(
                 prepared.summary_query,
                 prepared.outcome.sections,
                 llm=llm,
-            ):
-                if update.kind == "delta":
-                    yield _sse("summary.delta", {"delta": update.text})
-                else:
-                    summary = update.text
+            )
+            async with aclosing(updates):
+                async for update in updates:
+                    if update.kind == "delta":
+                        if not await prepared.recheck(check=check):
+                            break
+                        yield _sse("summary.delta", {"delta": update.text})
+                    else:
+                        summary = update.text
 
             completed = await _complete_global_search(
                 session,

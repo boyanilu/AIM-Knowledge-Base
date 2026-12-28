@@ -110,7 +110,7 @@ async function host() {
     const installAnchor = resolve(values['install-anchor'])
     const profile = loadProfileDirectory('dsh-kg-live', dir, installAnchor)
     assert.deepEqual(profile.skippedBundles, [], 'The installed host must accept the packed KG bundle')
-    assert.ok(profile.layers.some(layer => layer.packageName === '@aim-lab/dsh-kg'))
+    assert.ok(profile.layers.some(layer => layer.packageName === '@aimlab/dsh-kg'))
     const profileContext = { name: 'live-acceptance', home, dir, patchPath: join(dir, 'cordis.patch.yml'),
       cwd: evidence, installAnchor, startedBundles: profile.layers.map(layer => layer.packageName), overlayPaths: [], telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED }
     const resolution = await createRuntimeResolution({ installAnchor, profile, home })
@@ -133,7 +133,7 @@ async function host() {
     readyListeners.clear()
     const row = [...ctx.loader.entries()].find(entry => entry.options.id === 'dsh-kg')
     assert.equal(row?.fiber?.state, 2, 'The installed package must be active in the actual host composition')
-    assert.equal(row.options.name, '@aim-lab/dsh-kg')
+    assert.equal(row.options.name, '@aimlab/dsh-kg')
     return { ctx, dispose: () => ctx.fiber.dispose() }
   }
   const profileContext = { name: 'live-acceptance', home, dir, patchPath: join(dir, 'cordis.patch.yml'),

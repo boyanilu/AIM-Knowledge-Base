@@ -4,10 +4,10 @@ import json
 
 import httpx
 import pytest
-from zleap.sag.config import EmbeddingConfig
-from zleap.sag.core.adapters import registry
+from aimlab.sag.config import EmbeddingConfig
 
 from sag_api.core.chatbot_config import Environment
+from sag_api.sag.adapters import build_adapters
 
 VL_PATH = "/services/embeddings/multimodal-embedding/multimodal-embedding"
 
@@ -22,8 +22,9 @@ def embedding_http(monkeypatch):
         texts = body["input"]
         vl_api = request.url.path.endswith(VL_PATH)
         if vl_api:
-            assert all(set(item) == {"text"} for item in texts["contents"])
-            texts = [item["text"] for item in texts["contents"]]
+            if not response_options.get("images"):
+                assert all(set(item) == {"text"} for item in texts["contents"])
+            texts = [item.get("text", "") for item in texts["contents"]]
         requests.append((request, body, texts))
         if response_options["response"] is not None:
             return response_options["response"]
@@ -67,7 +68,7 @@ def create_adapter(isolate, model, endpoint, *, query=False, keyless=False):
                 "SAG_CHATBOT_EMBEDDING_BASE_URL": endpoint,
             }
         )
-    return registry.create_embedding(
+    return build_adapters().create_embedding(
         config=EmbeddingConfig(
             model=model,
             api_key="durable-key",
@@ -179,11 +180,60 @@ async def test_keyless_query_batches_keep_authorization_absent(isolate, embeddin
         await adapter.close()
 
 
+@pytest.mark.parametrize("query_key", ["query-key", ""])
+async def test_image_queries_use_the_operation_embedding_connection(
+    isolate, embedding_http, monkeypatch, tmp_path, query_key,
+):
+    from sag_api.core import chatbot_runtime as rt
+    from sag_api.sag.image_vectors import build_multimodal_embedding_adapter, embed_query_vector
+
+    requests, clients, options = embedding_http
+    options["images"] = True
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "unrelated-sdk-key")
+    stock = isolate.stock
+    stock.embedding_model = "qwen3-vl-embedding"
+    isolate.environment = Environment({
+        "SAG_CHATBOT_EMBEDDING_ENABLED": "true",
+        "SAG_CHATBOT_EMBEDDING_BASE_URL": "https://query.invalid/api/v1",
+        "SAG_CHATBOT_EMBEDDING_API_KEY": query_key,
+    })
+    image = tmp_path / "upload.png"
+    image.write_bytes(b"fixture")
+    async with isolate.scope():
+        # A settings save affects the next operation, including standalone searches.
+        isolate.environment = Environment({})
+        for text, path in (("text", None), ("", str(image)), ("joint", str(image))):
+            assert await embed_query_vector(stock, text=text, image_path=path) == [0.0, 0.0, 1.0]
+        assert len(clients) == 1 and not clients[0].is_closed
+        assert not rt.query_scope.get()
+        assert [set(body["input"]["contents"][0]) for _, body, _ in requests] == [
+            {"text"}, {"image"}, {"text", "image"},
+        ]
+        for request, body, _ in requests:
+            assert request.url.host == "query.invalid"
+            assert request.headers.get("authorization") == ("Bearer query-key" if query_key else None)
+            assert body["model"] == stock.embedding_model and body["parameters"]["dimension"] == 3
+        async with isolate.scope(query=True):
+            indexing = build_multimodal_embedding_adapter(stock)
+            try:
+                await indexing.generate_multimodal(requests[1][1]["input"]["contents"][0])
+            finally:
+                await indexing.close()
+        # After an index switch the old query adapter no longer matches the vector space.
+        stock.active_vector_generation = "a" * 32
+        await embed_query_vector(stock, text="new generation")
+    await embed_query_vector(stock, text="disabled")
+    assert len(requests) == 6 and all(client.is_closed for client in clients)
+    for request, _, _ in requests[3:]:
+        assert request.url.host == "stock-embedding.invalid"
+        assert request.headers["authorization"] == "Bearer stock-embedding-key"
+
+
 @pytest.mark.parametrize("query", [False, True])
 async def test_failed_sub_batch_does_not_return_partial_vectors_or_request_later_batches(
     isolate, embedding_http, query
 ):
-    from zleap.sag.exceptions import AIError
+    from aimlab.sag.exceptions import AIError
 
     from sag_api.core.errors import UpstreamError
 

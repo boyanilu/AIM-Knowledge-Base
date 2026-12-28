@@ -45,7 +45,7 @@ class Document(IDMixin, TimestampMixin, Base):
     # 便于研发从导出日志直接定位。仅在 status=failed 时有值。
     error_layer: Mapped[str | None] = mapped_column(String(16), nullable=True)
     error_stage: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    # zleap-sag ingest 返回的 source_id（用于溯源）
+    # aimlab-sag ingest 返回的 source_id（用于溯源）
     sag_source_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     published_operation_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     # Zero is reserved for rows predating publication qualification. New controls

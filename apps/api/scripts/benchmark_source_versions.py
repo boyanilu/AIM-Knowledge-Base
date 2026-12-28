@@ -156,14 +156,16 @@ async def seed(manager, source_id, embedding, args):
     async with SessionLocal() as session:
         source = await session.get(Source, source_id)
         config_id = source.sag_source_config_id
-        factory = await manager.get_sag_session_factory(config_id, source)
-        await import_structured_plan(
-            path, namespace, source_config_id=config_id, source_name=source.name, session_factory=factory,
-        )
-        await rebuild_vectors(
-            config_id, {}, batch_size=200, enable_vector_reuse=False, session_factory=factory,
-            embedding_client=embedding, vector_store=await manager._vector_store(config_id, source),
-        )
+        async with manager.maintenance(config_id, source=source) as engine:
+            resources = engine.resources
+            factory = resources.relational.session_factory()
+            await import_structured_plan(
+                path, namespace, source_config_id=config_id, source_name=source.name, session_factory=factory,
+            )
+            await rebuild_vectors(
+                config_id, {}, batch_size=200, enable_vector_reuse=False, session_factory=factory,
+                embedding_client=embedding, vector_store=resources.vector,
+            )
     return articles
 
 
@@ -261,8 +263,8 @@ async def check(client, manager, base, articles, full, chunks):
         config = current.sag_source_config_id
         inputs = await published_document_inputs([current])
         for article in (full[0], full[-1]):
-            hits = await manager._search_chunk_vectors(
-                [(config, current)], article.vector_query, top_k=3, requested_sources=1, source_ids_by_config=inputs,
+            hits = await manager.search_many(
+                [(config, current)], article.vector_query, strategy="vector", top_k=3, source_ids_by_config=inputs,
             )
             assert hits.sections and all(item.source_id in inputs[config] for item in hits.sections)
             assert (article.marker in hits.sections[0].content) == (article in articles)

@@ -5,13 +5,13 @@ import { fileURLToPath } from 'node:url';
 
 // AIM tags and the three DSH package versions advance independently.
 export const dshPackages = [
-  ['@aim-lab/dsh-kg', 'dsh-kg/packages/dsh-kg'],
-  ['@aim-lab/dsh-brand', 'dsh-brand'],
-  ['@local/dsh-no-web-search-preset', 'dsh-no-web-search-preset'],
+  ['@aimlab/dsh-kg', 'dsh-kg/packages/dsh-kg'],
+  ['@aimlab/dsh-brand', 'dsh-brand'],
+  ['@aimlab/dsh-no-web-search-preset', 'dsh-no-web-search-preset'],
 ].map(([name, directory]) => {
   const source = new URL(`../integrations/${directory}/package.json`, import.meta.url);
   const manifest = JSON.parse(readFileSync(source, 'utf8'));
-  if (manifest.name !== name || !/^\d+\.\d+\.\d+$/.test(manifest.version)) {
+  if (manifest.name !== name || manifest.author !== 'aimlab' || !/^\d+\.\d+\.\d+$/.test(manifest.version)) {
     throw new Error(`Invalid DSH release manifest for ${name}`);
   }
   const filename = `${name.slice(1).replace('/', '-')}-${manifest.version}.tgz`;
@@ -28,7 +28,7 @@ export function verifyDshPackages(directory) {
     const packed = JSON.parse(execFileSync('tar', ['-xOzf', filename, 'package/package.json'], {
       cwd: directory, encoding: 'utf8',
     }));
-    if (packed.name !== name || packed.version !== version || packed.dsh?.bundle?.patch !== './cordis.patch.yml') {
+    if (packed.name !== name || packed.author !== 'aimlab' || packed.version !== version || packed.dsh?.bundle?.patch !== './cordis.patch.yml') {
       throw new Error(`Unexpected DSH package in ${filename}`);
     }
   }
@@ -39,6 +39,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   verifyDshPackages(directory);
   if (downloadUrl) {
     console.log('## DSH packages\n');
+    console.log('Upgrading from `@aim-lab/dsh-kg`, `@aim-lab/dsh-brand` or `@local/dsh-no-web-search-preset`? Remove the corresponding old package in each profile before adding its `@aimlab` replacement. Keep the same `DSH_HOME` and update package names in custom patches.\n');
     console.log('| Download | Install from the download directory |\n| --- | --- |');
     for (const { filename } of dshPackages) {
       console.log(`| [${filename}](${downloadUrl}/${filename}) | \`dsh plugin --profile web add ./${filename}\` |`);

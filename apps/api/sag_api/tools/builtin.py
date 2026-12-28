@@ -1,12 +1,13 @@
 """内置工具 —— 把引擎能力包成 Agent 可调用的工具。
 
-`search_context`（检索）与 `get_entity` 会随本轮可见信源自动挂载，再由模型按需调用。
+知识库检索、实体查询和公式原图工具随本轮可见信源挂载，由模型按需调用。
 Agent 循环对它们与远端 MCP 工具使用同一契约。
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import socket
 from datetime import UTC, datetime
 from ipaddress import ip_address
@@ -17,7 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from sag_api.connectors.web import extract_web_markdown, extract_web_title
+from sag_api.connectors.web import WEB_USER_AGENT, extract_web_markdown, extract_web_title
 from sag_api.core.config import settings
 from sag_api.core.logging import get_logger
 from sag_api.enums import SEARCH_STRATEGIES, normalize_search_strategy
@@ -28,6 +29,7 @@ from sag_api.services.chat_image_retrieval import ChatImages, ImageTurn
 from sag_api.services.image_evidence import include_image_sections
 from sag_api.services.image_retrieval import ImageQuery, recall_images
 from sag_api.services.retrieval_service import (
+    SearchSource,
     event_scores_from_evidence,
     filter_images_by_publication,
     publication_snapshot,
@@ -302,6 +304,13 @@ def _image_notice(images: ChatImages, *, error: str | None = None) -> ToolResult
     return ToolResult(content=content, data={**details, "section_count": 0})
 
 
+async def _sources_current(ctx: ToolContext, sources: list[SearchSource]) -> bool:
+    if not ctx.resolve_visible_sources:
+        return True
+    allowed = {(s.id, s.sag_source_config_id) for s in await ctx.resolve_visible_sources()}
+    return all((s.id, s.sag_source_config_id) in allowed for s in sources)
+
+
 class SearchContextTool(Tool):
     meta = ToolMeta(
         name="search_context",
@@ -309,6 +318,7 @@ class SearchContextTool(Tool):
             "仅当回答依赖已挂载知识库、上传文档或 @ 范围中的事实、原文或出处时，"
             "在知识库中检索资料片段，返回带全局编号的证据（引用时用 [n]）。"
             "可多轮调用：每次用不同角度/更具体的查询改写，直到证据足够。"
+            "查具体公式时先用题中有辨识度的原文短语或数值检索一次，已定位就不要换词重搜。"
             "不要用于寒暄、致谢、身份询问、纯创作、简单计算或仅处理用户已提供内容；"
             "信息不足时应先澄清，不能用检索代替澄清。"
         ),
@@ -330,29 +340,28 @@ class SearchContextTool(Tool):
         if not inputs and (not query or not ctx.sources):
             return ToolResult(content="（无相关资料）", data={"section_count": 0})
         persona = ctx.persona or {}
-        runtime_settings = getattr(ctx.engine_manager, "_settings", settings)
+        runtime_settings = getattr(ctx.engine_manager, "settings", settings)
         strategy = knowledge_search_strategy(persona, runtime_settings)
         top_k = args.get("top_k") or persona.get("top_k")
         limit = max(1, min(int(top_k or 8), 50))
         source_refs = {s.sag_source_config_id: {"id": s.id, "name": s.name} for s in ctx.sources}
         sources_by_config = {source.sag_source_config_id: source for source in ctx.sources}
-        scope = await publication_snapshot(ctx.sources) if inputs and ctx.original_query is not None else None
+        chat_images = bool(inputs) and ctx.original_query is not None
+        scope = await publication_snapshot(ctx.sources) if chat_images or ctx.resolve_visible_sources else None
         published = scope.inputs if scope else await published_document_inputs(ctx.sources)
         image_publications = {s.id: published.get(s.sag_source_config_id, ()) for s in ctx.sources}
         generation = getattr(runtime_settings, "active_vector_generation", None)
         images = None
         image_hits = []
         vectors = []
-        if scope:
+        if chat_images:
             if ctx.image_turn is None:
                 ctx.image_turn = ImageTurn()
             images = ChatImages.prepare(
                 ctx.image_turn, runtime_settings, inputs, ctx.original_query, ctx.sources, image_publications, scope,
             )
-            if ctx.resolve_visible_sources:
-                allowed = {(s.id, s.sag_source_config_id) for s in await ctx.resolve_visible_sources()}
-                if not all((s.id, s.sag_source_config_id) in allowed for s in ctx.sources):
-                    return _image_notice(images, error="publication_changed")
+            if not await _sources_current(ctx, ctx.sources):
+                return _image_notice(images, error="publication_changed")
             if not ctx.sources:
                 return _image_notice(images, error="no_publications")
             # Never seed an image-only first lookup (including a failed one) with the model's guess.
@@ -450,14 +459,35 @@ class SearchContextTool(Tool):
                 for word in ("解释", "说明", "分析", "比较", "为什么", "explain", "compare")
             )
             sections = include_image_sections(sections, evidence, include_partial=explanation)
+        if not inputs:
+            try:
+                if query and is_image_embedding_enabled(runtime_settings):
+                    sidecar = await recall_images(
+                        runtime_settings, ImageQuery(query, None, image_publications, generation),
+                    )
+                    image_hits = sidecar.hits
+            except Exception:  # noqa: BLE001 - 旁路图片召回失败不阻断文本检索
+                log.warning("Agent 旁路图片检索失败，已忽略", exc_info=True)
+
+        # The sidecar can finish well after text retrieval. Check both before numbering any evidence.
+        changed = not await _sources_current(ctx, ctx.sources)
+        if not changed:
+            changed = (
+                scope != await publication_snapshot(ctx.sources) if scope
+                else published != await published_document_inputs(ctx.sources)
+            )
+        if changed:
+            if images:
+                return _image_notice(images, error="publication_changed")
+            # Preserve the normal empty-result contract, without any stale graph or ranking metadata.
+            sections = []
+            graph = None
+            event_scores = {}
+            image_hits = []
+            outcome = SearchOutcome(query=query, sections=[])
         if images and generation != getattr(runtime_settings, "active_vector_generation", None):
             return _image_notice(images, error="generation_changed")
-        if images and scope != await publication_snapshot(ctx.sources):
-            return _image_notice(images, error="publication_changed")
-        if not images and published != await published_document_inputs(ctx.sources):
-            sections = []
-            image_hits = []
-            graph = None
+        image_hits = filter_images_by_publication(image_hits, ctx.sources, published)
         offset = max(0, ctx.citation_offset)
         citations = build_citations(sections, source_refs, list(graph.events) if graph is not None else None)
         for c in citations:
@@ -487,26 +517,6 @@ class SearchContextTool(Tool):
                 "image_context_count": max(0, len(sections) - text_count),
                 "text_context_count": min(len(sections), text_count),
             }
-        elif not inputs:
-            try:
-                if query and is_image_embedding_enabled(runtime_settings):
-                    sidecar = await recall_images(
-                        runtime_settings,
-                        ImageQuery(
-                            text=query, image_path=None, publications_by_source=image_publications,
-                            generation=getattr(runtime_settings, "active_vector_generation", None),
-                        ),
-                    )
-                    image_hits = sidecar.hits
-            except Exception:  # noqa: BLE001 - 旁路图片召回失败不阻断文本检索
-                log.warning("Agent 旁路图片检索失败，已忽略", exc_info=True)
-        if image_hits:
-            current = await published_document_inputs(ctx.sources)
-            image_hits = (
-                filter_images_by_publication(image_hits, ctx.sources, published)
-                if current == published
-                else []
-            )
         if image_hits:
             source_names = {source.id: source.name for source in ctx.sources}
             image_lines = ["【相关知识库图片（多模态检索）】"]
@@ -536,6 +546,63 @@ class SearchContextTool(Tool):
         )
 
 
+class ReadFormulaImageTool(Tool):
+    meta = ToolMeta(
+        name="read_formula_image",
+        description=(
+            "读取本轮 search_context 引用 [n] 中一个独立公式的原图。用户要求核实，或答案取决于"
+            "易误识的字形、上下标、分式位置、式号等细节，或公式与正文、验算冲突时，"
+            "直接核对目标式。推断含义不能证明实际排印。普通概念题、无疑点的计算无需取图。"
+            "不要逐式或重复读取，未取得原图不得声称已看图。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "citation": {"type": "integer", "minimum": 1, "description": "本轮检索结果 [n] 中的 n"},
+                "formula_index": {
+                    "type": "integer", "minimum": 1,
+                    "description": "此片段中 $$...$$ 独立公式的顺序，从 1 开始，不是公式编号，不计行内公式。",
+                },
+            },
+            "required": ["citation", "formula_index"],
+            "additionalProperties": False,
+        },
+    )
+
+    async def invoke(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from sag_api.core.db import SessionLocal
+        from sag_api.core.errors import ConflictError, NotFoundError
+        from sag_api.services.citation_preview import read_formula_image
+
+        n, index = args.get("citation"), args.get("formula_index")
+        if type(n) is not int or type(index) is not int or index < 1 or n not in ctx.formula_sources:
+            return ToolResult("请先用 search_context 找到含独立公式的原文，再指定本轮引用和公式序号。")
+        source_id, config, publication, chunk_id = ctx.formula_sources[n]
+        visible = await ctx.resolve_visible_sources() if ctx.resolve_visible_sources else ctx.sources
+        source = next((s for s in visible if s.id == source_id and s.sag_source_config_id == config), None)
+        if source is None:
+            return ToolResult("该引用已不在当前范围内，请重新检索。")
+        # Different searches can number the very same published chunk twice.
+        for previous, ordinal in ctx.formula_images:
+            if ordinal == index and ctx.formula_sources[previous] == ctx.formula_sources[n]:
+                return ToolResult(f"请复用已读取的 [{previous}] 第 {index} 个公式原图，对应 [{n}] 的同一公式。")
+        try:
+            async with SessionLocal() as session:
+                image = await read_formula_image(
+                    session, source, ctx.engine_manager, chunk_id, index, publication=publication,
+                )
+        except (ConflictError, NotFoundError) as exc:
+            return ToolResult(f"未读取原图：{exc.message}。请说明未能核验，勿猜测原图。")
+        ctx.image_publications.add(image.publication)
+        encoded = base64.b64encode(image.data).decode("ascii")
+        ctx.formula_images[n, index] = f"data:{image.media_type};base64,{encoded}"
+        # Keep the exact OCR next to the requested crop, separate from neighboring equations.
+        return ToolResult(
+            f"已读取 [{n}] 中第 {index} 个独立公式的原图，请对照原文核验。",
+            data={"formula_ocr": image.recognized_text},
+        )
+
+
 class GetEntityTool(Tool):
     meta = ToolMeta(
         name="get_entity",
@@ -555,7 +622,7 @@ class GetEntityTool(Tool):
 
         for source in ctx.sources:
             found = await find_entity_context(ctx.engine_manager, source, name)
-            if found is not None:
+            if found is not None and await _sources_current(ctx, [source]):
                 match, snippets = found
                 body = "\n\n".join(snippets) if snippets else match.description or ""
                 return ToolResult(
@@ -695,7 +762,7 @@ async def _download_public_web_page(url: str) -> tuple[str, str]:
         async with httpx.AsyncClient(
             timeout=timeout_seconds,
             follow_redirects=False,
-            headers={"User-Agent": "sag-bot/0.1 (+https://github.com/Zleap-AI/SAG)"},
+            headers={"User-Agent": WEB_USER_AGENT},
         ) as client:
             for _ in range(_WEB_PAGE_MAX_REDIRECTS + 1):
                 async with client.stream("GET", current_url) as response:

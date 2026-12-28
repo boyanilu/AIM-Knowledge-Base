@@ -397,6 +397,16 @@ class InProcessAsyncQueue(JobQueue):
             self._maintenance.dispatched.pop(source_id, None)
         return bool(active)
 
+    async def _release_maintenance_lease(self, source_id: str) -> None:
+        """Retry the original admission pause even if the source was switched or deleted."""
+        leases = self._maintenance.leases
+        if source_id not in leases:
+            return
+        lease = leases[source_id]
+        await self._engine_manager.end_document_maintenance(lease)
+        if leases.get(source_id) is lease:
+            leases.pop(source_id, None)
+
     async def _coordinate_source_maintenance(self, source_id: str) -> None:
         """Wait for a maintenance window without consuming a job worker."""
         from sag_api.db.models import Source
@@ -412,16 +422,13 @@ class InProcessAsyncQueue(JobQueue):
                     if source is None:
                         return
                     source_config_id = source.sag_source_config_id
-                await self._engine_manager.begin_document_maintenance(
+                self._maintenance.leases[source_id] = await self._engine_manager.begin_document_maintenance(
                     source_config_id,
                     source=source,
                 )
                 window_open = True
                 if not self.source_maintenance_requested(source_id):
-                    await self._engine_manager.end_document_maintenance(
-                        source_config_id,
-                        source=source,
-                    )
+                    await self._release_maintenance_lease(source_id)
                     return
                 self._maintenance.ready.add(source_id)
                 await self._dispatch_next_maintenance(source_id)
@@ -438,10 +445,7 @@ class InProcessAsyncQueue(JobQueue):
             except asyncio.CancelledError:
                 if window_open and source is not None:
                     try:
-                        await self._engine_manager.end_document_maintenance(
-                            source_config_id,
-                            source=source,
-                        )
+                        await self._release_maintenance_lease(source_id)
                     except Exception:  # noqa: BLE001 - stop() retries ready windows
                         self._maintenance.ready.add(source_id)
                         log.exception(
@@ -459,10 +463,7 @@ class InProcessAsyncQueue(JobQueue):
                     self._maintenance.ready.add(source_id)
                     while source_id in self._maintenance.ready:
                         try:
-                            await self._engine_manager.end_document_maintenance(
-                                source_config_id,
-                                source=source,
-                            )
+                            await self._release_maintenance_lease(source_id)
                             self._maintenance.ready.discard(source_id)
                         except asyncio.CancelledError:
                             raise
@@ -653,7 +654,6 @@ class InProcessAsyncQueue(JobQueue):
                             blocked.payload = payload
                             candidate_ready_ids.add(blocked.id)
                         await session.commit()
-                    source = candidate_source
                     ready_ids = candidate_ready_ids
                     break
                 except asyncio.CancelledError:
@@ -668,12 +668,9 @@ class InProcessAsyncQueue(JobQueue):
             # Persist wake-ups before reopening engine admission. A restart can
             # recover this durable state even if cancellation happens before the
             # in-memory enqueue below.
-            while source_id in self._maintenance.ready and source is not None:
+            while source_id in self._maintenance.leases:
                 try:
-                    await self._engine_manager.end_document_maintenance(
-                        source.sag_source_config_id,
-                        source=source,
-                    )
+                    await self._release_maintenance_lease(source_id)
                     break
                 except asyncio.CancelledError:
                     raise
@@ -805,26 +802,11 @@ class InProcessAsyncQueue(JobQueue):
         self._retry_tasks.clear()
         self._workers.clear()
 
-        ready_source_ids = tuple(self._maintenance.ready)
-        if ready_source_ids:
-            from sag_api.db.models import Source
-
-            sources = {}
+        for source_id in tuple(self._maintenance.leases):
             try:
-                async with self._session_factory() as session:
-                    sources = {source_id: await session.get(Source, source_id) for source_id in ready_source_ids}
-            except Exception:  # noqa: BLE001 - shutdown must continue closing resources
-                log.exception("停机读取信源维护窗口失败，继续关闭队列")
-            for source_id, source in sources.items():
-                if source is None:
-                    continue
-                try:
-                    await self._engine_manager.end_document_maintenance(
-                        source.sag_source_config_id,
-                        source=source,
-                    )
-                except Exception:  # noqa: BLE001 - one source must not abort shutdown
-                    log.exception("停机释放信源维护窗口失败 source=%s", source_id)
+                await self._release_maintenance_lease(source_id)
+            except Exception:  # noqa: BLE001 - one source must not abort shutdown
+                log.exception("停机释放信源维护窗口失败 source=%s", source_id)
         self._universe_user_locks.clear()
         self._maintenance.jobs.clear()
         self._maintenance.ready.clear()
@@ -1018,13 +1000,16 @@ class InProcessAsyncQueue(JobQueue):
             await self.enqueue(job_id)
 
     async def _worker_loop(self, idx: int) -> None:
-        while True:
+        worker = asyncio.current_task()
+        # Cancellation is forwarded to the job. Its cleanup may return or
+        # raise another exception, so check the worker before taking more work.
+        while worker is None or not worker.cancelling():
             _priority, _sequence, job_id = await self._queue.get()
             running = asyncio.create_task(self._run(job_id), name=f"sag-job-{job_id}")
             try:
                 await running
             except asyncio.CancelledError:
-                if asyncio.current_task() is not None and asyncio.current_task().cancelling():
+                if worker is not None and worker.cancelling():
                     raise
                 log.info("worker#%d 已取消 job=%s", idx, job_id)
             except Exception:  # noqa: BLE001
@@ -1153,6 +1138,11 @@ class InProcessAsyncQueue(JobQueue):
                     self._index_writable.clear()
                 try:
                     await handler(session, job, engine_manager=self._engine_manager, job_queue=self)
+                    # A handler can finish cleanup without re-raising cancellation.
+                    # Do not mark an interrupted claim as successful.
+                    task = asyncio.current_task()
+                    if task is not None and task.cancelling():
+                        raise asyncio.CancelledError
                 finally:
                     if claimed_type == JobType.RESET_EMBEDDINGS:
                         self._index_writable.set()
@@ -1231,6 +1221,11 @@ class InProcessAsyncQueue(JobQueue):
                     if await hold_document_for_restart(session, job, error):
                         log.info("文档等待确认重跑 job=%s reason=%s", job_id, error.reason)
             except Exception as e:  # noqa: BLE001
+                # Cleanup can replace CancelledError. Preserve the interrupted
+                # claim for startup recovery instead of scheduling a new retry.
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    raise asyncio.CancelledError from e
                 await session.rollback()
                 # A handler may have committed an identity or parser checkpoint
                 # before failing. Rollback alone then leaves the old payload cached.

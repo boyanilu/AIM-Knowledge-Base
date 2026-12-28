@@ -4,7 +4,7 @@ import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { validateJsonSchemaValue, type ToolExecutionSuccess, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { KgConnectionReport } from '../src/connection/manager.ts'
 import type { KgConnectionDescriptor } from '../src/connection/types.ts'
-import { resolveConfig } from '../src/config.ts'
+import { Config, resolveConfig } from '../src/config.ts'
 import { createKgGateway, type KgGateway } from '../src/local/gateway.ts'
 import { encodeLocalEvidenceRef, KgApiClient, KgApiError } from '../src/local/api-client.ts'
 import { createDocumentTools, kgDeleteApprovalGate } from '../src/tools/documents.ts'
@@ -33,7 +33,7 @@ assert(config.mode === 'local')
 const exec = { signal: new AbortController().signal } as unknown as ToolRunContext
 const localRef = encodeLocalEvidenceRef({ v: 1, sourceId: 'default', chunkId: 'chunk-1' })
 const allCapabilities = [
-  'sources.list', 'sources.create', 'knowledge.search', 'knowledge.read',
+  'sources.list', 'sources.create', 'knowledge.search', 'knowledge.read', 'knowledge.read.formula',
   'documents.list', 'documents.get', 'documents.upload', 'documents.ingest',
   'documents.reprocess', 'documents.delete',
 ] as const
@@ -61,6 +61,7 @@ function gateway() {
       }],
     }),
     read: vi.fn().mockResolvedValue({ sourceId: 'default', chunkId: 'chunk-1', content: '甲😀乙丙丁' }),
+    readFormula: vi.fn(),
     readImage: vi.fn().mockResolvedValue({
       imageUrl: 'http://127.0.0.1:8000/api/v1/sources/default/assets/a.assets/images/p1.png?publication=pub-1',
       sourceId: 'default', name: 'p1.png', mediaType: 'image/png', data: new Uint8Array([137, 80, 78, 71]),
@@ -237,6 +238,22 @@ describe('current user image search', () => {
 })
 
 describe('local KG tools', () => {
+  it('allows slow first-source setup while preserving read and explicit tool timeouts', () => {
+    const manager = managerWith(gateway())
+    for (const [input, createMs, readMs] of [
+      [{}, 300_000, 30_000],
+      [{ requestTimeoutMs: 30_000 }, 30_000, 30_000],
+      [{ requestTimeoutMs: 25 }, 25, 25],
+    ] as const) {
+      const local = resolveConfig(Config(input))
+      assert(local.mode === 'local')
+      const [list, create] = createSourceTools(manager, local)
+      expect(create.timeoutMs).toBe(createMs)
+      expect(list.timeoutMs).toBe(readMs)
+      expect(createReadTool(manager, local).timeoutMs).toBe(readMs)
+    }
+  })
+
   it('lets KG bound a long JEV search while forwarding host cancellation', async () => {
     vi.useFakeTimers()
     const controller = new AbortController()
@@ -645,6 +662,34 @@ describe('local KG tools', () => {
       { type: 'text', text: expect.stringContaining('展厅平面图') },
       { type: 'image', attachment },
     ])
+  })
+
+  it('reads a single formula by evidence reference only on an explicit image call', async () => {
+    const api = gateway()
+    const attachments = fakeAttachments()
+    const tool = createImageTool(managerWith(api), config, attachments as never)
+    const revision = 'a'.repeat(64)
+    const evidence_ref = encodeLocalEvidenceRef({ v: 1, sourceId: 'default', chunkId: 'chunk-1', revision })
+    const args = { evidence_ref, formula_index: 2 }
+    const legacy = createImageTool(managerWith(api, {
+      capabilities: { schemaVersion: 1, capabilities: ['knowledge.read'] },
+    }), config, attachments as never)
+    await expect(legacy.execute(args, exec)).rejects.toThrow(/knowledge.read.formula/)
+    const image = { data: new Uint8Array([1, 2]), mediaType: 'image/jpeg', name: 'formula-2.jpg' }
+    api.readFormula.mockResolvedValue(image)
+    await expect(tool.execute({ ...args, formula_index: 0 }, exec)).rejects.toThrow(/formula_index/)
+    await expect(tool.execute({ ...args, image_url: 'bad' }, exec)).rejects.toThrow(/formula_index/)
+    expect(api.readFormula).not.toHaveBeenCalled()
+    const value = await tool.execute(args, exec)
+    expect(api.readFormula).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sourceId: 'default', chunkId: 'chunk-1', index: 2, revision,
+    }), exec.signal)
+    expect(api.readImage).not.toHaveBeenCalled()
+    expect(attachments.saveImage).toHaveBeenCalledWith(image)
+    expect(tool.output.render(args, value as unknown as JsonValue)[1]).toMatchObject({ type: 'image' })
+    api.readFormula.mockRejectedValueOnce(new KgApiError(409, 'conflict', 'stale', false, undefined, undefined, undefined))
+    await expect(tool.execute(args, exec)).rejects.toThrow(/Search again/)
+    expect(attachments.saveImage).toHaveBeenCalledOnce()
   })
 
   it('preserves image attachment failures instead of reporting a KG disconnect', async () => {

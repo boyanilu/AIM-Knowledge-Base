@@ -8,10 +8,12 @@ import threading
 import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import cycle, islice
 
 
 class LocalModels:
-    def __init__(self):
+    def __init__(self, embedding_dimensions: int = 32):
+        self.embedding_dimensions = embedding_dimensions
         self.calls: list[str] = []
         self.requests: list[dict] = []
         self.zero_calls: list[str] = []
@@ -32,7 +34,13 @@ class LocalModels:
                     {
                         "object": "embedding",
                         "index": i,
-                        "embedding": [0.1 + b / 255 for b in hashlib.sha256(str(t).encode()).digest()],
+                        "embedding": [
+                            0.1 + b / 255
+                            for b in islice(
+                                cycle(hashlib.sha256(str(t).encode()).digest()),
+                                self.embedding_dimensions,
+                            )
+                        ],
                     }
                     for i, t in enumerate(inputs)
                 ],
@@ -91,8 +99,8 @@ class LocalModels:
 
 
 @contextmanager
-def local_models():
-    models = LocalModels()
+def local_models(*, embedding_dimensions: int = 32):
+    models = LocalModels(embedding_dimensions)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):

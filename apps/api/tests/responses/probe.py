@@ -111,8 +111,8 @@ async def main():
             == "hello"
         )
     elif case in {"extraction", "schema"}:
-        from zleap.sag.core.ai.factory import create_llm_client
-        from zleap.sag.core.ai.models import LLMMessage
+        from aimlab.sag.core.ai.factory import create_llm_client
+        from aimlab.sag.core.ai.models import LLMMessage
 
         from sag_api.core.litellm_policy import install_litellm_policy, uninstall_litellm_policy
         from sag_api.sag.config_builder import build_engine_config

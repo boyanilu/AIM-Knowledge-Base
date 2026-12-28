@@ -1,4 +1,4 @@
-# @aim-lab/dsh-kg
+# @aimlab/dsh-kg
 
 dsh-kg lets DeepSeek Harness use your KG knowledge base for search, reading, authenticated image display, upload, text ingestion, and document management.
 
@@ -9,7 +9,7 @@ In local mode, connect to a KG server advertising `knowledge.citation_preview`. 
 - Plugin `0.0.5` was tested with DeepSeek Harness `0.3.0-rc.4`. It accepts `>=0.3.0-rc.1 <1.0.0-0`, including prereleases.
 - Use Node.js `^24.22.3` or `>=26.13.1`. This build was tested with Node.js 24.22.3 and pnpm 11.7.0. Keep both `dsh` and `pnpm` on PATH.
 - KG must support the Agent plugin settings and connector API.
-- Embedded engine: `zleap-sag==0.15.0`. See [advanced configuration](docs/embedded.md).
+- Embedded mode uses `aimlab-sag==0.1.1`. See [advanced configuration](docs/embedded.md).
 
 ## Quick start
 
@@ -17,10 +17,10 @@ Start KG. For a fresh dsh installation, run `npm install --global @deepseek-ai/d
 
 ### Install the local archive
 
-Run these commands from the directory containing the local package archive.
+If this profile contains `@aim-lab/dsh-kg`, run `dsh plugin --profile web remove @aim-lab/dsh-kg` first to avoid loading two copies. Update any explicit package name in `cordis.patch.yml` to `@aimlab/dsh-kg`. Run these commands from the directory containing the local package archive.
 
 ```sh
-dsh plugin --profile web add ./aim-lab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.5.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -67,19 +67,19 @@ To develop or debug plugin changes, build a local package from the plugin worksp
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aim-lab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.5.tgz
 ```
 
 Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that profile.
 
 ## Upgrade and recovery
 
-For the equation and citation fixes in AIM 0.0.7, save its `aim-lab-dsh-kg-0.0.5.tgz` in a new directory. Overwriting the archive from AIM 0.0.5 or 0.0.6 at the same path can leave the previous code installed. From the new directory, repeat the [`add` command](#install-the-local-archive) for each active profile with the same `DSH_HOME` to reuse saved credentials. Restart DSH and run `doctor` to check the connection. If it cannot connect, check that KG is running and repeat `setup`.
+Save the new `aimlab-dsh-kg-0.0.5.tgz` in a new directory. Overwriting an older archive at the same path can leave the previous code installed. From the new directory, repeat the [`add` command](#install-the-local-archive) for each active profile with the same `DSH_HOME` to reuse saved credentials. In embedded mode, [install the new Python sidecar](docs/embedded.md) before restarting DSH. In local mode, restart DSH and run `doctor` to check the connection. If it cannot connect, check that KG is running and repeat `setup`.
 
 If a plugin prevents Web startup, remove it first:
 
 ```sh
-dsh plugin --profile web remove @aim-lab/dsh-kg
+dsh plugin --profile web remove @aimlab/dsh-kg
 dsh --profile web
 ```
 

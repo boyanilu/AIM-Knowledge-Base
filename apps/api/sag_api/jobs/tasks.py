@@ -10,8 +10,8 @@ import asyncio
 import json
 import os
 import re
-from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -20,15 +20,8 @@ from typing import Any
 
 from sqlalchemy import ColumnElement, case, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from zleap.sag.operations import (
-    DeleteDataSourceRequest,
-    DeleteSourceRequest,
-    OperationContext,
-    OperationResult,
-    ProcessSourceRequest,
-)
-from zleap.sag.pipeline import ChunkSetRef, EventSetRef
 
+from sag_api.core.async_io import finish_io, run_storage_io
 from sag_api.core.db import SessionLocal
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
 from sag_api.core.errors import (
@@ -36,7 +29,6 @@ from sag_api.core.errors import (
     ConflictError,
     DocumentRestartRequiredError,
     NotFoundError,
-    UpstreamError,
     ValidationError,
 )
 from sag_api.core.logging import get_logger
@@ -64,6 +56,16 @@ from sag_api.sag.document_identity import (
 from sag_api.sag.document_vector_identity import refresh_source_vector_identity
 from sag_api.sag.dto import extraction_display_percent
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
+from sag_api.sag.operations import (
+    DeleteDataSourceRequest,
+    DeleteSourceRequest,
+    OperationContext,
+    OperationResult,
+    ProcessSourceRequest,
+    VectorTableResult,
+    document_references,
+)
+from sag_api.sag.partition import range_delete_request, require_delete_completion
 from sag_api.services.document_images import advance_document_images, vector_target
 from sag_api.services.embedding_reset import run_reset
 from sag_api.services.source_operation_service import (
@@ -261,7 +263,7 @@ def _classify_document_failure(e: Exception, current_status: DocumentStatus) -> 
     """推断失败的责任层与链路环节。
 
     优先信任领域异常自带的 layer/stage（LLM 分类、引擎翻译层都会填）；
-    否则退化为「按文档当前状态猜环节」，责任层归 engine（zleap-sag 抽取/入库
+    否则退化为「按文档当前状态猜环节」，责任层归 engine（aimlab-sag 抽取/入库
     过程中逃逸的裸异常，如 jsonschema.ValidationError，几乎都发生在引擎侧）。
     """
     if isinstance(e, ApiError) and e.layer is not None and e.stage is not None:
@@ -270,22 +272,30 @@ def _classify_document_failure(e: Exception, current_status: DocumentStatus) -> 
     return ErrorLayer.ENGINE, stage
 
 
+@asynccontextmanager
+async def _job_lease(
+    session: AsyncSession, lease: AbstractAsyncContextManager[asyncio.Event],
+) -> AsyncIterator[asyncio.Event]:
+    async with AsyncExitStack() as admission:
+        try:
+            lost = await admission.enter_async_context(lease)
+        except ConflictError as error:
+            raise JobYielded(SOURCE_BUSY) from error
+        try:
+            yield lost
+        except asyncio.CancelledError:
+            # Lease cleanup writes through a separate session. Release any
+            # uncommitted SQLite writer before that session tries to DELETE.
+            await finish_io(session.rollback())
+            raise
+
+
 async def process_document(session: AsyncSession, job: Job, *, engine_manager: EngineManager, job_queue=None) -> None:
     document = await session.get(Document, job.document_id) if job.document_id else None
     if document is None:
         raise NotFoundError("文档不存在")
-    async with AsyncExitStack() as admission:
-        try:
-            lease_lost = await admission.enter_async_context(
-                acquire_source_processing_lease(
-                    SessionLocal,
-                    document.source_id,
-                    job.id,
-                    admission_timeout_seconds=0,
-                )
-            )
-        except ConflictError as error:
-            raise JobYielded(SOURCE_BUSY) from error
+    lease = acquire_source_processing_lease(SessionLocal, document.source_id, job.id, admission_timeout_seconds=0)
+    async with _job_lease(session, lease) as lease_lost:
         await _process_document_unlocked(
             session,
             job,
@@ -351,6 +361,11 @@ async def _process_document_unlocked(
     active_states = [DocumentStatus.PENDING, DocumentStatus.LOADING, DocumentStatus.EXTRACTING]
 
     async def update_display(values: dict, *, condition=None, initialize: bool = False) -> bool:
+        # Let the short progress transaction settle before releasing the lease.
+        # Cancelling an in-flight SQLite UPDATE RETURNING can strand a writer.
+        return await finish_io(write_display(values, condition=condition, initialize=initialize))
+
+    async def write_display(values: dict, *, condition, initialize: bool) -> bool:
         # Display writes have their own transaction and must never poison the
         # checkpoint session. Run identity also fences callbacks after resume.
         try:
@@ -754,8 +769,7 @@ async def _process_document_unlocked(
             from sag_api.sag.errors import operation_failure
 
             raise operation_failure(result, stage=ErrorStage.EXTRACT)
-        chunks = ChunkSetRef.model_validate(result.result["chunk_ref"])
-        events = EventSetRef.model_validate(result.result["event_ref"])
+        chunks, events = document_references(result)
         if request is None or result.source_id != request.source.descriptor.source_id:
             raise RuntimeError("文档完成结果与持久请求不一致")
         token_usage = int(((result.extraction_progress or {}).get("token_usage") or {}).get("total_tokens") or 0)
@@ -833,13 +847,8 @@ async def delete_document_task(
 ) -> None:
     if not job.source_id:
         raise NotFoundError("删除任务缺少信源")
-    async with AsyncExitStack() as admission:
-        try:
-            await admission.enter_async_context(
-                acquire_source_exclusive_lease(SessionLocal, job.source_id, f"document-delete:{job.id}")
-            )
-        except ConflictError as error:
-            raise JobYielded(SOURCE_BUSY) from error
+    lease = acquire_source_exclusive_lease(SessionLocal, job.source_id, f"document-delete:{job.id}")
+    async with _job_lease(session, lease):
         await _delete_document_task_unlocked(session, job, engine_manager=engine_manager, job_queue=job_queue)
 
 
@@ -942,11 +951,11 @@ async def _delete_document_task_unlocked(
         for idx, derived_source_id in enumerate(derived_ids, start=1):
             request = DeleteSourceRequest.model_validate(bound[derived_source_id])
             result = await engine_manager.delete_data(request, source=source)
-            _require_delete_completion(request, result)
+            require_delete_completion(request, result)
             step_progress = 0.2 + 0.35 * (idx / len(derived_ids))
             await set_delete_progress(round(step_progress, 3), "engine_data")
 
-    runtime_settings = getattr(engine_manager, "_settings", None)
+    runtime_settings = getattr(engine_manager, "settings", None)
     effective_data_dir = (
         runtime_settings.effective_data_dir if runtime_settings is not None else settings.effective_data_dir
     )
@@ -956,10 +965,11 @@ async def _delete_document_task_unlocked(
         getattr(runtime_settings, "active_vector_generation", None) if runtime_settings is not None else None
     )
     await set_delete_progress(0.65, "image_vectors")
-    await asyncio.to_thread(
+    await run_storage_io(
         delete_by_document,
         effective_data_dir,
         document.id,
+        settings=runtime_settings or settings,
         generation=active_generation,
         all_generations=True,
         strict=True,
@@ -967,13 +977,13 @@ async def _delete_document_task_unlocked(
 
     await set_delete_progress(0.75, "files")
     for path in targets["artifact_paths"]:
-        await asyncio.to_thread(remove_parsed_sidecars_strict, path)
+        await run_storage_io(remove_parsed_sidecars_strict, path)
     for directory in targets["candidate_directories"]:
-        await asyncio.to_thread(remove_path_strict, directory)
-    await asyncio.to_thread(remove_document_upload_prefix_files, upload_dir, source.id, document.id)
+        await run_storage_io(remove_path_strict, directory)
+    await run_storage_io(remove_document_upload_prefix_files, upload_dir, source.id, document.id)
     doc_workspace = octx_document_workspace_dir(effective_data_dir, document.id)
     if doc_workspace is not None:
-        await asyncio.to_thread(remove_path_strict, doc_workspace)
+        await run_storage_io(remove_path_strict, doc_workspace)
 
     # All external cleanup completed before deleting SQL Document so crash-replay stays idempotent.
     job.document_id = None
@@ -1006,54 +1016,23 @@ async def _delete_document_task_unlocked(
             await session.rollback()
 
 
-def _require_delete_completion(
-    request: DeleteSourceRequest | DeleteDataSourceRequest, result: OperationResult,
-) -> None:
-    """Only the bound public receipt may authorize application file cleanup."""
-    input_delete = isinstance(request, DeleteSourceRequest)
-    operation_type = "delete_source" if input_delete else "delete_data_source"
-    input_id = request.source_id if input_delete else None
-    if (
-        not isinstance(result, OperationResult)
-        or result.operation_id != request.context.operation_id
-        or result.idempotency_key != request.context.idempotency_key
-        or result.request_digest != request.context.request_digest
-        or result.operation_type != operation_type
-        or result.data_source_id != request.data_source_id
-        or result.source_id != input_id
-        or result.fence_token != request.context.fence_token
-    ):
-        raise ConflictError("删除回执与请求不匹配", layer=ErrorLayer.ENGINE, stage=ErrorStage.PERSIST)
-    if result.status != "succeeded" or result.checkpoint != "ready":
-        raise UpstreamError(
-            result.failure_message or "持久删除尚未完成", layer=ErrorLayer.ENGINE, stage=ErrorStage.PERSIST,
-            retryable=bool(result.retryable) if result.status == "failed" else True,
-        )
-    if (result.result or {}).get("target") != ("source" if input_delete else "data_source"):
-        raise ConflictError("删除回执缺少完成目标", layer=ErrorLayer.ENGINE, stage=ErrorStage.PERSIST)
-
-
 async def delete_source_task(session: AsyncSession, job: Job, *, engine_manager: EngineManager, job_queue=None) -> None:
     source_id = str((job.payload or {}).get("target_source_id") or "")
     if not source_id:
         raise NotFoundError("删除任务缺少信源")
-    async with AsyncExitStack() as admission:
-        try:
-            await admission.enter_async_context(
-                acquire_source_exclusive_lease(SessionLocal, source_id, f"source-delete:{job.id}")
-            )
-        except ConflictError as error:
-            raise JobYielded(SOURCE_BUSY) from error
+    lease = acquire_source_exclusive_lease(SessionLocal, source_id, f"source-delete:{job.id}")
+    async with _job_lease(session, lease):
         await _delete_source_task_unlocked(session, job, engine_manager=engine_manager, job_queue=job_queue)
 
 
 async def _delete_source_task_unlocked(
     session: AsyncSession, job: Job, *, engine_manager: EngineManager, job_queue=None,
 ) -> None:
+
     from sag_api.core.config import settings
-    from sag_api.enums import OctxTransferStatus
+    from sag_api.enums import OctxInstallationStatus, OctxTransferStatus
     from sag_api.sag.image_vectors import delete_by_source
-    from sag_api.sag.lancedb_delete import VectorTableResult
+    from sag_api.sag.source_version import prepare_retired_delete
     from sag_api.services.deletion_cleanup import (
         octx_document_workspace_dir,
         octx_source_workspace_dir,
@@ -1062,7 +1041,9 @@ async def _delete_source_task_unlocked(
         remove_path_strict,
     )
     from sag_api.services.document_service import _document_cleanup_targets
-    from sag_api.services.source_service import _range_delete_request
+    from sag_api.services.octx_storage_service import DEFAULT_STORAGE, require_octx_storage_binding, storage_fingerprint
+    from sag_api.services.source_service import octx_delete_ranges
+    from sag_api.services.source_version_cleanup import retired_documents
 
     async def set_delete_progress(progress: float, stage: str) -> None:
         job.progress = max(float(job.progress or 0.0), progress)
@@ -1098,7 +1079,9 @@ async def _delete_source_task_unlocked(
     if not source_id or not bound:
         raise ConflictError("信源删除缺少持久请求", layer=ErrorLayer.API, stage=ErrorStage.PERSIST)
     source = await session.get(Source, source_id, populate_existing=True)
-    if source is not None and not source.is_deleting:
+    if source is None and job.status == JobStatus.SUCCEEDED:
+        return
+    if source is None or job.source_id != source_id or not source.is_deleting:
         raise ConflictError("信源删除状态已变化")
     # A drained parser may have recorded artifacts after the original delete
     # intent. Capture them before any engine or filesystem cleanup.
@@ -1111,19 +1094,40 @@ async def _delete_source_task_unlocked(
         closure = await _document_cleanup_targets(session, document)
         paths.update(closure["artifact_paths"])
         directories.update(closure["candidate_directories"])
-    ranges = set(await session.scalars(select(OctxInstallation.sag_source_config_id).where(
-        OctxInstallation.source_id == source_id,
-    )))
-    # Parked and staged versions belong to the source's configured engine store.
-    # Preserve the owner information when replaying a partially completed delete.
-    source_ranges = set(payload.get("source_ranges") or [])
-    if source is not None:
-        source_ranges.add(source.sag_source_config_id)
-    source_ranges.update(await session.scalars(select(SnapshotResource.partition_id).where(
+    installations = list(await session.scalars(
+        select(OctxInstallation).where(OctxInstallation.source_id == source_id)
+        .execution_options(populate_existing=True)
+    ))
+    transfers = list(await session.scalars(
+        select(OctxTransfer).where(OctxTransfer.target_source_id == source_id).execution_options(populate_existing=True)
+    ))
+    require_octx_storage_binding(source, installations, transfers, engine_manager)
+    ranges, collected = octx_delete_ranges(installations, transfers)
+    ranges.add(source.sag_source_config_id)
+    resources = (await session.scalars(select(SnapshotResource).where(
         SnapshotResource.source_id == source_id, SnapshotResource.partition_id.is_not(None),
-    )))
-    ranges.update(source_ranges)
-    transfers = (await session.scalars(select(OctxTransfer).where(OctxTransfer.target_source_id == source_id))).all()
+    ))).all()
+    ranges.update(resource.partition_id for resource in resources)
+    for finished in collected - ranges:
+        bound.pop(finished, None)
+    # Old jobs can have a stored shadow ID without a surviving installation.
+    # Never guess which database owned it when the source has a private store.
+    if set(bound) - ranges and storage_fingerprint(source, engine_manager) != DEFAULT_STORAGE:
+        raise ConflictError("无法确认待删除分区的存储位置")
+    ranges.update(bound)
+    occupied = select(Source.id).where(
+        Source.id != source_id, Source.sag_source_config_id.in_(ranges),
+    ).union_all(
+        select(SnapshotResource.source_id).where(
+            SnapshotResource.source_id != source_id, SnapshotResource.partition_id.in_(ranges),
+        ),
+        select(OctxInstallation.source_id).where(
+            OctxInstallation.source_id != source_id, OctxInstallation.sag_source_config_id.in_(ranges),
+            OctxInstallation.status != OctxInstallationStatus.GC,
+        ),
+    )
+    if await session.scalar(occupied.limit(1)) is not None:
+        raise ConflictError("当前索引不可回收，分区仍归其他信源使用")
     cleanup_transfer_ids = set(payload.get("cleanup_transfer_ids") or [])
     terminal_cleanup_states = {
         OctxTransferStatus.FAILED,
@@ -1131,14 +1135,35 @@ async def _delete_source_task_unlocked(
         OctxTransferStatus.EXPIRED,
     }
     for transfer in transfers:
-        range_id = (transfer.checkpoint or {}).get("source_config_id")
-        if isinstance(range_id, str) and range_id:
-            ranges.add(range_id)
         if transfer.status in terminal_cleanup_states:
             cleanup_transfer_ids.add(transfer.id)
     for range_id in ranges:
         if range_id not in bound:
-            bound[range_id] = _range_delete_request(range_id, job.id).model_dump(mode="json")
+            bound[range_id] = range_delete_request(range_id, job.id).model_dump(mode="json")
+    # Both collectors use their durable row ID to recover the same engine command.
+    retirements = {
+        item.sag_source_config_id: item.id for item in installations
+        if item.status in {OctxInstallationStatus.RETAINED, OctxInstallationStatus.FAILED}
+    }
+    for resource in resources:
+        if resource.cache_for is not None:
+            continue
+        await retired_documents(session, source, resource)
+        if resource.partition_id in retirements:
+            raise ConflictError("同一分区存在多个回收任务")
+        retirements[resource.partition_id] = resource.id
+    for range_id, retirement_id in retirements.items():
+        request = await prepare_retired_delete(
+            engine_manager, source, range_id, retirement_id,
+            job_id=job.id, bound=DeleteDataSourceRequest.model_validate(bound[range_id]),
+        )
+        if request is None:
+            del bound[range_id]
+        else:
+            bound[range_id] = request.model_dump(mode="json")
+    for resource in resources:
+        if resource.partition_id not in bound:
+            resource.partition_id = None
     job.payload = {
         **payload,
         "artifact_paths": sorted(paths),
@@ -1146,7 +1171,7 @@ async def _delete_source_task_unlocked(
         "document_ids": sorted(document_ids),
         "cleanup_transfer_ids": sorted(cleanup_transfer_ids),
         "delete_requests": bound,
-        "source_ranges": sorted(source_ranges),
+        "source_ranges": sorted(bound),
         "delete_stage": "preparing",
     }
     job.progress = max(float(job.progress or 0.0), 0.1)
@@ -1165,18 +1190,17 @@ async def _delete_source_task_unlocked(
             raise ConflictError("信源删除请求与目标不匹配")
         summary["partition"] = idx
         await set_delete_progress(0.2, "engine_data")
-        runtime_source = source if range_id in source_ranges else None
         result = await engine_manager.delete_data(
-            request, source=runtime_source, on_vector_progress=record_vector_table,
+            request, source=source, on_vector_progress=record_vector_table,
         )
-        _require_delete_completion(request, result)
+        require_delete_completion(request, result)
         partitions[idx - 1]["completed"] = True
         step_progress = 0.2 + 0.35 * (idx / len(bound))
         await set_delete_progress(round(step_progress, 3), "engine_data")
     for range_id in bound:
         await engine_manager.release(range_id)
 
-    runtime_settings = getattr(engine_manager, "_settings", None)
+    runtime_settings = getattr(engine_manager, "settings", None)
     effective_data_dir = (
         runtime_settings.effective_data_dir if runtime_settings is not None else settings.effective_data_dir
     )
@@ -1185,10 +1209,11 @@ async def _delete_source_task_unlocked(
         getattr(runtime_settings, "active_vector_generation", None) if runtime_settings is not None else None
     )
     await set_delete_progress(0.65, "image_vectors")
-    await asyncio.to_thread(
+    await run_storage_io(
         delete_by_source,
         effective_data_dir,
         source_id,
+        settings=runtime_settings or settings,
         generation=active_generation,
         all_generations=True,
         strict=True,
@@ -1196,20 +1221,20 @@ async def _delete_source_task_unlocked(
 
     await set_delete_progress(0.75, "files")
     for path in sorted(paths):
-        await asyncio.to_thread(remove_parsed_sidecars_strict, path)
+        await run_storage_io(remove_parsed_sidecars_strict, path)
     for directory in sorted(directories):
-        await asyncio.to_thread(remove_path_strict, directory)
+        await run_storage_io(remove_path_strict, directory)
     source_workspace = octx_source_workspace_dir(effective_data_dir, source_id)
     if source_workspace is not None:
-        await asyncio.to_thread(remove_path_strict, source_workspace)
+        await run_storage_io(remove_path_strict, source_workspace)
     for doc_id in sorted(document_ids):
         doc_workspace = octx_document_workspace_dir(effective_data_dir, doc_id)
         if doc_workspace is not None:
-            await asyncio.to_thread(remove_path_strict, doc_workspace)
+            await run_storage_io(remove_path_strict, doc_workspace)
     for transfer_id in sorted(cleanup_transfer_ids):
         staging_dir = octx_transfer_staging_dir(effective_data_dir, transfer_id)
         if staging_dir is not None:
-            await asyncio.to_thread(remove_path_strict, staging_dir)
+            await run_storage_io(remove_path_strict, staging_dir)
 
     # Keep the request and cleanup intent outside Source's CASCADE boundary.
     job.source_id = None
@@ -1217,8 +1242,7 @@ async def _delete_source_task_unlocked(
     await session.execute(AgentBinding.__table__.delete().where(
         AgentBinding.target_type == BindingTargetType.SOURCE, AgentBinding.target_id == source_id,
     ))
-    if source is not None:
-        await session.delete(source)
+    await session.delete(source)
     job.status = JobStatus.SUCCEEDED
     job.progress = 1.0
     job.payload = {**(job.payload or {}), "delete_stage": "completed"}
@@ -1238,13 +1262,8 @@ async def _delete_source_task_unlocked(
 async def sync_source(session: AsyncSession, job: Job, *, engine_manager=None, job_queue=None) -> None:
     if not job.source_id:
         raise NotFoundError("信源不存在")
-    async with AsyncExitStack() as admission:
-        try:
-            await admission.enter_async_context(acquire_operation_lease(
-                SessionLocal, [f"source:{job.source_id}"], owner=f"source-sync:{job.id}",
-            ))
-        except ConflictError as error:
-            raise JobYielded(SOURCE_BUSY) from error
+    lease = acquire_operation_lease(SessionLocal, [f"source:{job.source_id}"], owner=f"source-sync:{job.id}")
+    async with _job_lease(session, lease):
         await _sync_source_unlocked(session, job, job_queue=job_queue)
 
 

@@ -3,6 +3,13 @@ from uuid import uuid4
 
 import pytest
 
+from sag_api.sag.engine_manager import DocumentMaintenanceLease
+
+
+def _mark_ready(queue, source_id):
+    queue._source_maintenance_ready.add(source_id)
+    queue._maintenance.leases[source_id] = DocumentMaintenanceLease(f"config-{source_id}")
+
 
 @pytest.mark.asyncio
 async def test_pending_fast_delete_falls_back_when_process_is_claimed_mid_request(
@@ -583,7 +590,7 @@ async def test_maintenance_release_happens_after_peer_resume_is_durable():
     engine = OrderingEngine()
     queue = InProcessAsyncQueue(SessionLocal, engine, concurrency=1)
     queue.begin_source_maintenance(source_id, "delete-completed")
-    queue._source_maintenance_ready.add(source_id)
+    _mark_ready(queue, source_id)
 
     await queue.finish_source_maintenance(source_id, "delete-completed")
 
@@ -655,7 +662,7 @@ async def test_cascaded_delete_job_does_not_leave_source_maintenance_stuck():
     queue = InProcessAsyncQueue(SessionLocal, engine, concurrency=1)
     queue.begin_source_maintenance(source_id, reprocess_id)
     queue.begin_source_maintenance(source_id, "finishing-delete")
-    queue._source_maintenance_ready.add(source_id)
+    _mark_ready(queue, source_id)
     queue._source_maintenance_dispatched[source_id] = "finishing-delete"
 
     async with SessionLocal() as session:
@@ -968,38 +975,23 @@ async def test_same_source_deletes_share_one_maintenance_window_and_run_serially
 
 @pytest.mark.asyncio
 async def test_stop_waits_for_workers_before_releasing_maintenance_windows():
-    from types import SimpleNamespace
-
     from sag_api.jobs.inproc import InProcessAsyncQueue
 
     worker_started = asyncio.Event()
 
-    class Session:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
-        async def get(self, _model, source_id):
-            # Reading maintenance sources while a worker can still mutate the
-            # ready set caused the GitHub Actions shutdown race.
-            assert worker.done()
-            return SimpleNamespace(
-                id=source_id,
-                sag_source_config_id=(f"config-{source_id}")[:36],
-            )
-
     class Engine:
         def __init__(self):
-            self.released: list[tuple[str, str]] = []
+            self.released = []
 
-        async def end_document_maintenance(self, source_config_id, *, source):
-            self.released.append((source_config_id, source.id))
+        async def end_document_maintenance(self, lease):
+            assert worker.done()
+            self.released.append(lease)
 
     engine = Engine()
-    queue = InProcessAsyncQueue(lambda: Session(), engine, concurrency=1)
-    queue._source_maintenance_ready.update({"source-a", "source-b"})
+    queue = InProcessAsyncQueue(lambda: pytest.fail("shutdown must not re-resolve a source"), engine, concurrency=1)
+    _mark_ready(queue, "source-a")
+    _mark_ready(queue, "source-b")
+    retained = queue._maintenance.leases["source-a"]
 
     async def finishing_worker():
         worker_started.set()
@@ -1007,6 +999,7 @@ async def test_stop_waits_for_workers_before_releasing_maintenance_windows():
             await asyncio.Event().wait()
         finally:
             queue._source_maintenance_ready.discard("source-b")
+            queue._maintenance.leases.pop("source-b")
 
     worker = asyncio.create_task(finishing_worker())
     queue._workers.append(worker)
@@ -1019,7 +1012,8 @@ async def test_stop_waits_for_workers_before_releasing_maintenance_windows():
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
 
-    assert engine.released == [("config-source-a", "source-a")]
+    assert engine.released == [retained]
+    assert not queue._maintenance.leases
     assert queue._source_maintenance_ready == set()
 
 
@@ -1061,7 +1055,7 @@ async def test_new_maintenance_request_is_dispatched_after_previous_window_close
     engine = ClosingEngine()
     queue = InProcessAsyncQueue(SessionLocal, engine, concurrency=1)
     queue.begin_source_maintenance(source_id, "finishing-job")
-    queue._source_maintenance_ready.add(source_id)
+    _mark_ready(queue, source_id)
     queue._source_maintenance_dispatched[source_id] = "finishing-job"
 
     finishing = asyncio.create_task(queue.finish_source_maintenance(source_id, "finishing-job"))
@@ -1132,7 +1126,7 @@ async def test_closing_maintenance_window_retries_transient_engine_failure(
     engine = FlakyEngine()
     queue = InProcessAsyncQueue(SessionLocal, engine, concurrency=1)
     queue.begin_source_maintenance(source_id, "finishing-delete")
-    queue._source_maintenance_ready.add(source_id)
+    _mark_ready(queue, source_id)
     queue._source_maintenance_dispatched[source_id] = "finishing-delete"
 
     await asyncio.wait_for(
@@ -1246,7 +1240,7 @@ async def test_maintenance_close_supervises_peer_enqueue_failure():
     engine = ReleasingEngine()
     queue = InProcessAsyncQueue(SessionLocal, engine, concurrency=1)
     queue.begin_source_maintenance(source_id, "delete-completed")
-    queue._source_maintenance_ready.add(source_id)
+    _mark_ready(queue, source_id)
     scheduled: list[tuple[str, float]] = []
 
     async def fail_enqueue(_job_id: str) -> None:
@@ -1320,7 +1314,7 @@ async def test_concurrent_finish_calls_close_and_resume_once():
     engine = CountingEngine()
     queue = InProcessAsyncQueue(SessionLocal, engine, concurrency=1)
     queue.begin_source_maintenance(source_id, "finishing-delete")
-    queue._source_maintenance_ready.add(source_id)
+    _mark_ready(queue, source_id)
     queue._source_maintenance_dispatched[source_id] = "finishing-delete"
 
     first = asyncio.create_task(queue.finish_source_maintenance(source_id, "finishing-delete"))

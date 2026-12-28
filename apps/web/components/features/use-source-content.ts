@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 
 import { api, ApiError } from "@/lib/api";
 import { getDiagnosticsStore } from "@/lib/diagnostics";
-import { notifyDocumentChanged } from "@/lib/document-events";
+import { notifyDocumentChanged, notifySourceProvisioned } from "@/lib/document-events";
 import {
   beginDocumentMutation,
   deriveDocumentActivity,
@@ -68,6 +68,10 @@ export function useSourceContent(sourceId: string, active = true) {
       ) return false;
 
       const previousDocuments = documentsRef.current ?? [];
+      if (documentsRef.current && !previousDocuments.some((doc) => doc.has_publication)
+        && nextDocuments.some((doc) => doc.has_publication)) {
+        notifySourceProvisioned();
+      }
       const previousById = new Map(
         previousDocuments.map((document) => [document.id, document]),
       );

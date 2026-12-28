@@ -71,7 +71,7 @@ def _octx_uuid(value: object) -> str | None:
 
 
 class ProducerIdMap:
-    """Persistent producer state for stable IDs that are not SAG UUIDv4 values."""
+    """Keep OCTX identities stable across record exports and relation lookups."""
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -113,6 +113,11 @@ class ProducerIdMap:
                 self._mappings[key] = preserved
                 self._dirty = True
             return preserved
+        # Snapshot restore creates fresh UUIDv4 keys. Relations lack record
+        # metadata, so reuse the exported record's identity before deriving one.
+        existing = self._mappings.get(key)
+        if existing is not None:
+            return existing
         try:
             parsed = uuid.UUID(local_id)
         except ValueError:
@@ -122,9 +127,6 @@ class ProducerIdMap:
         if parsed is not None and parsed.version == 4:
             value = str(parsed)
             return value[:14] + "7" + value[15:]
-        existing = self._mappings.get(key)
-        if existing is not None:
-            return existing
         generated = str(uuid.uuid4())
         generated = generated[:14] + "7" + generated[15:]
         self._mappings[key] = generated

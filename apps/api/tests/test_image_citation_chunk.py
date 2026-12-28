@@ -1,8 +1,8 @@
 """The image deep link must display an actual reference to a still-readable publication."""
 
+from aimlab.sag.db.models import ArticleSection, SourceChunk
 from fastapi import Request
 from httpx import ASGITransport, AsyncClient
-from zleap.sag.db.models import ArticleSection, SourceChunk
 
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal

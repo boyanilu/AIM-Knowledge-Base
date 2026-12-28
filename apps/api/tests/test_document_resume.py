@@ -93,8 +93,8 @@ async def test_public_request_preserves_contract_guidance_and_bounded_options(tm
 
 
 async def test_public_observer_display_errors_do_not_change_a_completed_receipt():
+    from aimlab.sag.pipeline import StageEvent, StageEventType, StageName
     from document_requests import document_receipt, document_request
-    from zleap.sag.pipeline import StageEvent, StageEventType, StageName
 
     from sag_api.sag.incremental_processor import IncrementalDocumentProcessor
 
@@ -103,7 +103,9 @@ async def test_public_observer_display_errors_do_not_change_a_completed_receipt(
     progress = []
 
     async def process_source(bound, *, observer, cancellation):
-        assert bound == request
+        # Callback frequency belongs to this execution, outside the persisted request.
+        assert bound.model_dump(mode="json") == request.model_dump(mode="json")
+        assert bound.extraction_options.execution.progress_interval == 1
         for completed in (1, 2):
             await observer(
                 StageEvent(
@@ -138,8 +140,8 @@ async def test_public_observer_display_errors_do_not_change_a_completed_receipt(
 
 
 async def test_public_engine_failure_propagates_without_fabricating_a_checkpoint():
+    from aimlab.sag.pipeline import PipelineError
     from document_requests import document_request
-    from zleap.sag.pipeline.errors import PipelineError
 
     from sag_api.sag.incremental_processor import IncrementalDocumentProcessor
 

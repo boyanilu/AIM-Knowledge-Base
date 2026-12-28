@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -10,6 +9,7 @@ from datetime import UTC, datetime
 from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sag_api.core.async_io import finish_io, run_storage_io
 from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, ServiceUnavailableError
 from sag_api.core.paths import resolved_path, source_location
@@ -34,16 +34,6 @@ def retire_partition(
     return resource
 
 
-async def finish_io(work):
-    """Let writers close handles before cancellation unwinds the source gate."""
-    task = asyncio.ensure_future(work)
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await asyncio.gather(task, return_exceptions=True)
-        raise
-
-
 def _remove_files(source_id: str, document_ids: list[str], targets: list[dict]) -> None:
     from sag_api.sag.image_vectors import delete_by_documents
     from sag_api.services.deletion_cleanup import (
@@ -64,7 +54,9 @@ def _remove_files(source_id: str, document_ids: list[str], targets: list[dict]) 
                 remove(str(target))
     files.remove_restored_files(source_id, document_ids)
     if document_ids:
-        delete_by_documents(settings.effective_data_dir, document_ids, all_generations=True, strict=True)
+        delete_by_documents(
+            settings.effective_data_dir, document_ids, settings=settings, all_generations=True, strict=True,
+        )
         remove_documents_upload_prefix_files(settings.upload_dir, source_id, document_ids)
     for doc_id in document_ids:
         workspace = octx_document_workspace_dir(settings.effective_data_dir, doc_id)
@@ -72,32 +64,43 @@ def _remove_files(source_id: str, document_ids: list[str], targets: list[dict]) 
             remove_path_strict(workspace)
 
 
+async def retired_documents(session: AsyncSession, source: Source, resource: SnapshotResource) -> list[Document]:
+    """Called under the source lease before any partition or file removal."""
+    if resource.source_id != source.id or resource.cache_for is not None:
+        raise ConflictError("版本资源仍在使用")
+    if resource.partition_id and await session.scalar(
+        select(Source.id).where(Source.sag_source_config_id == resource.partition_id)
+    ):
+        raise ConflictError("当前索引不可回收")
+    ids = list(resource.documents.values())
+    docs = list(await session.scalars(select(Document).where(Document.id.in_(ids)))) if ids else []
+    if any(doc.is_active or doc.source_id != source.id for doc in docs):
+        raise ConflictError("当前文档不可回收")
+    return docs
+
+
 async def collect_resource(session: AsyncSession, source: Source, resource: SnapshotResource, engine_manager) -> None:
     """Caller holds the source lease. The durable row survives any failed cleanup."""
     from sag_api.sag.source_version import drop_partition
     from sag_api.services.document_service import document_cleanup_targets
 
-    if resource.source_id != source.id or resource.cache_for:
-        raise ConflictError("版本资源仍在使用")
+    docs = await retired_documents(session, source, resource)
     if resource.archive_id:
         if await session.get(SourceSnapshot, resource.archive_id):
             raise ConflictError("已发布的快照不可回收")
-        await finish_io(asyncio.to_thread(files.remove_snapshot, source.id, resource.archive_id))
+        await run_storage_io(files.remove_snapshot, source.id, resource.archive_id)
     if resource.partition_id or resource.documents:
         ids = list(resource.documents.values())
-        docs = list(await session.scalars(select(Document).where(Document.id.in_(ids))))
-        if any(doc.is_active or doc.source_id != source.id for doc in docs):
-            raise ConflictError("当前文档不可回收")
         if resource.partition_id:
-            if await session.scalar(select(Source.id).where(Source.sag_source_config_id == resource.partition_id)):
-                raise ConflictError("当前索引不可回收")
-            await finish_io(drop_partition(engine_manager, source, resource.partition_id))
+            await finish_io(drop_partition(engine_manager, source, resource.partition_id, resource_id=resource.id))
+            resource.partition_id = None
+            await session.commit()
         jobs = defaultdict(list)
         if docs:
             for job in await session.scalars(select(Job).where(Job.document_id.in_(ids))):
                 jobs[job.document_id].append(job)
         targets = [document_cleanup_targets(doc, jobs[doc.id]) for doc in docs]
-        await finish_io(asyncio.to_thread(_remove_files, source.id, ids, targets))
+        await run_storage_io(_remove_files, source.id, ids, targets)
         if docs:
             await session.execute(delete(Document).where(
                 Document.source_id == source.id, Document.is_active.is_(False), Document.id.in_(ids),

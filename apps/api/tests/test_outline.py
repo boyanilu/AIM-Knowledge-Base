@@ -123,8 +123,8 @@ def test_outline_without_markdown_falls_back_to_flat_chunk_list():
 
 @pytest.mark.asyncio
 async def test_outline_endpoints_expose_heading_hierarchy():
+    from aimlab.sag.db.models import Article, ArticleParseStatus, DataSource, SourceChunk
     from sqlalchemy import select
-    from zleap.sag.db.models import Article, ArticleParseStatus, DataSource, SourceChunk
 
     from sag_api.core.db import SessionLocal
     from sag_api.db.models import Document, Source

@@ -24,7 +24,7 @@ Local mode provides all tools. Embedded mode exposes only `kg_search` and `kg_re
 | --- | --- | --- |
 | `kg_search` | See below | Return citable text, evidence references and available images. |
 | `kg_read` | `evidence_ref`, `offset?: integer`, `max_chars?: integer`, embedded `include_events?: boolean` | Read a page of a hit on request or to recover missing text. Local reads stay within the same chunk. |
-| `kg_read_image` | `image_url`, `caption?` | Fetch a KG asset as a DSH image attachment. Caption defaults to the filename. |
+| `kg_read_image` | `image_url` or `evidence_ref` + `formula_index`, `caption?` | Inspect one illustration or one original formula crop as a DSH image attachment. |
 | `kg_list_sources` | `{}` | Resolve a named KB to its `sources[].id`. |
 | `kg_status` | `{}` | Diagnose connectivity and capabilities. |
 | `kg_list_documents` | `source_id?` | List files, statuses and `documents[].id`. |
@@ -45,13 +45,13 @@ Pass `query` for text search. Local mode also accepts `image_index` when the bac
 | --- | --- | --- | --- |
 | `query` | string | Both | Nonblank, locally up to 4,000 characters. Preserve titles, identifiers and useful wording from hits. Keep guesses separate from evidence. |
 | `image_index` | integer | Local | Select one image from the current user message, starting at 1. Image search uses the user's original text automatically. Use a separate text search for rewritten queries. |
-| `source_ids` | string[] | Local | 1–256 verified KB IDs. Resolve names with `kg_list_sources`. Book titles belong in `query`. |
+| `source_ids` | string[] | Local | Nonempty array of verified KB IDs. The server allows 16 distinct IDs by default (configurable from 1 to 256). Resolve names with `kg_list_sources`. Book titles belong in `query`. |
 | `strategy` | string | Local | `vector` suits semantic Q&A. Omit for the configured server default. See alternatives below. |
 | `namespaces` | string[] | Embedded | Nonempty array of configured namespace IDs. Omit for all configured namespaces. |
 | `mode` | string | Embedded | Omit for `defaultMode` (normally `fast`, vector search). Use `precise` for full expansion. |
 | `limit` | integer | Both | Local 1–50, defaults to server `top_k`. Embedded positive, defaults to and is capped by `maxResults` (normally 20). |
 
-**Scope.** Inherit the user's selected IDs across follow-ups. Omit scope arrays only for unrestricted searches. Ask if a requested scope is ambiguous or unavailable. `source_ids` filters KBs. A filename in `query` is a search term. For a specific document, use only passages attributable to it.
+**Scope.** Inherit the user's selected IDs across follow-ups. Omit scope arrays only when the user leaves the scope open. Local searches still select a bounded set of visible KBs. On `too_many_search_sources`, ask the user to narrow the selection to the reported cap. Ask if a requested scope is ambiguous or unavailable. `source_ids` filters KBs. A filename in `query` is a search term. For a specific document, use only passages attributable to it.
 
 **Other local strategies.** Use `multi_es_fast` for lexical entity matches and multi-hop events without LLM reranking, `multi` for relationship expansion with LLM reranking, or `multi_jev` for JEV scoring. Both `multi_es_fast` and `multi_jev` require lexical support. JEV also needs a scorer. Report unsupported requests or returned fallback.
 
@@ -69,6 +69,7 @@ Replace `<…>` with actual IDs or returned values. The example sizes are illust
 | 嵌入模式查指定空间 | `kg_search` | `{"query":"图纸比例","namespaces":["<namespace ID>"],"mode":"fast"}` |
 | 按要求摘录命中开头 | `kg_read` | `{"evidence_ref":"<evidence_ref>","offset":0,"max_chars":500}` |
 | 读取命中图片 | `kg_read_image` | `{"image_url":"<imageUrl>","caption":"图 2-3 展厅平面图"}` |
+| 核对片段中的第 2 个独立公式 | `kg_read_image` | `{"evidence_ref":"<evidence_ref>","formula_index":2}` |
 | 只看文件清单 | `kg_list_documents` | `{"source_id":"<KB ID>"}` |
 | 查文档状态 | `kg_get_document` | `{"source_id":"<KB ID>","document_id":"<document ID>"}` |
 
@@ -81,6 +82,8 @@ Replace `<…>` with actual IDs or returned values. The example sizes are illust
 结合问题、图题和上下文判断插图能否帮助理解。合适时把本轮结果里的 `figure_markdown` 原样放在相应说明旁，DSH 会显示原图和可点击的图注。文字已经说清楚时可以不配图。不要为配图增加检索或工具调用。
 
 用户专门要求查看或解读图片时，可用 `kg_read_image` 读取命中返回的完整 `imageUrl` 或正文中的 KG 图片地址。展示附件时使用 DSH 返回的 `Normalized copy` 路径，例如 `![展厅平面图](<C:/My Files/plan.png>)`。没有可用路径时，可提示用户展开工具结果。只根据实际看到的画面解读。
+
+只有用户要求核对公式，或 OCR 疑点影响结论时，才用 `kg_read_image` 读取该式原图。`formula_index` 从完整分块的第一个 `$$…$$` 起按顺序计数，跳过行内公式，勿填书中式号。节选不完整时先用 `kg_read` 核对顺序。对照原图和识别文本，说明差异并引用该片段。未看到原图时明确说明无法核验。
 
 ## Response
 

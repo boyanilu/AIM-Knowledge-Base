@@ -19,7 +19,7 @@ export function toolScope(step: MessageStep): ToolScope {
   if (step.name === "web_search" || step.details?.scope === "internet") {
     return { kind: "internet", sources: [] };
   }
-  const isKnowledgeTool = step.name === "search_context" || step.name === "get_entity";
+  const isKnowledgeTool = step.name === "search_context" || step.name === "get_entity" || step.name === "read_formula_image";
   if (step.details?.scope === "knowledge" || isKnowledgeTool) {
     const sources = step.details?.sources?.filter((source) => Boolean(source.name)) ?? [];
     return { kind: "knowledge", sources };
