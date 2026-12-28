@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aimlab.sag.db.models import SourceChunk
+from aimlab.sag.exceptions import AIAuthError, AIInvalidRequestError, AITransientError
 
 from sag_agent import ModelChunk, ToolCall
 from sag_api.core.db import SessionLocal
@@ -756,7 +757,17 @@ async def test_dual_retry_reuses_success_and_vector_and_merges_by_asset(picture)
     assert [call.args[1] for call in image_vectors.search_images.await_args_list] == [[1.0], [2.0], [2.0]]
 
 
-@pytest.mark.parametrize("failure,expected", [(OSError(), 2), (FileNotFoundError(), 1), (ValueError(), 1)])
+@pytest.mark.parametrize(
+    "failure,expected",
+    [
+        (OSError(), 2), (FileNotFoundError(), 1), (ValueError(), 1),
+        (AIInvalidRequestError(details={"status_code": 400}), 1),
+        (AIAuthError(details={"status_code": 401}), 1),
+        (AIAuthError(details={"status_code": 403}), 1),
+        (AITransientError(details={"status_code": 429}), 2),
+        (AITransientError(details={"status_code": 503}), 2),
+    ],
+)
 async def test_failed_initial_image_does_not_allow_guesses_or_unbounded_retries(picture, failure, expected):
     ctx, _, _ = picture
     image_vectors.embed_query_vector.side_effect = failure

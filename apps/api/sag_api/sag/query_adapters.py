@@ -10,6 +10,7 @@ from sag_api.core import chatbot_runtime
 from sag_api.core.chatbot_config import KEYLESS_API_KEY, error
 from sag_api.core.chatbot_runtime import operation, query_scope, safe_failure
 from sag_api.core.errors import ConfigurationError
+from sag_api.sag.config_builder import build_llm_config
 
 # Keep the unwrapped built-ins separate from the query overrides.
 _original = AdapterRegistry()
@@ -63,24 +64,12 @@ class KeylessEmbeddingAdapter:
 
 
 def build_query_adapter(snapshot: chatbot_runtime.Snapshot, kind: str):
-    from aimlab.sag.config import EmbeddingConfig, LLMConfig
+    from aimlab.sag.config import EmbeddingConfig
 
-    from sag_api.sag.config_builder import _structured_output_mode
     from sag_api.sag.embedding_adapters import apply_embedding_policy
 
     if kind == "llm":
-        settings = snapshot.settings
-        config = LLMConfig(
-            provider="litellm",
-            model=settings.routed_llm_model,
-            api_key=settings.llm_api_key or KEYLESS_API_KEY,
-            base_url=settings.llm_base_url,
-            temperature=settings.effective_llm_temperature,
-            max_tokens=settings.llm_max_tokens,
-            timeout=max(1, (settings.llm_timeout_ms + 999) // 1000),
-            max_retries=settings.llm_max_retries,
-            structured_output_mode=_structured_output_mode(settings),
-        )
+        config = build_llm_config(snapshot.settings, fallback_key=KEYLESS_API_KEY)
         return _original.create_llm("openai", config=config)
     else:
         connection = snapshot.connections["embedding"]
@@ -100,25 +89,47 @@ def build_query_adapter(snapshot: chatbot_runtime.Snapshot, kind: str):
         return apply_embedding_policy(adapter, config, keyless=not connection.api_key)
 
 
+def _query_snapshot() -> chatbot_runtime.Snapshot | None:
+    return operation.get() if query_scope.get() else None
+
+
+def active_query_embedding_snapshot() -> chatbot_runtime.Snapshot | None:
+    """Select a separate text or image connection only for the matching index."""
+    active = _query_snapshot()
+    if active is None or not active.connections["embedding"].enabled:
+        return None
+    # A long-lived chat can search again after an index switch. Use the
+    # embedding adapter attached to the index opened for this search.
+    if active.stock.active_vector_generation != chatbot_runtime.manager.stock.active_vector_generation:
+        return None
+    return active
+
+
 class ScopedAdapter:
     """Registry wrapper: durable calls delegate to the original, query calls to their snapshot."""
 
-    def __init__(self, original, kind):
+    def __init__(self, original, kind, *, llm_config=None):
         self.original, self.kind = original, kind
+        self._llm_config = llm_config
 
     def __getattr__(self, name):
         return getattr(self.original, name)
 
     async def invoke(self, name, *args, **kwargs):
-        active = operation.get()
-        if not query_scope.get() or active is None or not active.connections[self.kind].enabled:
+        active = active_query_embedding_snapshot() if self.kind == "embedding" else _query_snapshot()
+        if active is None:
             return await getattr(self.original, name)(*args, **kwargs)
-        if (
-            self.kind == "embedding"
-            and active.stock.active_vector_generation != chatbot_runtime.manager.stock.active_vector_generation
-        ):
-            # A long-lived chat can search again after an index switch. Use the
-            # embedding adapter attached to the index opened for this search.
+        if not active.connections[self.kind].enabled:
+            # Responses resolves its endpoint from the operation snapshot. A later
+            # tool call can open an engine with a different model and credentials.
+            if (
+                self._llm_config is not None
+                and (active.stock.llm_provider == "responses" or self._llm_config.model.startswith("sag_responses/"))
+                and self._llm_config != build_llm_config(active.stock)
+            ):
+                if not active.stock.llm_configured:
+                    raise ConfigurationError("尚未配置 LLM")
+                return await getattr(active.adapter("llm"), name)(*args, **kwargs)
             return await getattr(self.original, name)(*args, **kwargs)
         try:
             result = await getattr(active.adapter(self.kind), name)(*args, **kwargs)
@@ -163,7 +174,13 @@ def install_query_adapters(registry: AdapterRegistry) -> None:
     """Apply query routing to this caller's adapters without modifying SDK defaults."""
     from sag_api.sag.embedding_adapters import apply_embedding_policy
 
-    registry.register("llm", "openai", lambda **kwargs: ScopedAdapter(_original.create_llm("openai", **kwargs), "llm"))
+    registry.register(
+        "llm",
+        "openai",
+        lambda **kwargs: ScopedAdapter(
+            _original.create_llm("openai", **kwargs), "llm", llm_config=kwargs.get("config")
+        ),
+    )
     registry.register(
         "embedding",
         "openai",

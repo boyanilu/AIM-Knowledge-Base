@@ -168,12 +168,9 @@ def structured_response_format(settings: Settings, schema: dict[str, Any]) -> di
     return build_response_format(_structured_output_mode(settings), schema)
 
 
-def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None = None) -> EngineConfig:
-    overrides = overrides or {}
-    data_dir = str(overrides.get("data_dir") or settings.data_dir)
-
-    llm = LLMConfig(
-        api_key=settings.llm_api_key or _PLACEHOLDER,
+def build_llm_config(settings: Settings, *, fallback_key: str = _PLACEHOLDER) -> LLMConfig:
+    return LLMConfig(
+        api_key=settings.llm_api_key or fallback_key,
         model=settings.routed_llm_model,
         provider="litellm",
         base_url=settings.llm_base_url,
@@ -183,6 +180,12 @@ def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None 
         max_retries=settings.llm_max_retries,
         structured_output_mode=_structured_output_mode(settings),
     )
+
+
+def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None = None) -> EngineConfig:
+    overrides = overrides or {}
+    data_dir = str(overrides.get("data_dir") or settings.data_dir)
+
     embedding = EmbeddingConfig(
         model=settings.embedding_model,
         base_url=settings.effective_embedding_base_url,
@@ -198,7 +201,7 @@ def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None 
 
     return EngineConfig(
         storage_mode="normal",
-        llm=llm,
+        llm=build_llm_config(settings),
         embedding=embedding,
         jev=(
             JevConfig(endpoint=settings.jev_endpoint, model=settings.jev_model, api_key=settings.jev_api_key)
