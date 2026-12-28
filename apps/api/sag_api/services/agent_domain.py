@@ -10,10 +10,10 @@ import hmac
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import Integer, String, case, func, literal, literal_column, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased, undefer
 
@@ -70,7 +70,7 @@ def _reject_json_constant(value: str) -> Any:
     raise ValueError(f"invalid JSON constant: {value}")
 
 
-def _encode_message_cursor(thread_id: str, message: Message) -> str:
+def _encode_message_cursor(thread_id: str, message: Message, sqlite_rowid: int | None = None) -> str:
     payload = {
         "v": 1,
         "kind": "messages",
@@ -78,6 +78,9 @@ def _encode_message_cursor(thread_id: str, message: Message) -> str:
         "created_at": message.created_at.astimezone(UTC).isoformat(timespec="microseconds"),
         "id": message.id,
     }
+    if sqlite_rowid is not None and not message.created_at.microsecond:
+        # Keep the original position even if the user deletes the boundary message.
+        payload["sqlite_rowid"] = sqlite_rowid
     raw = json.dumps(
         payload,
         ensure_ascii=True,
@@ -89,7 +92,7 @@ def _encode_message_cursor(thread_id: str, message: Message) -> str:
     return f"{_urlsafe_encode(raw)}.{_urlsafe_encode(signature)}"
 
 
-def _decode_message_cursor(thread_id: str, value: str) -> tuple[datetime, str]:
+def _decode_message_cursor(thread_id: str, value: str) -> tuple[datetime, str, int | None]:
     def invalid() -> ValidationError:
         return ValidationError("消息游标无效", code=ErrorCode.INVALID_CURSOR)
 
@@ -106,8 +109,13 @@ def _decode_message_cursor(thread_id: str, value: str) -> tuple[datetime, str]:
             raise ValueError("invalid cursor signature")
         payload = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
         expected_keys = {"v", "kind", "scope", "created_at", "id"}
-        if not isinstance(payload, dict) or set(payload) != expected_keys:
+        if not isinstance(payload, dict) or set(payload) not in (expected_keys, expected_keys | {"sqlite_rowid"}):
             raise ValueError("invalid cursor payload")
+        rowid = payload.get("sqlite_rowid")
+        if "sqlite_rowid" in payload and (
+            not isinstance(rowid, int) or isinstance(rowid, bool) or not 0 <= rowid < 2**63
+        ):
+            raise ValueError("invalid SQLite position")
         if (
             not isinstance(payload["v"], int)
             or isinstance(payload["v"], bool)
@@ -122,7 +130,7 @@ def _decode_message_cursor(thread_id: str, value: str) -> tuple[datetime, str]:
         created_at = datetime.fromisoformat(payload["created_at"])
         if created_at.tzinfo is None or created_at.utcoffset() is None:
             raise ValueError("cursor timestamp must include a timezone")
-        return created_at.astimezone(UTC), payload["id"]
+        return created_at.astimezone(UTC), payload["id"], rowid
     except (
         UnicodeEncodeError,
         UnicodeDecodeError,
@@ -366,6 +374,36 @@ async def delete_thread(session: AsyncSession, agent_id: str, thread_id: str) ->
     await session.commit()
 
 
+async def _append_message(session: AsyncSession, message: Message) -> None:
+    if session.get_bind().dialect.name == "sqlite":
+        # Use a precise timestamp for new turns, even on low-resolution clocks.
+        latest = await session.scalar(
+            select(Message.created_at)
+            .where(Message.thread_id == message.thread_id)
+            .order_by(Message.created_at.desc())
+            .limit(1)
+        )
+        now = datetime.now(UTC)
+        if latest is not None and latest >= now:
+            now = latest + timedelta(microseconds=1)
+        message.created_at = message.updated_at = now
+    session.add(message)
+
+
+def _message_order(session: AsyncSession):
+    if session.get_bind().dialect.name != "sqlite":
+        return (Message.created_at, Message.id), None
+
+    # Older SQLite CURRENT_TIMESTAMP values have no fractional part.
+    # For those rows only, insertion order breaks ties between random UUIDs.
+    # Explicit ORM timestamps retain their original (created_at, id) ordering.
+    ordinal = case(
+        (func.length(Message.created_at) == 19, literal_column("messages.rowid", Integer)),
+        else_=0,
+    )
+    return (Message.created_at, ordinal, Message.id), ordinal
+
+
 async def list_messages_page(
     session: AsyncSession,
     thread_id: str,
@@ -375,7 +413,7 @@ async def list_messages_page(
 ) -> MessagePage:
     """返回最近一页消息，页内保持正向时间顺序。
 
-    数据库以 `(created_at, id)` 倒序做 keyset 读取，只取 `limit + 1`
+    数据库按与模型历史一致的顺序倒序做 keyset 读取，只取 `limit + 1`
     判断是否还有更旧消息；不做 COUNT 扫描。
     """
     if limit < 1 or limit > MESSAGE_PAGE_MAX:
@@ -384,28 +422,44 @@ async def list_messages_page(
             code=ErrorCode.INVALID_PAGE_LIMIT,
         )
 
+    order, ordinal = _message_order(session)
     statement = select(Message).where(Message.thread_id == thread_id)
     if cursor:
-        created_at, message_id = _decode_message_cursor(thread_id, cursor)
-        statement = statement.where(
-            or_(
-                Message.created_at < created_at,
-                and_(Message.created_at == created_at, Message.id < message_id),
+        created_at, message_id, rowid = _decode_message_cursor(thread_id, cursor)
+        is_sqlite = ordinal is not None
+        if is_sqlite and rowid is None and not created_at.microsecond:
+            # Pre-upgrade pages broke ties by UUID. Keep that order and cursor
+            # format while advancing through the same second, without overlap.
+            rowid = await session.scalar(
+                select(ordinal).where(Message.thread_id == thread_id, Message.id == message_id)
             )
-        )
-    rows = await session.execute(statement.order_by(Message.created_at.desc(), Message.id.desc()).limit(limit + 1))
-    candidates = list(rows.scalars().all())
+            if rowid is None:
+                # Old tokens alone cannot distinguish seconds from .000000.
+                raise ValidationError("消息游标无效", code=ErrorCode.INVALID_CURSOR)
+            order, ordinal = (Message.created_at, Message.id), None
+        if is_sqlite and rowid:
+            # Bind the original seconds-only text. Exclude reused rowids even
+            # when the replacement has a lexically smaller UUID.
+            stored = created_at.replace(tzinfo=None).isoformat(" ", timespec="seconds")
+            key, value = (ordinal, rowid) if ordinal is not None else (Message.id, message_id)
+            statement = statement.where(tuple_(Message.created_at, key) < tuple_(literal(stored, String), value))
+        else:
+            statement = statement.where(tuple_(Message.created_at, Message.id) < tuple_(created_at, message_id))
+    statement = statement.add_columns(ordinal if ordinal is not None else literal(None))
+    rows = await session.execute(statement.order_by(*(key.desc() for key in order)).limit(limit + 1))
+    candidates = rows.all()
     has_more = len(candidates) > limit
     page_desc = candidates[:limit]
-    next_cursor = _encode_message_cursor(thread_id, page_desc[-1]) if has_more and page_desc else None
+    next_cursor = _encode_message_cursor(thread_id, *page_desc[-1]) if has_more else None
     return MessagePage(
-        items=list(reversed(page_desc)),
+        items=[message for message, _ in reversed(page_desc)],
         next_cursor=next_cursor,
         has_more=has_more,
     )
 
 
 async def _history(session: AsyncSession, thread_id: str, exclude_id: str) -> list[dict[str, str]]:
+    order, _ = _message_order(session)
     rows = await session.execute(
         select(Message)
         .where(
@@ -413,7 +467,7 @@ async def _history(session: AsyncSession, thread_id: str, exclude_id: str) -> li
             Message.id != exclude_id,
             Message.role.in_((MessageRole.USER, MessageRole.ASSISTANT)),
         )
-        .order_by(Message.created_at.desc(), Message.id.desc())
+        .order_by(*(key.desc() for key in order))
         .limit(settings.history_load_limit)
     )
     messages = list(reversed(rows.scalars().all()))
@@ -590,7 +644,7 @@ async def prepare_ask(
         attachments=[{"id": a["id"], "media_type": a["media_type"], "owner_id": user_id} for a in resolved],
         source_scope=source_scope,
     )
-    session.add(user_msg)
+    await _append_message(session, user_msg)
     if thread.title in _DEFAULT_TITLES:
         thread.title = query[:40] or "图片对话"
     await session.commit()
@@ -689,7 +743,7 @@ async def persist_answer(
             status=status,
             error=error,
         )
-        session.add(message)
+        await _append_message(session, message)
         await session.commit()
         await session.refresh(message)
         return message.id

@@ -241,6 +241,8 @@ async def test_search_reader_scope_covers_raw_bulk_and_event_entries(isolate):
 async def test_history_budget_and_capabilities_follow_snapshot(isolate, monkeypatch):
     from unittest.mock import AsyncMock
 
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from sag_api.api.v1 import system
     from sag_api.services import agent_domain
 
@@ -255,7 +257,9 @@ async def test_history_budget_and_capabilities_follow_snapshot(isolate, monkeypa
     monkeypatch.setattr(agent_domain, "_history", AsyncMock(return_value=[]))
     monkeypatch.setattr(agent_domain, "compress_history", compress)
     monkeypatch.setattr(agent_domain, "build_ask_context", lambda **kwargs: SimpleNamespace())
-    session = SimpleNamespace(add=lambda value: None, commit=AsyncMock(), refresh=AsyncMock())
+    session = AsyncMock(spec=AsyncSession)
+    session.get_bind.return_value.dialect.name = "sqlite"
+    session.scalar.return_value = None
     async with isolate.scope():
         await agent_domain.prepare_ask(
             session, agent=object(), thread=SimpleNamespace(id="thread", title="custom"), query="hi"
