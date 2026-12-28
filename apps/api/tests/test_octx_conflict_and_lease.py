@@ -382,6 +382,48 @@ async def test_document_mutation_does_not_wait_for_octx_export_lease(octx_sessio
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["claim", "handoff", "release"])
+async def test_processor_cancellation_releases_every_owned_key(octx_sessions, monkeypatch, phase):
+    """Cancellation can arrive after SQLite commits but before the caller sees the result."""
+    from sag_api.db.models import OctxOperationLease
+    from sag_api.services import source_operation_service as leases
+
+    acquire = leases._acquire_one
+    release = leases._release_owned
+
+    async def claim_key(factory, key, owner, expires_at):
+        claimed = await acquire(factory, key, owner, expires_at)
+        if phase == "claim" and key.endswith(":processor:serial"):
+            # The second processor key committed. Its caller still awaits the result.
+            worker.cancel()
+            await asyncio.sleep(0)
+        return claimed
+
+    async def release_keys(factory, keys, owner):
+        if phase == "release" and owner.startswith("document:"):
+            worker.cancel()
+            await asyncio.sleep(0)
+        released = await release(factory, keys, owner)
+        if phase == "handoff" and owner.startswith("processor-admission:"):
+            # The admission gate is gone, but the worker has not entered the body.
+            worker.cancel()
+            await asyncio.sleep(0)
+        return released
+
+    async def process():
+        async with leases.acquire_source_processing_lease(octx_sessions, "source-a", "job-a"):
+            assert phase == "release"
+
+    monkeypatch.setattr(leases, "_acquire_one", claim_key)
+    monkeypatch.setattr(leases, "_release_owned", release_keys)
+    worker = asyncio.create_task(process())
+    with pytest.raises(asyncio.CancelledError):
+        await worker
+    async with octx_sessions() as session:
+        assert list(await session.scalars(select(OctxOperationLease.resource_key))) == []
+
+
+@pytest.mark.asyncio
 async def test_processor_admission_waits_for_document_delete(octx_sessions):
     """A queued upload must start processing only after the delete drains."""
     import asyncio

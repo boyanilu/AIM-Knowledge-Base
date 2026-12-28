@@ -32,6 +32,7 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 - New sources become visible after configuration checks and storage initialization. Interrupted deletions keep retired data hidden. Transfers preserve OCTX references and zero-weight graph links. Replaying affected local writes repairs duplicate vector rows (#94, #96).
 - Retrieval keeps Responses endpoint settings and credentials together. Text and image searches use the selected query embedding connection. Image search stops retrying permanent provider errors (#96).
 - SQLite chat history keeps rapid messages in order in both the UI and model context. Pages requested with a pre-upgrade cursor no longer repeat messages at the same timestamp (#97).
+- Closing the app during document processing no longer leaves a worker waiting for another job. Interrupted work stays available for recovery on restart. Cancelled tasks release their database locks and processing leases.
 
 ## [0.0.7] - 2026-12-26
 

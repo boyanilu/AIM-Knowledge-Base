@@ -10,8 +10,8 @@ import asyncio
 import json
 import os
 import re
-from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -21,7 +21,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, case, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sag_api.core.async_io import run_storage_io
+from sag_api.core.async_io import finish_io, run_storage_io
 from sag_api.core.db import SessionLocal
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
 from sag_api.core.errors import (
@@ -272,22 +272,30 @@ def _classify_document_failure(e: Exception, current_status: DocumentStatus) -> 
     return ErrorLayer.ENGINE, stage
 
 
+@asynccontextmanager
+async def _job_lease(
+    session: AsyncSession, lease: AbstractAsyncContextManager[asyncio.Event],
+) -> AsyncIterator[asyncio.Event]:
+    async with AsyncExitStack() as admission:
+        try:
+            lost = await admission.enter_async_context(lease)
+        except ConflictError as error:
+            raise JobYielded(SOURCE_BUSY) from error
+        try:
+            yield lost
+        except asyncio.CancelledError:
+            # Lease cleanup writes through a separate session. Release any
+            # uncommitted SQLite writer before that session tries to DELETE.
+            await finish_io(session.rollback())
+            raise
+
+
 async def process_document(session: AsyncSession, job: Job, *, engine_manager: EngineManager, job_queue=None) -> None:
     document = await session.get(Document, job.document_id) if job.document_id else None
     if document is None:
         raise NotFoundError("文档不存在")
-    async with AsyncExitStack() as admission:
-        try:
-            lease_lost = await admission.enter_async_context(
-                acquire_source_processing_lease(
-                    SessionLocal,
-                    document.source_id,
-                    job.id,
-                    admission_timeout_seconds=0,
-                )
-            )
-        except ConflictError as error:
-            raise JobYielded(SOURCE_BUSY) from error
+    lease = acquire_source_processing_lease(SessionLocal, document.source_id, job.id, admission_timeout_seconds=0)
+    async with _job_lease(session, lease) as lease_lost:
         await _process_document_unlocked(
             session,
             job,
@@ -353,6 +361,11 @@ async def _process_document_unlocked(
     active_states = [DocumentStatus.PENDING, DocumentStatus.LOADING, DocumentStatus.EXTRACTING]
 
     async def update_display(values: dict, *, condition=None, initialize: bool = False) -> bool:
+        # Let the short progress transaction settle before releasing the lease.
+        # Cancelling an in-flight SQLite UPDATE RETURNING can strand a writer.
+        return await finish_io(write_display(values, condition=condition, initialize=initialize))
+
+    async def write_display(values: dict, *, condition, initialize: bool) -> bool:
         # Display writes have their own transaction and must never poison the
         # checkpoint session. Run identity also fences callbacks after resume.
         try:
@@ -834,13 +847,8 @@ async def delete_document_task(
 ) -> None:
     if not job.source_id:
         raise NotFoundError("删除任务缺少信源")
-    async with AsyncExitStack() as admission:
-        try:
-            await admission.enter_async_context(
-                acquire_source_exclusive_lease(SessionLocal, job.source_id, f"document-delete:{job.id}")
-            )
-        except ConflictError as error:
-            raise JobYielded(SOURCE_BUSY) from error
+    lease = acquire_source_exclusive_lease(SessionLocal, job.source_id, f"document-delete:{job.id}")
+    async with _job_lease(session, lease):
         await _delete_document_task_unlocked(session, job, engine_manager=engine_manager, job_queue=job_queue)
 
 
@@ -1012,13 +1020,8 @@ async def delete_source_task(session: AsyncSession, job: Job, *, engine_manager:
     source_id = str((job.payload or {}).get("target_source_id") or "")
     if not source_id:
         raise NotFoundError("删除任务缺少信源")
-    async with AsyncExitStack() as admission:
-        try:
-            await admission.enter_async_context(
-                acquire_source_exclusive_lease(SessionLocal, source_id, f"source-delete:{job.id}")
-            )
-        except ConflictError as error:
-            raise JobYielded(SOURCE_BUSY) from error
+    lease = acquire_source_exclusive_lease(SessionLocal, source_id, f"source-delete:{job.id}")
+    async with _job_lease(session, lease):
         await _delete_source_task_unlocked(session, job, engine_manager=engine_manager, job_queue=job_queue)
 
 
@@ -1259,13 +1262,8 @@ async def _delete_source_task_unlocked(
 async def sync_source(session: AsyncSession, job: Job, *, engine_manager=None, job_queue=None) -> None:
     if not job.source_id:
         raise NotFoundError("信源不存在")
-    async with AsyncExitStack() as admission:
-        try:
-            await admission.enter_async_context(acquire_operation_lease(
-                SessionLocal, [f"source:{job.source_id}"], owner=f"source-sync:{job.id}",
-            ))
-        except ConflictError as error:
-            raise JobYielded(SOURCE_BUSY) from error
+    lease = acquire_operation_lease(SessionLocal, [f"source:{job.source_id}"], owner=f"source-sync:{job.id}")
+    async with _job_lease(session, lease):
         await _sync_source_unlocked(session, job, job_queue=job_queue)
 
 
