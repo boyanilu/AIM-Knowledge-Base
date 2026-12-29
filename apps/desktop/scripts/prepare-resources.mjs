@@ -11,7 +11,6 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRequire } from "node:module";
 import selection from "./edition.cjs";
 
 const desktopRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -103,14 +102,7 @@ if (selection.profile) {
   const destination = path.join(resourcesRoot, "editions", selection.profile.id);
   await mkdir(destination, { recursive: true });
   await writeFile(path.join(destination, "profile.json"), JSON.stringify(selection.profile));
-  if (selection.icon) {
-    await cp(selection.icon, path.join(destination, "icon.png"));
-    // Preserve the source image for the UI. Only the native installer needs a square icon.
-    const sharp = createRequire(path.join(webRoot, "package.json"))("sharp");
-    await sharp(selection.icon)
-      .resize(512, 512, { fit: "contain", background: "#ffffff00" })
-      .png().toFile(path.join(resourcesRoot, "..", "desktop-icon.png"));
-  }
+  if (selection.icon) await cp(selection.icon, path.join(destination, "icon.png"));
 }
 // Next may trace a developer's local environment into standalone output.
 const publicFile = file => !/^(?:\.env(?:\..*)?|\.secret|\.data|sag\.db|connection\.json)$/i.test(path.basename(file));

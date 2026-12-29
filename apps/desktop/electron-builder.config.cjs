@@ -6,7 +6,7 @@ const portalName = profile?.web ?? require("../web/messages/zh-CN.json").Metadat
 const defaultId = windows ? "io.github.boyanilu.aimkb" : "ai.aimlab.sag";
 const suffix = profile ? "-" + profile.id : "";
 // electron-builder converts this PNG for the app and the NSIS installer/uninstaller.
-const icon = editionIcon ? "build/editions/" + profile.id + "/desktop-icon.png" : "assets/shanghuo.png";
+const icon = "assets/aim.png";
 const updateBaseUrl = process.env.SAG_UPDATE_BASE_URL?.replace(/\/+$/, "");
 const updateGitHubRepository = process.env.SAG_UPDATE_GITHUB_REPOSITORY?.trim();
 const shouldNotarize = process.env.SAG_NOTARIZE === "true";
@@ -64,7 +64,8 @@ module.exports = {
     "assets/brand.js",
     "assets/workspaces.html",
     "assets/workspaces.js",
-    ...(!editionIcon ? [icon] : []),
+    icon,
+    ...(!editionIcon ? ["assets/shanghuo.png"] : []),
     "package.json"
   ],
   extraResources: [
