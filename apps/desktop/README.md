@@ -41,7 +41,7 @@ Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启�
 
 ## 用户下载与更新
 
-桌面版仅发布 Windows x64 安装包。请在 [AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-<版本>-win-x64.exe`。正式版会先显示为 Latest，Windows 构建和质量检查通过后才会出现安装包。旧版本可能没有安装包。
+桌面版仅发布 Windows x64 安装包。请在 [AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-<版本>-win-x64.exe`。Latest 标记表示最新正式版，部分版本不提供安装包。0.0.9 仅发布源码、个人版 CLI 和三个 DSH 包，本次桌面更新通道仍指向 [0.0.8](https://github.com/boyanilu/AIM-Knowledge-Base/releases/tag/v0.0.8)。
 
 - NSIS 安装器和 Windows「已安装的应用」中的发布方为 `aimlab`。安装器当前未签名，Windows 安全提示仍可能显示“未知发布者”。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 对照同一版本的 `SHA256SUMS.txt`。
 - 客户端后台检查更新。点击“下载更新”后才下载，完成后点击“重启并安装”才安装。普通退出或重启会保留原版本。
@@ -49,7 +49,7 @@ Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启�
 ## GitHub 发布流程
 
 1. 通过发布 PR 将准备好的版本合入 `main`，再使用发布脚本创建并推送 `vX.Y.Z` 注解标签。[Release](../../.github/workflows/release.yml) 在隔离环境中安装验证[个人版 CLI](../../integrations/aimkb-cli/README.md) 和[三个 DSH 包](../../integrations/dsh-kg/docs/releasing.md)，校验四个包的独立版本，再创建带更新日志、下载链接和安装命令的 GitHub 正式版。GitHub 自动提供源码 ZIP 和 tar.gz。
-2. 四个包发布成功后，Release 在同一次运行中使用该标签调用 [Desktop Release](../../.github/workflows/desktop-release.yml)。版本和附件预检通过后，质量检查与 Windows x64 构建并行执行。全部通过后才会上传安装包和[发布更新通道](#发布更新通道)。常规发布无需手动启动第二次构建。
+2. 四个包发布成功后，Release 在同一次运行中使用该标签调用 [Desktop Release](../../.github/workflows/desktop-release.yml)。工作流核对版本和四个附件，再读取[桌面发布策略](release-policy.json)。列入 `skipWindowsForTags` 的标签保留质量检查，跳过 Windows 构建和发布，手动补发也会被拒绝。其余标签的质量检查与 Windows x64 构建并行执行，全部通过后才会上传安装包和[发布更新通道](#发布更新通道)。
 3. 在 [Actions → Release](https://github.com/boyanilu/AIM-Knowledge-Base/actions/workflows/release.yml) 查看 **Windows Desktop** 任务并完成[更新验收](#更新验收)。桌面阶段失败时，已有的四个包会保留。如果上传中断，使用原构建产物重试失败的发布任务。完整发布后重跑会核对摘要和更新通道，验证通过即跳过构建。
 
 ### 手动测试与补发

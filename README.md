@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.8-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.9-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -371,7 +371,9 @@ cd apps/web && npm run build
 
 ### Desktop client
 
-Stable releases build the Windows x64 installer after publishing the CLI and DSH packages. Download `AIM-Knowledge-Base-Setup-*-win-x64.exe` from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases). It bundles the Next.js workbench and local FastAPI backend. The [desktop guide](apps/desktop/README.md) covers installation, updates, data locations and release recovery.
+For Windows x64, download `AIM-Knowledge-Base-Setup-*-win-x64.exe` from a [GitHub release](https://github.com/boyanilu/AIM-Knowledge-Base/releases) that includes a desktop build. The installer bundles the Next.js workbench and local FastAPI backend. The [desktop guide](apps/desktop/README.md) covers installation, updates, data locations and release recovery.
+
+Version 0.0.9 ships without a Windows installer. The desktop update channel stays on [0.0.8](https://github.com/boyanilu/AIM-Knowledge-Base/releases/tag/v0.0.8) for this release.
 
 ### Use AIM Knowledge Engine directly
 
