@@ -312,12 +312,14 @@ def vector_profile_from_identity(
     role: str,
     identity: dict[str, Any] | None,
     dimensions: int,
+    *,
+    coverage: str = "complete",
 ) -> dict[str, Any]:
     common: dict[str, Any] = {
         "role": role,
         "dimensions": dimensions,
         "dtype": "float32",
-        "coverage": "complete",
+        "coverage": coverage,
         "recipe_id": RECIPE_IDS[role],
         "recipe": {**ROLE_RECIPES[role], **_CANONICALIZATION},
         "input_hash_algorithm": "sha256",
@@ -363,6 +365,8 @@ def _float_vector(value: Any) -> list[float]:
         value = value.tolist()
     if not isinstance(value, (list, tuple)):
         raise TypeError("stored vector is not an array")
+    if any(item is None for item in value):
+        return []
     return [float(item) for item in value]
 
 
@@ -498,11 +502,18 @@ async def _iter_vector_batches(
                     yield batch
             else:
                 rows = await _fetch_vector_fields(vector_store, index, keys, [vector_field], routing=routing)
-                values = [_float_vector(rows[key][vector_field]) for key in keys]
+                pairs = []
+                for key in keys:
+                    raw = rows.get(key, {}).get(vector_field)
+                    if raw is not None and (value := _float_vector(raw)):
+                        pairs.append((key, value))
+                if not pairs:
+                    continue
+                ids, values = zip(*pairs, strict=True)
                 yield pa.record_batch({
-                    "id": keys,
-                    "data_source_id": [rows[key].get("data_source_id", routing) for key in keys],
-                    vector_field: _vector_array(values, dimension=len(values[0])),
+                    "id": ids,
+                    "data_source_id": [rows[key].get("data_source_id", routing) for key in ids],
+                    vector_field: _vector_array(list(values), dimension=len(values[0])),
                 })
 
     async for batch in read_batches():
@@ -518,22 +529,33 @@ async def _iter_vector_batches(
                 )
                 for key in ids if key in records_by_local_id
             }
+        # Apply the same row selection to vectors, record IDs and input hashes.
+        vectors = batch.column(vector_field)
+        if vectors.null_count == len(vectors):
+            continue
+        lengths = pc.list_value_length(vectors).to_pylist()
         positions = []
         partitions = batch.column("data_source_id").to_pylist()
         for position, key in enumerate(ids):
-            if key not in selected or key in seen or (routing and partitions[position] != routing):
+            if not lengths[position] or key not in selected or key in seen:
+                continue
+            if routing and partitions[position] != routing:
                 continue
             seen.add(key)
             positions.append(position)
         if not positions:
             continue
-        vectors = batch.column(vector_field)
         if len(positions) != batch.num_rows:
             vectors = pc.take(vectors, pa.array(positions, type=pa.int32()))
         vectors = _normalize_arrow_vector_column(vectors)
         values = vectors.flatten()
-        if values.null_count or not pc.all(pc.is_finite(values)).as_py():
-            raise ValueError("Invalid stored vector")
+        finite = pc.fill_null(pc.is_finite(values), False)
+        if not pc.all(finite).as_py():
+            keep = finite.to_numpy(zero_copy_only=False).reshape(len(vectors), vectors.type.list_size).all(axis=1)
+            positions = [i for i, valid in zip(positions, keep, strict=True) if valid]
+            if not positions:
+                continue
+            vectors = pc.filter(vectors, pa.array(keep))
         yield [selected[ids[position]] for position in positions], vectors
 
 
@@ -570,7 +592,7 @@ async def write_existing_vector_payload(
         for role, rows in role_rows.items():
             role_sources = (source_ids or {}).get(role, {})
             total = manifest.count(role) if manifest is not None else len(rows)
-            if total == 0 or (manifest is None and set(role_sources) != {record_id for record_id, _ in rows}):
+            if total == 0 or (manifest is None and not role_sources):
                 continue
             index, vector_field = ROLE_STORAGE[role]
             target = ROLE_TARGETS[role]
@@ -579,12 +601,12 @@ async def write_existing_vector_payload(
             writer = None
             schema = None
             dimension: int | None = None
-            complete = True
+            valid = True
             completed = 0
             try:
                 rows_by_local_id = None if manifest is not None else {
                     role_sources[record_id]: (record_id, record)
-                    for record_id, record in rows
+                    for record_id, record in rows if record_id in role_sources
                 }
                 vector_batches = _iter_vector_batches(
                     vector_store,
@@ -618,7 +640,7 @@ async def write_existing_vector_payload(
                         )
                         writer = ipc.new_file(sink, schema)
                     if current_dimension != dimension:
-                        complete = False
+                        valid = False
                         break
                     assert writer is not None and schema is not None
                     writer.write_batch(
@@ -644,16 +666,14 @@ async def write_existing_vector_payload(
                     del vector_values, output_records
                     gc.collect()
                     pa.default_memory_pool().release_unused()
-                if completed != total:
-                    complete = False
             except Exception as error:
-                complete = False
+                valid = False
                 logger.warning("OCTX vector role export skipped role=%s error=%s", role, error)
             finally:
                 if writer is not None:
                     writer.close()
                 sink.close()
-            if not complete or dimension is None:
+            if not valid or dimension is None or not 0 < completed <= total:
                 logger.warning(
                     "OCTX vector role export incomplete role=%s exported=%s expected=%s",
                     role,
@@ -662,7 +682,9 @@ async def write_existing_vector_payload(
                 )
                 output_path.unlink(missing_ok=True)
                 continue
-            profiles.append(vector_profile_from_identity(role, export_identity, dimension))
+            profiles.append(vector_profile_from_identity(
+                role, export_identity, dimension, coverage="complete" if completed == total else "partial",
+            ))
             written_roles.add(role)
     finally:
         if manifest is not None:

@@ -259,6 +259,11 @@ export function KnowledgeBundleImportSummary({ transfer, resetVectors = transfer
   const t = useTranslations("KnowledgeBundle");
   const sources = transfer.sources;
   const includesVectors = transfer.include_vectors;
+  const status = normalizedKnowledgeBundleStatus(transfer.status);
+  const complete = status === "READY";
+  const reset = resetVectors && !complete;
+  const rebuildCount = sources.reduce((sum, { vector_counts: counts }) =>
+    sum + (counts ? (reset ? counts.total : counts.rebuilt) : 0), 0);
 
   return (
     <section className="space-y-3" aria-labelledby="knowledge-bundle-import-summary">
@@ -280,6 +285,11 @@ export function KnowledgeBundleImportSummary({ transfer, resetVectors = transfer
           {includesVectors ? t("vectorsIncluded") : t("vectorsMissing")}
         </span>
       </div>
+      {status === "DECISION_REQUIRED" && rebuildCount > 0 && (
+        <p aria-live="polite" className="text-xs leading-5 text-amber-800 dark:text-amber-300">
+          {t("vectorRebuildCost", { count: rebuildCount })}
+        </p>
+      )}
       <ul className="max-h-52 space-y-2 overflow-y-auto pr-1">
         {sources.map((source, index) => {
           const embedding = source.embedding_model ? modelLabel(source.embedding_model) : "";
@@ -291,6 +301,8 @@ export function KnowledgeBundleImportSummary({ transfer, resetVectors = transfer
             source.embedding_model && typeof source.embedding_model !== "string"
               ? source.embedding_model.dimensions
               : undefined;
+          const counts = source.vector_counts;
+          const showStatus = !counts || (!complete && source.vector_status !== "compatible" && source.vector_status !== "partial");
           const hasPartialVectorCounts = source.vector_status === "partial"
             && source.vector_reuse_roles !== undefined
             && source.vector_rebuild_roles !== undefined;
@@ -324,7 +336,16 @@ export function KnowledgeBundleImportSummary({ transfer, resetVectors = transfer
                 </span>
               </div>
               <div className="mt-3 space-y-1 border-t pt-2.5 text-xs text-muted-foreground">
-                {source.vector_status && !resetVectors && (
+                {counts && (
+                  <p className="font-medium tabular-nums text-foreground">
+                    {t(complete ? "vectorsRestored" : "vectorsPreview", {
+                      total: counts.total,
+                      reused: reset ? 0 : counts.reused,
+                      rebuilt: reset ? counts.total : counts.rebuilt,
+                    })}
+                  </p>
+                )}
+                {showStatus && source.vector_status && !resetVectors && (
                   <p className="font-medium text-foreground">
                     {t(`vectorStatus.${vectorStatusKey}`, {
                       reuseCount: source.vector_reuse_roles?.length ?? 0,
@@ -336,7 +357,7 @@ export function KnowledgeBundleImportSummary({ transfer, resetVectors = transfer
                   <ImageIndexSummary
                     images={source.image_index}
                     reset={Boolean(resetVectors)}
-                    status={normalizedKnowledgeBundleStatus(transfer.status)}
+                    status={status}
                   />
                 )}
                 <p className="break-words">

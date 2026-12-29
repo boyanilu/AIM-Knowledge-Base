@@ -1253,7 +1253,10 @@ async def test_public_get_many_fallback_checks_the_returned_partition():
     assert result == ["mine"]
 
 
-async def test_lancedb_arrow_stream_exports_large_role_without_python_vector_materialization(tmp_path: Path) -> None:
+@pytest.mark.parametrize("missing", [False, True])
+async def test_lancedb_arrow_stream_exports_large_role_without_python_vector_materialization(
+    tmp_path: Path, missing: bool,
+) -> None:
     import pyarrow as pa
     import pyarrow.ipc as ipc
     from aimlab.sag.core.adapters import Capability
@@ -1279,6 +1282,11 @@ async def test_lancedb_arrow_stream_exports_large_role_without_python_vector_mat
     vectors = {f"local-{index:05d}": [float(index), float(index + 1)] for index in range(row_count)}
     streamed_ids = [*vectors, "local-00000", "local-extra"]
     vectors["local-extra"] = None  # An unselected row must not invalidate this role.
+    if missing:
+        vectors["local-00501"] = None
+        streamed_ids.remove("local-00502")
+        vectors["local-00504"] = [None, 1.0]
+        vectors["local-00505"] = [float("nan"), 1.0]
     scans = []
 
     class RenamedStore:
@@ -1329,10 +1337,47 @@ async def test_lancedb_arrow_stream_exports_large_role_without_python_vector_mat
     )]
     with pa.memory_map(str(workspace / "vectors/chunk_heading.arrow"), "r") as source:
         table = ipc.open_file(source).read_all()
-    assert table.num_rows == row_count
+    profile, = json.loads((workspace / "vectors/profiles.json").read_text())["profiles"]
+    assert profile["coverage"] == ("partial" if missing else "complete")
+    assert table.num_rows == row_count - (4 if missing else 0)
+    if missing:
+        assert table.column("record_id")[501].as_py() == "chunk-00503"
+        assert table.column("vector")[501].as_py() == pytest.approx([503.0, 504.0])
+        assert table.column("input_sha256")[501].as_py() == input_sha256("Heading 503")
+        assert table.column("record_id")[502].as_py() == "chunk-00506"
+        assert table.column("vector")[502].as_py() == pytest.approx([506.0, 507.0])
     assert table.column("record_id").to_pylist()[:2] == ["chunk-00000", "chunk-00001"]
     assert table.column("vector")[0].as_py() == pytest.approx([0.0, 1.0])
     assert table.column("vector")[-1].as_py() == pytest.approx([5000.0, 5001.0])
+
+
+async def test_vector_export_skips_empty_rows_in_public_adapter(tmp_path: Path) -> None:
+    import pyarrow.ipc as ipc
+
+    keys = ["absent", "null", "empty", "invalid", "valid"]
+    _write_jsonl(tmp_path / "data/chunks.jsonl", [{"id": key, "text": key} for key in keys])
+    for path in ("data/events", "data/entities", "relations/event-entities"):
+        _write_jsonl(tmp_path / f"{path}.jsonl", [])
+
+    class Store:
+        async def fetch_vector_fields(self, _index, _ids, fields):
+            rows = {
+                "null": None, "empty": [], "invalid": [None, 1.0],
+                "valid": [0.25, 0.5] if fields == ["content_vector"] else None,
+            }
+            return {key: {fields[0]: value} for key, value in rows.items()}
+
+    roles = await write_existing_vector_payload(
+        tmp_path, Store(), None, vector_identity=_compatible_identity(2),
+        source_ids={role: {key: key for key in keys} for role in ("chunk.heading", "chunk.content")},
+        batch_size=2,
+    )
+    assert roles == {"chunk.content"}
+    assert not (tmp_path / "vectors/chunk_heading.arrow").exists()
+    with ipc.open_file(str(tmp_path / "vectors/chunk_content.arrow")) as reader:
+        assert reader.read_all().to_pylist() == [
+            {"record_id": "valid", "input_sha256": input_sha256("\n\nvalid"), "vector": [0.25, 0.5]}
+        ]
 
 
 async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: Path) -> None:

@@ -228,6 +228,7 @@ async def rebuild_vectors(
         if reusable:
             reuse_reader = ArrowVectorReuseReader(plan_path)
     counts: dict[str, int] = dict(checkpoint.get("counts") or {})
+    reused: dict[str, int] = dict(checkpoint.get("reused_by_kind") or {})
     for kind in ("chunks", "events", "entities", "event_entities"):
         counts.setdefault(kind, 0)
 
@@ -272,13 +273,22 @@ async def rebuild_vectors(
             ):
                 checkpoint.pop(cursor, None)
                 counts[kind] = 0
+                reused.pop(kind, None)
+                checkpoint["reused_by_kind"] = dict(reused)
                 last_id = ""
         async for records in reader.batches(kind, after=last_id, batch_size=size):
             checkpoint["current_kind"] = kind
             checkpoint["current_batch_size"] = len(records)
             checkpoint["batch_state"] = "started"
             await persist_checkpoint()
+            hits_before = reuse_reader.rows_read if reuse_reader is not None else 0
             yield records
+            if reuse_reader is not None:
+                hits = reuse_reader.rows_read - hits_before
+                reused[kind] = reused.get(kind, 0) + hits
+                checkpoint["reused_by_kind"] = dict(reused)
+                required = len(records) * (2 if kind in ("chunks", "events") else 1)
+                checkpoint["current_mode"] = "reuse" if hits == required else "mixed" if hits else "generate"
             checkpoint[cursor] = records[-1].id
             checkpoint["batch_state"] = "completed"
             await persist_checkpoint()
@@ -291,7 +301,6 @@ async def rebuild_vectors(
                 records,
                 [body for _, body in inputs],
                 embedding,
-                plan_path=plan_path,
                 reuse_reader=reuse_reader,
                 native_vectors=native_vectors,
             )
@@ -309,7 +318,6 @@ async def rebuild_vectors(
                     [records[index] for index in heading_indices],
                     [inputs[index][0] for index in heading_indices],
                     embedding,
-                    plan_path=plan_path,
                     reuse_reader=reuse_reader,
                     native_vectors=native_vectors,
                 )
@@ -337,7 +345,6 @@ async def rebuild_vectors(
                 records,
                 [title for title, _ in inputs],
                 embedding,
-                plan_path=plan_path,
                 reuse_reader=reuse_reader,
                 native_vectors=native_vectors,
             )
@@ -346,7 +353,6 @@ async def rebuild_vectors(
                 records,
                 [body for _, body in inputs],
                 embedding,
-                plan_path=plan_path,
                 reuse_reader=reuse_reader,
                 native_vectors=native_vectors,
             )
@@ -366,7 +372,6 @@ async def rebuild_vectors(
                     records,
                     texts,
                     embedding,
-                    plan_path=plan_path,
                     reuse_reader=reuse_reader,
                     native_vectors=native_vectors,
                 )

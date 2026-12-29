@@ -115,7 +115,16 @@ describe("KnowledgeBundleImportSummary", () => {
     expect(html).not.toContain("向量可复用");
   });
 
-  it("shows how many vector roles are reused and rebuilt", () => {
+  it("shows actual vector counts on completion even after a reset", () => {
+    const html = renderSummary(transferFixture({
+      status: "READY", reset_vectors: true,
+      sources: [{ name: "Alpha", vector_counts: { total: 8, reused: 0, rebuilt: 8 } }],
+    }));
+    expect(html).toContain("已恢复 8 条文本和图谱向量，复用 0 条，补建 8 条");
+    expect(html).not.toContain("可能产生费用");
+  });
+
+  it("falls back to role counts for older previews", () => {
     const html = renderSummary(
       transferFixture({
         sources: [
@@ -625,7 +634,7 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     });
   });
 
-  it("offers a forced reset when only some vector roles are reusable", async () => {
+  it("counts individual missing vectors across sources and updates the preview on reset", async () => {
     await mountDialog({
       transfer: decisionTransfer({
         sources: [
@@ -634,15 +643,30 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
             name: "Alpha",
             vector_status: "partial",
             vector_identity_status: "partial",
-            vector_reuse_roles: ["chunk.content"],
-            vector_rebuild_roles: ["event.title"],
+            vector_reuse_roles: ["chunk.content", "chunk.heading"],
+            vector_rebuild_roles: ["chunk.heading"],
+            vector_counts: { total: 912, reused: 911, rebuilt: 1 },
+          },
+          {
+            source_id: "src-b",
+            name: "Beta",
+            vector_status: "missing",
+            vector_counts: { total: 2, reused: 0, rebuilt: 2 },
           },
         ],
       }),
     });
     await chooseFile();
 
-    expect(document.querySelector("#knowledge-bundle-reset-vectors")).not.toBeNull();
+    expect(document.body.textContent).toContain("文本和图谱向量共 912 条，预计复用 911 条，补建 1 条");
+    expect(document.body.textContent).toContain("共需补建 3 条文本和图谱向量");
+    expect(document.body.textContent).not.toContain("类向量可复用");
+    const reset = document.querySelector<HTMLButtonElement>("#knowledge-bundle-reset-vectors");
+    await act(async () => reset!.click());
+    expect(document.body.textContent).toContain("预计复用 0 条，补建 912 条");
+    expect(document.body.textContent).toContain("共需补建 914 条文本和图谱向量");
+    await act(async () => reset!.click());
+    expect(document.body.textContent).toContain("共需补建 3 条文本和图谱向量");
   });
 
   it("updates image reuse and cost before confirming a forced reset", async () => {
