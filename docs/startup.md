@@ -17,6 +17,8 @@ npm --prefix apps/web ci
 
 ## 选择甲方版本
 
+首次配置、桌面窗口、DSH 与个人 CLI 的完整步骤见[版本启动指南](../setup.md)。
+
 安装依赖后，每个版本只需一个终端。需要同时对照时，在两个终端各执行一行。
 
 ```powershell
@@ -26,9 +28,9 @@ node scripts/edition.mjs dev b
 
 | 选择 | Web | API | 数据位置 |
 | --- | --- | --- | --- |
-| `a` | [甲方 A](http://127.0.0.1:3963) | 8963 | `.data/editions/a/` |
-| `b` | [甲方 B](http://127.0.0.1:4007) | 9007 | `.data/editions/b/` |
-| `default` | [通用版独立实例](http://127.0.0.1:3348) | 8348 | `.data/editions/default/` |
+| `a` | [火箭知识库](http://localhost:3963) | 8963 | `.data/editions/a/` |
+| `b` | [飞机制造工艺知识库，含 PCD](http://localhost:4007) | 9007 | `.data/editions/b/` |
+| `default` | [通用版独立实例](http://localhost:3348) | 8348 | `.data/editions/default/` |
 
 首次启动会创建空库。按终端打印的地址打开页面，各版分别登录、配置模型。需要文件配置时，首次启动后在该版数据目录创建 `.env`，重启生效。版本运行密钥和连接文件由服务管理，不要跨版复制。普通开发入口仍使用原有配置和知识库，见下方 API、Web 命令。
 

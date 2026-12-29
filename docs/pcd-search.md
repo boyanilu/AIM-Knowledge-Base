@@ -1,5 +1,7 @@
 # 钻铆生产控制文件（PCD）精确检索
 
+先按[启动指南](../setup.md)运行飞机制造工艺版（`b`）。火箭版、通用版和原有未选版入口不注册 PCD 接口或工具，也不会为普通资料创建 PCD 索引。
+
 在**搜索 → PCD 精确检索**中输入完整编号，按回车。可以只查一个编号，也可以同时填写紧固件、设备和材料叠层。结果分别统计文件数和匹配的工况行数。点击页码和行号，可以对照 PDF 原页。
 
 ## 建库
@@ -55,7 +57,8 @@
 ```
 
 - 单个编号用 `identifier`。其他可选条件有 `middle`、`middle_mm`、`drawing`、`item`、`ref`、`revision` 和 `row_no`。厚度字段均为字符串。
-- 省略 `source_ids` 时查全部可见信源。显式数组需含 1 到 256 个 ID，选定的信源不可用时查询失败。`revision_mode` 可取 `all`、`current`、`historical` 或 `unknown`。
+- 使用 Web 登录令牌时，省略 `source_ids` 会查全部可见信源，明确指定 ID 时可查隐藏信源。显式数组应含 1 到 256 个 ID，选定的信源不可用时查询失败。`revision_mode` 可取 `all`、`current`、`historical` 或 `unknown`。
+- DSH 连接令牌及设备授权的 CLI 只能查询，且必须指定可见信源。设备授权入口是 `POST /client/v1/api/manufacturing/pcd/search`。建索引和原页预览要求应用登录令牌。参见[插件和 CLI 示例](../setup.md)。
 - `document_count` 和 `row_count` 统计全部匹配，`indexed_documents` 和 `incomplete_documents` 统计本次范围内已索引和需要复核的文件。每次最多返回 100 行。用响应中的 `next_offset` 作为下一次请求的 `offset`，直到返回 `null`。查询期间若有发布变化，应重新查询。
 - `GET /api/v1/manufacturing/pcd/{source_id}/{index_id}/page` 返回匹配版本的首页 PNG。文本行的 `bbox` 按页面宽高归一化，顺序为左、上、右、下。缺少可靠坐标时只显示原页和行号。发布切换后旧索引无法打开新文件。
 - `POST /api/v1/manufacturing/pcd/index` 接受单个 `source_id`，每批最多检查 10 份已发布 PDF。将返回的 `next_id` 作为下一批的 `after_id`，直到返回 `null`。

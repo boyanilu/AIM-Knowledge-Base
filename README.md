@@ -196,7 +196,7 @@ The Agent searches the knowledge sources in the current scope, streams the answe
 
 With image embeddings configured, search by image or attach up to four images to a chat message. Send images alone for an explanation or select **Ask about this image** on an earlier upload. Open a figure citation to check its passage or preview the parsed image. Similar figures can come from different documents. See [multimodal search and figure citations (Chinese)](docs/multimodal-qa.md).
 
-Use [PCD exact search (Chinese)](docs/pcd-search.md) to find drilling and riveting records by document number, fastener, equipment and ordered material layers. Open the original PDF page to check the matching row.
+The [aircraft manufacturing edition](setup.md) includes [PCD exact search (Chinese)](docs/pcd-search.md) for drilling and riveting records. Filter by document number, fastener, equipment and ordered material layers, then open the PDF page to check the matching row.
 
 Select sources with `@` to narrow a question's knowledge scope. Each question keeps its selected-source badges in conversation history, and Retry reuses that saved scope. The badges show the selected search scope; the answer's citations show the evidence actually used. See [source scope in chat history](docs/chat-source-scope.md).
 
@@ -340,6 +340,8 @@ docs/assets/readme/         README screenshots and diagrams
 The central dependency rule is simple: application code reaches the engine through `apps/api/sag_api/sag/`; the engine does not know about FastAPI, the Web UI, users, conversations, or citations.
 
 ### Local development
+
+Run the [rocket and aircraft manufacturing editions (Chinese)](setup.md) from the same checkout. Each process has its own databases, uploads, indexes and login state.
 
 On Windows, see the [PowerShell startup commands (in Chinese)](docs/startup.md) for the API, Web app and optional MinerU service.
 
