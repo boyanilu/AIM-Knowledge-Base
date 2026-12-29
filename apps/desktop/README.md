@@ -137,7 +137,7 @@ node ../../scripts/desktop-update-feed.mjs --verify "v$version" release
 
 桌面端和网页端共用[版本配置](../../editions)的 `web` 名称。A 版和未选版显示「火箭结构设计知识库」，B 版显示「飞机制造工艺知识库」，通用版 `default` 显示「AIM 知识库」。版本号只在网页工作台侧栏显示。智能体名称由 [DSH 品牌插件](../../integrations/dsh-brand/README.md)单独设置。
 
-启动页、工作区窗口和应用图标沿用所选版本的 `icon.png`，未提供图标时使用[商火标志](assets/shanghuo.png)。打包时由 electron-builder 生成系统和安装器图标。
+各版的系统任务栏、应用和安装器统一使用[蓝色 AIM 图标](assets/aim.png)。窗口内的启动页、工作区和侧栏显示所选版本的公司图标。未提供 `icon.png` 时，启动页和工作区使用[商火标志](assets/shanghuo.png)。各版保留独立的应用 ID、快捷方式名称和数据目录。
 
 Windows 桌面和开始菜单快捷方式在知识库名后附加版本 ID，例如「火箭结构设计知识库 (a)」。未选版仅显示知识库名。修改显示名称不会改变应用标识、安装目录或数据目录。
 

@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
 
@@ -29,11 +29,16 @@ for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${sc
   const output = path.join(directory, "compiled");
   const resourcesPath = path.join(directory, "win-unpacked", "resources");
   const profile = JSON.stringify({ id: "b", web: "飞机制造工艺知识库", features: ["pcd"] });
-  const aimEdition = scenario === "edition" ? { id: "b", fingerprint: createHash("sha256").update(profile).digest("hex") } : undefined;
+  const image = fs.readFileSync(new URL("../../../editions/b/icon.png", import.meta.url));
+  const brandIcon = path.join(resourcesPath, "editions", "b", "icon.png");
+  const aimEdition = scenario === "edition"
+    ? { id: "b", fingerprint: createHash("sha256").update(profile).update(image).digest("hex") }
+    : undefined;
   if (aimEdition) {
     const brand = path.join(resourcesPath, "editions", "b");
     fs.mkdirSync(brand, { recursive: true });
     fs.writeFileSync(path.join(brand, "profile.json"), profile);
+    fs.writeFileSync(brandIcon, image);
   }
   execFileSync(process.execPath, [fileURLToPath(new URL("../node_modules/typescript/bin/tsc", import.meta.url)),
     "--project", fileURLToPath(new URL("../tsconfig.json", import.meta.url)), "--outDir", output]);
@@ -54,11 +59,15 @@ for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${sc
   let menu: Array<{ label?: string; submenu?: Array<{ label?: string; click?: () => void }> }> = [];
   class Window extends EventEmitter {
     file = "";
+    pageIcon?: string;
     url = "";
     webContents = { on() {}, setWindowOpenHandler() {}, send() {} };
     readonly options: { title?: string; icon?: string; webPreferences?: { additionalArguments?: string[]; preload?: string } };
     constructor(options: typeof this.options = {}) { super(); this.options = options; windows.push(this); }
-    async loadFile(file: string) { this.file = file; }
+    async loadFile(file: string, options?: { query: { icon: string } }) {
+      this.file = file;
+      this.pageIcon = options?.query.icon;
+    }
     async loadURL(url: string) { this.url = url; }
     isDestroyed() { return false; }
     close() {}
@@ -109,7 +118,6 @@ for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${sc
     const splash = windows.find(window => window.file.endsWith("splash.html"));
     assert.equal(splash?.options.title, defaultTitle);
     assert.equal(main?.options.title, splash.options.title);
-    assert.equal(main.options.icon, path.join(directory, "assets", "shanghuo.png"));
   }
   const preferences = main?.options.webPreferences;
   assert.deepEqual(Array.from(preferences?.additionalArguments ?? []), scenario === "nas" ? [] : ["--sag-api-port=49152"]);
@@ -125,4 +133,8 @@ for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${sc
   }
   menu.find(item => item.label === "工作区")?.submenu?.[0].click?.();
   assert.ok(windows.some(window => window.file.endsWith("workspaces.html")), "connection settings remain an optional menu action");
+  for (const window of windows) {
+    assert.equal(window.options.icon, path.join(directory, "assets", "aim.png"));
+    if (aimEdition && window.file) assert.equal(window.pageIcon, pathToFileURL(brandIcon).href);
+  }
 });

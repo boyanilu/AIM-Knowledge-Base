@@ -30,11 +30,17 @@ function builder(id: string, more = {}) {
 test("customer builds have different installer identities and contain only their own selected profile", () => {
   const a = JSON.parse(builder("a").stdout);
   const b = JSON.parse(builder("b").stdout);
+  const generic = JSON.parse(builder("default").stdout);
   for (const field of ["appId", "productName"]) assert.notEqual(a[field], b[field]);
-  for (const [id, config] of [["a", a], ["b", b]] as const) {
+  for (const [id, config] of [["a", a], ["b", b], ["default", generic]] as const) {
     const { web } = JSON.parse(readFileSync(profile(id), "utf8"));
     assert.equal(config.extraMetadata.description, web);
     assert.equal(config.nsis.shortcutName, `${web} (${id})`);
+    assert.equal(config.win.icon, "assets/aim.png");
+    assert.equal(config.mac.icon, config.win.icon);
+    assert.ok(config.files.includes(config.win.icon));
+    const hasBrand = existsSync(path.join(path.dirname(profile(id)), "icon.png"));
+    assert.equal(config.files.includes("assets/shanghuo.png"), !hasBrand);
   }
   assert.notEqual(a.win.artifactName, b.win.artifactName);
   assert.notEqual(a.directories.output, b.directories.output);
@@ -42,7 +48,6 @@ test("customer builds have different installer identities and contain only their
   assert.equal(b.extraMetadata.aimEdition.id, "b");
   assert.equal(b.extraResources.filter((item: { to: string }) => item.to.startsWith("editions/")).length, 1);
   assert.ok(b.extraResources.some((item: { to: string }) => item.to === "editions/b"));
-  assert.ok(!b.files.includes("assets/shanghuo.png"));
   for (const more of [{ SAG_UPDATE_GITHUB_REPOSITORY: "a/b" }, { SAG_DESKTOP_APP_ID: a.appId }, { SAG_EDITION_FILE: profile("a") }]) {
     assert.notEqual(builder("b", more).status, 0);
   }
