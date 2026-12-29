@@ -259,9 +259,28 @@ async def test_agent_keeps_user_identifiers_and_cannot_override_scope(published)
     assert "无效" in (await tool.invoke({**fields, "source_ids": ["other"]}, ctx)).content
     result = await tool.invoke(fields, ctx)
     assert [hit["row_no"] for hit in json.loads(result.content)["hits"]] == [1, 6]
+    assert "pcd_notice" not in result.data
+    ctx.original_query = query + "只给统计数字。"
+    totals = await tool.invoke({**fields, "page_size": 1}, ctx)
+    assert totals.data["pcd_notice"] == "1 份文件，2 行工况。"
+    for ask in ("总共有多少份文件和多少工况行？", "共几份文件、几行工况？不查询标准内容。"):
+        ctx.original_query = query + ask
+        assert (await tool.invoke(fields, ctx)).data["pcd_notice"] == "1 份文件，2 行工况。"
+    ctx.original_query = query + "共几份文件、几行工况？列出每一条。"
+    assert "pcd_notice" not in (await tool.invoke(fields, ctx)).data
+    ctx.original_query = query + "只给文号和数量。"
+    assert "pcd_notice" not in (await tool.invoke(fields, ctx)).data
+    ctx.original_query = query
     recovered = await tool.invoke({**fields, "layer_count": None}, ctx)
     assert json.loads(recovered.content)["filters"]["layer_count"] == 2
     assert "pcd_row_count" not in (await tool.invoke({**fields, "layer_count": 3}, ctx)).data
+    # A real local model omitted even a labelled total while preserving both layers.
+    ctx.original_query = query + "总厚度 3.4 mm。"
+    recovered = json.loads((await tool.invoke(fields, ctx)).content)
+    assert recovered["filters"]["total_mm"] == "3.4" and recovered["row_count"] == 2
+    assert "pcd_row_count" not in (await tool.invoke({**fields, "total_mm": "3.5"}, ctx)).data
+    ctx.original_query += "另一个总厚 3.5 mm。"
+    assert "pcd_row_count" not in (await tool.invoke(fields, ctx)).data
     ctx.original_query = f"查 {CODE} 第 6 行"
     assert "不一致" in (await tool.invoke({"identifier": CODE}, ctx)).content
     ctx.original_query = "查历史 PCD，设备 R-020-L01"
@@ -272,6 +291,7 @@ async def test_agent_keeps_user_identifiers_and_cannot_override_scope(published)
     old = await tool.invoke({"device": "R-020-L01", "revision_mode": "historical"}, ctx)
     assert json.loads(old.content)["row_count"] == 0
     assert old.data["pcd_row_count"] == 0
+    assert "0 份文件，0 行工况" in old.data["pcd_notice"]
     ctx.original_query = query
 
     async def revoked():

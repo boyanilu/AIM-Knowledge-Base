@@ -161,7 +161,8 @@ async def generate_stream(
 
         pcd_lookup = is_pcd_lookup(plan.query)
     knowledge_only = knowledge_only or pcd_lookup
-    pcd_verified = False
+    unverified = "未完成 PCD 精确检索，无法确认是否命中。请核对信源、编号和工况，或在搜索页逐项查询。"
+    pcd_notice = unverified if pcd_lookup else None
 
     async def turn_sources(session):
         if pcd_lookup and not plan.source_ids and agent.is_default:
@@ -227,11 +228,8 @@ async def generate_stream(
         """Use the same answer and attribution snapshot for history and the terminal SSE event."""
         completed = kind == EventType.RUN_COMPLETED
         answer = str(payload.get("output") or "") if completed else "".join(partial_answer)
-        if pcd_lookup and not pcd_verified:
-            answer = (
-                "未完成 PCD 精确检索，无法确认是否命中。请核对信源、编号和工况，或在搜索页逐项查询。"
-                if completed else ""
-            )
+        if pcd_notice:
+            answer = pcd_notice if completed else ""
         preview = frozen_prompt_preview
         raw_error = payload.get("error")
         error = dict(raw_error) if isinstance(raw_error, Mapping) else None
@@ -424,7 +422,7 @@ async def generate_stream(
             )
 
             def observe_event(event, *, streamed: bool):
-                nonlocal sources_changed, pcd_verified
+                nonlocal sources_changed, pcd_notice
                 payload = event.payload
                 output_payload: Mapping[str, Any] = payload
                 activation_event = None
@@ -453,8 +451,9 @@ async def generate_stream(
                     details = payload.get("details") or {}
                     artifacts = payload.get("artifacts") or {}
                     if payload.get("name") == PCD_TOOL:
-                        # A rejected model call has no SQL count. Zero is a valid result.
-                        pcd_verified = "pcd_row_count" in details
+                        # Only the index can report a negative. Avoid streaming
+                        # speculation about why a row was absent.
+                        pcd_notice = details.get("pcd_notice") if "pcd_row_count" in details else unverified
                     if payload.get("name") == "search_context" and details.get("image_error") in {
                         "generation_changed", "publication_changed",
                     }:
@@ -505,7 +504,7 @@ async def generate_stream(
                     )
                 elif event.type == EventType.TOOL_FAILED:
                     if payload.get("name") == PCD_TOOL:
-                        pcd_verified = False
+                        pcd_notice = unverified
                     error = payload.get("error") or {}
                     tool_call_id = str(payload.get("tool_call_id") or "")
                     started = tool_inputs.pop(tool_call_id, {})
@@ -525,7 +524,7 @@ async def generate_stream(
                     partial_answer.clear()
                 elif streamed and event.type == EventType.MESSAGE_DELTA and payload.get("role") == "assistant":
                     delta = payload.get("delta")
-                    if pcd_lookup and not pcd_verified:
+                    if pcd_notice:
                         output_payload = {**payload, "delta": ""}
                     elif isinstance(delta, str):
                         partial_answer.append(delta)
@@ -533,7 +532,7 @@ async def generate_stream(
                     event.type == EventType.MESSAGE_COMPLETED and payload.get("message", {}).get("role") == "assistant"
                 ):
                     duration = int(payload.get("duration_ms") or 0)
-                    if pcd_lookup and not pcd_verified:
+                    if pcd_notice:
                         output_payload = {**payload, "message": {**payload["message"], "content": ""}}
                     if payload.get("has_tool_calls"):
                         partial_answer.clear()

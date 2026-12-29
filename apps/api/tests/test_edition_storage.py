@@ -173,6 +173,27 @@ async def _check_pcd(client, root: Path, source_id: str):
             assert tool not in names and "search_context" in names
             assert request.metadata["web_enabled"] is True
 
+    if enabled:
+        from sag_agent import ModelChunk, ToolCall
+
+        class SpeculativeLLM(ToolSchemaLLM):
+            async def stream_turn(self, request, cancellation):
+                if not self.requests:
+                    self.requests.append(request)
+                    call = ToolCall(id="pcd1", name=tool, arguments={"device": "R-020-L01"})
+                    yield ModelChunk(tool_calls=(call,), finish_reason="tool_calls")
+                    return
+                yield ModelChunk(text_delta="请尝试第零行", finish_reason="stop")
+
+        app.state.llm = SpeculativeLLM()
+        thread = (await client.post(base, json={})).json()
+        route = f"{base}/{thread['id']}"
+        reply = await client.post(f"{route}/ask", json={"query": "查 PCD 设备 R-020-L01", "source_ids": [source_id]})
+        assert reply.status_code == 200 and "请尝试第零行" not in reply.text
+        messages = (await client.get(f"{route}/messages")).json()["items"]
+        saved = next(row["content"] for row in messages if row["role"] == "assistant")
+        assert "没有已建索引的 PCD 文件" in saved and saved in reply.text
+
 
 async def _exercise_api():
     """Runs in an isolated interpreter so settings, engines and startup are real."""

@@ -481,6 +481,8 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
         details: dict[str, Any] = {"count": count}
         if name == PCD_TOOL and "pcd_row_count" in result.data:
             details["pcd_row_count"] = result.data["pcd_row_count"]
+            if result.data.get("pcd_notice"):
+                details["pcd_notice"] = result.data["pcd_notice"]
         if name == "search_context" and image_mode:
             for key in (
                 "image_count", "image_mode", "image_matches", "image_error", "image_inputs",
