@@ -62,6 +62,17 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
+function sameSavedCitation(current: Citation, saved: Citation) {
+  return current.kind !== "external"
+    && current.n === saved.n
+    && current.source_id === saved.source_id
+    && current.chunk_id === saved.chunk_id
+    && current.source_name === saved.source_name
+    && current.heading === saved.heading
+    && current.snippet === saved.snippet
+    && JSON.stringify(current.event_refs) === JSON.stringify(saved.event_refs);
+}
+
 function MessageActions({
   content,
   runId,
@@ -248,6 +259,25 @@ export function ConversationPanel({
     void runtime.ensureHistory(sessionId);
   }, [active, runtime, sessionId]);
 
+  // Refreshing history recreates message and citation objects, including unchanged ones.
+  React.useLayoutEffect(() => {
+    if (onCitationClick || detailPanel.target?.kind !== "chunk") return;
+    const saved = detailPanel.target.savedExcerpt;
+    if (!saved) return;
+    const answer = messages.find((m) => m.id === saved.messageId);
+    if (
+      sessionId !== saved.sessionId
+      || !answer
+      || answer.threadId !== saved.threadId
+      || answer.role !== "assistant"
+      || answer.delivery !== "persisted"
+      || answer.content !== saved.messageContent
+      || !answer.citations.some((citation) => sameSavedCitation(citation, saved.citation))
+    ) {
+      detailPanel.close();
+    }
+  }, [detailPanel, messages, onCitationClick, sessionId]);
+
   React.useEffect(() => {
     if (
       !active
@@ -343,16 +373,21 @@ export function ConversationPanel({
         return;
       }
       if (!citation.chunk_id || !citation.source_id) return;
+      const savedExcerpt = !imageUrl && message.role === "assistant" && message.delivery === "persisted"
+        && citation.kind !== "external" && citation.snippet?.trim()
+        ? { sessionId, threadId: message.threadId, messageId: message.id, messageContent: message.content, citation }
+        : undefined;
       detailPanel.open({
         kind: "chunk",
         sourceId: citation.source_id,
         chunkId: citation.chunk_id,
         heading: citation.heading ?? undefined,
         sourceName: citation.source_name ?? undefined,
+        savedExcerpt,
         ...(imageUrl ? { imageUrl } : { eventRefs: citation.event_refs }),
       });
     },
-    [detailPanel, onCitationClick],
+    [detailPanel, onCitationClick, sessionId],
   );
 
   const handleTranscriptMatch = React.useCallback(

@@ -1805,6 +1805,8 @@
       "fallbackHeading": "原文片段",
       "loadFailed": "原文加载失败",
       "imageExpired": "此版本的图片原文已不可用，请重新检索。",
+      "savedExcerpt": "历史摘录 [{number}]",
+      "originalUnavailable": "原文不可用。以下为回答时保存的摘录，内容可能不完整。",
       "showFormula": "查看公式原图",
       "hideFormula": "收起公式原图",
       "selectFormula": "选择本片段中的公式",
