@@ -6,6 +6,7 @@ import {
 import { redact } from "../../shared/output/redaction.js";
 import type { CapabilitiesReport } from "./diagnostics/capabilities.js";
 import type { DoctorReport } from "./diagnostics/doctor.js";
+import type { PcdResult } from "./knowledge/pcd.js";
 import { MAX_SEARCH_TOP_K } from "./knowledge/search.js";
 import { resolveSearchImage, type ImageEndpoint } from "./knowledge/search-images.js";
 import type { ConnectionOptions } from "./profile/resolve.js";
@@ -25,7 +26,7 @@ function renderCapabilities(report: CapabilitiesReport): string {
   const image = server.imageEmbeddingEnabled;
   const verified = Object.keys(report.permissions).filter((name) => report.permissions[name] === "allowed");
   return [
-    "AIM-KB " + report.mode + " | " + report.status,
+    (report.product ?? "AIM-KB") + " " + report.mode + " | " + report.status,
     "Sources: " + report.sourceCount + " visible, " + report.searchableSourceCount + " eligible for search",
     "Server capabilities: " + server.status,
     "  Default strategy: " + (server.defaultStrategy ?? "unknown"),
@@ -130,6 +131,26 @@ function renderSearch(value: Record<string, unknown>, options?: SearchDisplayOpt
   return `${lines.join("\n\n")}\n`;
 }
 
+function renderPcd(data: PcdResult, quiet: boolean) {
+  const lines = quiet ? [] : [
+    data.document_count + " matched documents · " + data.row_count + " rows · " +
+    data.indexed_documents + " indexed · " + data.incomplete_documents + " need review",
+  ];
+  for (const hit of data.hits) {
+    const warnings = [hit.simulated && "simulated", hit.method === "ocr" && "OCR",
+      hit.outside_range && "outside stated range"].filter(Boolean);
+    lines.push(hit.code + " · " + hit.revision_state + " · p." + hit.page + " row " + hit.row_no +
+      (warnings.length ? " [" + warnings.join(", ") + "]" : ""));
+    if (!quiet) {
+      lines.push("  " + hit.source_name + " / " + hit.filename + " · " + hit.fastener + " · " + hit.device,
+        "  " + hit.layers.map(layer => layer.material + " " + layer.thickness_mm + " mm").join(" → ") +
+        " = " + hit.total_mm + " mm");
+    }
+  }
+  if (!quiet && data.next_offset !== null) lines.push("Continue with --offset " + data.next_offset);
+  return lines.length ? lines.join("\n") + "\n" : "";
+}
+
 function renderOutline(value: Record<string, unknown>): string {
   const filename = typeof value.filename === "string" ? value.filename : "Unknown";
   const items = Array.isArray(value.outline) ? value.outline.filter(isRecord) : [];
@@ -229,6 +250,9 @@ export function renderPersonalHuman(
   value: unknown, quiet = false, search?: SearchDisplayOptions, connection: ConnectionOptions = {},
 ): string {
   value = redact(value);
+  if (isRecord(value) && "indexed_documents" in value && "row_count" in value && Array.isArray(value.hits)) {
+    return renderPcd(value as unknown as PcdResult, quiet);
+  }
   if (isRecord(value) && typeof value.path === "string" && "media_type" in value
     && "image_url" in value && "bytes" in value && "source_id" in value) {
     if (quiet) return value.path + "\n";

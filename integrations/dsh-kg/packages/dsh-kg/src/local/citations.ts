@@ -11,6 +11,7 @@ import { connectLocal, type ConnectionManager, type LocalConnection } from '../t
 import { KgApiError, type KgCitation } from './api-client.js'
 import { AnswerFigures, type FigureHit } from './answer-figures.js'
 import { linkCitations } from './citation-links.js'
+import type { KgGateway } from './gateway.js'
 import { materializePreview, PreviewFailure, prunePreviews } from './preview.js'
 
 const CAPABILITY = 'knowledge.citation_preview'
@@ -122,15 +123,25 @@ export class CitationPreviews {
   }
 }
 
+/** Inline figures can be materialized long after the search, even after a port was reused. */
+export function figureReader(manager: Pick<KgConnectionManager, 'current' | 'ensureConnected'>, sessionId: string) {
+  const current = manager.current
+  if (!current?.descriptor || !current.gateway) return
+  const owner = sign(current.descriptor, sessionId, 'figures')
+  if (!current.discovery?.editionFeatures) return { owner, gateway: current.gateway }
+  const readImage: KgGateway['readImage'] = async (request, signal) => {
+    const live = await connectLocal(manager, signal)
+    if (sign(live.descriptor, sessionId, 'figures') !== owner) throw new Error('KG connection changed')
+    return live.gateway.readImage(request, signal)
+  }
+  return { owner, gateway: { readImage } }
+}
+
 /** The shared exact Fetch route is owner-authenticated on both Desktop and Web.
  * Keep the CLI and headless tools independent of the optional client transport. */
 export function registerCitations(ctx: Context, manager: KgConnectionManager): LinkCitation {
   const previews = new CitationPreviews(manager)
-  const figures = new AnswerFigures(ctx.attachments, sessionId => {
-    const current = manager.current
-    if (!current?.descriptor || !current.gateway) return
-    return { owner: sign(current.descriptor, sessionId, 'figures'), gateway: current.gateway }
-  })
+  const figures = new AnswerFigures(ctx.attachments, sessionId => figureReader(manager, sessionId))
   let active = false
   ctx.inject(['connection'], scope => {
     if (!scope.connection.fetch?.register) return

@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { parseConnectionDescriptor } from './connection/descriptor.js'
-import { KG_SETUP_COMMAND } from './connection/guidance.js'
+import { KG_EDITION_LOGIN, KG_SETUP_COMMAND } from './connection/guidance.js'
 import {
   KgConnectionManager,
   type KgConnectionManagerDeps,
@@ -14,6 +14,7 @@ import {
 import type { DiscoveryResult } from './connection/discovery.js'
 import type { KgConnectionDescriptor } from './connection/types.js'
 import { createCliRuntime, type CliRuntime } from './cli/runtime.js'
+import { parsePcdArgs, PCD_USAGE } from './cli/pcd.js'
 
 export type { CliRuntime } from './cli/runtime.js'
 
@@ -33,7 +34,7 @@ export interface CliDependencies {
 }
 
 interface ParsedCommand {
-  readonly kind: 'help' | 'setup' | 'doctor'
+  readonly kind: 'help' | 'setup' | 'doctor' | 'pcd'
   readonly path?: string
   readonly url?: string
 }
@@ -47,13 +48,16 @@ const HELP = `用法：
 
 const RECOVERY = `请启动 KG 后重试；也可运行 ${KG_SETUP_COMMAND} 重新发现。\n`
 
+const EDITION_HELP = '用法：\n  dsh-kg doctor\n'
+
 function usage(io: CliIo, message?: string): number {
   if (message !== undefined) io.stderr(`${message}\n`)
-  io.stderr(HELP)
+  io.stderr(process.env.AIM_EDITION_ID === undefined ? HELP : EDITION_HELP)
   return 2
 }
 
 function parse(argv: readonly string[], io: CliIo): ParsedCommand | number {
+  if (process.env.AIM_EDITION_ID !== undefined && argv[0] === 'pcd') return { kind: 'pcd' }
   let result: ReturnType<typeof parseArgs>
   try {
     result = parseArgs({
@@ -105,6 +109,10 @@ function redactedMessage(error: unknown, secrets: readonly string[] = []): strin
 
 function diagnostic(report: KgConnectionReport, io: CliIo): void {
   if (report.status !== 'ready') {
+    if (report.unauthorized && report.discovery?.editionFeatures) {
+      io.stderr(KG_EDITION_LOGIN + '\n')
+      return
+    }
     io.stderr(`KG 未就绪：${report.status}\n`)
     for (const error of report.errors ?? []) io.stderr(`- ${redactedMessage(error)}\n`)
     for (const item of report.discovery?.diagnostics ?? []) io.stderr(`- ${redactedMessage(item.action)}\n`)
@@ -216,11 +224,39 @@ async function runDoctor(runtime: CliRuntime, io: CliIo, requestTimeoutMs?: numb
   return 1
 }
 
-/** Run setup, doctor, or help with no prompts and an explicit process exit code. */
+/** A command is available only when this edition and connector agree on it. */
+async function editionCommand(argv: readonly string[], runtime: CliRuntime, io: CliIo, timeout = 30_000): Promise<number> {
+  const signal = AbortSignal.timeout(timeout)
+  // Help and unavailable commands never need the connector credential.
+  const selected = await runtime.discovery.discover(signal).catch(() => undefined)
+  if (!selected?.editionFeatures?.includes('pcd')) {
+    if (argv[0] === 'pcd') return usage(io, '当前连接未提供此操作。')
+    io.stdout(EDITION_HELP)
+    return 0
+  }
+  if (argv[0] !== 'pcd' || (argv.length === 2 && ['--help', '-h'].includes(argv[1]!))) {
+    io.stdout(EDITION_HELP + PCD_USAGE)
+    return 0
+  }
+  const request = parsePcdArgs(argv.slice(1))
+  const report = await setupManager(runtime, async () => selected, timeout).ensureConnected(signal)
+  if (report.status !== 'ready') {
+    diagnostic(report, io)
+    return 1
+  }
+  if (!report.gateway || !report.capabilities?.capabilities.includes('knowledge.search.pcd')) {
+    return usage(io, '当前连接未提供此操作。')
+  }
+  const response = await report.gateway.searchPcd(request, signal)
+  io.stdout(JSON.stringify(response) + '\n')
+  return 0
+}
+
+/** Run a command without prompts and return an explicit process exit code. */
 export async function runCli(argv: readonly string[], io: CliIo, dependencies: CliDependencies = { createRuntime: createCliRuntime }): Promise<number> {
   const command = parse(argv, io)
   if (typeof command === 'number') return command
-  if (command.kind === 'help') {
+  if (command.kind === 'help' && process.env.AIM_EDITION_ID === undefined) {
     io.stdout(HELP)
     return 0
   }
@@ -240,9 +276,9 @@ export async function runCli(argv: readonly string[], io: CliIo, dependencies: C
     } catch {
       // The command reports saved configuration failures through its connection manager.
     }
-    code = command.kind === 'setup'
-      ? await runSetup(command, runtime, io, dependencies, secret => { secrets = [...secrets, secret] })
-      : await runDoctor(runtime, io, dependencies.requestTimeoutMs)
+    if (command.kind === 'setup') code = await runSetup(command, runtime, io, dependencies, secret => { secrets = [...secrets, secret] })
+    else if (command.kind === 'doctor') code = await runDoctor(runtime, io, dependencies.requestTimeoutMs)
+    else code = await editionCommand(argv, runtime, io, dependencies.requestTimeoutMs)
   } catch (error) {
     io.stderr(`dsh-kg 失败：${redactedMessage(error, secrets)}\n`)
     code = 1

@@ -8,7 +8,7 @@ const reads = new Map<string, true | string[]>([
   ["auth", ["status"]], ["profile", ["list", "show"]],
   ["source", ["list", "get", "status"]], ["document", ["list", "get", "status"]],
   ["job", ["get", "wait"]], ["operation", ["get"]],
-  ["version", true], ["doctor", true], ["capabilities", true], ["search", true],
+  ["version", true], ["doctor", true], ["capabilities", true], ["search", true], ["pcd", ["search"]],
   ["outline", true], ["grep", true], ["get-entity", true],
   ["read", true], ["read-chunk", true], ["read-image", true],
 ]);

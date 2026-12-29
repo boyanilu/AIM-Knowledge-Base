@@ -43,6 +43,22 @@ node ./dist/cli.js --json read-chunk --evidence-ref REF
 
 用 `aimkb --json document status D1 --source A` 检查单份文档。`searchable` 表示已有可检索的正文，图片索引失败时仍可能为 `true`。库级汇总要求库非空且所有文档均可检索。经授权执行本机 `document reprocess` 时，CLI 对图片索引失败的文档只重试图片，其他失败任务请求从断点恢复。需要从原文件重新解析失败文档时，请在 AIM 知识库界面确认。
 
+## 连接指定版本
+
+先构建 CLI 并启动目标版本，在仓库根目录运行以下命令。每个版本、数据目录和 API 端口分别登录。更换版本时只需把 `b` 改为 `a`，使用该版已有用户名。
+
+```sh
+node scripts/edition.mjs aimkb b -- auth login
+node scripts/edition.mjs aimkb b -- --json auth status
+node scripts/edition.mjs aimkb b -- --json source list
+node scripts/edition.mjs aimkb b -- --json pcd search PCD-T1-FX5-RI-07-001 --source ID
+node scripts/edition.mjs aimkb b -- pcd search --device R-020-L01 --layer-count 2 --entry M1-T8 --entry-mm 1.80 --exit M2-T3 --exit-mm 1.6 --source ID
+```
+
+后两条是 B 版的虚构查询示例。将 `ID` 换为可见信源的 ID。设备授权模式必须指定 `--source`，本机用户名登录时可省略以查询全部可见信源。用 `--offset` 传入上页的 `next_offset` 继续查询。核对文件、页码、行号和模拟标记后再使用结果。运行 `pcd search --help` 查看筛选项。
+
+启动时若指定了 `--data-home`、`--api-port` 或 `--web-port`，调用 CLI 时也在双横线前加上相同参数。版本模式会校验本机连接和服务端功能，拒绝切换到其他 URL、profile 或临时令牌。
+
 ## 让 Agent 调用
 
 在仓库根目录可以直接要求 Agent 读取 `skills/aimkb-cli/SKILL.md`。构建时会把同一份说明复制到 `dist/skills/aimkb-cli/SKILL.md`，随安装包交付。若希望自动发现，将 `aimkb-cli` 技能目录复制到目标项目的 `.agents/skills/`（Codex）或 `.claude/skills/`（Claude Code），并检查 Agent 有权运行 Node.js 和访问目标服务。

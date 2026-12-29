@@ -18,6 +18,8 @@ window.__ModuleLoader__.load({
 
     /** 首页标语。 */
     const SLOGAN = '开始本次结构设计任务';
+    const AGENT = '火箭总体结构辅助设计智能体';
+    const MARK_LABEL = '结构设计助手标识';
 
     /** 官方首页标语（中文 / 英文），命中即替换。 */
     const ORIGINAL_HEADLINES = ['探索未至之境', 'Into the Unknown'];
@@ -27,7 +29,7 @@ window.__ModuleLoader__.load({
         src: EMBLEM,
         width: size,
         height: size,
-        alt: '结构设计助手标识',
+        alt: MARK_LABEL,
         draggable: false,
         style: {
           display: 'block',
@@ -52,7 +54,7 @@ window.__ModuleLoader__.load({
             whiteSpace: 'nowrap',
           },
         },
-        '火箭总体结构辅助设计智能体',
+        AGENT,
       );
     }
 

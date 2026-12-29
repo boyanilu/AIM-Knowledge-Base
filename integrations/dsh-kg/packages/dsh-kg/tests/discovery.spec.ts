@@ -41,6 +41,8 @@ function response(value: unknown, status = 200): ReturnType<DiscoveryFetch> {
 }
 
 describe('editionDiscovery', () => {
+  const instanceId = '0123456789abcdef'.repeat(2)
+  const exported = { ...descriptor, instanceId }
   const file = resolve('a/connection.json')
   const env = {
     AIM_EDITION_ID: 'a', SAG_DSH_PUBLIC_URL: 'http://127.0.0.1:8000',
@@ -50,16 +52,18 @@ describe('editionDiscovery', () => {
   afterEach(() => vi.unstubAllGlobals())
 
   it('checks each export before releasing a token to a tool', async () => {
-    const request = vi.fn().mockResolvedValueOnce(await response({ status: 'ok', edition: 'a' }))
-      .mockResolvedValueOnce(await response({ status: 'ok', edition: 'b' }))
-      .mockResolvedValueOnce(await response({ status: 'ok' }))
+    const request = vi.fn().mockResolvedValueOnce(await response({ status: 'ok', edition: 'a', instanceId }))
     vi.stubGlobal('fetch', request)
-    const discover = editionDiscovery(env, memoryFs({ [file]: JSON.stringify(descriptor) }))!
+    const discover = editionDiscovery(env, memoryFs({ [file]: JSON.stringify(exported) }))!
     expect((await discover(signal)).descriptor).toEqual(descriptor)
     expect(request).toHaveBeenCalledWith(`${descriptor.apiUrl}/system/health`,
       { signal: expect.any(AbortSignal), redirect: 'error' })
-    await expect(discover(signal)).rejects.toThrow('cannot verify')
-    await expect(discover(signal)).rejects.toThrow('cannot verify')
+    for (const mismatch of [
+      { edition: 'b', instanceId }, { instanceId }, { edition: 'a' }, { edition: 'a', instanceId: 'b'.repeat(32) },
+    ]) {
+      request.mockResolvedValueOnce(await response({ status: 'ok', ...mismatch }))
+      await expect(discover(signal)).rejects.toThrow('cannot verify')
+    }
   })
 
   it('never tries the network or another connection for a missing or mismatched export', async () => {
@@ -69,12 +73,29 @@ describe('editionDiscovery', () => {
     expect(() => editionDiscovery({ ...env, KG_DSH_CONNECTION_FILE: 'b' }, memoryFs({}))).toThrow('incomplete')
     for (const fs of [
       memoryFs({}), memoryFs({ [file]: 'bad json' }),
-      memoryFs({ [file]: JSON.stringify({ ...descriptor, apiUrl: 'http://127.0.0.1:8001/api/v1' }) }),
-      memoryFs({ [file]: JSON.stringify({ ...descriptor, mcpUrl: 'http://127.0.0.1:8001/mcp/' }) }),
+      memoryFs({ [file]: JSON.stringify(descriptor) }),
+      memoryFs({ [file]: JSON.stringify({ ...descriptor, instanceId: 'Z'.repeat(32) }) }),
+      memoryFs({ [file]: JSON.stringify({ ...exported, apiUrl: 'http://127.0.0.1:8001/api/v1' }) }),
+      memoryFs({ [file]: JSON.stringify({ ...exported, mcpUrl: 'http://127.0.0.1:8001/mcp/' }) }),
     ]) {
       await expect(editionDiscovery(env, fs)!(signal)).rejects.toThrow('connection file')
     }
     expect(request).not.toHaveBeenCalled()
+  })
+
+  it('requires a matching profile and advertised feature before enabling edition tools', async () => {
+    const profile = resolve('b/profile.json')
+    const exportB = resolve('b/connection.json')
+    const fs = memoryFs({ [exportB]: JSON.stringify(exported), [profile]: JSON.stringify({ id: 'b', features: ['pcd'] }) })
+    const request = vi.fn().mockResolvedValueOnce(await response({ status: 'ok', edition: 'b', instanceId, features: ['pcd'] }))
+      .mockResolvedValueOnce(await response({ status: 'ok', edition: 'b', instanceId, features: [] }))
+    vi.stubGlobal('fetch', request)
+    expect(() => editionDiscovery({ ...env, SAG_EDITION_FILE: profile }, fs)).toThrow('incomplete')
+    const edition = { ...env, AIM_EDITION_ID: 'b', SAG_EDITION_FILE: profile }
+    expect(() => editionDiscovery(edition, fs)).toThrow('incomplete')
+    const discover = editionDiscovery({ ...edition, SAG_DSH_CONNECTION_FILE: exportB, KG_DSH_CONNECTION_FILE: exportB }, fs)!
+    expect((await discover(signal)).editionFeatures).toEqual(['pcd'])
+    await expect(discover(signal)).rejects.toThrow('features')
   })
 })
 
