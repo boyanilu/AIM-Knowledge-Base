@@ -72,32 +72,62 @@ function dependencies(options: {
 }
 
 describe('dsh-kg CLI', () => {
-  describe('edition connection', () => {
-    afterEach(() => vi.unstubAllEnvs())
-
-    it('offers doctor and blocks setup without loading a saved connection', async () => {
-      vi.stubEnv('AIM_EDITION_ID', 'a')
-      const { deps, runtime } = dependencies({ saved: descriptor })
-      const capture = output()
-      expect(await runCli(['--help'], capture.io, deps)).toBe(0)
-      expect(capture.stdout[0]).toContain('dsh-kg doctor')
-      expect(capture.stdout[0]).not.toContain('setup')
-      expect(await runCli(['setup', '--url', 'http://127.0.0.1:8080'], capture.io, deps)).toBe(1)
-      expect(runtime.store.load).not.toHaveBeenCalled()
-      expect(runtime.store.save).not.toHaveBeenCalled()
-      expect(runtime.discovery.discover).not.toHaveBeenCalled()
+  describe('edition search', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
     })
 
-    it('guides a fresh edition through first login and checks it again on retry', async () => {
+    it('hides the command on generic and disabled connections without calling it', async () => {
+      const transport = vi.fn()
+      vi.stubGlobal('fetch', transport)
+      const { deps, runtime } = dependencies({ discovered: descriptor })
+      for (const id of [undefined, 'default', 'a']) {
+        vi.stubEnv('AIM_EDITION_ID', id)
+        const capture = output()
+        expect(await runCli(['--help'], capture.io, deps)).toBe(0)
+        expect(await runCli(['pcd', '--source-id', 'S1'], capture.io, deps)).not.toBe(0)
+        expect([...capture.stdout, ...capture.stderr].join('')).not.toMatch(/pcd/iu)
+      }
+      expect(runtime.inspect).not.toHaveBeenCalled()
+      expect(transport).not.toHaveBeenCalled()
+    })
+
+    it('uses the scoped search endpoint, rejects malformed scopes and refuses foreign rows', async () => {
       vi.stubEnv('AIM_EDITION_ID', 'b')
-      const { deps, runtime } = dependencies()
-      runtime.discovery.discover.mockResolvedValue({ source: 'file', descriptor, diagnostics: [], editionFeatures: [] })
-      runtime.inspect.mockResolvedValueOnce({ ...ready, status: 'unreachable', unauthorized: true })
+      const { deps, runtime } = dependencies({ discovered: descriptor })
+      runtime.discovery.discover.mockResolvedValue({ source: 'file', descriptor, diagnostics: [], editionFeatures: ['pcd'] })
+      runtime.inspect.mockResolvedValue({
+        ...ready, capabilities: { schemaVersion: 1, capabilities: ['knowledge.search.pcd'] },
+      })
       const capture = output()
-      expect(await runCli(['doctor'], capture.io, deps)).toBe(1)
-      expect(capture.stderr[0]).toContain('知识库页面登录')
-      expect(await runCli(['doctor'], capture.io, deps)).toBe(0)
-      expect(runtime.discovery.discover).toHaveBeenCalledTimes(2)
+      const result = (source_id: string) => Response.json({
+        document_count: 1, row_count: 1, indexed_documents: 1, incomplete_documents: 0, issues: [],
+        hits: [{ source_id, filename: 'x.pdf', row_no: 1, simulated: true, raw: 'raw OCR', index_id: 'internal' }], next_offset: null,
+      })
+      const transport = vi.fn().mockResolvedValueOnce(result('S1')).mockResolvedValueOnce(result('other'))
+      vi.stubGlobal('fetch', transport)
+      expect(await runCli(['--help'], capture.io, deps)).toBe(0)
+      expect(capture.stdout.pop()).toContain('pcd --source-id')
+      expect(runtime.inspect).not.toHaveBeenCalled()
+      for (const args of [[], ['--source-id', ''], ['--source-id', 'S1', '--device', '01', '--device', '02']]) {
+        expect(await runCli(['pcd', ...args], capture.io, deps)).toBe(1)
+      }
+      expect(runtime.inspect).not.toHaveBeenCalled()
+      expect(transport).not.toHaveBeenCalled()
+      const search = ['pcd', '--source-id', 'S1', '--source-id', 'S2', '--device', '002', '--entry-mm', '1.20', '--layer-count', '2']
+      runtime.inspect.mockResolvedValueOnce({ ...ready, status: 'unreachable', unauthorized: true })
+      expect(await runCli(search, capture.io, deps)).toBe(1)
+      expect(capture.stderr.pop()).toContain('知识库页面登录')
+      expect(transport).not.toHaveBeenCalled()
+      expect(await runCli(search, capture.io, deps)).toBe(0)
+      const [address, init] = transport.mock.calls[0]!
+      expect(address).toBe(descriptor.apiUrl + '/manufacturing/pcd/search')
+      expect(init).toMatchObject({ method: 'POST', redirect: 'error', headers: { Authorization: 'Bearer ' + descriptor.accessToken } })
+      expect(JSON.parse(init.body)).toEqual({ source_ids: ['S1', 'S2'], device: '002', entry_mm: '1.20', layer_count: 2, page_size: 10 })
+      expect(JSON.parse(capture.stdout[0]!)).toMatchObject({ hits: [{ source_id: 'S1', row_no: 1, simulated: true }] })
+      expect(await runCli(search, capture.io, deps)).toBe(1)
+      expect([...capture.stdout, ...capture.stderr].join('')).not.toMatch(/raw OCR|internal|other|never-print-this-token/u)
       expect(runtime.store.save).not.toHaveBeenCalled()
     })
   })

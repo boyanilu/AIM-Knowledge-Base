@@ -149,6 +149,13 @@ export class KgConnectionManager {
   }
 
   private report(descriptor: KgConnectionDescriptor, gateway: KgGateway, inspection: ConnectionInspection, discovery?: DiscoveryResult): KgConnectionReport {
+    // A generic saved connection (even to a capable server) never opts into edition tools.
+    const available = inspection.capabilities
+    if (available?.capabilities.includes('knowledge.search.pcd') && !discovery?.editionFeatures?.includes('pcd')) {
+      inspection = { ...inspection, capabilities: {
+        ...available, capabilities: available.capabilities.filter(item => item !== 'knowledge.search.pcd'),
+      } }
+    }
     return {
       ...inspection,
       descriptor,

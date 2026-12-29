@@ -1,3 +1,4 @@
+export const PCD_ENABLED = process.env.NEXT_PUBLIC_AIM_PCD === "1";
 export const EDITION_HEADER = "X-AIM-Edition";
 
 /** A previous tab can outlive the local process that owned its API port. */

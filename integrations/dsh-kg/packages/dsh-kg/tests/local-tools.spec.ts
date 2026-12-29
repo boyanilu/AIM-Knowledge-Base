@@ -10,6 +10,7 @@ import { encodeLocalEvidenceRef, KgApiClient, KgApiError } from '../src/local/ap
 import { createDocumentTools, kgDeleteApprovalGate } from '../src/tools/documents.ts'
 import { createImageTool } from '../src/tools/image.ts'
 import { createIngestTextTool } from '../src/tools/ingest.ts'
+import { createPcdTool } from '../src/tools/pcd.ts'
 import { createReadTool } from '../src/tools/read.ts'
 import { createSearchTool } from '../src/tools/search.ts'
 import { createSourceTools } from '../src/tools/sources.ts'
@@ -33,6 +34,7 @@ assert(config.mode === 'local')
 const exec = { signal: new AbortController().signal } as unknown as ToolRunContext
 const localRef = encodeLocalEvidenceRef({ v: 1, sourceId: 'default', chunkId: 'chunk-1' })
 const allCapabilities = [
+  'knowledge.search.pcd',
   'sources.list', 'sources.create', 'knowledge.search', 'knowledge.read', 'knowledge.read.formula',
   'documents.list', 'documents.get', 'documents.upload', 'documents.ingest',
   'documents.reprocess', 'documents.delete',
@@ -54,6 +56,7 @@ function gateway() {
       { id: 'other', name: 'Other' },
     ]),
     createSource: vi.fn().mockResolvedValue({ id: 'new', name: 'New' }),
+    searchPcd: vi.fn(),
     search: vi.fn().mockResolvedValue({
       query: '上传限制', summary: '', stats: {}, images: [], evidences: [{
         evidenceRef: localRef, sourceId: 'default', sourceName: 'Default', chunkId: 'chunk-1',
@@ -292,6 +295,24 @@ describe('local KG tools', () => {
     expect(result).toMatchObject({ retrieval: { requestedStrategy: 'multi_jev', effectiveStrategy: 'multi_jev', fallbackUsed: true } })
     const output = tool.output.render({ query: 'q', strategy: 'multi_jev' }, result as JsonValue)
     expect(output[0]).toMatchObject({ type: 'text', text: expect.stringContaining('JEV scoring did not complete') })
+  })
+
+  it('keeps ordered exact filters, pagination and source scope in a separate read-only tool', async () => {
+    const api = gateway()
+    const tool = createPcdTool(managerWith(api), config)
+    const args = { source_ids: ['production'], device: '005', entry: 'M1', entry_mm: '1.20', exit: 'M2', exit_mm: '2.10', offset: 2 }
+    api.searchPcd.mockResolvedValue({
+      indexed_documents: 3, incomplete_documents: 1, issues: [], document_count: 2, row_count: 4,
+      hits: [{ code: 'C1', row_no: 3, simulated: true }], next_offset: 3,
+    })
+    const value = await tool.execute(args, exec)
+    expect(api.searchPcd).toHaveBeenCalledWith(args, exec.signal)
+    expect(value).toMatchObject({ next_offset: 3, row_count: 4, hits: [{ simulated: true }] })
+    expect(api.search).not.toHaveBeenCalled()
+    for (const source_ids of [[], [''], ['production', '  '], ['a/b']]) {
+      await expect(tool.execute({ ...args, source_ids }, exec)).rejects.toThrow('knowledge base IDs')
+    }
+    expect(api.searchPcd).toHaveBeenCalledOnce()
   })
 
   it('publishes twelve explicit tool names with read and write scheduling intent', () => {
@@ -797,6 +818,7 @@ describe('local KG tools', () => {
       { method: 'listSources', build: manager => createSourceTools(manager, config)[0] as unknown as Executable, args: {} },
       { method: 'createSource', build: manager => createSourceTools(manager, config)[1] as unknown as Executable, args: { name: 'New' } },
       { method: 'search', build: manager => createSearchTool(manager, config) as unknown as Executable, args: { query: 'q' } },
+      { method: 'searchPcd', build: manager => createPcdTool(manager, config) as unknown as Executable, args: { source_ids: ['default'] } },
       { method: 'read', build: manager => createReadTool(manager, config) as unknown as Executable, args: { evidence_ref: localRef } },
       { method: 'readImage', build: manager => createImageTool(manager, config, fakeAttachments() as never) as unknown as Executable, args: { image_url: '/api/v1/sources/default/assets/a.assets/images/p1.png' } },
       { method: 'listDocuments', build: manager => createDocumentTools(manager, config)[0] as unknown as Executable, args: {} },
@@ -832,6 +854,7 @@ describe('local KG tools', () => {
       capabilities: { schemaVersion: 1, capabilities: ['knowledge.search'] },
     })
     const rows: Array<{ capability: string; method: keyof KgGateway; tool: Executable; args: unknown }> = [
+      { capability: 'knowledge.search.pcd', method: 'searchPcd', tool: createPcdTool(reduced, config) as unknown as Executable, args: { source_ids: ['default'] } },
       { capability: 'sources.list', method: 'listSources', tool: createSourceTools(reduced, config)[0] as unknown as Executable, args: {} },
       { capability: 'sources.create', method: 'createSource', tool: createSourceTools(reduced, config)[1] as unknown as Executable, args: { name: 'New' } },
       { capability: 'knowledge.read', method: 'read', tool: createReadTool(reduced, config) as unknown as Executable, args: { evidence_ref: localRef } },

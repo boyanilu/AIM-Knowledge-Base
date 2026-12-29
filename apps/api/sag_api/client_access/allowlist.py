@@ -37,6 +37,10 @@ def safe_path(path: str, raw_path: bytes | None = None) -> bool:
 def business_allowed(method: str, path: str, raw_path: bytes | None = None) -> bool:
     if not safe_path(path, raw_path):
         return False
+    if method == "POST" and path == "/manufacturing/pcd/search":
+        from sag_api.core.config import settings
+
+        return settings.has_feature("pcd")
     return any(method in methods and re.fullmatch(pattern, path) for methods, pattern in _RULES)
 
 

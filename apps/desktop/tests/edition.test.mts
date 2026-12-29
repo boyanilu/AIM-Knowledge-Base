@@ -121,7 +121,7 @@ test("development requires the matching owner, loopback API and Web, and a local
 
 test("desktop verifies edition and features before opening a local session", async t => {
   const edition = desktopEdition(false, "", undefined, env("b"))!;
-  const response = { status: "ok", edition: "b", features: [] as string[], instanceId: "selected" };
+  const response = { status: "ok", edition: "b", features: ["pcd"], instanceId: "selected" };
   const server = createServer((req, res) => {
     assert.equal(req.url, "/api/v1/system/health");
     assert.equal(req.headers.authorization, undefined);
@@ -142,6 +142,6 @@ test("desktop verifies edition and features before opening a local session", asy
   response.edition = "a";
   await assert.rejects(check(), /不匹配/);
   response.edition = "b";
-  response.features = ["unexpected"];
+  response.features = [];
   await assert.rejects(check(), /不匹配/);
 });

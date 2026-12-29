@@ -166,7 +166,7 @@ describe("storage bootstrap state", () => {
     expect(health).toHaveBeenCalledTimes(2);
     expect(load).toHaveBeenCalledOnce();
     expect(container.textContent).toContain("应用已挂载");
-    health.mockResolvedValueOnce(Response.json({ status: "ok", edition: "b", features: ["unknown"] }));
+    health.mockResolvedValueOnce(Response.json({ status: "ok", edition: "b", features: ["pcd"] }));
     await act(async () => root.render(
       <NextIntlClientProvider locale="en-US" timeZone="UTC" messages={messages}>
         <StorageBootstrapGate><div>应用已挂载</div></StorageBootstrapGate>

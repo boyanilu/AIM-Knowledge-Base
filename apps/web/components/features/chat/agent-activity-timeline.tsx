@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl";
 
 import type { Citation, MessageStep } from "@/lib/types";
 import { toolScope } from "@/lib/agent-run-activity";
+import { PCD_ENABLED } from "@/lib/edition";
 import { indexImageSources } from "@/lib/image-source";
 import { cn } from "@/lib/utils";
 import { Spinner } from "@/components/ui/spinner";
@@ -37,6 +38,7 @@ export interface AgentActivityTimelineProps {
 function toolLabelKey(name: MessageStep["name"]) {
   switch (name) {
     case "search_context": return "tools.searchContext";
+    case "search_pcd_conditions": return "tools.searchPcd";
     case "read_formula_image": return "tools.readFormulaImage";
     case "get_entity": return "tools.getEntity";
     case "get_time": return "tools.getTime";
@@ -241,13 +243,14 @@ function ToolRunDetails({
 }
 
 export function AgentActivityTimeline({
-  steps,
+  steps: allSteps,
   citations,
   collapsed: collapsedProp,
   onToggle,
   onMatchClick,
   className,
 }: AgentActivityTimelineProps) {
+  const steps = PCD_ENABLED ? allSteps : allSteps.filter(step => step.name !== "search_pcd_conditions");
   const t = useTranslations("AgentActivity");
   const [innerCollapsed, setInnerCollapsed] = React.useState(true);
   const [expandedTools, setExpandedTools] = React.useState<Set<string>>(() => new Set());

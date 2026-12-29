@@ -7,7 +7,7 @@ import secrets
 from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import unquote
 
 from filelock import FileLock
@@ -34,7 +34,7 @@ class EditionProfile(BaseModel, frozen=True, extra="forbid"):
     web: _Label
     agent: _Label
     slogan: _Label
-    features: tuple[()]
+    features: tuple[Literal["pcd"], ...] = Field(max_length=1)
 
 
 def in_edition(path: str | Path) -> bool:

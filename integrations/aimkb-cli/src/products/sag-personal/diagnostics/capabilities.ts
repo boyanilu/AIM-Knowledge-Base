@@ -11,7 +11,7 @@ type Fields = Record<string, unknown>;
 
 // This inventory describes the CLI surface corresponding to the connector's
 // operations, not access grants. "knowledge.read" maps to "aimkb read-chunk".
-const cli = {
+const commonCli = {
   searchStrategies,
   // SDK 0.3.0 inspectPersonalUpload limits regular files independently of the server.
   clientV1UploadMaxMiB: 25,
@@ -70,6 +70,8 @@ function publicFields(context: Context) {
 export async function queryCapabilities(context: Context) {
   const { client, clientOptions: options } = context;
   const { edition } = context.connection;
+  const cli = edition?.features.includes("pcd")
+    ? { ...commonCli, implemented: [...commonCli.implemented, "knowledge.search.pcd"] } : commonCli;
   const mode = options.apiBasePath?.endsWith("/client/v1/api") ? "client-v1" : "legacy";
   // This authenticated read is common to both protocols. No connector lookup
   // until it succeeds, and no fallback to another identity or API prefix.

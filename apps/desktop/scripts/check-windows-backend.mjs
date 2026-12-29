@@ -67,6 +67,10 @@ try {
     assert.equal((await readFile(path.join(storage.data, ".edition"), "utf8")).trim(), edition.id);
     await assert.rejects(access(path.join(roaming, "AIM-KB", "connection.json")), { code: "ENOENT" });
     await assert.rejects(access(path.join(root, "data", "sag.db")), { code: "ENOENT" });
+    const search = await fetch(url + "/api/v1/manufacturing/pcd/search", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    assert.equal(search.status, edition.features.includes("pcd") ? 401 : 404);
   } else {
     const capabilities = await (await fetch(url + "/api/v1/system/capabilities")).json();
     assert.equal(capabilities.embedding_model, "qwen3-vl-embedding");

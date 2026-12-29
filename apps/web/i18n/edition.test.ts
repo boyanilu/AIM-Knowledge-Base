@@ -9,13 +9,15 @@ afterEach(() => {
   vi.resetModules();
 });
 
-it("keeps legacy names in both languages when no edition is selected", async () => {
+it("keeps legacy names and removes disabled tool copy in both languages", async () => {
   const { editionMessages } = await import("./edition");
   for (const catalog of [en, zh]) {
     const messages = editionMessages(catalog);
     expect(messages.Metadata).toEqual(catalog.Metadata);
     expect(messages.Login).toEqual(catalog.Login);
-    expect(messages.AppSidebar).toEqual(catalog.AppSidebar);
+    expect(messages.Pcd).toEqual({});
+    expect(messages.AgentActivity.tools.searchPcd).toBe("");
+    expect(catalog.Pcd.title).toContain("PCD");
   }
 });
 
@@ -34,13 +36,23 @@ it("separates persistent task names and pending questions even if a port is reus
   expect(new Set([...legacy, ...await readKeys("a"), ...await readKeys("b")]).size).toBe(9);
 });
 
-it("applies a selected profile to both languages and rejects unexpected features", async () => {
+it("blocks all exact search requests before reading credentials in an ordinary edition", async () => {
+  const fetcher = vi.spyOn(globalThis, "fetch");
+  const { api } = await import("@/lib/api");
+  await expect(api.indexPcd("source", null)).rejects.toThrow("unavailable");
+  await expect(api.searchPcd({ identifier: "sample" })).rejects.toThrow("unavailable");
+  await expect(api.pcdPage("source", "index")).rejects.toThrow("unavailable");
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("applies a selected profile to both languages and verifies the exact enabled features", async () => {
   const base = "http://127.0.0.1:9102";
   vi.stubEnv("NEXT_PUBLIC_API_BASE", base);
   vi.stubEnv("NEXT_PUBLIC_AIM_EDITION", "b");
   vi.stubEnv("NEXT_PUBLIC_AIM_PRODUCT", "Manufacturing");
   vi.stubEnv("NEXT_PUBLIC_AIM_AGENT", "Drilling");
   vi.stubEnv("NEXT_PUBLIC_AIM_SLOGAN", "Search instructions");
+  vi.stubEnv("NEXT_PUBLIC_AIM_PCD", "1");
   const { editionMessages } = await import("./edition");
   const { DEFAULT_AGENT_NAME } = await import("@/lib/branding");
   for (const catalog of [en, zh]) {
@@ -50,11 +62,12 @@ it("applies a selected profile to both languages and rejects unexpected features
     expect(messages.AppSidebar.brandTagline).toBe("Drilling");
     expect(DEFAULT_AGENT_NAME).toBe("Drilling");
     expect(messages.Login.submit).toBe(catalog.Login.submit);
+    expect(messages.Pcd).toEqual(catalog.Pcd);
   }
   const { matchesEdition } = await import("@/lib/api-base");
   const fetcher = vi.spyOn(globalThis, "fetch");
-  for (const [features, expected] of [[[], true], [["unknown"], false], [null, false], ["", false]] as const) {
+  for (const features of [[], ["pcd", "unknown"], ["unknown"], ["pcd"]]) {
     fetcher.mockResolvedValueOnce(Response.json({ status: "ok", edition: "b", features }));
-    expect(await matchesEdition(base, "b")).toBe(expected);
+    expect(await matchesEdition(base, "b")).toBe(features.length === 1 && features[0] === "pcd");
   }
 });

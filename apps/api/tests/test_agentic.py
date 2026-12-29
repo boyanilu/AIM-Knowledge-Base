@@ -37,7 +37,7 @@ def test_default_agent_gets_builtin_tools():
         "web_search",
         "open_webpage",
     ]
-    assert _enabled_tool_names(_A(is_default=True, tools=["echo"])) == [
+    assert _enabled_tool_names(_A(is_default=True, tools=["echo", "search_pcd_conditions"])) == [
         "get_time",
         "search_context",
         "get_entity",

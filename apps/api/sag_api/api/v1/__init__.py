@@ -22,6 +22,7 @@ from sag_api.api.v1 import (
     system,
     universe,
 )
+from sag_api.core.config import settings
 
 api_router = APIRouter(prefix="/api/v1")
 for _module in (
@@ -48,5 +49,10 @@ for _module in (
     api_router.include_router(_module.router)
 api_router.include_router(chatbot.router, prefix="/system")
 api_router.include_router(search.global_router)
+
+if settings.has_feature("pcd"):
+    from sag_api.api.v1 import pcd
+
+    api_router.include_router(pcd.router)
 
 __all__ = ["api_router"]

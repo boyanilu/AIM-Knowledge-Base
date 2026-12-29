@@ -12,7 +12,8 @@ function readEditionProfile(file, expectedId) {
       profile?.id !== id || Object.keys(profile).length !== 5 ||
       ![profile.web, profile.agent, profile.slogan].every(s =>
         typeof s === "string" && s.trim() && [...s.trim()].length <= 100) ||
-      !Array.isArray(profile.features) || profile.features.length !== 0) {
+      !Array.isArray(profile.features) || profile.features.length > 1 ||
+      profile.features.some(feature => feature !== "pcd")) {
     throw new Error("Invalid profile or unsupported features: " + id);
   }
   return { id, web: profile.web.trim(), agent: profile.agent.trim(),

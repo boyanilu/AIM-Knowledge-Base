@@ -51,7 +51,11 @@ node ./dist/cli.js --json read-chunk --evidence-ref REF
 node scripts/edition.mjs aimkb b -- auth login
 node scripts/edition.mjs aimkb b -- --json auth status
 node scripts/edition.mjs aimkb b -- --json source list
+node scripts/edition.mjs aimkb b -- --json pcd search PCD-T1-FX5-RI-07-001 --source ID
+node scripts/edition.mjs aimkb b -- pcd search --device R-020-L01 --layer-count 2 --entry M1-T8 --entry-mm 1.80 --exit M2-T3 --exit-mm 1.6 --source ID
 ```
+
+后两条是 B 版的虚构查询示例。将 `ID` 换为可见信源的 ID。设备授权模式必须指定 `--source`，本机用户名登录时可省略以查询全部可见信源。用 `--offset` 传入上页的 `next_offset` 继续查询。核对文件、页码、行号和模拟标记后再使用结果。运行 `pcd search --help` 查看筛选项。
 
 启动时若指定了 `--data-home`、`--api-port` 或 `--web-port`，调用 CLI 时也在双横线前加上相同参数。版本模式会校验本机连接和服务端功能，拒绝切换到其他 URL、profile 或临时令牌。
 

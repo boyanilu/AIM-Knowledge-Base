@@ -33,7 +33,7 @@ test("a stale page must recheck the server before sending a name, password or re
   vi.resetModules();
   const { api } = await import("./api");
   const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-    Response.json({ status: "ok", edition: "b", features: [] }));
+    Response.json({ status: "ok", edition: "b", features: ["pcd"] }));
   const user = { name: "Preview", email: "preview@example.test", password: "synthetic" };
   for (const submit of [() => api.login({ name: user.name }), () => api.login(user), () => api.register(user)]) {
     await expect(submit()).rejects.toMatchObject({ status: 409, code: "edition_mismatch" });
@@ -55,7 +55,7 @@ test("a stale page must recheck the server before sending a name, password or re
 test("edition health checks are anonymous and reject mismatches, older services and network errors", async () => {
   const fetcher = vi.spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ status: "ok", edition: "a", features: [] }))
-    .mockResolvedValueOnce(Response.json({ status: "ok", edition: "a", features: ["unknown"] }))
+    .mockResolvedValueOnce(Response.json({ status: "ok", edition: "a", features: ["pcd"] }))
     .mockResolvedValueOnce(Response.json({ status: "ok", edition: "a" }))
     .mockResolvedValueOnce(Response.json({ status: "ok", edition: "b", features: [] }))
     .mockResolvedValueOnce(Response.json({ status: "ok" }))

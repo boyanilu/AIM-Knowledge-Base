@@ -8,11 +8,20 @@ import { mockSag } from "./support/mock-sag.mjs";
 
 const api = "/api/v1";
 const client = "/client/v1";
+const search = "/manufacturing/pcd/search";
+const hit = {
+  source_id: "test_a", source_name: "Trial", index_id: "idx", document_id: "doc", filename: "trial.pdf",
+  code: "PCD-X-07", revision: "A", revision_state: "unknown", simulated: true, method: "text",
+  outside_range: false, fastener: "FX", device: "007", drawings: [], references: {},
+  layers: [{ side: "entry", material: "M1", thickness_mm: "1.8" },
+    { side: "exit", material: "M2", thickness_mm: "1.6" }],
+  total_mm: "3.4", page: 1, row_no: 4, raw: "trial text", bbox: null,
+};
 
 async function fixture(t, mode = "local") {
   const dir = await mkdtemp(join(tmpdir(), "aimkb-editions-"));
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }));
-  const state = { edition: "b", features: [], status: 200 };
+  const state = { edition: "b", features: ["pcd"], status: 200 };
   let starts = 0;
   const user = { id: "one", name: "Alice", email: "", created_at: "2026-01-01T00:00:00Z" };
   const { run, requests, origin, env } = await mockSag(t, ({ path, method, body }, signed) => {
@@ -35,14 +44,19 @@ async function fixture(t, mode = "local") {
       return { status: 401 };
     }
     if (path === api + "/auth/me") return { body: user };
-    if (method === "GET" && path === (mode === "local" ? api : client + "/api") + "/sources")
-      return { status: state.status, body: [] };
+    if (path === api + "/sources" && method === "GET") return { body: [] };
     if (path === api + "/sources" || path === api + "/sources/trial") return {
       status: method === "POST" ? 201 : 200, body: {
         id: "trial", name: "Sample", source_type: "document", connector_kind: "file_upload", status: "active",
         description: "", document_count: 0, chunk_count: 0, event_count: 0, created_at: user.created_at, updated_at: user.created_at,
       },
     };
+    if (method === "POST" && path === (mode === "local" ? api : client + "/api") + search) {
+      return { status: state.status, body: {
+        indexed_documents: 1, incomplete_documents: 0, issues: [], document_count: 1, row_count: 1,
+        hits: [hit], next_offset: null,
+      } };
+    }
     return { status: 404 };
   }, {
     nodeArgs: ["--import", new URL("./support/file-keyring.mjs", import.meta.url).href], files: ["keys.json"],
@@ -57,7 +71,7 @@ async function fixture(t, mode = "local") {
     await mkdir(library, { recursive: true });
     state.edition = id;
     state.instanceId = (++starts).toString(16).padStart(32, "0");
-    state.features = [];
+    state.features = id === "b" ? ["pcd"] : [];
     Object.assign(env, {
       AIM_EDITION_ID: id, SAG_EDITION_FILE: join(profile, "profile.json"),
       SAG_DSH_PUBLIC_URL: origin, SAG_CLIENT_PUBLIC_URL: origin, SAG_CLIENT_WEB_URL: origin,
@@ -86,19 +100,20 @@ async function fixture(t, mode = "local") {
   return { json, select, run, requests, state, env };
 }
 
-test("edition login belongs to its library even on a reused port", async t => {
+test("edition login belongs to its library even on a reused port, and PCD requires both declarations", async t => {
   const { json, select, run, requests, state, env } = await fixture(t);
   const login = ["auth", "login", "--name", "Alice"];
-  const list = ["source", "list"];
+  const query = ["pcd", "search", "PCD-X-07"];
+  await json(query, "INVALID_ARGUMENT");
   for (const id of ["default", "a"]) {
     await select(id);
-    assert.ok((await run("--help")).stdout.includes("Test " + id));
-    await json(["profile", "list"], "INVALID_ARGUMENT");
+    assert.doesNotMatch((await run("--help")).stdout, /pcd/iu);
+    await json(query, "INVALID_ARGUMENT");
     assert.deepEqual(requests, []);
   }
   await json(login);
   await select("b");
-  assert.match((await run("--help")).stdout, /Test b/u);
+  assert.match((await run("--help")).stdout, /Test b[\s\S]+pcd/u);
   assert.doesNotMatch((await run("auth", "login", "--help")).stdout, /--web-url/u);
   const identity = await json(["auth", "status"]);
   assert.deepEqual([identity.edition, identity.product, identity.authenticated], ["b", "Test b", false]);
@@ -106,24 +121,18 @@ test("edition login belongs to its library even on a reused port", async t => {
   const doctor = await json(["doctor"]);
   assert.equal(doctor.checks.find(check => check.name === "authentication").hint, identity.hint);
   await json(["auth", "login"], "AUTH_REQUIRED");
-  await json(list, "AUTH_REQUIRED");
+  await json(query, "AUTH_REQUIRED");
   await json(login);
   const receipt = await json(["source", "create", "Sample"]);
   assert.match(receipt.checks[0], /edition b.*--api-port.*--web-port.*--data-home.*operation get/u);
   assert.ok(!receipt.checks[0].includes(env.SAG_DSH_CONNECTION_FILE));
-  const capabilities = await json(["capabilities"]);
-  assert.deepEqual([capabilities.edition, capabilities.product, capabilities.features], ["b", "Test b", []]);
-  state.status = 401;
-  await json(list, "AUTH_REQUIRED");
-  assert.deepEqual(requests.filter(r => r.path.endsWith("/sources")).map(r => r.path), [api + "/sources"]);
-  state.status = 200;
-  await json(["--url", env.SAG_CLIENT_PUBLIC_URL, ...list], "CONFIG_CONFLICT");
+  await json(["--url", env.SAG_CLIENT_PUBLIC_URL, ...query], "CONFIG_CONFLICT");
   assert.deepEqual(requests, []);
-  state.features = ["unexpected"];
-  await json(list, "CONFIG_CONFLICT");
+  state.features = [];
+  await json(query, "CONFIG_CONFLICT");
   assert.deepEqual(requests.map(r => r.path), [api + "/system/health"]);
   await select("b", "sandbox");
-  await json(list, "AUTH_REQUIRED");
+  await json(query, "AUTH_REQUIRED");
   const prior = env.SAG_DSH_CONNECTION_FILE;
   const priorConfig = env.SAG_CLI_CONFIG;
   await select("b");
@@ -141,7 +150,31 @@ test("edition login belongs to its library even on a reused port", async t => {
   assert.deepEqual(await json(["source", "list"]), []);
 });
 
-test("a password edition uses its own approval page and only the client-v1 source route", async t => {
+test("PCD keeps explicit scope, exact numbers and ordered thicknesses, with no fallback on failure", async t => {
+  const { select, json, requests, state, run } = await fixture(t);
+  await select("b");
+  await json(["auth", "login", "--name", "Alice"]);
+  const query = ["pcd", "search", "PCD-X-07", "--device", "007", "--layer-count", "2",
+    "--entry", "M1", "--entry-mm", "1.80", "--exit", "M2", "--exit-mm", "1.6"];
+  for (const flag of [["--source", ""], ["--source", "test_a", " "], ["--page-size", "101"]]) {
+    await json([...query, ...flag], "INVALID_ARGUMENT");
+    assert.deepEqual(requests, []);
+  }
+  assert.deepEqual((await json([...query, "--source", "test_a"])).hits, [hit]);
+  assert.deepEqual(requests.at(-1), { method: "POST", path: api + search, body: {
+    source_ids: ["test_a"], identifier: hit.code, device: "007", layer_count: 2,
+    entry: "M1", entry_mm: "1.80", exit: "M2", exit_mm: "1.6",
+  } });
+  assert.match((await run(...query)).stdout, /PCD-X-07.*row 4.*simulated[\s\S]*M1 1.8 mm → M2 1.6 mm/u);
+  const record = JSON.parse((await run("--output", "ndjson", ...query)).stdout);
+  assert.deepEqual([record.operation, record.event, record.data.row_count], ["pcd", "completed", 1]);
+  await json([...query, "--source", "other"], "INVALID_RESPONSE");
+  state.status = 401;
+  await json(query, "AUTH_REQUIRED");
+  assert.deepEqual(requests.filter(r => r.method === "POST").map(r => r.path), [api + search]);
+});
+
+test("a password edition uses its own approval page and only the client-v1 search route", async t => {
   const { select, json, requests, env } = await fixture(t, "password");
   await select("b");
   const identity = await json(["auth", "status"]);
@@ -151,6 +184,8 @@ test("a password edition uses its own approval page and only the client-v1 sourc
   assert.equal(requests.some(r => r.path === client + "/token"), false);
   env.SAG_CLIENT_WEB_URL = env.SAG_CLIENT_PUBLIC_URL;
   await json(["auth", "login", "--no-browser"]);
-  assert.deepEqual(await json(["source", "list"]), []);
-  assert.deepEqual(requests.filter(r => r.path.endsWith("/sources")).map(r => r.path), [client + "/api/sources"]);
+  await json(["pcd", "search", "--device", "007"], "INVALID_ARGUMENT");
+  assert.equal(requests.some(r => r.method === "POST"), false);
+  assert.equal((await json(["pcd", "search", "--device", "007", "--source", "test_a"])).row_count, 1);
+  assert.deepEqual(requests.filter(r => r.method === "POST").map(r => r.path), [client + "/api" + search]);
 });

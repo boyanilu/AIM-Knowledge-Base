@@ -16,7 +16,7 @@ for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${sc
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const output = path.join(directory, "compiled");
   const resourcesPath = path.join(directory, "win-unpacked", "resources");
-  const profile = JSON.stringify({ id: "b", web: "飞机制造工艺知识库", features: [] });
+  const profile = JSON.stringify({ id: "b", web: "飞机制造工艺知识库", features: ["pcd"] });
   const aimEdition = scenario === "edition" ? { id: "b", fingerprint: createHash("sha256").update(profile).digest("hex") } : undefined;
   if (aimEdition) {
     const brand = path.join(resourcesPath, "editions", "b");

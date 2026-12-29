@@ -138,6 +138,8 @@ def _dsh_urls(request: Request) -> tuple[str, str]:
 def _dsh_capability_descriptor(state: dsh_integration_service.DshIntegrationState) -> DshCapabilityDescriptor:
     """Project persisted source selection without exposing the connector credential."""
     capabilities = list(DSH_CAPABILITIES)
+    if settings.has_feature("pcd"):
+        capabilities.append("knowledge.search.pcd")
     if is_image_embedding_enabled(settings):
         capabilities.append("knowledge.search.image")
     return DshCapabilityDescriptor(

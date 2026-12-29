@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, DocumentRestartRequiredError, NotFoundError, ValidationError
 from sag_api.core.paths import absolute_path, long_path, resolved_path, storage_id
 from sag_api.db.base import new_id
@@ -203,8 +204,6 @@ async def ingest_content(
 
 
 def _document_upload_root(document: Document) -> Path:
-    from sag_api.core.config import settings
-
     return Path(settings.upload_dir) / storage_id(document.source_id)
 
 
@@ -972,6 +971,11 @@ async def reconcile_document_receipt(
 
     from sag_api.services.universe_service import universe_refresh_transaction
 
+    pcd = None
+    if settings.has_feature("pcd"):
+        from sag_api.services.pcd_service import prepare_pcd_index, replace_pcd_index
+
+        pcd = await prepare_pcd_index(document, job)
     async with document_vector_publication(session, admitted_writer=lease_lost is not None):
         bound = job.payload.get("vector_target")
         runtime = getattr(engine_manager, "settings", None)
@@ -995,6 +999,8 @@ async def reconcile_document_receipt(
             ):
                 await session.rollback()
                 return DocumentReceipt.STALE
+            if pcd is not None:
+                await replace_pcd_index(session, source, document, pcd)
             if lease_lost is not None and lease_lost.is_set():
                 raise JobPaused()
     # Startup will dispatch persisted refresh jobs in its normal queue scan.
