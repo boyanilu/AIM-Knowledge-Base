@@ -57,6 +57,8 @@ mineru-kit api-server --host 127.0.0.1 --port 8001 --tier standard
 
 文件用 `run_id` 关联本轮问答、仍在保留期内的错误和当前浏览器会话中的相关事件。`request_id` 对应 HTTP 请求，`answer.reply_to_id` 指向原问题。文件包含问答原文、当时的模型和信源范围、联网开关、工具步骤、引用及附件元数据。提示词预览可能包含系统指令和历史对话片段，长上下文会截断。分享前请检查并移除敏感内容。
 
+使用 Responses API 时，导出的 `stream_diagnostics` 按模型和事件类型汇总本轮遇到的未知流事件。可用 `run_id` 在后端日志中查找 `unknown_model_stream_event`。重复告警会限流，本轮计数会继续累加。每个后端进程最多保留 200 轮，自上次计数起保留 24 小时。重启、切换进程或记录过期后，该数组也可能为空。详见 [Responses API 诊断](responses-api.md#diagnosing-an-unfamiliar-stream-event)。
+
 后端默认写入 `apps/api/.data/logs/errors.jsonl`，每个文件 512 KiB，保留一份轮转备份。修改 `SAG_DATA_DIR` 后，日志目录与引擎数据目录同级。页面最多读取当前账号和共享后台任务的最近 200 条错误，未登录请求的错误仅保存在服务端文件里。错误历史不保存问答正文，正常问答不会写入错误历史。
 
 浏览器上报失败时，按账号在本机保留最近 50 条错误。无法识别账号时不写入本地存储。没有请求 ID 的同类网络错误或超时，若相邻两次间隔小于 30 秒，会合并显示次数和最后发生时间。

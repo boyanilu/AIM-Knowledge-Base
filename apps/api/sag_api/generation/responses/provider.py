@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 
 import httpx
 from litellm import CustomLLM, ModelResponse
@@ -15,6 +14,7 @@ from sag_api.core.responses import Config
 
 from .codec import decode_response, invalid, request_body
 from .errors import provider_error
+from .events import StreamDecoder
 
 
 def response_error(response: httpx.Response):
@@ -37,24 +37,21 @@ def response_error(response: httpx.Response):
     return provider_error(response.status_code, message)
 
 
-def chunk(text="", *, call=None, finished=False, usage=None):
-    return {
-        "text": text,
-        "tool_use": call,
-        "is_finished": finished,
-        "finish_reason": "tool_calls" if call else "stop",
-        "usage": usage,
-        "index": 0,
-    }
-
-
 class ResponsesProvider(CustomLLM):
-    def __init__(self, config: Config, *, async_transport=None, sync_transport=None, omit_auth=False):
+    def __init__(
+        self, config: Config, *, async_transport=None, sync_transport=None, omit_auth=False, strict_events: bool = False
+    ):
         super().__init__()
         self.config = config
         self.async_transport = async_transport
         self.sync_transport = sync_transport
         self.omit_auth = omit_auth
+        self.strict_events = strict_events
+
+    def _decoder(self, response: httpx.Response, model: str) -> StreamDecoder:
+        if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "text/event-stream":
+            raise invalid("Responses streaming requires text/event-stream")
+        return StreamDecoder(model=model, provider=self.config.provider, strict_events=self.strict_events)
 
     def _prepare(self, kwargs, stream):
         key = kwargs.get("api_key")
@@ -203,14 +200,12 @@ class ResponsesProvider(CustomLLM):
                 if response.status_code != 200:
                     await response.aread()
                     raise response_error(response)
-                if response.headers.get("content-type", "").split(";", 1)[0] != "text/event-stream":
-                    raise invalid("Responses streaming requires text/event-stream")
-                decoder = StreamDecoder()
-                async for line in response.aiter_lines():
-                    for item in decoder.line(line):
-                        yield item
-                    if decoder.completed:
-                        return
+                with closing(self._decoder(response, kwargs["model"])) as decoder:
+                    async for line in response.aiter_lines():
+                        for item in decoder.line(line):
+                            yield item
+                        if decoder.completed:
+                            return
                 raise provider_error(502, "Responses stream ended before response.completed")
 
     def _streaming_once(self, **kwargs):
@@ -223,13 +218,11 @@ class ResponsesProvider(CustomLLM):
                     if response.status_code != 200:
                         response.read()
                         raise response_error(response)
-                    if response.headers.get("content-type", "").split(";", 1)[0] != "text/event-stream":
-                        raise invalid("Responses streaming requires text/event-stream")
-                    decoder = StreamDecoder()
-                    for line in response.iter_lines():
-                        yield from decoder.line(line)
-                        if decoder.completed:
-                            return
+                    with closing(self._decoder(response, kwargs["model"])) as decoder:
+                        for line in response.iter_lines():
+                            yield from decoder.line(line)
+                            if decoder.completed:
+                                return
                     raise provider_error(502, "Responses stream ended before response.completed")
         except httpx.TimeoutException:
             raise provider_error(408, "Responses provider timed out") from None
@@ -237,51 +230,3 @@ class ResponsesProvider(CustomLLM):
             raise provider_error(503, "Responses provider connection failed") from None
         except (KeyError, TypeError, ValueError, AttributeError):
             raise invalid() from None
-
-
-class StreamDecoder:
-    """SSE frames may span HTTP chunks and contain multiple data lines."""
-
-    def __init__(self):
-        self.data = []
-        self.size = 0
-        self.text = ""
-        self.completed = False
-
-    def line(self, line):
-        if line.startswith("data:"):
-            self.data.append(line[5:].lstrip(" "))
-            self.size += len(line)
-            if self.size > 16 * 1024 * 1024:
-                raise invalid("Responses SSE event exceeds 16 MiB")
-            return []
-        if line or not self.data:
-            return []
-        data = "\n".join(self.data)
-        self.data, self.size = [], 0
-        if data == "[DONE]":
-            raise invalid("Responses stream terminated without response.completed")
-        event = json.loads(data)
-        kind = event.get("type")
-        if kind == "response.output_text.delta":
-            self.text += event["delta"]
-            return [chunk(event["delta"])]
-        if kind in {"error", "response.failed", "response.incomplete"}:
-            raise invalid("Responses stream reported failure or incomplete generation")
-        if kind == "response.refusal.delta":
-            raise invalid("Responses model refused the request")
-        if kind != "response.completed":
-            return []
-        text, calls, usage = decode_response(event["response"])
-        if self.text and self.text != text:
-            raise invalid("Responses completed text does not match streamed text")
-        result = [chunk(text)] if text and not self.text else []
-        # Only complete, successful tool calls reach SAG's execution layer. The
-        # completed response is authoritative even when argument deltas fragment.
-        for index, call in enumerate(calls):
-            result.append(chunk(call={"index": index, **call}))
-        final = chunk(finished=True, usage=usage)
-        final["finish_reason"] = "tool_calls" if calls else "stop"
-        result.append(final)
-        self.completed = True
-        return result

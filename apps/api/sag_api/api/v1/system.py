@@ -21,6 +21,7 @@ from sag_api.core.logging import get_logger
 from sag_api.core.model_providers import model_provider_catalog
 from sag_api.db.models import Source, User
 from sag_api.generation import LLMClient
+from sag_api.generation.responses.diagnostics import stream_diagnostics_for_run
 from sag_api.mcp.server import MCP_TOOL_DETAILS, MCP_TOOL_NAMES
 from sag_api.sag.engine_manager import EngineManager
 from sag_api.sag.image_vectors import is_image_embedding_enabled
@@ -245,6 +246,7 @@ async def run_diagnostics(
             "citations": sanitize_config(answer.citations),
         },
         "error_history": await run_in_threadpool(recent_errors, user.id, run_id=run_id),
+        "stream_diagnostics": stream_diagnostics_for_run(user.id, run_id),
     }
 
 
