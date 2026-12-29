@@ -13,6 +13,8 @@ node scripts/edition.mjs dev b
 | `b` | [飞机制造工艺知识库](http://localhost:4007) | 钻铆工艺智能体 | 9007 | `.data/editions/b/` |
 | `default` | [通用版](http://localhost:3348) | AIDesigner | 8348 | `.data/editions/default/` |
 
+通用版使用蓝色 AIM 图标。运行 `node scripts/edition.mjs dev default` 即可启动，它有自己的数据目录。
+
 等终端输出 Web 地址后打开对应页面。按 `Ctrl+C` 停止这一版。换版无需切 Git 分支、复制数据库或改共享环境变量。只更新后端代码时重启对应进程，Web 开发服务支持热更新。
 
 **只有 B 开启 PCD。** 在完整搜索页选择 **PCD 精确检索**，输入完整编号。点击结果中的行号核对原页。普通搜索仍可检索文档正文。参见[建库、版本和工况匹配规则](docs/pcd-search.md)。

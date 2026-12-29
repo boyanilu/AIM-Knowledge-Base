@@ -86,7 +86,7 @@ try {
     } else assert.equal(iconUrl, iconPath);
     assert.doesNotMatch(html, /AIM Knowledge Base|aim-kb\.png|beihang-emblem|sag-icon/);
   }
-  const unusedAssets = ["aim-kb.png", "beihang-emblem.png", "sag-icon.png"];
+  const unusedAssets = ["aim-kb.png", "beihang-emblem.png", "sag-icon.png", "icon.png", "icon.svg"];
   if (edition?.icon) unusedAssets.push("shanghuo-emblem.png");
   for (const unused of unusedAssets) {
     assert.equal((await fetch(`${origin}/${unused}`)).status, 404);
