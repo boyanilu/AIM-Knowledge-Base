@@ -286,6 +286,56 @@ $$`;
     );
   });
 
+  it("locates a MinerU inline figure across blocks by document and page", async () => {
+    const link = String.raw`Click [\[IMG-1\]](#mineru-inline-p2-img-1) to begin.`;
+    const figure = '<a id="mineru-inline-p2-img-1"></a>\n[IMG-1]\n\n![](images/page_1_image_3.webp)';
+    const firstPage = figure.replace("p2-img", "p1-img").replace("page_1", "page_0");
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    try {
+      await React.act(() => root.render(
+        <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
+          <MarkdownContent content={figure} />
+          <ChunkedMarkdown content={`${firstPage}\n\n${"x".repeat(5000)} ${link}\n\n${figure}`} />
+        </NextIntlClientProvider>,
+      ));
+      const blocks = container.querySelectorAll(".md-block");
+      expect(blocks).toHaveLength(2);
+      expect(container.textContent).not.toContain("<a id=");
+      const trigger = blocks[0].querySelector("button");
+      expect(trigger?.textContent).toBe("[IMG-1]");
+      const target = blocks[1].querySelector("p")!;
+      expect(target.textContent).toBe("[IMG-1]");
+      target.scrollIntoView = vi.fn();
+      trigger!.click();
+      expect(target.scrollIntoView).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(target);
+    } finally {
+      await React.act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("renders a standalone MinerU reference without its figure as plain text", () => {
+    const html = renderMarkdown(String.raw`See [\[IMG-2\]](#mineru-inline-p1-img-2).`);
+    expect(html).toContain("See [IMG-2].");
+    expect(html).not.toContain("<button");
+    expect(html).not.toContain("katex");
+  });
+
+  it("keeps example anchors, unrelated HTML and ordinary links unchanged", () => {
+    const html = renderMarkdown([
+      '```html\n<a id="mineru-inline-p1-img-1"></a>\n[IMG-1]\n```',
+      '<a id="other"></a>\n[IMG-1]',
+      '[Appendix](#appendix)',
+    ].join("\n\n"));
+    expect(html).toContain("&lt;a id=&quot;mineru-inline-p1-img-1&quot;&gt;");
+    expect(html).toContain("&lt;a id=&quot;other&quot;&gt;");
+    expect(html).toContain('href="#appendix"');
+  });
+
   it("shares image downloads until the last reader leaves and discards a late response", async () => {
     const image = "/api/v1/sources/s1/assets/doc.assets/images/page.png";
     const createObjectURL = vi.fn(() => "blob:shared");

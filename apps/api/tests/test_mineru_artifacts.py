@@ -122,6 +122,30 @@ def test_v1_zip_keeps_images_structured_outputs_and_headings():
     ]
 
 
+def test_v1_45_preserves_inline_references_and_webp_formula_crops(tmp_path):
+    # MinerU 4.5.6 writes figure links in Markdown and equation paths in structured_content.
+    reference = (
+        r"Choose[\[IMG-1\]](#mineru-inline-p4-img-1) to preview."
+        '\n\n<a id="mineru-inline-p4-img-1"></a>\n[IMG-1]\n\n'
+    )
+    equation = {"type": "equation", "content": "F = m a", "image_source": "images/page_3_equation_9.webp"}
+    result = result_from_zip(
+        _zip({
+            "markdown.md": reference + "![](images/page_3_image_7.webp)\n\n$$\nF = m a\n$$\n",
+            "structured_content.json": json.dumps({"pages": [{"page_idx": 3, "blocks": [equation]}]}),
+            "images/page_3_image_7.webp": b"figure",
+            "images/page_3_equation_9.webp": b"formula",
+        }),
+        4096,
+    )
+    write_assets(str(tmp_path / "doc.md"), result.files)
+    markdown = rewrite_image_links(result.markdown, "doc.assets", result.files)
+    assert markdown.startswith(reference + "![](doc.assets/images/page_3_image_7.webp)")
+    crop = formula_image_path(tmp_path / "doc.assets", display_formulas(markdown), 1)
+    assert crop == "page_3_equation_9.webp"
+    assert (tmp_path / "doc.assets" / "images" / crop).read_bytes() == b"formula"
+
+
 def test_paginated_pdf_maps_headings_to_source_pages_without_copying_the_pdf():
     middle = json.loads(_v1_middle_json())
     middle["pages"].append({"page_idx": 2, "blocks": [{"type": "title", "content": "Appendix"}]})

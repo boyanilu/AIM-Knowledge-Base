@@ -9,6 +9,7 @@ import unicodedata
 from bisect import bisect
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import Literal
 
@@ -20,7 +21,8 @@ log = get_logger("parsing.pcd")
 _DASHES = str.maketrans("‐‑‒–—−﹣", "-------")
 _CODE = re.compile(r"(?<![A-Z0-9])PCD-[A-Z0-9]+(?:-[A-Z0-9]+)+-[A-Z]\d{0,3}(?![A-Z0-9-])")
 _LAYER = re.compile(r"([A-Z0-9][A-Z0-9./+-]*(?:\([A-Z\u4e00-\u9fff][A-Z0-9\u4e00-\u9fff]*\)[A-Z0-9-]*)*)\(([\d.]+)\)")
-_DRAWING = re.compile(r"(?<![A-Z0-9])\d{4}C\d{5}(?:[A-Z]\d{2})?(?![A-Z0-9])")
+_DRAWING_NUMBER = r"\d{4}C\d{5}(?:[A-Z]\d{2})?"
+_DRAWING = re.compile(rf"(?<![A-Z0-9]){_DRAWING_NUMBER}(?![A-Z0-9])")
 _REF = re.compile(r"(?:CPS\d{4,}|E-[A-Z0-9-]+)(?![A-Z0-9-])")
 _ROW = re.compile(r"\((\d{1,3})\)")
 _NUMBER = re.compile(r"[0-9]{1,5}(?:\.[0-9]{1,3})?")
@@ -309,6 +311,16 @@ def _ocr_sheet(markdown: str, filename: str, digest: str, page=None) -> Sheet:
     header = identifier("\n".join(" ".join(row) for row in rows[: start + 1]))
     sheet = Sheet(digest, "ocr")
     _read_header(sheet, header, rows[start], adjacent("紧固件牌号"), adjacent("设备编号"), filename)
+    # MinerU can drop line breaks between drawings in a single cell. Only
+    # recover a run if every character belongs to a complete drawing number.
+    for row in rows[:start]:
+        for label, value in pairwise(row):
+            if label != "产品图号/工艺组件号":
+                continue
+            for token in re.findall(r"[A-Z0-9]+", identifier(value)):
+                numbers = re.findall(_DRAWING_NUMBER, token)
+                if len(numbers) > 1 and "".join(numbers) == token:
+                    sheet.drawings.update(numbers)
     products = rows[start + 1 : end]
     boxes = []
     if page is not None and start == 4 and all(identifier(r[0]) == f"({i})" for i, r in enumerate(products, 1)):

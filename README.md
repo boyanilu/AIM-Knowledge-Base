@@ -184,7 +184,7 @@ You can also switch the parsing method to **AnyDoc** in settings (or set `SAG_DO
 
 #### Parse PDFs with a local MinerU service
 
-SAG supports a self-hosted MinerU 4.4.6 Tasks API for PDF parsing. See the [MinerU setup guide](docs/mineru-setup.md) for installation, model preparation, service startup, host and Docker configuration, proxy settings, verification, and troubleshooting.
+SAG detects the self-hosted MinerU V1 Tasks API (4.2.3, 4.4.6 and 4.5.6) and the older 3.4.5 API. See the [MinerU setup guide](docs/mineru-setup.md) for installation, the new 4.5 model bundle, host and Docker configuration, and verification.
 
 ### Search and verify the source
 

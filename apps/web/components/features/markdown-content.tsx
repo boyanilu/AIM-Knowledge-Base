@@ -38,8 +38,13 @@ type HastNode = {
   children?: HastNode[];
 };
 
+function collectMinerUImageAnchors(content: string) {
+  const captions = /^<a id="(mineru-inline-p[1-9]\d*-img-([1-9]\d*))"><\/a>\r?\n\[IMG-\2\]\r?$/gm;
+  return new Set(Array.from(content.matchAll(captions), (match) => match[1]));
+}
+
 /** Normalize explicit LaTeX delimiters and fused display fences; never infer math from contents. */
-function normalizeExplicitMathDelimiters(content: string): string {
+function normalizeExplicitMathDelimiters(content: string, imageAnchors?: ReadonlySet<string>): string {
   let normalized = "";
   let codeFence: string | null = null;
   let inlineCodeTicks = 0;
@@ -163,6 +168,18 @@ function normalizeExplicitMathDelimiters(content: string): string {
         index++;
         continue;
       }
+      // MinerU 4.5 escapes the brackets in [IMG-n] as a Markdown link label.
+      // Let Markdown unescape them instead of treating them as display math.
+      if (content.startsWith("[\\[IMG-", index)) {
+        const link = /^\[\\\[IMG-([1-9]\d*)\\\]\]\(#(mineru-inline-p[1-9]\d*-img-\1)\)/.exec(content.slice(index));
+        if (link) {
+          // A search excerpt may contain the reference without the figure.
+          imageAnchors ??= collectMinerUImageAnchors(content);
+          normalized += imageAnchors.has(link[2]) ? link[0] : `\\[IMG-${link[1]}\\]`;
+          index += link[0].length;
+          continue;
+        }
+      }
     }
 
     if (
@@ -233,6 +250,21 @@ function normalizeExplicitMathDelimiters(content: string): string {
     index++;
   }
   return normalized;
+}
+
+// Recognize only MinerU's standalone caption. Keep raw HTML disabled.
+function remarkMinerUImageAnchors() {
+  return (tree: MdNode) => {
+    for (const node of tree.children ?? []) {
+      if (node.type !== "paragraph" || node.children?.length !== 3) continue;
+      const [open, close, label] = node.children;
+      if (open.type !== "html" || close.type !== "html" || close.value !== "</a>" || label.type !== "text") continue;
+      const match = /^<a id="(mineru-inline-p[1-9]\d*-img-([1-9]\d*))">$/.exec(open.value ?? "");
+      if (!match || label.value?.trim() !== `[IMG-${match[2]}]`) continue;
+      node.data = { hProperties: { "data-mineru-image": match[1], tabIndex: -1 } };
+      node.children = [{ type: "text", value: label.value.trim() }];
+    }
+  };
 }
 
 function remarkCitationLinks(validNumbers: ReadonlySet<string>) {
@@ -599,6 +631,23 @@ function MdImage(props: React.ImgHTMLAttributes<HTMLImageElement> & {
 function MdLink({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) {
   const t = useTranslations("Markdown");
   const { sourceIds, citationByNumber, imageSources, onCitationClick, streaming } = React.useContext(MarkdownLinkContext);
+  const inlineImage = href?.match(/^#(mineru-inline-p[1-9]\d*-img-([1-9]\d*))$/);
+  if (inlineImage && children === `[IMG-${inlineImage[2]}]`) {
+    return (
+      <button
+        type="button"
+        className="text-primary underline underline-offset-2"
+        onClick={(event) => {
+          const owner = event.currentTarget.closest("[data-markdown-document]") ?? event.currentTarget.closest(".answer-prose");
+          const caption = owner?.querySelector<HTMLElement>(`[data-mineru-image="${inlineImage[1]}"]`);
+          caption?.focus({ preventScroll: true });
+          caption?.scrollIntoView({ block: "center" });
+        }}
+      >
+        {children}
+      </button>
+    );
+  }
   if (streaming && href?.startsWith("#fig-")) return <span>{children}</span>;
   if (href?.endsWith("#source") && AUTH_ASSET_IMAGE_RE.test(href)) {
     const url = href.slice(0, -"#source".length);
@@ -667,12 +716,14 @@ function MdLink({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnc
 
 export const MarkdownContent = React.memo(function MarkdownContent({
   content,
+  imageAnchors,
   citations,
   onCitationClick,
   highlightImageUrl,
   streaming = false,
 }: {
   content: string;
+  imageAnchors?: ReadonlySet<string>;
   citations?: Citation[];
   onCitationClick?: (citation: Citation, imageUrl?: string) => void;
   highlightImageUrl?: string;
@@ -713,7 +764,7 @@ export const MarkdownContent = React.memo(function MarkdownContent({
     () => ({ sourceIds: imageSources.size ? [] : citationSourceIds, citationByNumber, imageSources, highlightImageUrl, onCitationClick, streaming }),
     [citationSourceIds, citationByNumber, imageSources, highlightImageUrl, onCitationClick, streaming],
   );
-  const normalizedContent = normalizeExplicitMathDelimiters(content);
+  const normalizedContent = normalizeExplicitMathDelimiters(content, imageAnchors);
   return (
     <MarkdownLinkContext.Provider value={linkContext}>
       <div
@@ -724,6 +775,7 @@ export const MarkdownContent = React.memo(function MarkdownContent({
         remarkPlugins={[
           remarkGfm,
           remarkMath,
+          ...(content.includes("mineru-inline-p") ? [remarkMinerUImageAnchors] : []),
           ...(streaming ? [remarkStreamingImagePlaceholder(normalizedContent)] : []),
           citationPlugin,
         ]}
@@ -766,19 +818,23 @@ export const ChunkedMarkdown = React.memo(function ChunkedMarkdown({
   highlightImageUrl?: string;
 }) {
   const blocks = React.useMemo(() => splitMarkdownBlocks(content), [content]);
+  const imageAnchors = React.useMemo(
+    () => blocks.length > 1 && content.includes("mineru-inline-p") ? collectMinerUImageAnchors(content) : undefined,
+    [blocks, content],
+  );
   if (blocks.length <= 1) {
     return <MarkdownContent content={content} highlightImageUrl={highlightImageUrl} />;
   }
-  return (
-    <>
-      {blocks.map((block, index) => (
-        // 索引作 key 安全：blocks 由 content 纯函数派生，同一 content 顺序稳定。
-        <div key={index} className="md-block">
-          <MarkdownContent content={block} highlightImageUrl={highlightImageUrl} />
-        </div>
-      ))}
-    </>
-  );
+  const rendered = blocks.map((block, index) => (
+    // 索引作 key 安全：blocks 由 content 纯函数派生，同一 content 顺序稳定。
+    <div key={index} className="md-block">
+      <MarkdownContent content={block} highlightImageUrl={highlightImageUrl} imageAnchors={imageAnchors} />
+    </div>
+  ));
+  // Page and image numbers start over in each document, even in the same viewer.
+  return imageAnchors?.size
+    ? <div className="contents" data-markdown-document="">{rendered}</div>
+    : <>{rendered}</>;
 });
 
 /**

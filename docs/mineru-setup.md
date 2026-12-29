@@ -1,16 +1,16 @@
 # 自托管 MinerU 部署与使用
 
-选择「自托管 MinerU」并填写服务地址后，SAG 会自动识别任务接口，无需手动选择协议。第 1 至 4 节介绍如何部署 MinerU 4.4.6。已有 MinerU 3.4.5 服务时，可直接从[第 5 节](#5-接入知识库后端)开始。
+选择「自托管 MinerU」并填写服务地址后，SAG 会自动识别任务接口。第 1 至 4 节以 MinerU 4.5.6 为例。已有 4.2.3、4.4.6 或 3.4.5 服务时，可直接从[第 5 节](#5-接入知识库后端)开始。
 
 ## 1. 安装与下载模型
 
 在独立的 MinerU 目录使用 `uv` 创建 Python 3.12 环境。
 ~~~powershell
 uv venv --python 3.12 .venv
-uv pip install --python .\.venv\Scripts\python.exe --torch-backend=auto "mineru[torch]==4.4.6"
+uv pip install --python .\.venv\Scripts\python.exe --torch-backend=auto "mineru[torch]==4.5.6"
 ~~~
 
-下载并校验 **Standard** 所需的两套权重。命令会一起准备 `MinerU-4_models_torch` 和 `MinerU2.5-Pro-2605-1.2B-GGUF`。
+下载并校验标准解析（`standard`）所需的 `MinerU-4.5_models_torch` 和 `MinerU2.5-Pro-2605-1.2B-GGUF`。
 
 ~~~powershell
 .\.venv\Scripts\mineru-kit.exe models download --tier standard --small-backend torch --vlm-engine llama-cpp --source auto
@@ -19,10 +19,13 @@ uv pip install --python .\.venv\Scripts\python.exe --torch-backend=auto "mineru[
 
 如果自动下载源访问失败，可将 `--source auto` 改为 `--source modelscope` 后重试。
 
-### 从 4.2.3 升级
+### 从 4.2.3 或 4.4.6 升级
 
-在原 MinerU 环境中重新执行安装和模型校验命令，再重启 MinerU 服务。地址、端口、密钥和档位保持不变时，SAG 的 `self_hosted` V1 Tasks API 配置无需调整。`SAG_MINERU_VERSION` 仅用于 302 服务。
+1. 等待在途任务完成，停止使用原环境的 MinerU 服务。在原虚拟环境中执行上面的 `uv pip install` 命令。4.5 起 WebUI 单独打包，需要保留时将安装参数改为 `"mineru[torch,webui]==4.5.6"`。
+2. **重新执行模型下载和校验命令**。4.5 的小模型使用新目录，旧的 `MinerU-4_models_torch` 可以保留。离线部署请在断网前完成这一步。详见 [MinerU 官方升级说明](https://opendatalab.github.io/MinerU/reference/changelog/#upgrading-from-44)。
+3. 按第 4 节重启服务。地址、端口、密钥和档位保持不变时，SAG 的 `self_hosted` 配置无需调整。`SAG_MINERU_VERSION` 仅用于 302 服务。
 
+- 4.5 起，PDF 插图和公式截图默认使用 WebP。知识库可以同时读取新版的 WebP 和旧版的 JPEG、PNG。遇到行内插图时，在「解析内容」中点击 `[IMG-1]` 等标号可跳到对应的图注。
 - 4.4 起默认对超长页面自适应分页。SAG 读取结果包中的 `pagination/plan.json`，将标题索引 `headings.json` 的页码映射回原 PDF。原始结构化数据和图片名沿用解析页码。附带的 `pagination/source.pdf` 会增加下载大小，SAG 不另存这份 PDF。
 - 升级服务不会自动刷新已缓存的解析结果。验证新版本时请用未解析过的 PDF。
 - 4.4.6 已移除 `MINERU_PDF_MAX_UPSCALE_DPI` 和 `DOCVORTEX_PDF_MAX_UPSCALE_DPI`。如曾在 MinerU 服务环境中设置，请删除这两个变量。详见 [MinerU 更新记录](https://opendatalab.github.io/MinerU/reference/changelog/)。
@@ -113,10 +116,10 @@ SAG 先请求 `GET /v1/health`，未识别出 V1 时再请求 `GET /health`，�
 如果 SAG API 在容器内、MinerU 在宿主机上，参照仓库根目录的 `.env.example`，将上述 SAG 配置写入根目录 `.env`，并作以下调整：
 
 - 把 MinerU 启动命令中的监听地址改为 `--host 0.0.0.0`（或宿主机局域网 IP）。
-- 将 `SAG_MINERU_BASE_URL` 改为宿主机地址，端口与 MinerU 服务一致。上述 4.4.6 示例使用 `http://host.docker.internal:8001`，3.4.5 示例使用 `http://host.docker.internal:8010`。保持 `SAG_MINERU_ALLOW_PRIVATE_BASE_URL=true`。容器内的 `127.0.0.1` 指向容器自身，不能用于访问宿主机服务。
+- 将 `SAG_MINERU_BASE_URL` 改为宿主机地址，端口与 MinerU 服务一致。上述 4.x 示例使用 `http://host.docker.internal:8001`，3.4.5 示例使用 `http://host.docker.internal:8010`。保持 `SAG_MINERU_ALLOW_PRIVATE_BASE_URL=true`。容器内的 `127.0.0.1` 指向容器自身，不能用于访问宿主机服务。
 - Compose 默认等待 MinerU 任务完成的时间为 2 小时。可在根目录 `.env` 用 `SAG_MINERU_POLL_TIMEOUT` 调整秒数，默认值为 `7200`。
 - 如需为 API 容器启用出站代理，在根目录 `.env` 设置 `SAG_HTTP_PROXY` 和 `SAG_HTTPS_PROXY`。Compose 会将它们映射到容器的代理环境变量。`SAG_NO_PROXY` 默认包含 `localhost,127.0.0.1,host.docker.internal`。若使用局域网地址访问 MinerU，请把对应主机或 IP 也加入此列表。
-- 在共享网络上为服务配置鉴权。4.4.6 可通过 `--api-key` 设置密钥，3.4.5 可在反向代理上配置 Bearer 鉴权。将 `SAG_MINERU_API_KEY` 设为相同的值。
+- 在共享网络上为服务配置鉴权。4.5.6 和 4.4.6 可通过 `--api-key` 设置密钥，3.4.5 可在反向代理上配置 Bearer 鉴权。将 `SAG_MINERU_API_KEY` 设为相同的值。
 
 在仓库根目录执行 `docker compose up -d --force-recreate api`，使部署配置生效。Linux Docker 如未默认解析 `host.docker.internal`，需在 Compose 中为 API 服务添加 `extra_hosts: ["host.docker.internal:host-gateway"]`。
 
@@ -127,14 +130,14 @@ SAG 先请求 `GET /v1/health`，未识别出 V1 时再请求 `GET /health`，�
 在另一个 PowerShell 窗口中，按服务版本运行对应的检查命令。
 
 ```powershell
-# MinerU 4.4.6
+# MinerU 4.5.6、4.4.6、4.2.3
 curl.exe --noproxy "*" http://127.0.0.1:8001/v1/health
 
 # MinerU 3.4.5
 curl.exe --noproxy "*" http://127.0.0.1:8010/health
 ```
 
-4.4.6 的响应应包含 `"status":"ok"`。3.4.5 的响应应包含 `"status":"healthy"`、`"version":"3.4.5"` 和 `"protocol_version":2`。若改用其他端口，验证命令也要使用该端口。
+上述 4.x 服务的响应应包含 `"status":"ok"`，可核对 `version` 确认升级生效。3.4.5 的响应应包含 `"status":"healthy"`、`"version":"3.4.5"` 和 `"protocol_version":2`。若改用其他端口，验证命令也要使用该端口。
 
 ### Windows 报 WinError 10013
 
