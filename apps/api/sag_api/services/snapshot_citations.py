@@ -83,6 +83,15 @@ async def restored_citation(
     chunk = await get_published_chunk(engine, source, mapped, include_hidden=False)
     if not chunk or chunk.publication_id != input_id or chunk.chunk_id != mapped:
         return None
+    # A row can change between the ID match and the public read. Mirror ContentReader.get_chunk,
+    # comparing split tables against the full stored body, including any repeated header.
+    raw = chunk.original_raw_content if chunk.original_raw_content is not None else chunk.raw_content
+    saved_raw = saved["raw_content"] or ""
+    if (
+        raw != saved_raw or chunk.content != (saved["content"] or saved_raw).strip()
+        or chunk.heading != (saved["heading"] or "").strip() or chunk.rank != int(saved["rank"] or 0)
+    ):
+        return None
     # Recheck both directions. One logical publication and one current engine input must name the same document.
     current = await session.execute(scope.with_only_columns(
         Document.id, Document.sag_source_id, Document.storage_path,

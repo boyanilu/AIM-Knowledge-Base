@@ -208,3 +208,23 @@ async def test_snapshot_switch_during_final_read_rejects_the_result(restored, mo
     monkeypatch.setattr(snapshot_citations, "get_published_chunk", switched)
     await _unavailable(restored)
     switched.assert_awaited_once()
+
+
+async def test_same_chunk_changed_after_snapshot_match_is_not_returned(restored, monkeypatch):
+    _, manager, source, _, original, _ = restored
+    sessions = await manager.get_sag_session_factory(source.sag_source_config_id, source)
+    read = snapshot_citations.get_published_chunk
+
+    async def replace_body(engine, source, chunk_id, **kwargs):
+        async with sessions.begin() as store:
+            row = await store.get(SourceChunk, chunk_id)
+            assert row.content.strip() == original.content
+            row.content = "Replacement after the snapshot match"
+        chunk = await read(engine, source, chunk_id, **kwargs)
+        assert chunk.content == "Replacement after the snapshot match"
+        return chunk
+
+    replaced = AsyncMock(side_effect=replace_body)
+    monkeypatch.setattr(snapshot_citations, "get_published_chunk", replaced)
+    await _unavailable(restored)
+    replaced.assert_awaited_once()
