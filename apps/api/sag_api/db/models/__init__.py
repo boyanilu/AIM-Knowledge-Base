@@ -12,6 +12,7 @@ from sag_api.db.models.octx import (
     OctxSourceBinding,
     OctxTransfer,
 )
+from sag_api.db.models.pcd import PcdCondition, PcdIndex, PcdReference
 from sag_api.db.models.setting import Setting
 from sag_api.db.models.source import Source
 from sag_api.db.models.source_snapshot import SnapshotResource, SourceSnapshot
@@ -37,6 +38,9 @@ __all__ = [
     "OctxRelease",
     "OctxSourceBinding",
     "OctxTransfer",
+    "PcdCondition",
+    "PcdIndex",
+    "PcdReference",
     "Setting",
     "Source",
     "SourceSnapshot",

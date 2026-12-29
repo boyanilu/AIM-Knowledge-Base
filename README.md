@@ -196,6 +196,8 @@ The Agent searches the knowledge sources in the current scope, streams the answe
 
 With image embeddings configured, search by image or attach up to four images to a chat message. Send images alone for an explanation or select **Ask about this image** on an earlier upload. Open a figure citation to check its passage or preview the parsed image. Similar figures can come from different documents. See [multimodal search and figure citations (Chinese)](docs/multimodal-qa.md).
 
+Use [PCD exact search (Chinese)](docs/pcd-search.md) to find drilling and riveting records by document number, fastener, equipment and ordered material layers. Open the original PDF page to check the matching row.
+
 Select sources with `@` to narrow a question's knowledge scope. Each question keeps its selected-source badges in conversation history, and Retry reuses that saved scope. The badges show the selected search scope; the answer's citations show the evidence actually used. See [source scope in chat history](docs/chat-source-scope.md).
 
 Use **New conversation** in the sidebar to open a blank draft from any page. The draft stays selected when returning to chat, even while an older conversation finishes generating. Existing conversations remain in history; a new thread is saved when you send the first question. SAG generates one answer at a time, so wait for the ongoing answer to finish or stop it before sending in the new draft.

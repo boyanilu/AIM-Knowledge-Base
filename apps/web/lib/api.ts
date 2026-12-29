@@ -37,6 +37,9 @@ import type {
   KnowledgeBundleImportDecision,
   KnowledgeBundleTransfer,
   Persona,
+  PcdIndexResponse,
+  PcdSearchRequest,
+  PcdSearchResponse,
   SearchResponse,
   Section,
   Source,
@@ -1176,6 +1179,19 @@ export const api = {
     request(`/api/v1/agents/${id}/threads/${tid}`, { method: "DELETE" }),
 
   // 搜索
+  indexPcd: (sourceId: string, afterId: string | null, signal?: AbortSignal) =>
+    request<PcdIndexResponse>("/api/v1/manufacturing/pcd/index", {
+      method: "POST", body: JSON.stringify({ source_id: sourceId, after_id: afterId }), signal,
+    }),
+  searchPcd: (body: PcdSearchRequest, signal?: AbortSignal) =>
+    request<PcdSearchResponse>("/api/v1/manufacturing/pcd/search", {
+      method: "POST", body: JSON.stringify(body), signal,
+    }),
+  pcdPage: (sourceId: string, indexId: string, signal?: AbortSignal) =>
+    request<Blob>(
+      `/api/v1/manufacturing/pcd/${encodeURIComponent(sourceId)}/${encodeURIComponent(indexId)}/page`,
+      { responseType: "blob", signal, cache: "no-store", redirect: "error" },
+    ),
   globalSearch: (b: GlobalSearchBody, signal?: AbortSignal) =>
     request<SearchResponse>("/api/v1/search", {
       method: "POST",

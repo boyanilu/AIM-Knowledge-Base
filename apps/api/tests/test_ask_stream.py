@@ -236,6 +236,16 @@ async def test_ask_web_switch_isolates_external_tools_and_records_run_mode(monke
             assert resolved_specs == [True]
             assert opened_specs[-1] == [("web-fixture", {"url": "https://fixture.invalid/mcp"})]
 
+            # A manufacturing number must stay on exact local lookup even when the web switch is on.
+            pcd = await c.post(endpoint, headers=headers, json={"query": "查 PCD 设备 R-020-L01", "web_enabled": True})
+            assert pcd.status_code == 200
+            exact = llm.requests[-1]
+            assert [tool["function"]["name"] for tool in exact.tools] == ["search_pcd_conditions"]
+            assert exact.tool_choice == {"type": "function", "function": {"name": "search_pcd_conditions"}}
+            assert exact.metadata["web_enabled"] is False
+            assert resolved_specs == [True] and opened_specs[-1] == []
+            assert "未完成 PCD 精确检索" in pcd.text
+
 
 @pytest.mark.asyncio
 async def test_ask_stream_agentic_events_and_trace():

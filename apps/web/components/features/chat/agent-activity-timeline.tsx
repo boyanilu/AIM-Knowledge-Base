@@ -37,6 +37,7 @@ export interface AgentActivityTimelineProps {
 function toolLabelKey(name: MessageStep["name"]) {
   switch (name) {
     case "search_context": return "tools.searchContext";
+    case "search_pcd_conditions": return "tools.searchPcd";
     case "read_formula_image": return "tools.readFormulaImage";
     case "get_entity": return "tools.getEntity";
     case "get_time": return "tools.getTime";
