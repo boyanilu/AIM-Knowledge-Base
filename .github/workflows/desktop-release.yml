@@ -1,15 +1,10 @@
 name: Desktop Release
 
 on:
-  workflow_call:
-    inputs:
-      publish_tag:
-        type: string
-        required: true
   workflow_dispatch:
     inputs:
       publish_tag:
-        description: 'Leave blank to test on main. To publish Windows x64 and its update channel, enter the exact vX.Y.Z tag for this commit.'
+        description: 'Leave blank to test on main. For an approved Windows release enter the exact vX.Y.0 tag for this commit.'
         type: string
         required: false
         default: ''
@@ -127,12 +122,7 @@ jobs:
 
   publish:
     name: Publish Windows installer and update channel
-    # A reusable workflow receives the caller's push event.
-    if: >-
-      github.repository == 'boyanilu/AIM-Knowledge-Base' && inputs.publish_tag != '' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'push' && github.event.created && !github.event.deleted &&
-        github.ref_type == 'tag' && github.ref_name == inputs.publish_tag))
+    if: github.repository == 'boyanilu/AIM-Knowledge-Base' && inputs.publish_tag != ''
     needs: [quality, metadata, windows]
     runs-on: ubuntu-24.04
     concurrency: publish-${{ github.repository }}

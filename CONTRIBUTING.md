@@ -51,6 +51,10 @@ Before submitting a PR, run the relevant checks in each affected directory.
 - Describe the purpose, changes, related issues and test results. Rerun affected checks after resolving conflicts.
 - Merge only after CI passes and a maintainer approves.
 
+Group related changes on `dev` for each release to `main`. After v0.0.9, patches ship
+source, CLI and DSH packages. Maintainers select `X.Y.0` versions for Windows releases.
+Pushing a tag alone does not publish a release. See the [release steps](apps/desktop/README.md#github-发布流程).
+
 ### External contributors
 
 Fork the repository and push feature branches only to your fork (`origin`). Use the main repository as `upstream`. Replace `YOUR_GITHUB_USERNAME` with your account.

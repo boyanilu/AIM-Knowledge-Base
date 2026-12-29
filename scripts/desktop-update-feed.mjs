@@ -19,6 +19,14 @@ const packageNames = [...dshPackages, cliPackage].map(({ filename }) => filename
 const manifest = 'SHA256SUMS.txt';
 const channelFile = 'latest.yml';
 
+// Local packaging and verification are useful on any version. Only a
+// maintainer's X.Y.0 release can publish Windows files or change the feed.
+function requireDesktopTag(tag) {
+  if (!stableTag.test(tag) || !tag.endsWith('.0')) {
+    throw new Error('Windows publication requires a vX.Y.0 release tag');
+  }
+}
+
 function windowsFiles(tag) {
   if (!stableTag.test(tag)) throw new Error('Expected stable vX.Y.Z tag');
   const installer = `AIM-Knowledge-Base-Setup-${tag.slice(1)}-win-x64.exe`;
@@ -131,6 +139,7 @@ function verifyWindowsAssets(assets, files, checksums, { partial = false } = {})
 
 // A new build cannot safely replace artifacts from a previous attempt.
 export async function desktopReleaseState(tag, run = gh) {
+  requireDesktopTag(tag);
   const assets = await checkRelease(publicRepository, tag, run);
   const channel = await readChannel(publicRepository, run);
   if (!assets.has(manifest)) return 'build';
@@ -178,6 +187,7 @@ async function attachDesktopAssets({ repository, tag, assetsDir, temporary, run 
 }
 
 export async function publishDesktopRelease({ repository: target, tag, assetsDir, commit = tag, run = gh }) {
+  requireDesktopTag(tag);
   if (typeof target !== 'string' || target.toLowerCase() !== publicRepository.toLowerCase()) {
     throw new Error(`Desktop releases must target ${publicRepository}`);
   }
