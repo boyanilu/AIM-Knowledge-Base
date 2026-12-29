@@ -50,7 +50,6 @@ it("applies a selected profile to both languages and verifies the exact enabled 
   vi.stubEnv("NEXT_PUBLIC_API_BASE", base);
   vi.stubEnv("NEXT_PUBLIC_AIM_EDITION", "b");
   vi.stubEnv("NEXT_PUBLIC_AIM_PRODUCT", "Manufacturing");
-  vi.stubEnv("NEXT_PUBLIC_AIM_AGENT", "Drilling");
   vi.stubEnv("NEXT_PUBLIC_AIM_SLOGAN", "Search instructions");
   vi.stubEnv("NEXT_PUBLIC_AIM_PCD", "1");
   const { editionMessages } = await import("./edition");
@@ -59,8 +58,8 @@ it("applies a selected profile to both languages and verifies the exact enabled 
     const messages = editionMessages(catalog);
     expect(messages.Metadata.productName).toBe("Manufacturing");
     expect(messages.Login.hero).toBe("Search instructions");
-    expect(messages.AppSidebar.brandTagline).toBe("Drilling");
-    expect(DEFAULT_AGENT_NAME).toBe("Drilling");
+    expect(messages.AppSidebar).not.toHaveProperty("brandTagline");
+    expect(DEFAULT_AGENT_NAME).toBe(messages.Metadata.productName);
     expect(messages.Login.submit).toBe(catalog.Login.submit);
     expect(messages.Pcd).toEqual(catalog.Pcd);
   }

@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import { SidebarTrigger } from "@/components/ui/sidebar";
+import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 
 function sectionLabel(
   pathname: string,
@@ -38,6 +38,8 @@ export function SiteHeader() {
   const t = useTranslations("SiteHeader");
   const nav = useTranslations("Navigation");
   const productName = useTranslations("Metadata")("productName");
+  const { isMobile, open, openMobile } = useSidebar();
+  const sidebarVisible = isMobile ? openMobile : open;
   const pathname = usePathname();
   const {
     capabilities,
@@ -57,14 +59,18 @@ export function SiteHeader() {
     <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/60">
       <SidebarTrigger className="-ml-1" />
       <Separator orientation="vertical" className="mr-1 h-4" />
-      <Breadcrumb>
-        <BreadcrumbList>
-          <BreadcrumbItem className="hidden sm:block">
-            <BreadcrumbLink asChild>
-              <Link href="/chat">{productName}</Link>
-            </BreadcrumbLink>
-          </BreadcrumbItem>
-          <BreadcrumbSeparator className="hidden sm:block" />
+      <Breadcrumb className="min-w-0">
+        <BreadcrumbList className="flex-col flex-nowrap items-start gap-0 sm:flex-row sm:items-center">
+          {!sidebarVisible && label !== productName && (
+            <>
+              <BreadcrumbItem className="min-w-0 max-w-full">
+                <BreadcrumbLink className="truncate text-xs sm:text-sm" asChild>
+                  <Link href="/chat" title={productName}>{productName}</Link>
+                </BreadcrumbLink>
+              </BreadcrumbItem>
+              <BreadcrumbSeparator className="hidden sm:block" />
+            </>
+          )}
           <BreadcrumbItem>
             <BreadcrumbPage>{label}</BreadcrumbPage>
           </BreadcrumbItem>

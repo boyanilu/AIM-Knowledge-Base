@@ -78,7 +78,7 @@ try {
   for (const locale of ["zh-CN", "en-US"]) {
     const html = await (await fetch(`${origin}/login`, { headers: { "Accept-Language": locale } })).text();
     assert.ok(html.includes(`<html lang="${locale}"`), `Expected the ${locale} login page`);
-    assert.ok(html.includes(`<title>${edition?.web ?? "火箭设计知识库"}</title>`));
+    assert.ok(html.includes(`<title>${edition?.web ?? "火箭结构设计知识库"}</title>`));
     const iconUrl = /<link rel="icon" href="([^"]+)"/.exec(html)?.[1];
     if (edition?.icon) {
       assert.match(iconUrl ?? "", /^\/_next\/static\/media\/[-a-zA-Z0-9_.]+\.png$/);

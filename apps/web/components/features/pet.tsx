@@ -846,6 +846,7 @@ export function Pet({
     characterState.expression ??
     displayFace;
   const petName = characterState.identity.name || DEFAULT_AGENT_NAME;
+  const nameplate = petName === DEFAULT_AGENT_NAME ? DEFAULT_AGENT_AVATAR : petName;
 
   function setFacing(direction: PetAgentFacing) {
     character.face(direction);
@@ -1608,8 +1609,8 @@ export function Pet({
                 <span className="sag-pet__arm sag-pet__arm--right" />
                 <span className="sag-pet__harness" />
                 <span className="sag-pet__panel">
-                  <span className="sag-pet__nameplate-text" style={nameplateStyle(petName)} title={petName}>
-                    {petName}
+                  <span className="sag-pet__nameplate-text" style={nameplateStyle(nameplate)} title={petName}>
+                    {nameplate}
                   </span>
                   <span className="sag-pet__panel-light" />
                 </span>

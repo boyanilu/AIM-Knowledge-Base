@@ -111,6 +111,7 @@ async def _check_pcd(client, root: Path, source_id: str):
     """Check both the public surface and the physical tables of the running edition."""
     from sqlalchemy import inspect
 
+    from sag_api.core.config import settings
     from sag_api.core.db import engine
     from sag_api.main import app
     from sag_api.tools import registry
@@ -152,6 +153,7 @@ async def _check_pcd(client, root: Path, source_id: str):
     # should send that tool or its instructions on ordinary questions.
     app.state.llm = llm = ToolSchemaLLM()
     agent = (await client.get("agents/default")).json()
+    assert agent["name"] == settings.edition.web
     for query, exact in (
         ("根据知识库解释钻铆时如何避免 2024-T3 材料腐蚀", False),
         ("查 PCD 设备 R-020-L01", enabled),
@@ -163,6 +165,7 @@ async def _check_pcd(client, root: Path, source_id: str):
         request = llm.requests[-1]
         names = [entry["function"]["name"] for entry in request.tools]
         system = next(m.content for m in request.messages if m.role == "system")
+        assert agent["name"] in system
         assert (tool in system) is exact
         if exact:
             assert names == [tool]

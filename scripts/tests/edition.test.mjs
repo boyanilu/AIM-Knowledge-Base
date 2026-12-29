@@ -43,7 +43,7 @@ test("desktop and plugins use the selected public configuration and the same edi
   const plans = ["default", "a", "b"].map(id => editionPlan(id, { desktop: true, dsh: true }));
   assert.deepEqual(plans.map(plan => plan.profile.features), [[], [], ["pcd"]]);
   assert.deepEqual(plans.slice(1).map(p => [p.profile.web, p.profile.agent]), [
-    ["火箭知识库", "火箭设计智能体"], ["飞机制造工艺知识库", "钻铆工艺智能体"],
+    ["火箭结构设计知识库", "火箭设计智能体"], ["飞机制造工艺知识库", "钻铆工艺智能体"],
   ]);
   assert.equal(new Set(plans.flatMap(p => [p.webPort, p.apiPort, p.dshPort])).size, 9);
   for (const plan of plans) {

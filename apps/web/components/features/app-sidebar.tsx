@@ -52,7 +52,6 @@ import {
 } from "@/components/ui/sidebar";
 
 function Brand() {
-  const t = useTranslations("AppSidebar");
   const productName = useTranslations("Metadata")("productName");
   return (
     <SidebarMenu>
@@ -70,8 +69,7 @@ function Brand() {
             />
             <div className="grid min-w-0 flex-1 gap-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
               <span className="truncate text-sm font-semibold">{productName}</span>
-              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <span className="truncate">{t("brandTagline")}</span>
+              <span className="flex text-muted-foreground">
                 <AppVersionBadge />
               </span>
             </div>

@@ -36,7 +36,7 @@ import { FnOsHostContext, type HostWindow } from "./fnos-host-context";
 const windows = process.platform === "win32";
 const edition = desktopEdition(app.isPackaged, process.resourcesPath,
   app.isPackaged ? require("../package.json").aimEdition : undefined);
-const product = edition?.web ?? "火箭设计知识库";
+const product = edition?.web ?? "火箭结构设计知识库";
 const windowIcon = edition?.icon ?? path.join(app.getAppPath(), "assets", "shanghuo.png");
 const brand = edition && { query: { product, icon: edition.icon ? pathToFileURL(edition.icon).href : "" } };
 const devRoot = edition && !app.isPackaged ? developmentRoot(edition) : undefined;
