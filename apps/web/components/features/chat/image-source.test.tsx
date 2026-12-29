@@ -78,6 +78,92 @@ afterEach(async () => {
   else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
 });
 
+describe("saved text citations", () => {
+  const citation = {
+    n: 9, source_id: "s", chunk_id: "b", score: 1, source_name: "旧信源", heading: "维护记录",
+    snippet: "当时保存的摘录 ![图](/image.png) <img src='/image.png'> [链接](https://example.org)…",
+    event_refs: [{ title: "事件", content: "不能把事件摘要当作原文" }],
+  };
+  const answer = { ...message, content: "参见 [9]", citations: [citation] };
+  const missing = () => Response.json(
+    { error: { code: "not_found", message: "原文分块不存在", retryable: false } },
+    { status: 404 },
+  );
+  const click = async (selector: string) => {
+    await React.act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+  };
+
+  it("labels a missing original and displays only the answer's own plain-text excerpt", async () => {
+    const read = vi.fn(async () => missing());
+    vi.stubGlobal("fetch", read);
+    await render(answer);
+    await click(".answer-prose button");
+    const panel = container.querySelector("aside")!;
+    expect(panel.querySelector('[role="status"] h3')?.textContent).toBe("历史摘录 [9]");
+    expect(panel.textContent).toContain("原文不可用");
+    expect(panel.textContent).toContain("旧信源");
+    expect(panel.textContent).toContain("维护记录");
+    expect(panel.querySelector("blockquote")?.textContent).toBe(citation.snippet);
+    expect(panel.textContent).not.toContain("事件摘要");
+    expect(panel.querySelector("a, img")).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    await render({ ...answer, id: "another-message" });
+    expect(container.querySelector("aside")).toBeNull();
+  });
+
+  it("switches saved excerpts when two references have the same original target", async () => {
+    vi.stubGlobal("fetch", async () => missing());
+    await render({
+      ...answer, content: "参见 [9] 和 [10]",
+      citations: [citation, { ...citation, n: 10, snippet: "另一条摘录 □cite□turn17view5" }],
+    });
+    await click(".answer-prose button");
+    await click('button[title="展开引用"]');
+    const actions = container.querySelectorAll<HTMLButtonElement>('button[title="查看原文"]');
+    await React.act(async () => actions[1].click());
+    expect(container.querySelector("aside blockquote")?.textContent).toBe("另一条摘录");
+    expect(container.querySelector("aside h3")?.textContent).toBe("历史摘录 [10]");
+  });
+
+  it("waits for the original and uses it in preference to the saved excerpt", async () => {
+    let resolve!: (response: Response) => void;
+    vi.stubGlobal("fetch", () => new Promise<Response>((done) => { resolve = done; }));
+    await render(answer);
+    await click(".answer-prose button");
+    expect(container.querySelector("aside .skeleton")).not.toBeNull();
+    expect(container.querySelector("aside blockquote")).toBeNull();
+    await React.act(async () => resolve(Response.json({ content: "完整原文", source_name: "现有信源" })));
+    expect(container.querySelector("aside")?.textContent).toContain("完整原文");
+    expect(container.querySelector("aside")?.textContent).not.toContain("当时保存的摘录");
+  });
+
+  it.each([
+    [403, "forbidden", false],
+    [503, "unavailable", true],
+    [404, "not_found", true],
+    [404, "gateway", false],
+  ])("preserves the original error for %s %s without substituting saved text", async (status, code, retryable) => {
+    vi.stubGlobal("fetch", async () => Response.json(
+      { error: { code, message: "服务错误", retryable } }, { status },
+    ));
+    await render(answer);
+    await click(".answer-prose button");
+    expect(container.querySelector("aside")?.textContent).toContain("服务错误");
+    expect(container.querySelector("aside blockquote")).toBeNull();
+  });
+
+  it.each([
+    { ...answer, delivery: "complete" as const },
+    { ...answer, citations: [{ ...citation, snippet: " □cite□turn17view5 " }] },
+  ])("requires a persisted answer with nonempty text", async (item) => {
+    vi.stubGlobal("fetch", async () => missing());
+    await render(item);
+    await click(".answer-prose button");
+    expect(container.querySelector("aside")?.textContent).toContain("原文分块不存在");
+    expect(container.querySelector("aside blockquote")).toBeNull();
+  });
+});
+
 describe("published image citations in saved answers", () => {
   it("accepts encoded filenames and rejects invalid published links", () => {
     expect(isPublishedAssetUrl(second, "s")).toBe(true);
@@ -120,11 +206,15 @@ describe("published image citations in saved answers", () => {
   });
 
   it("shows an expired source without falling back to the current publication", async () => {
-    const read = vi.fn(async () => new Response("", { status: 404 }));
+    const read = vi.fn(async () => Response.json({ error: { code: "not_found" } }, { status: 404 }));
     vi.stubGlobal("fetch", read);
-    await render({ ...message, content: `[查看图源](${first}#source)` });
+    await render({
+      ...message, content: `[查看图源](${first}#source)`,
+      citations: [{ ...message.citations[0], snippet: "不应代替失效的图片" }],
+    });
     await React.act(async () => container.querySelector<HTMLButtonElement>(".answer-prose button")!.click());
     expect(container.querySelector("aside")?.textContent).toContain(messages.DetailPanel.chunk.imageExpired);
+    expect(container.querySelector("aside blockquote")).toBeNull();
     expect(read).toHaveBeenCalledTimes(1);
   });
 

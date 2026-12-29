@@ -18,7 +18,7 @@ import {
 
 import { api, ApiError } from "@/lib/api";
 import { getToken } from "@/lib/auth";
-import type { CitationEventRef, Doc } from "@/lib/types";
+import type { Citation, CitationEventRef, Doc } from "@/lib/types";
 import { formatBytes, formatDate, formatTokenCount, relativeTime } from "@/lib/format";
 import { documentParserStatus } from "@/lib/document-parser-status";
 import { cleanCitationText, stripCitationTransportTokens } from "@/lib/citation-presentation";
@@ -53,6 +53,7 @@ export type DetailTarget =
       sourceName?: string;
       eventRefs?: CitationEventRef[];
       imageUrl?: string;
+      savedExcerpt?: { messageId: string; citation: Citation };
     }
   | { kind: "document"; sourceId: string; documentId: string; title?: string };
 
@@ -77,13 +78,18 @@ const Ctx = React.createContext<PanelCtx>({
 
 const DEFAULT_PANEL_SIZE = 34;
 
+function chunkKey(target: Extract<DetailTarget, { kind: "chunk" }>) {
+  const { sourceId, chunkId, imageUrl, savedExcerpt } = target;
+  return JSON.stringify([sourceId, chunkId, imageUrl, savedExcerpt?.messageId, savedExcerpt?.citation.n]);
+}
+
 function sameTarget(a: DetailTarget, b: DetailTarget): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === "document" && b.kind === "document") {
     return a.sourceId === b.sourceId && a.documentId === b.documentId;
   }
   if (a.kind === "chunk" && b.kind === "chunk") {
-    return a.sourceId === b.sourceId && a.chunkId === b.chunkId && a.imageUrl === b.imageUrl;
+    return chunkKey(a) === chunkKey(b);
   }
   return false;
 }
@@ -222,7 +228,7 @@ export function ChunkView({
     formulas?: { labels: string[]; revision: string };
   } | null>(null);
   const [mode, setMode] = React.useState<"md" | "raw">("md");
-  const [error, setError] = React.useState("");
+  const [error, setError] = React.useState<Error | null>(null);
   const citationEvent = React.useMemo(
     () =>
       (target.eventRefs ?? []).find((event) => cleanCitationText(event.title)),
@@ -240,7 +246,7 @@ export function ChunkView({
     setContent(null);
     setMeta(null);
     if (target.imageUrl) setMode("md");
-    setError("");
+    setError(null);
     api
       .getChunk(target.sourceId, target.chunkId, target.imageUrl)
       .then((c) => {
@@ -254,11 +260,7 @@ export function ChunkView({
       })
       .catch((e) => {
         if (!alive) return;
-        if (target.imageUrl && e instanceof ApiError && e.status === 404) {
-          setError(tRef.current("chunk.imageExpired"));
-        } else {
-          setError(e instanceof ApiError ? e.message : tRef.current("chunk.loadFailed"));
-        }
+        setError(e instanceof ApiError ? e : new Error(tRef.current("chunk.loadFailed")));
       });
     return () => {
       alive = false;
@@ -268,7 +270,27 @@ export function ChunkView({
   }, [target.sourceId, target.chunkId, target.heading, target.imageUrl]);
 
   if (error) {
-    return <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>;
+    const missing = error instanceof ApiError && error.status === 404;
+    const saved = target.savedExcerpt?.citation;
+    const excerpt = stripCitationTransportTokens(saved?.snippet);
+    if (saved && excerpt && !target.imageUrl && missing && error.code === "not_found" && !error.retryable) {
+      const origin = [saved.source_name, saved.heading].map(cleanCitationText).filter(Boolean).join(" · ");
+      return (
+        <section role="status" className="flex min-w-0 flex-col gap-3 break-words">
+          <h3 className="font-display text-base font-medium">{t("chunk.savedExcerpt", { number: saved.n })}</h3>
+          <p className="text-sm text-muted-foreground">{t("chunk.originalUnavailable")}</p>
+          {origin && <p className="text-xs text-muted-foreground">{origin}</p>}
+          <blockquote className="whitespace-pre-wrap rounded-md border bg-muted/30 p-4 text-sm leading-6">
+            {excerpt}
+          </blockquote>
+        </section>
+      );
+    }
+    return (
+      <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+        {missing && target.imageUrl ? t("chunk.imageExpired") : error.message}
+      </p>
+    );
   }
   if (content === null) {
     return (
@@ -750,7 +772,7 @@ export function DocumentDetailContent({
 
 function PanelBody({ target }: { target: DetailTarget }) {
   return target.kind === "chunk" ? (
-    <ChunkView target={target} />
+    <ChunkView key={chunkKey(target)} target={target} />
   ) : (
     <DocumentDetailContent sourceId={target.sourceId} documentId={target.documentId} />
   );

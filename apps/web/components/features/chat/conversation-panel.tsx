@@ -248,6 +248,15 @@ export function ConversationPanel({
     void runtime.ensureHistory(sessionId);
   }, [active, runtime, sessionId]);
 
+  // A saved excerpt belongs to the answer, even when several answers cite the same chunk.
+  React.useLayoutEffect(() => {
+    if (onCitationClick || detailPanel.target?.kind !== "chunk") return;
+    const saved = detailPanel.target.savedExcerpt;
+    if (saved && !messages.some((m) => m.id === saved.messageId && m.citations.includes(saved.citation))) {
+      detailPanel.close();
+    }
+  }, [detailPanel, messages, onCitationClick]);
+
   React.useEffect(() => {
     if (
       !active
@@ -343,12 +352,17 @@ export function ConversationPanel({
         return;
       }
       if (!citation.chunk_id || !citation.source_id) return;
+      const savedExcerpt = !imageUrl && message.role === "assistant" && message.delivery === "persisted"
+        && citation.kind !== "external" && citation.snippet?.trim()
+        ? { messageId: message.id, citation }
+        : undefined;
       detailPanel.open({
         kind: "chunk",
         sourceId: citation.source_id,
         chunkId: citation.chunk_id,
         heading: citation.heading ?? undefined,
         sourceName: citation.source_name ?? undefined,
+        savedExcerpt,
         ...(imageUrl ? { imageUrl } : { eventRefs: citation.event_refs }),
       });
     },
