@@ -184,7 +184,7 @@ PDF 在 MinerU 配置完整时优先使用 MinerU；未配置或解析失败时�
 
 #### 使用本地 MinerU 服务解析 PDF
 
-SAG 支持通过自托管 MinerU 4.4.6 Tasks API 解析 PDF。安装、模型准备、服务启动、宿主机与 Docker 配置、代理设置、验证和故障排查统一见 [MinerU 部署指南](docs/mineru-setup.md)。
+SAG 自动识别自托管 MinerU 的 V1 Tasks API（4.2.3、4.4.6、4.5.6）和 3.4.5 旧版接口。安装、升级到 4.5 所需的新模型、宿主机与 Docker 配置及验证步骤见 [MinerU 部署指南](docs/mineru-setup.md)。
 
 ### 检索并核对原文
 

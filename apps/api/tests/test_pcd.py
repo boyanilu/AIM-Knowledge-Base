@@ -61,6 +61,15 @@ def test_ocr_keeps_physical_rows_and_rejects_unreadable_or_inconsistent_cells():
     assert extract_sheet("missing", FILE, TABLE).method == "unreadable"
 
 
+def test_ocr_recovers_only_complete_drawing_numbers_joined_in_the_drawing_cell():
+    joined = "1234C56789U011234C56789G02"
+    table = TABLE.replace("1234C56789U01，1234C56789G02", f"4321C00001，{joined}")
+    assert _ocr_sheet(table, FILE, "").drawings == {"4321C00001", "1234C56789U01", "1234C56789G02"}
+
+    damaged = table.replace(joined, joined + "0").replace("<td>T1</td>", f"<td>{joined}</td>")
+    assert _ocr_sheet(damaged, FILE, "").drawings == {"4321C00001"}
+
+
 def test_nominal_thickness_only_flags_outliers_and_failed_rows_keep_their_numbers():
     sheet = _ocr_sheet(TABLE.replace("3.0mm~4mm", "3.4mm"), FILE, "")
     assert [row.row_no for row in sheet.rows if not row.outside_range] == [1, 6]
