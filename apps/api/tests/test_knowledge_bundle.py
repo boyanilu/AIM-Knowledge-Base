@@ -1042,65 +1042,44 @@ def test_vector_reuse_status_uses_inner_profile_policy_and_fingerprint(
         "dtype": "float32",
         "normalized": False,
     }
-    profile = vector_profile_from_identity("chunk.content", {**local_identity, **identity_override}, 1024)
+    profile = vector_profile_from_identity("entity.name", {**local_identity, **identity_override}, 1024)
     profile.update(profile_override)
     compatibility = assess_vector_profiles([profile], local_identity=local_identity)
 
     summary = _vector_reuse_summary(
         vector_valid=True,
-        vectors_included=True,
-        compatibility=compatibility,
+        record_counts={"entities": 1},
+        compatible_counts={role: 1 for role in compatibility.compatible_roles},
         reuse_enabled=True,
     )
 
     assert summary["vector_status"] == expected
     assert summary["vector_identity_status"] == expected
-    assert summary["vector_reuse_roles"] == (["chunk.content"] if expected == "compatible" else [])
-    assert summary["vector_rebuild_roles"] == ([] if expected == "compatible" else ["chunk.content"])
+    assert summary["vector_reuse_roles"] == (["entity.name"] if expected == "compatible" else [])
+    assert summary["vector_rebuild_roles"] == ([] if expected == "compatible" else ["entity.name"])
 
 
 def test_vector_reuse_summary_distinguishes_disabled_and_partial_reuse():
-    from sag_api.sag.octx_vector_protocol import vector_profile_from_identity
-    from sag_api.sag.octx_vector_reuse import assess_vector_profiles
     from sag_api.services.knowledge_bundle_import import _vector_reuse_summary
 
-    identity = {
-        "provider": "openai-compatible",
-        "model": "embedding-current",
-        "dimensions": 1024,
-        "model_fingerprint": "sag-config:sha256:current",
-        "dtype": "float32",
-        "normalized": False,
-    }
-    reusable = vector_profile_from_identity("chunk.content", identity, 1024)
-    rebuild = vector_profile_from_identity("event.title", identity, 1024)
-    rebuild["reuse_policy"] = "rebuild_required"
-    compatibility = assess_vector_profiles([reusable, rebuild], local_identity=identity)
-
-    partial = _vector_reuse_summary(
-        vector_valid=True,
-        vectors_included=True,
-        compatibility=compatibility,
-        reuse_enabled=True,
-    )
-    disabled = _vector_reuse_summary(
-        vector_valid=True,
-        vectors_included=True,
-        compatibility=compatibility,
-        reuse_enabled=False,
-    )
+    # Older exports may omit a whole role when just one row is missing.
+    inputs = dict(vector_valid=True, record_counts={"chunks": 456}, compatible_counts={"chunk.content": 456})
+    partial = _vector_reuse_summary(**inputs, reuse_enabled=True)
+    disabled = _vector_reuse_summary(**inputs, reuse_enabled=False)
 
     assert partial == {
         "vector_status": "partial",
         "vector_identity_status": "partial",
         "vector_reuse_roles": ["chunk.content"],
-        "vector_rebuild_roles": ["event.title"],
+        "vector_rebuild_roles": ["chunk.heading"],
+        "vector_counts": {"total": 912, "reused": 456, "rebuilt": 456},
     }
     assert disabled == {
         "vector_status": "disabled",
         "vector_identity_status": "partial",
         "vector_reuse_roles": [],
-        "vector_rebuild_roles": ["chunk.content", "event.title"],
+        "vector_rebuild_roles": ["chunk.content", "chunk.heading"],
+        "vector_counts": {"total": 912, "reused": 0, "rebuilt": 912},
     }
 
 
@@ -1827,8 +1806,8 @@ async def _retry_bundle_after_expired_staging(session, transfer, storage, runner
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "vector_scenario",
-    ["compatible", "disabled", "missing_identity"],
-    ids=["compatible", "reuse-disabled", "missing-historical-identity"],
+    ["compatible", "partial", "disabled", "missing_identity"],
+    ids=["compatible", "one-missing-heading", "reuse-disabled", "missing-historical-identity"],
 )
 async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
     bundle_sessions, tmp_path, monkeypatch, vector_scenario
@@ -1959,6 +1938,7 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
                 ready.vector_identity = identity
             article_id = str(ready.sag_source_id)
             chunk_id = str(uuid.uuid4())
+            partial = vector_scenario == "partial"
             event_id = str(uuid.uuid4())
             entity_id = str(uuid.uuid4())
             entity_type_id = str(uuid.uuid4())
@@ -2002,6 +1982,14 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
                         chunk_length=27,
                     )
                 )
+                if partial:
+                    second_id = str(uuid.uuid4())
+                    engine_session.add(SourceChunk(
+                        id=second_id, data_source_id=producer_id, source_type="ARTICLE", source_id=article_id,
+                        article_id=article_id, heading=None, content="Untitled", raw_content="Untitled",
+                        rank=1, chunk_length=8,
+                    ))
+                    producer_vectors.seed("source_chunks", second_id, heading_vector=None, content_vector=[0.7] * 3)
                 engine_session.add(
                     Entity(
                         id=entity_id,
@@ -2080,22 +2068,28 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
             from sag_api.sag.octx_vector_protocol import ROLE_TARGETS
             from sag_api.schemas.knowledge_bundle import KnowledgeBundleTransferOut
 
-            expected_identity_status = "incompatible" if vector_scenario == "missing_identity" else "compatible"
             expected_status = {
                 "compatible": "compatible",
+                "partial": "partial",
                 "disabled": "disabled",
                 "missing_identity": "incompatible",
             }[vector_scenario]
-            expected_reuse_roles = set(ROLE_TARGETS) if vector_scenario == "compatible" else set()
+            expected_identity_status = "compatible" if vector_scenario == "disabled" else expected_status
+            expected_reuse_roles = set(ROLE_TARGETS) if vector_scenario in {"compatible", "partial"} else set()
+            rebuild_roles = {"chunk.heading"} if partial else set(ROLE_TARGETS) - expected_reuse_roles
+            total = 8 if partial else 6
+            reused = 7 if partial else len(expected_reuse_roles)
+            vector_counts = {"total": total, "reused": reused, "rebuilt": total - reused}
             assert bundle_source["vector_status"] == expected_status
             assert bundle_source["vector_identity_status"] == expected_identity_status
             assert set(bundle_source["vector_reuse_roles"]) == expected_reuse_roles
-            assert set(bundle_source["vector_rebuild_roles"]) == set(ROLE_TARGETS) - expected_reuse_roles
+            assert set(bundle_source["vector_rebuild_roles"]) == rebuild_roles
             serialized_source = KnowledgeBundleTransferOut.from_transfer(transfer).sources[0]
             assert serialized_source["vector_status"] == expected_status
             assert serialized_source["vector_identity_status"] == expected_identity_status
             assert set(serialized_source["vector_reuse_roles"]) == expected_reuse_roles
-            assert set(serialized_source["vector_rebuild_roles"]) == set(ROLE_TARGETS) - expected_reuse_roles
+            assert set(serialized_source["vector_rebuild_roles"]) == rebuild_roles
+            assert serialized_source["vector_counts"] == vector_counts
             if vector_scenario == "missing_identity":
                 outer_profile = transfer.checkpoint["model_profiles"]["sources"][0]
                 assert outer_profile["embedding_model"] == configured_embedding_identity(custom_settings)
@@ -2132,7 +2126,8 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
                         )
                     else:
                         query = query.where(model.data_source_id == new_partition)
-                    assert len(list((await engine_session.scalars(query)).all())) == 1
+                    expected_rows = 2 if partial and model in (ArticleSection, SourceChunk) else 1
+                    assert len(list((await engine_session.scalars(query)).all())) == expected_rows
             assert set(restored_vectors.records) == {
                 "source_chunks",
                 "event_vectors_wide",
@@ -2146,10 +2141,14 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
                     session, restored_source, storage, RealEngine(), custom_settings.upload_dir, monkeypatch,
                 )
                 expected_vector_mode = "reused"
+            elif partial:
+                assert embedding.calls == [["Untitled"]]
+                expected_vector_mode = "mixed"
             else:
                 assert len(embedding.calls) == len(ROLE_TARGETS)
                 expected_vector_mode = "rebuilt"
             assert transfer.checkpoint["imported_sources"][0]["vector_mode"] == expected_vector_mode
+            assert transfer.checkpoint["imported_sources"][0]["vector_counts"] == vector_counts
     finally:
         await engine.dispose()
 

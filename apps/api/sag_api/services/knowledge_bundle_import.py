@@ -60,7 +60,7 @@ from sag_api.sag.octx_plan_store import OctxPlanStore
 from sag_api.sag.octx_smoke_test import smoke_test_installation
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity, replace_vector_identity_record
 from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
-from sag_api.sag.octx_vector_reuse import VectorRoleCompatibility, inspect_vector_compatibility
+from sag_api.sag.octx_vector_reuse import inspect_vector_reuse_counts
 from sag_api.services.knowledge_bundle_export import (
     BUNDLE_FORMAT,
     BUNDLE_VERSION,
@@ -365,32 +365,45 @@ def inspect_bundle_archive(archive_path: str | Path, destination: str | Path) ->
     }
 
 
+def _vector_totals(records: dict[str, int]) -> dict[str, int]:
+    return {
+        "chunk.heading": records.get("chunks", 0),
+        "chunk.content": records.get("chunks", 0),
+        "event.title": records.get("events", 0),
+        "event.content": records.get("events", 0),
+        "entity.name": records.get("entities", 0),
+        "event_entity.relation": records.get("event_entities", 0),
+    }
+
+
 def _vector_reuse_summary(
     *,
     vector_valid: bool,
-    vectors_included: bool,
-    compatibility: VectorRoleCompatibility,
+    record_counts: dict[str, int],
+    compatible_counts: dict[str, int],
     reuse_enabled: bool,
 ) -> dict[str, Any]:
-    if not vector_valid or not vectors_included:
+    totals = _vector_totals(record_counts)
+    total = sum(totals.values())
+    compatible = sum(compatible_counts.values())
+    if not vector_valid or not total:
         identity_status = "missing"
-    elif compatibility.compatible_roles == compatibility.roles and compatibility.roles:
+    elif compatible == total:
         identity_status = "compatible"
-    elif compatibility.compatible_roles:
+    elif compatible:
         identity_status = "partial"
     else:
         identity_status = "incompatible"
     status = "disabled" if identity_status != "missing" and not reuse_enabled else identity_status
-    reusable_roles = (
-        compatibility.compatible_roles
-        if reuse_enabled and identity_status != "missing"
-        else frozenset()
-    )
+    reuse = compatible_counts if reuse_enabled and vector_valid else {}
+    reused = sum(reuse.values())
     return {
         "vector_status": status,
         "vector_identity_status": identity_status,
-        "vector_reuse_roles": sorted(reusable_roles),
-        "vector_rebuild_roles": sorted(compatibility.roles - reusable_roles),
+        # A partially covered role belongs to both lists. Count vectors, not roles.
+        "vector_reuse_roles": sorted(role for role, count in reuse.items() if count),
+        "vector_rebuild_roles": sorted(role for role, count in totals.items() if count > reuse.get(role, 0)),
+        "vector_counts": {"total": total, "reused": reused, "rebuilt": total - reused},
     }
 
 
@@ -600,11 +613,10 @@ async def preflight_import(
         vector_layer = (validated.report.get("capabilities") or {}).get("vectors")
         vector_valid = bool(isinstance(vector_layer, dict) and vector_layer.get("valid") is True)
         profile = profiles_by_id.get(str(source["source_id"]), {})
-        vectors_included = profile.get("vectors_included") is True
-        compatibility = (
-            inspect_vector_compatibility(path, local_identity=local_identity)
-            if vector_valid and vectors_included
-            else VectorRoleCompatibility(frozenset(), frozenset())
+        vectors_included = bool(manifest.get("include_vectors", True)) and profile.get("vectors_included") is True
+        compatible_counts = (
+            await run_storage_io(inspect_vector_reuse_counts, path, local_identity=local_identity)
+            if vector_valid and vectors_included else {}
         )
         source_id = str(source["source_id"])
         image_index, image_digests, image_reuse_digests = await run_storage_io(
@@ -618,11 +630,11 @@ async def preflight_import(
                 "image_index": image_index,
                 "image_digests": image_digests,
                 "image_reuse_digests": image_reuse_digests,
-                "vector_valid": vector_valid,
+                "vector_valid": vector_valid and vectors_included,
                 **_vector_reuse_summary(
-                    vector_valid=vector_valid,
-                    vectors_included=vectors_included,
-                    compatibility=compatibility,
+                    vector_valid=vector_valid and vectors_included,
+                    record_counts=validated.record_counts,
+                    compatible_counts=compatible_counts,
                     reuse_enabled=settings.octx_arrow_vector_reuse_enabled,
                 ),
             }
@@ -1354,13 +1366,20 @@ async def execute_import(
                             finished_at=now,
                         )
                     )
+        total_vectors = sum(_vector_totals(counts).values())
+        reused_vectors = sum(item["vector_checkpoint"].get("reused_by_kind", {}).values())
         imported_sources.append(
             {
                 "bundle_source_id": target["source_id"],
                 "source_id": source.id,
                 "name": source.name,
                 "document_count": source.document_count,
-                "vector_mode": "reused" if item["vector_checkpoint"].get("reusable_roles") else "rebuilt",
+                "vector_mode": (
+                    "rebuilt" if not reused_vectors else "reused" if reused_vectors == total_vectors else "mixed"
+                ),
+                "vector_counts": {
+                    "total": total_vectors, "reused": reused_vectors, "rebuilt": total_vectors - reused_vectors,
+                },
                 "image_index": item["image_index"],
             }
         )

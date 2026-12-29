@@ -1118,11 +1118,14 @@ export interface KnowledgeBundleModelInfo {
 
 export type KnowledgeBundleModel = string | KnowledgeBundleModelInfo;
 
-export interface KnowledgeBundleImageIndex {
-  status: "enabled" | "disabled" | "empty" | "no_originals";
+export interface KnowledgeBundleVectorCounts {
   total: number;
   reused: number;
   rebuilt: number;
+}
+
+export interface KnowledgeBundleImageIndex extends KnowledgeBundleVectorCounts {
+  status: "enabled" | "disabled" | "empty" | "no_originals";
   rebuild_reasons?: Record<string, number>;
 }
 
@@ -1143,6 +1146,7 @@ export interface KnowledgeBundleSource {
   vector_identity_status?: "compatible" | "partial" | "missing" | "incompatible";
   vector_reuse_roles?: string[];
   vector_rebuild_roles?: string[];
+  vector_counts?: KnowledgeBundleVectorCounts;
   image_index?: KnowledgeBundleImageIndex;
 }
 

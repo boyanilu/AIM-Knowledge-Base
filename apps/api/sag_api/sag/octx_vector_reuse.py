@@ -4,7 +4,9 @@ import json
 import os
 import shutil
 import sqlite3
-from collections.abc import Sequence
+import tempfile
+import uuid
+from collections.abc import Iterator, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -100,6 +102,19 @@ def _extract_payload(package: Any, logical_path: str, output_path: Path) -> None
         raise
 
 
+def _verified_rows(
+    connection: sqlite3.Connection, role: str, profile: dict[str, Any], batch: Any,
+) -> Iterator[tuple[str, str, int]]:
+    """Use the same record binding check for the preview and the on-disk reuse index."""
+    record_ids = batch.column("record_id").to_pylist()
+    hashes = batch.column("input_sha256").to_pylist()
+    for row_index, (record_id, raw_hash) in enumerate(zip(record_ids, hashes, strict=True)):
+        rendered = render_recipe_input(profile["recipe"], _input_record(connection, role, record_id))
+        if input_sha256(rendered) != raw_hash:
+            raise ValueError("Vector input does not match the structured record")
+        yield record_id, raw_hash, row_index
+
+
 def _index_role(
     connection: sqlite3.Connection,
     *,
@@ -115,8 +130,6 @@ def _index_role(
         with pa.memory_map(str(arrow_path), "r") as source:
             reader = ipc.open_file(source)
             vector_index = reader.schema.get_field_index("vector")
-            record_index = reader.schema.get_field_index("record_id")
-            hash_index = reader.schema.get_field_index("input_sha256")
             vector_type = reader.schema.field(vector_index).type
             if not pa.types.is_fixed_size_list(vector_type) or not pa.types.is_float32(vector_type.value_type):
                 return False
@@ -124,19 +137,7 @@ def _index_role(
                 return False
             for batch_index in range(reader.num_record_batches):
                 batch = reader.get_batch(batch_index)
-                record_ids = batch.column(record_index).to_pylist()
-                input_hashes = batch.column(hash_index).to_pylist()
-                for row_index, (raw_record_id, raw_input_hash) in enumerate(
-                    zip(record_ids, input_hashes, strict=True)
-                ):
-                    record_id = str(raw_record_id)
-                    rendered = render_recipe_input(
-                        dict(profile["recipe"]),
-                        _input_record(connection, role, record_id),
-                    )
-                    expected_hash = input_sha256(rendered)
-                    if expected_hash != raw_input_hash:
-                        return False
+                for record_id, expected_hash, row_index in _verified_rows(connection, role, profile, batch):
                     connection.execute(
                         """
                         INSERT INTO vector_reuse_locations(
@@ -234,18 +235,39 @@ def _read_vector_profiles(package: Any) -> list[Any]:
     return profiles if isinstance(profiles, list) else []
 
 
-def inspect_vector_compatibility(
+def inspect_vector_reuse_counts(
     package_path: str | Path,
     *,
     local_identity: dict[str, Any] | None,
-    embedding_client: Any = None,
-) -> VectorRoleCompatibility:
+) -> dict[str, int]:
+    """Count verified rows in an already validated package, including partial profiles."""
+    from sag_api.sag.octx_importer import build_structured_plan
+
     with open_octx(package_path, validate=False) as package:
-        return assess_vector_profiles(
-            _read_vector_profiles(package),
-            local_identity=local_identity,
-            embedding_client=embedding_client,
-        )
+        profiles = _read_vector_profiles(package)
+        compatible = assess_vector_profiles(profiles, local_identity=local_identity).compatible_roles
+        if not compatible:
+            return {}
+        # The final installation namespace is chosen after confirmation. Keep this
+        # read-only inspection independent of the resumable importer's plan.
+        counts: dict[str, int] = {}
+        with tempfile.TemporaryDirectory(dir=Path(package_path).parent) as staging:
+            plan = Path(staging) / "preview.sqlite3"
+            build_structured_plan(package_path, plan, str(uuid.uuid4()), validate=False)
+            with closing(sqlite3.connect(plan)) as connection:
+                for profile in profiles:
+                    role = profile["role"]
+                    if role not in compatible:
+                        continue
+                    try:
+                        counts[role] = sum(
+                            1 for batch in package.iter_vector_batches(ROLE_TARGETS[role])
+                            for _ in _verified_rows(connection, role, profile, batch)
+                        )
+                    except ValueError:
+                        # _index_role rejects the entire role on a binding mismatch.
+                        counts[role] = 0
+        return counts
 
 
 def prepare_vector_reuse(
@@ -338,6 +360,7 @@ class ArrowVectorReuseReader:
 
     def __init__(self, plan_path: str | Path) -> None:
         self._plan_path = Path(plan_path)
+        self.rows_read = 0
         with closing(sqlite3.connect(self._plan_path)) as connection:
             _create_cache(connection)
 
@@ -390,6 +413,7 @@ class ArrowVectorReuseReader:
                 matrix = values.reshape(len(vector_column), vector_column.type.list_size)
                 for record_id, row_index in rows:
                     vectors[record_id] = matrix[row_index].tolist()
+        self.rows_read += len(vectors)
         return vectors
 
     def close(self) -> None:
