@@ -51,7 +51,11 @@ Build the CLI and start the selected edition. From the repository root, sign in 
 node scripts/edition.mjs aimkb b -- auth login
 node scripts/edition.mjs aimkb b -- --json auth status
 node scripts/edition.mjs aimkb b -- --json source list
+node scripts/edition.mjs aimkb b -- --json pcd search PCD-T1-FX5-RI-07-001 --source ID
+node scripts/edition.mjs aimkb b -- pcd search --device R-020-L01 --layer-count 2 --entry M1-T8 --entry-mm 1.80 --exit M2-T3 --exit-mm 1.6 --source ID
 ```
+
+The last two commands use fictional examples for edition B. Replace `ID` with a visible source ID. Device sessions require `--source`. A local username session can omit it to search all visible sources. Continue with `--offset` and the previous `next_offset`. Check the document, page, row and simulation flag. Run `pcd search --help` for all filters.
 
 If you started with `--data-home`, `--api-port` or `--web-port`, put the same options before the double dash. The CLI checks the selected server and features and rejects alternate URLs, profiles and token overrides.
 

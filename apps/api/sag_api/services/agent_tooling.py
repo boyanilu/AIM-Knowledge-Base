@@ -43,10 +43,12 @@ from sag_api.tools import ToolContext as HostToolContext
 from sag_api.tools import ToolResult as HostToolResult
 
 _repair_answer_image_urls = repair_answer_image_urls
+PCD_TOOL = "search_pcd_conditions"
 _KNOWLEDGE_TOOLS = ["search_context", "get_entity", "read_formula_image"]
 _WEB_TOOLS = ["web_search", "open_webpage"]
 _ALWAYS_TOOLS = ["get_time"]
 _TOOL_LABELS = {
+    PCD_TOOL: "PCD 精确检索",
     "search_context": "检索知识库",
     "read_formula_image": "核对公式原图",
     "get_entity": "查询实体",
@@ -148,6 +150,8 @@ def _initial_tool_choice(
     if not tools:
         return "auto"
     names = {tool.spec.name for tool in tools}
+    if names == {PCD_TOOL}:
+        return _named_tool_choice(PCD_TOOL)
     normalized = " ".join(query.strip().split())
     if _DIRECT_INTENT.fullmatch(normalized):
         return "none"
@@ -338,7 +342,11 @@ class AgentStreamEvent:
 def _enabled_tool_names(agent, *, has_sources: bool = False, knowledge_only: bool = False) -> list[str]:
     persona = agent.persona or {}
     names = persona.get("tools")
-    configured = [name for name in names if isinstance(name, str)] if isinstance(names, list) else []
+    # A saved persona cannot opt ordinary Web turns into the local-only PCD path.
+    configured = (
+        [name for name in names if isinstance(name, str) and name != PCD_TOOL]
+        if isinstance(names, list) else []
+    )
     # 检索是信源挂载带来的基础能力，不应依赖 persona 中是否碰巧保存了 tools 字段。
     knowledge_tools = _KNOWLEDGE_TOOLS if has_sources or getattr(agent, "is_default", False) else []
     if knowledge_only:
@@ -471,6 +479,10 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
             for citation in result.citations[:6]
         ]
         details: dict[str, Any] = {"count": count}
+        if name == PCD_TOOL and "pcd_row_count" in result.data:
+            details["pcd_row_count"] = result.data["pcd_row_count"]
+            if result.data.get("pcd_notice"):
+                details["pcd_notice"] = result.data["pcd_notice"]
         if name == "search_context" and image_mode:
             for key in (
                 "image_count", "image_mode", "image_matches", "image_error", "image_inputs",
@@ -478,7 +490,7 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
             ):
                 if key in result.data:
                     details[key] = result.data[key]
-        if host_tool.meta.name in _KNOWLEDGE_TOOLS:
+        if name in _KNOWLEDGE_TOOLS or name == PCD_TOOL:
             details["scope"] = "knowledge"
             details["sources"] = [{"id": source.id, "name": source.name} for source in host_context.sources]
         elif host_tool.meta.name in _WEB_TOOLS:

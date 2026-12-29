@@ -30,7 +30,7 @@ export async function getLocalJson(
   if (!isLoopback(origin) || base.endsWith("/client/v1/api") || path !== "/system/dsh") {
     throw toPersonalCliError(new SagSdkError("INVALID_ARGUMENT", "Unsupported local SAG route"));
   }
-  return getAuthenticatedJson(options, origin + base + path);
+  return authenticatedJson(options, origin + base + path);
 }
 
 // The SDK URL-encodes IDs, but URL parsing still collapses "." and "..".
@@ -51,22 +51,32 @@ export async function getChunkJson(options: SagClientOptions, sourceId: string, 
     return encodeURIComponent(id);
   }
   const path = "/sources/" + segment(sourceId) + "/chunks/" + segment(chunkId);
-  return getAuthenticatedJson(options, origin + base + path);
+  return authenticatedJson(options, origin + base + path);
 }
 
-function getAuthenticatedJson(options: SagClientOptions, url: string) {
-  return getAuthenticated(options, url, "application/json", async response => {
+export async function searchPcdJson(options: SagClientOptions, filters: Record<string, unknown>) {
+  const origin = normalizeSagOrigin(options.origin);
+  const base = normalizeApiBasePath(options.apiBasePath);
+  if (!isLoopback(origin) || !["/api/v1", "/client/v1/api"].includes(base)) {
+    throw toPersonalCliError(new SagSdkError("CONFIG_CONFLICT", "Expected the selected edition's local API"));
+  }
+  return authenticatedJson(options, origin + base + "/manufacturing/pcd/search", JSON.stringify(filters));
+}
+
+function authenticatedJson(options: SagClientOptions, url: string, body?: string) {
+  return requestAuthenticated(options, url, "application/json", async response => {
     const value: unknown = await response.json();
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new SagSdkError("INVALID_RESPONSE", "Expected a SAG JSON object");
     }
     return value as Record<string, unknown>;
-  });
+  }, body);
 }
 
 // Only the route-specific functions above and below may supply a URL.
-async function getAuthenticated<T>(
+async function requestAuthenticated<T>(
   options: SagClientOptions, url: string, accept: string, read: (response: Response) => Promise<T>,
+  body?: string,
 ): Promise<T> {
   let token: string | undefined;
   try {
@@ -92,14 +102,19 @@ async function getAuthenticated<T>(
   let response: Response | undefined;
   try {
     response = await (options.fetchImplementation ?? fetch)(url, {
+      ...(body !== undefined ? { method: "POST", body } : {}),
       headers: {
         Accept: accept, Authorization: "Bearer " + token,
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
         ...(!json ? { "Accept-Encoding": "identity" } : {}),
       },
       redirect: json ? "error" : "manual",
       signal,
     });
     if (!response.ok) {
+      if (body !== undefined && (response.status === 400 || response.status === 422)) {
+        throw new SagSdkError("INVALID_ARGUMENT", "Check the search filters and source IDs", { status: response.status });
+      }
       if (!json && response.status >= 300 && response.status < 400) {
         throw new SagSdkError("INVALID_RESPONSE", "Image redirects are not allowed", { status: response.status });
       }
@@ -186,7 +201,7 @@ export async function downloadImage(options: SagClientOptions, resource: string)
   if ("error" in target) {
     throw toPersonalCliError(new SagSdkError("INVALID_ARGUMENT", target.error));
   }
-  const bytes = await getAuthenticated(options, target.url, target.mediaType,
+  const bytes = await requestAuthenticated(options, target.url, target.mediaType,
     response => readImageBody(response, target.mediaType));
   return { target, bytes };
 }

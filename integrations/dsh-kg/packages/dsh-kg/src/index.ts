@@ -17,6 +17,7 @@ import { KgRuntimeSupervisor } from './runtime/supervisor.js'
 import { createDocumentTools, kgDeleteApprovalGate } from './tools/documents.js'
 import { createImageTool } from './tools/image.js'
 import { createIngestTextTool } from './tools/ingest.js'
+import { createPcdTool } from './tools/pcd.js'
 import { createReadTool } from './tools/read.js'
 import { createSearchTool } from './tools/search.js'
 import { createSourceTools } from './tools/sources.js'
@@ -96,11 +97,20 @@ async function applyLocal(ctx: Context, config: ResolvedLocalConfig, connection:
       createUploadTool(manager, config, ctx.fs),
       createIngestTextTool(manager, config),
     ]
-
     ctx.systemPrompt.section({ name: 'tool:dsh-kg', order: 112, text: KG_LOCAL_SYSTEM_PROMPT })
     for (const tool of tools) ctx.tools.register(tool)
     ctx.on('tools/pre-execute', kgDeleteApprovalGate)
 
+    // Keep common tools available during the anonymous pre-login probe.
+    // Each call still verifies the edition and authenticated capability.
+    const selected = edition && await edition(AbortSignal.timeout(config.requestTimeoutMs)).catch(() => undefined)
+    if (selected?.editionFeatures?.includes('pcd')) {
+      ctx.tools.register(createPcdTool(manager, config))
+      ctx.systemPrompt.section({
+        name: 'tool:dsh-kg:pcd', order: 113,
+        text: 'For PCD identifiers and drilling/riveting conditions use kg_search_pcd. Cite file, revision, page and row number. Distinguish simulations from original files and flag incomplete indexes.',
+      })
+    }
     yield () => undefined
   }, 'dsh-kg: local connection and tools')
 }

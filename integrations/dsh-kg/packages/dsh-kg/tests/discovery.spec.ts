@@ -83,18 +83,18 @@ describe('editionDiscovery', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
-  it('requires the profile ID and features to match the selected API', async () => {
+  it('requires a matching profile and advertised feature before enabling edition tools', async () => {
     const profile = resolve('b/profile.json')
     const exportB = resolve('b/connection.json')
-    const fs = memoryFs({ [exportB]: JSON.stringify(exported), [profile]: JSON.stringify({ id: 'b', features: [] }) })
-    const request = vi.fn().mockResolvedValueOnce(await response({ status: 'ok', edition: 'b', instanceId, features: [] }))
-      .mockResolvedValueOnce(await response({ status: 'ok', edition: 'b', instanceId, features: ['unexpected'] }))
+    const fs = memoryFs({ [exportB]: JSON.stringify(exported), [profile]: JSON.stringify({ id: 'b', features: ['pcd'] }) })
+    const request = vi.fn().mockResolvedValueOnce(await response({ status: 'ok', edition: 'b', instanceId, features: ['pcd'] }))
+      .mockResolvedValueOnce(await response({ status: 'ok', edition: 'b', instanceId, features: [] }))
     vi.stubGlobal('fetch', request)
     expect(() => editionDiscovery({ ...env, SAG_EDITION_FILE: profile }, fs)).toThrow('incomplete')
     const edition = { ...env, AIM_EDITION_ID: 'b', SAG_EDITION_FILE: profile }
     expect(() => editionDiscovery(edition, fs)).toThrow('incomplete')
     const discover = editionDiscovery({ ...edition, SAG_DSH_CONNECTION_FILE: exportB, KG_DSH_CONNECTION_FILE: exportB }, fs)!
-    expect((await discover(signal)).editionFeatures).toEqual([])
+    expect((await discover(signal)).editionFeatures).toEqual(['pcd'])
     await expect(discover(signal)).rejects.toThrow('features')
   })
 })

@@ -22,6 +22,7 @@ export const KG_TOOL_CAPABILITY = {
   kg_list_sources: 'sources.list',
   kg_create_source: 'sources.create',
   kg_search: 'knowledge.search',
+  kg_search_pcd: 'knowledge.search.pcd',
   kg_read: 'knowledge.read',
   kg_read_image: 'knowledge.read',
   kg_list_documents: 'documents.list',

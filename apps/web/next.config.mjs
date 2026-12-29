@@ -34,6 +34,7 @@ const nextConfig = {
     NEXT_PUBLIC_AIM_AGENT: edition?.agent ?? "",
     NEXT_PUBLIC_AIM_SLOGAN: edition?.slogan ?? "",
     NEXT_PUBLIC_AIM_CUSTOM_ICON: edition?.icon ? "1" : "0",
+    NEXT_PUBLIC_AIM_PCD: edition?.features.includes("pcd") ? "1" : "0",
   },
   webpack(config) {
     config.resolve.alias["edition-icon.png$"] = edition?.icon

@@ -1,0 +1,203 @@
+"""Scoped, read-only agent access to the same exact search as the PCD form."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+
+from pydantic import ValidationError
+
+from sag_api.core.db import SessionLocal
+from sag_api.parsing.pcd import identifier, microns
+from sag_api.schemas.pcd import PcdFilters, PcdSearchRequest
+from sag_api.services.pcd_service import search_pcd
+from sag_api.tools.base import Tool, ToolContext, ToolMeta, ToolResult
+
+PCD_TOOL = "search_pcd_conditions"
+# Keep the entire hyphenated key, including material suffixes such as (ML).
+_KEY = re.compile(
+    r"(?<![A-Z0-9-])(?:[A-Z0-9]+(?:\([A-Z\u4e00-\u9fff]+\))?(?:-[A-Z0-9]+)+|CPS ?\d{4,}"
+    r"|(?=[A-Z0-9]*[A-Z])[A-Z0-9]{5,})(?:\([A-Z]+\))?"
+)
+_DATE = re.compile(r"\d{4}-(?:0?[1-9]|1[0-2])(?:-(?:0?[1-9]|[12]\d|3[01]))?")
+_MM = re.compile(r"(?<![A-Z0-9.])(\d+(?:\.\d+)?)\s*(?:MM|毫米)(?![A-Z])")
+_SIDE = re.compile(r"(入刀|中间|出刀|总厚)(?:侧|层|度)?(?:材料)?(?:牌号|编号)?[为是:=\s]*")
+_SIDE_FIELDS = {"入刀": "entry", "中间": "middle", "出刀": "exit", "总厚": "total"}
+_LAYER_COUNT = re.compile(r"([双两二三]|(?<![A-Z0-9.-])[23])\s*层")
+_THICKNESS = re.compile(r"[\s,(]*(?:厚度?)?[为:=\s]*(\d+(?:\.\d+)?)\s*(?:MM|毫米|\)|(?=[,。]|$))")
+_FIELDS = ("fastener", "device", "drawing", "ref", "entry", "middle", "exit")
+_DIGITS = str.maketrans("〇零一二两三四五六七八九点", "001223456789.")
+_ORDINAL = r"([0-9〇零一二两三四五六七八九十百]{1,5})"
+_ROW = re.compile(rf"第\s*{_ORDINAL}\s*(?:行|[个条]工况)|行号[为是:=\s]*{_ORDINAL}")
+_COUNTS_ONLY = re.compile(
+    r"(?:[只仅](?:给|需|要|告诉|返回|输出|显示)[^，,。！？!?\n]*(?:数量|数字|总数|行数)"
+    r"|(?:几|多少)份文件[和及、,，\s]*(?:几|多少)(?:行(?:适用)?工况|工况行))"
+    r"[。！？.!?\s]*(?:(?:不查|无需)[^，,。！？!?\n]+[。.!！\s]*)?$"
+)
+_REVISION_HINT = {
+    "historical": r"旧版|历史版|已(?:被)?替代|HISTORICAL",
+    "current": r"当前版|现行|标记为当前|[仅只][看查]当前|CURRENT",
+    "unknown": r"未知|未标|UNKNOWN",
+}
+
+
+def _row_number(value: str) -> int:
+    value = value.translate(_DIGITS)
+    for unit, scale in (("百", 100), ("十", 10)):
+        head, found, tail = value.partition(unit)
+        if found:
+            return int(head or 1) * scale + _row_number(tail or "0")
+    return int(value)
+
+
+def _query_keys(text: str) -> set[str]:
+    return {
+        identifier(k) for k in _KEY.findall(_MM.sub(" ", text))
+        if any(c.isdigit() for c in k) and not _DATE.fullmatch(k)
+    }
+
+
+def is_pcd_lookup(query: str) -> bool:
+    text = identifier(query)
+    if re.search(r"(?<![A-Z0-9])PCD-[A-Z0-9]+-[A-Z0-9]+", text):
+        return True
+    # A drilling question about an alloy alone still needs ordinary semantic retrieval.
+    if not _query_keys(text):
+        return False
+    specific = bool(_SIDE.search(text) or _LAYER_COUNT.search(text)) or any(
+        _KEY.match(text, label.end()) for label in re.finditer(r"(?:设备|紧固件)(?:编号|牌号|号)?[为是:=\s]*", text)
+    )
+    return (
+        "PCD" in text
+        or "生产控制文件" in text
+        or ("钻铆" in text and ("工况" in text or specific))
+        or ("工况" in text and specific)
+        or ("紧固件" in text and "设备" in text)
+        or ("入刀" in text and "出刀" in text)
+    )
+
+
+def _measurements_text(query: str) -> str:
+    text = identifier(query)
+    return re.sub(r"[〇零一二两三四五六七八九点]{1,9}(?=\s*(?:MM|毫米))", lambda m: m[0].translate(_DIGITS), text)
+
+
+def _matches_input(text: str, filters: PcdFilters) -> bool:
+    """Match the model's restrictions in both directions, including duplicate thicknesses."""
+    supplied = _query_keys(text)
+    requested = {key for field in _FIELDS if (key := getattr(filters, field))}
+    if any(key.startswith("PCD-") for key in requested):
+        return False  # A document number cannot double as a fastener, material, etc.
+    if filters.identifier:
+        requested.add(filters.identifier)
+    if not requested or not supplied <= requested or requested.intersection((filters.item, filters.revision)):
+        return False
+    if filters.item and filters.item not in text:
+        return False
+    if filters.revision:
+        requested.add(filters.revision)
+    values = (filters.entry_mm, filters.middle_mm, filters.exit_mm, filters.total_mm)
+    try:
+        rows = {_row_number(ordinal or label) for ordinal, label in _ROW.findall(text)}
+        if rows != ({filters.row_no} if filters.row_no else set()):
+            return False
+        # An inline value like M1-T8 (1.8) may lack a unit. Deduplicate values
+        # found by both patterns by text position, never by numeric equality.
+        measurements = {m.start(1): microns(m[1]) for m in _MM.finditer(text)}
+        for label in _SIDE.finditer(text):
+            field = _SIDE_FIELDS[label[1]]
+            pos = label.end()
+            key = _KEY.match(text, pos)
+            if field != "total" and key and any(c.isdigit() for c in key[0]):
+                if getattr(filters, field) != identifier(key[0]):
+                    return False
+                pos = key.end()
+            if thickness := _THICKNESS.match(text, pos):
+                amount = measurements[thickness.start(1)] = microns(thickness[1])
+                if amount != microns(getattr(filters, f"{field}_mm") or ""):
+                    return False
+        if Counter(measurements.values()) != Counter(microns(v) for v in values if v):
+            return False
+    except ValueError:
+        return False
+    text = re.sub(r"CPS +(?=\d)", "CPS", text)
+    return all(re.search(r"(?<![A-Z0-9-])" + re.escape(key) + r"(?![A-Z0-9-])", text) for key in requested)
+
+
+class SearchPcdConditionsTool(Tool):
+    meta = ToolMeta(
+        name=PCD_TOOL,
+        description=(
+            "按完整编号查 PCD 产品工况。逐字保留所有编号及前导零，未提供的条件省略。"
+            "PCD 文号或不限层位的材料编号用 identifier，不可分别查三个层位再合计。"
+            "fastener 是紧固件，device 是设备，entry/middle/exit 是入刀侧/中间层/出刀侧。"
+            "厚度用十进制毫米字符串，用户指定总厚度时用 total_mm。所有条件须同时匹配同一工况行。默认查全部版次。"
+        ),
+        parameters=PcdFilters.model_json_schema(),
+    )
+
+    async def invoke(self, args: dict, ctx: ToolContext) -> ToolResult:
+        if not ctx.sources or len(ctx.sources) > 256:
+            return ToolResult(content="当前范围没有可用的 PCD 索引或范围过大，请指定一个已建库的信源。")
+        # Bind only unambiguous user-supplied values. Never infer a total from
+        # the layers, or replace a conflicting proposal from the model.
+        text = _measurements_text(ctx.original_query or "")
+        labels = re.sub(r"第\s*[二三23]\s*层", "", text)
+        counts = {2 if label in ("双", "两", "二", "2") else 3 for label in _LAYER_COUNT.findall(labels)}
+        if len(counts) == 1 and args.get("layer_count") is None:
+            args = {**args, "layer_count": next(iter(counts))}
+        totals = [m[1] for label in _SIDE.finditer(text) if label[1] == "总厚" and (m := _MM.match(text, label.end()))]
+        if len(totals) == 1 and args.get("total_mm") is None:
+            args = {**args, "total_mm": totals[0]}
+        try:
+            filters = PcdFilters.model_validate(args)
+        except ValidationError:
+            return ToolResult(content="未执行查询。工况参数无效，请核对层数、编号和各层厚度，不要省略已给条件。")
+        hint = _REVISION_HINT.get(filters.revision_mode)
+        if text and hint and not re.search(hint, text):
+            return ToolResult(content="用户未指定此档案状态，请用 revision_mode=all 查询全部版次。")
+        if ctx.original_query and (
+            (filters.layer_count is not None and counts != {filters.layer_count})
+            or not _matches_input(text, filters)
+        ):
+            return ToolResult(
+                content="未执行查询。编号或工况与用户输入不一致。请保留所有编号、行号、层数、方向和厚度再试。"
+            )
+        if ctx.resolve_visible_sources:
+            visible = {(s.id, s.sag_source_config_id) for s in await ctx.resolve_visible_sources()}
+            if any((s.id, s.sag_source_config_id) not in visible for s in ctx.sources):
+                return ToolResult(content="知识库范围已变化，请重新查询。")
+        filters.page_size = min(filters.page_size, 10)
+        request = PcdSearchRequest(source_ids=[s.id for s in ctx.sources], **filters.model_dump())
+        async with SessionLocal() as session:
+            result = await search_pcd(session, request, include_hidden=ctx.explicit_source_scope)
+
+        rows = []
+        for hit in result.hits:
+            row = hit.model_dump(
+                exclude={"raw", "bbox", "document_id", "source_id", "index_id", "drawings", "references"}
+            )
+            if filters.drawing or filters.identifier in hit.drawings:
+                row["drawings"] = hit.drawings
+            if filters.item or filters.ref or filters.identifier in hit.references.values():
+                row["references"] = hit.references
+            rows.append(row)
+        # The activity preview is bounded. Keep the effective filters ahead of potentially long hits.
+        data = {"filters": filters.model_dump(exclude_none=True), **result.model_dump(exclude={"hits", "issues"})}
+        data["hits"] = rows
+        details: dict[str, int | str] = {"section_count": len(rows), "pcd_row_count": result.row_count}
+        # Totals are computed over the full result, not the current page. Preserve
+        # ordinary model answers when the user also requested identifiers or details.
+        notice = None
+        if not result.indexed_documents:
+            notice = "所选信源没有已建索引的 PCD 文件，无法判断是否命中。"
+        elif _COUNTS_ONLY.search(text) and not re.search("文号|行号|明细|详情|列出|分别|逐条|哪些", text):
+            notice = f"{result.document_count} 份文件，{result.row_count} 行工况。"
+        elif not result.row_count:
+            notice = "在所选信源已建索引的 PCD 工况中，未找到同时满足全部条件的记录（0 份文件，0 行工况）。"
+        if notice:
+            if result.incomplete_documents:
+                notice += f"仍有 {result.incomplete_documents} 份文件需要复核，未通过校验的行未计入结果。"
+            details["pcd_notice"] = notice
+        return ToolResult(content=json.dumps(data, ensure_ascii=False), data=details)

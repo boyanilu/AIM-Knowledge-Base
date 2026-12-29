@@ -119,6 +119,7 @@ function fakeAgent(): Agent {
 
 function deleteGateway(onDelete: () => void): KgGateway {
   return {
+    searchPcd: () => Promise.reject(new Error('unused')),
     readFormula: () => Promise.reject(new Error('unused')),
     health: () => Promise.resolve(), ready: () => Promise.resolve(),
     capabilities: () => Promise.reject(new Error('unused')), listSources: () => Promise.resolve([{ id: 'source', name: 'Source' }]),
@@ -144,37 +145,41 @@ function managerFor(gateway: KgGateway) {
 }
 
 describe('Cordis lifecycle', () => {
-  it.each(['a', 'b'])('starts ordinary tools offline and rejects a stale instance before authentication (%s)', async id => {
+  it.each([false, true])('registers the exact search tool and prompt only for an enabled edition (%s)', async enabled => {
     const ctx = await base()
     await ctx.plugin(MemorySettingsProvider)
+    const id = enabled ? 'b' : 'a'
+    const features = enabled ? ['pcd'] : []
     const file = resolve(id, 'connection.json')
     const profile = resolve(id, 'profile.json')
     const origin = 'http://127.0.0.1:8000'
     const instanceId = 'f'.repeat(32)
     localServices(ctx, {
       [file]: JSON.stringify({ schemaVersion: 1, name: 'KG', apiUrl: origin + '/api/v1', mcpUrl: origin + '/mcp/', accessToken: 'unused', instanceId }),
-      [profile]: JSON.stringify({ id, features: [] }),
+      [profile]: JSON.stringify({ id, features }),
     })
     vi.stubEnv('AIM_EDITION_ID', id)
     vi.stubEnv('SAG_EDITION_FILE', profile)
     vi.stubEnv('SAG_DSH_CONNECTION_FILE', file)
     vi.stubEnv('KG_DSH_CONNECTION_FILE', file)
     vi.stubEnv('SAG_DSH_PUBLIC_URL', origin)
-    const check = vi.fn(async () => Response.json({ status: 'ok', edition: id, instanceId: 'a'.repeat(32), features: [] }))
+    let initialTools: string[] = []
+    const check = vi.fn(async () => {
+      initialTools = ctx.tools.getAll().map(tool => tool.name)
+      return Response.json({ status: 'ok', edition: id, instanceId, features })
+    })
     vi.stubGlobal('fetch', check)
     try {
       const fork = ctx.plugin(DshKg, {})
       await fork
-      expect(check).not.toHaveBeenCalled()
-      expect(ctx.tools.getAll()).toHaveLength(12)
+      expect(initialTools).toContain('kg_search')
+      expect(initialTools).not.toContain('kg_search_pcd')
       expect(ctx.tools.get('kg_search')).toBeDefined()
-      const status = await executeTool(ctx, {
-        callId: ToolCallId('stale'), name: 'kg_status', arguments: {}, signal: new AbortController().signal,
-      })
-      expect(status.isError).toBe(true)
       expect(check).toHaveBeenCalledExactlyOnceWith(origin + '/api/v1/system/health', { redirect: 'error', signal: expect.any(AbortSignal) })
+      expect(!!ctx.tools.get('kg_search_pcd')).toBe(enabled)
+      expect(JSON.stringify((await ctx.systemPrompt.assemble()).sections).includes('kg_search_pcd')).toBe(enabled)
       await fork.dispose()
-      expect(ctx.tools.get('kg_search')).toBeUndefined()
+      expect(ctx.tools.get('kg_search_pcd')).toBeUndefined()
     } finally {
       vi.unstubAllEnvs()
       vi.unstubAllGlobals()

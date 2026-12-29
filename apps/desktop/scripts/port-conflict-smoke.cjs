@@ -82,7 +82,7 @@ function startApi(_executable, _args, options) {
       assert.equal(req.method, "POST");
       controls.push(req.url);
     }
-    res.end(JSON.stringify({ status: "ok", edition: "b", features: [], instanceId: "selected", active, marker: "selected-api" }));
+    res.end(JSON.stringify({ status: "ok", edition: "b", features: ["pcd"], instanceId: "selected", active, marker: "selected-api" }));
     if (req.url === "/_desktop/shutdown") res.on("finish", () => process.kill());
   });
   const process = child(server);
@@ -147,7 +147,7 @@ async function run() {
       writeFileSync(connection, JSON.stringify({ apiUrl: runtime.apiUrl + "/api/v1", instanceId: "selected" }));
       active = true;
       const development = await exports.waitForDevelopmentRuntime(runtime.webUrl, new AbortController().signal,
-        { id: "b", features: [] }, apiEnvironment.SAG_DESKTOP_CONTROL_TOKEN);
+        { id: "b", features: ["pcd"] }, apiEnvironment.SAG_DESKTOP_CONTROL_TOKEN);
       assert.equal(await development.inspectActivity(), true);
       await development.stop();
       assert.deepEqual(controls, ["/_desktop/activity"]);

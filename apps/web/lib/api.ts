@@ -38,6 +38,9 @@ import type {
   KnowledgeBundleImportDecision,
   KnowledgeBundleTransfer,
   Persona,
+  PcdIndexResponse,
+  PcdSearchRequest,
+  PcdSearchResponse,
   SearchResponse,
   Section,
   Source,
@@ -478,6 +481,12 @@ interface RequestOptions extends RequestInit {
   redirectOnUnauthorized?: boolean;
   /** null delegates the deadline to a bounded server operation; caller abort still applies. */
   timeoutMs?: number | null;
+}
+
+function pcdRequest<T>(path: string, opts: RequestOptions): Promise<T> {
+  // Inline the build flag so inactive bundles also omit the endpoint.
+  if (process.env.NEXT_PUBLIC_AIM_PCD !== "1") return Promise.reject(new Error("Search feature unavailable in this edition"));
+  return request<T>(`/api/v1/manufacturing/pcd/${path}`, opts);
 }
 
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
@@ -1179,6 +1188,19 @@ export const api = {
     request(`/api/v1/agents/${id}/threads/${tid}`, { method: "DELETE" }),
 
   // 搜索
+  indexPcd: (sourceId: string, afterId: string | null, signal?: AbortSignal) =>
+    pcdRequest<PcdIndexResponse>("index", {
+      method: "POST", body: JSON.stringify({ source_id: sourceId, after_id: afterId }), signal,
+    }),
+  searchPcd: (body: PcdSearchRequest, signal?: AbortSignal) =>
+    pcdRequest<PcdSearchResponse>("search", {
+      method: "POST", body: JSON.stringify(body), signal,
+    }),
+  pcdPage: (sourceId: string, indexId: string, signal?: AbortSignal) =>
+    pcdRequest<Blob>(
+      `${encodeURIComponent(sourceId)}/${encodeURIComponent(indexId)}/page`,
+      { responseType: "blob", signal, cache: "no-store", redirect: "error" },
+    ),
   globalSearch: (b: GlobalSearchBody, signal?: AbortSignal) =>
     request<SearchResponse>("/api/v1/search", {
       method: "POST",

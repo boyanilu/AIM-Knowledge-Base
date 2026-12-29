@@ -17,6 +17,8 @@ node scripts/edition.mjs dev b
 
 等终端输出 Web 地址后打开对应页面。按 `Ctrl+C` 停止这一版。换版无需切 Git 分支、复制数据库或改共享环境变量。只更新后端代码时重启对应进程，Web 开发服务支持热更新。
 
+**只有 B 开启 PCD。** 在完整搜索页选择 **PCD 精确检索**，输入完整编号。点击结果中的行号核对原页。普通搜索仍可检索文档正文。参见[建库、版本和工况匹配规则](docs/pcd-search.md)。
+
 ## 第一次安装
 
 使用 Python 3.12、uv、Node.js 24.22.3 和 npm。用 `node --version` 检查当前版本。使用 NVM 且尚未选择版本时，可在已安装对应版本后运行 `nvm use 24.22.3`。在新检出的工作树中运行以下命令。
@@ -65,13 +67,18 @@ node scripts/edition.mjs aimkb b -- source list
 node scripts/edition.mjs dsh-kg b -- doctor
 ```
 
-个人 CLI 需要单独登录，DSH 使用本版自动导出的连接文件。
+个人 CLI 需要单独登录，DSH 使用本版自动导出的连接文件。查询时将 `SOURCE_ID` 替换为可见信源 ID，将 `PCD_NUMBER` 替换为完整编号。
+
+```powershell
+node scripts/edition.mjs aimkb b -- pcd search PCD_NUMBER --source SOURCE_ID
+node scripts/edition.mjs dsh-kg b -- pcd --source-id SOURCE_ID --identifier PCD_NUMBER
+```
 
 ## 可选的本机推理
 
 已配置模型接口时无需额外操作。若希望开发启动器同时运行本机 Ollama，可在本版数据目录的 `.env` 中设置 `AIM_OLLAMA_LLM_DIR` 或 `AIM_OLLAMA_EMBEDDING_DIR`，值为已安装相应模型、包含 `manifests/` 的绝对路径。对应的 `SAG_LLM_BASE_URL` 和 `SAG_EMBEDDING_BASE_URL` 应使用不同的本机回环端口，例如 `http://127.0.0.1:16540/v1` 和 `http://127.0.0.1:16539/v1`。
 
-需要能从终端执行 `ollama`。启动器只启动本地服务，不下载模型。已有服务在运行时，请直接配置接口地址并留空相应的 `AIM_OLLAMA_*_DIR`。若 Ollama 编译抽取规则时报重复次数过多，将 `SAG_OLLAMA_BASE_URL` 设为与本机 Ollama 生成接口相同的完整地址，并使用 `SAG_LLM_STRUCTURED_OUTPUT_MODE=json_schema`。这仅调整发给该地址的长度约束，入库前仍按原规则校验。首次加载模型可能较慢。
+需要能从终端执行 `ollama`。启动器只启动本地服务，不下载模型。已有服务在运行时，请直接配置接口地址并留空相应的 `AIM_OLLAMA_*_DIR`。若 Ollama 编译抽取规则时报重复次数过多，将 `SAG_OLLAMA_BASE_URL` 设为与本机 Ollama 生成接口相同的完整地址，并使用 `SAG_LLM_STRUCTURED_OUTPUT_MODE=json_schema`。这仅调整发给该地址的长度约束，入库前仍按原规则校验。首次加载模型可能较慢。PCD 结构化检索本身不调用模型。
 
 ## 端口冲突、数据位置与恢复
 

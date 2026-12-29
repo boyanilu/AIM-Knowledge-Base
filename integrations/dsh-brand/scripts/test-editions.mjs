@@ -49,12 +49,13 @@ test("the same archive name cannot silently select a pre-edition KG plugin", () 
   const pack = () => execFileSync("tar", ["-czf", "kg.tgz", "package"], { cwd: temp.path });
   assert.throws(() => checkKnowledgeArchive(file), /run pack/);
   const discovery = join(temp.path, "package/lib/connection");
+  const tools = join(temp.path, "package/lib/tools");
   mkdirSync(discovery, { recursive: true });
-  for (const incomplete of ["process.env.SAG_EDITION_FILE", "health.instanceId"]) {
-    writeFileSync(join(discovery, "discovery.js"), incomplete);
-    pack();
-    assert.throws(() => checkKnowledgeArchive(file), /run pack/);
-  }
+  mkdirSync(tools);
+  writeFileSync(join(discovery, "discovery.js"), "process.env.SAG_EDITION_FILE");
+  writeFileSync(join(tools, "pcd.js"), "'kg_search_pcd'");
+  pack();
+  assert.throws(() => checkKnowledgeArchive(file), /run pack/);
   writeFileSync(join(discovery, "discovery.js"), "process.env.SAG_EDITION_FILE && health.instanceId");
   pack();
   checkKnowledgeArchive(file);

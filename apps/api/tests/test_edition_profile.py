@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from sag_api.client_access.allowlist import client_allowed, is_write
 from sag_api.core.config import settings
 from sag_api.core.edition import EditionProfile, check_document_paths, check_job_paths
 from sag_api.core.paths import storage_id
@@ -17,17 +18,21 @@ def profile(name: str) -> EditionProfile:
     return EditionProfile.model_validate_json((PROFILES / name / "profile.json").read_bytes())
 
 
-def test_no_optional_features_are_enabled_by_default(monkeypatch):
+def test_pcd_is_read_only_on_the_client_interface_and_only_enabled_for_the_aircraft_profile(monkeypatch):
+    endpoint = "/client/v1/api/manufacturing/pcd"
     for value in (None, profile("default"), profile("a"), profile("b")):
         monkeypatch.setattr(settings, "_edition", value)
-        assert not settings.has_feature("unknown")
-        if value:
-            assert value.features == ()
+        assert client_allowed("POST", endpoint + "/search") == (settings.edition_id == "b")
+        assert not client_allowed("GET", endpoint + "/search")
+        assert not client_allowed("POST", endpoint + "/index")
+        assert not client_allowed("GET", endpoint + "/source/index/page")
+        assert client_allowed("POST", "/client/v1/api/search")
+    assert not is_write("POST", "/manufacturing/pcd/search")
 
 
 def test_only_public_configuration_and_known_features_are_accepted():
     original = profile("b").model_dump()
-    for change in ({"features": ["unknown"]}, {"features": None},
+    for change in ({"features": ["unknown"]}, {"features": ["pcd", "pcd"]},
                    {"web": " "}, {"token": "private"}, {"id": "../a"}):
         with pytest.raises(ValueError):
             EditionProfile.model_validate_json(json.dumps({**original, **change}))

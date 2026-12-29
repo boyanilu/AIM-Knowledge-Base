@@ -40,6 +40,15 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 
 每次连接都会核对版本、功能清单和本次启动的实例 ID。若更换数据目录或重启后出现连接错误，请确认对应版本的 API 已就绪，使用相同的 `--data-home` 重新启动 DSH，避免沿用旧的 `connection.json`。
 
+启用 PCD 的版本增加只读工具 `kg_search_pcd`。先用 `kg_list_sources` 取得信源 ID。按编号查询时明确指定信源，保留前导零。以下示例中的编号和 ID 需换成本库实际值。
+
+```sh
+node scripts/edition.mjs dsh-kg b -- pcd --source-id SOURCE_ID --identifier PCD-T1-FX5-RI-07-001-B
+node scripts/edition.mjs dsh-kg b -- pcd --source-id SOURCE_ID --device R-020-L01 --layer-count 2 --entry-mm 1.8 --exit-mm 1.6
+```
+
+多次传入 `--source-id` 可限定多个信源。每次查询的全部条件须匹配同一工况行，默认每页 10 行。继续翻页时保留条件并使用结果的 `next_offset` 作为 `--offset`。请区分模拟资料、原件和待复核行，引用编号不能代替标准条款原文。常规问答仍使用 `kg_search`。
+
 ## 安装问答 skill
 
 `skills/kg-knowledge-qa/` 是配套的问答 skill，约定检索范围、证据取舍、引用编号和图片处理方式，减少会话中的试探性检索。dsh 会扫描项目根目录的 `.dsh/skills/`、`~/.dsh/skills/`（或 `$DSH_HOME/skills/`）以及 `~/.agents/skills/`，每个 skill 使用 `<name>/SKILL.md` 形式。

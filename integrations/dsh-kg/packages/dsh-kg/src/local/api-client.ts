@@ -1,4 +1,5 @@
 import type { KgCapabilityDescriptor, KgConnectionDescriptor } from '../connection/types.js'
+import { checkedPcdResponse, type PcdRequest, type PcdResponse } from './pcd.js'
 
 /** One KG source projected through its public REST fields. */
 export interface KgSource {
@@ -481,6 +482,12 @@ export class KgApiClient {
 
   /** Check whether the KG API process is alive. */
   health(signal: AbortSignal): Promise<unknown> { return this.requestJson('/system/health', {}, signal) }
+
+  /** Read exact rows without granting connectors access to indexing or page images. */
+  async searchPcd(request: PcdRequest, signal: AbortSignal): Promise<PcdResponse> {
+    const result = await this.requestJson('/manufacturing/pcd/search', this.json('POST', { page_size: 10, ...request }), signal)
+    return checkedPcdResponse(result, request)
+  }
 
   /** Check whether KG storage and knowledge runtime are ready. */
   ready(signal: AbortSignal): Promise<unknown> { return this.requestJson('/system/ready', {}, signal) }

@@ -645,6 +645,13 @@
     transform-origin: center bottom;
   }
 
+  /* The floating assistant would otherwise cover the outer layer inputs on phones. */
+  @media (max-width: 767px) {
+    body:has([data-pcd-search]) .sag-pet-shell[data-pet-mode="normal"] {
+      display: none;
+    }
+  }
+
   .sag-pet-astronaut,
   .sag-pet-collapsed,
   .sag-pet-head-avatar {

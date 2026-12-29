@@ -13,10 +13,10 @@ function readJson(file) {
 // Older archives share the same package version but do not pin connections.
 export function checkKnowledgeArchive(file) {
   const result = existsSync(file) && spawnSync("tar", [
-    "-xOf", basename(file), "package/lib/connection/discovery.js",
+    "-xOf", basename(file), "package/lib/connection/discovery.js", "package/lib/tools/pcd.js",
   ], { cwd: dirname(file), encoding: "utf8", windowsHide: true });
   if (result?.error?.code === "ENOENT") throw new Error("Install tar to verify the KG plugin archive");
-  if (!result || result.status !== 0 || !["SAG_EDITION_FILE", "instanceId"]
+  if (!result || result.status !== 0 || !["SAG_EDITION_FILE", "instanceId", "kg_search_pcd"]
       .every(marker => result.stdout.includes(marker))) {
     throw new Error("Missing or incompatible KG plugin. Run pnpm --dir integrations/dsh-kg run pack");
   }

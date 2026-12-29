@@ -41,7 +41,7 @@ test("one profile selects each origin, storage directory and local client", () =
 
 test("desktop and plugins use the selected public configuration and the same edition root", () => {
   const plans = ["default", "a", "b"].map(id => editionPlan(id, { desktop: true, dsh: true }));
-  assert.deepEqual(plans.map(plan => plan.profile.features), [[], [], []]);
+  assert.deepEqual(plans.map(plan => plan.profile.features), [[], [], ["pcd"]]);
   assert.deepEqual(plans.slice(1).map(p => [p.profile.web, p.profile.agent]), [
     ["火箭知识库", "火箭设计智能体"], ["飞机制造工艺知识库", "钻铆工艺智能体"],
   ]);
@@ -133,7 +133,7 @@ test("new profiles work without a branch, invalid profiles and ports fail before
   const client = JSON.parse(stdout);
   assert.equal(client.AIM_EDITION_ID, base.id);
   assert.equal(client.SAG_DSH_CONNECTION_FILE, path.join(repo, ".data/editions/site-3/connection.json"));
-  for (const change of [{ id: "b" }, { features: ["unknown"] }, { agent: "" },
+  for (const change of [{ id: "b" }, { features: ["unknown"] }, { features: ["pcd", "pcd"] }, { agent: "" },
     { token: "not-a-public-property" }]) {
     await writeFile(profile, JSON.stringify({ ...base, ...change }));
     await assert.rejects(run(process.execPath, [copy, "dev", base.id]), /Invalid profile/);
