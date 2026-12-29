@@ -124,6 +124,7 @@
     "unknownVersion": "an earlier",
     "loading": "Checking knowledge storage status…",
     "loadFailed": "Failed to check storage status. Try again.",
+    "editionMismatch": "Could not verify the backend for edition {edition}. Check the startup command and port, then retry.",
     "pollFailed": "Upgrade progress is temporarily unavailable. Retrying will continue.",
     "loginTitle": "Sign in with an existing account",
     "loginDescription": "This maintenance flow only verifies an existing account and does not create a new one.",

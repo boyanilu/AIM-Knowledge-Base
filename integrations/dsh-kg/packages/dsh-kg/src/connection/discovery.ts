@@ -1,4 +1,4 @@
-import { posix, win32 } from 'node:path'
+import { isAbsolute, posix, win32 } from 'node:path'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { parseConnectionDescriptor, V1_SERVER_PREFIX } from './descriptor.js'
 import { KG_SETUP_COMMAND } from './guidance.js'
@@ -179,4 +179,29 @@ export async function discoverConnection(options: DiscoverConnectionOptions, sig
     }
   }
   return { source: undefined, descriptor: undefined, diagnostics }
+}
+
+/** An edition is pinned to one local export. Check the API before using its token. */
+export function editionDiscovery(env: NodeJS.ProcessEnv, fs: DiscoverConnectionOptions['fs']) {
+  const { AIM_EDITION_ID: id, SAG_DSH_CONNECTION_FILE: file, SAG_DSH_PUBLIC_URL: origin } = env
+  if (id === undefined) return
+  if (!id || !file || !isAbsolute(file) || file !== env.KG_DSH_CONNECTION_FILE
+    || !origin || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/u.test(origin)) {
+    throw new Error('dsh-kg: incomplete edition configuration')
+  }
+  return async (signal: AbortSignal): Promise<DiscoveryResult> => {
+    const request: DiscoveryFetch = (url, init) => fetch(url, { ...init, redirect: 'error' })
+    const result = await discoverConnection({ fs, paths: [file], urls: [], fetch: request }, signal)
+    const descriptor = result.descriptor
+    if (!descriptor || descriptor.apiUrl !== `${origin}/api/v1` || descriptor.mcpUrl !== `${origin}/mcp/`) {
+      throw new Error(`dsh-kg: check the connection file and restart edition ${id}`)
+    }
+    const response = await fetchWithTimeout(request, `${descriptor.apiUrl}/system/health`, signal)
+    const health = await response.json()
+    if (!response.ok || !health || typeof health !== 'object' || !('edition' in health)
+      || health.edition !== id || !('status' in health) || health.status !== 'ok') {
+      throw new Error(`dsh-kg: cannot verify edition ${id}`)
+    }
+    return result
+  }
 }

@@ -127,6 +127,16 @@ export function resolveConnection(
   config: CliConfig,
 ): ResolvedConnection {
   const environmentToken = environment.SAG_TOKEN?.trim() || undefined;
+  if (environment.AIM_EDITION_ID !== undefined) {
+    if (options.profile !== undefined || options.url !== undefined || environment.SAG_PROFILE !== undefined ||
+        environment.SAG_URL !== undefined || environmentToken) {
+      throw new CliError("CONFIG_CONFLICT", "An edition cannot use a separate profile, URL or token", {
+        exitCode: exitCodes.configConflict,
+      });
+    }
+    // Ignore the user's current profile. discoverLocalOrigin verifies the local export first.
+    return { url: "", source: "local-probe" };
+  }
   // Never interpret an empty selector expanded by an agent as "use the default account".
   if (options.profile === "" || options.url === "" ||
       (!options.url && !options.profile && environment.SAG_PROFILE === "")) {

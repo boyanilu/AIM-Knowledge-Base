@@ -17,6 +17,7 @@ from sag_api.core.body_limit import RequestBodyLimitMiddleware
 from sag_api.core.chatbot_runtime import CaptureMiddleware
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal, dispose_db, init_db
+from sag_api.core.edition import edition_session
 from sag_api.core.error_taxonomy import ErrorCode, ErrorLayer, ErrorStage
 from sag_api.core.errors import ApiError
 from sag_api.core.logging import RequestContextMiddleware, configure_logging, get_logger
@@ -39,6 +40,13 @@ _INSECURE_SECRETS = {
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    with edition_session(settings):
+        async with _runtime(app):
+            yield
+
+
+@asynccontextmanager
+async def _runtime(app: FastAPI):
     configure_logging("DEBUG" if settings.debug else "INFO")
     if settings.environment == "prod" and settings.secret_key in _INSECURE_SECRETS:
         raise RuntimeError(
@@ -61,6 +69,8 @@ async def lifespan(app: FastAPI):
         async with SessionLocal() as session:
             await write_connection_file(session)
     except OSError as error:
+        if settings.edition_id is not None:
+            raise
         log.warning("DSH 本机连接文件刷新失败：%s", error)
 
     # [storage-bootstrap] 旧数据确认重建与现有数据目录启动；保留活动目录解析
@@ -104,7 +114,7 @@ def create_app() -> FastAPI:
         "expose_headers": ["X-Request-Id"],
     }
     # 开发环境放行局域网前端（如 http://192.168.x.x:3000），避免本机 IP 访问时 CORS 拦截
-    if settings.environment == "dev":
+    if settings.environment == "dev" and settings.edition_id is None:
         cors_kwargs["allow_origin_regex"] = (
             r"https?://("
             r"localhost|"

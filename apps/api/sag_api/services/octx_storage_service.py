@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sag_api.core.config import settings
+from sag_api.core.edition import check_engine_override
 from sag_api.core.errors import ConflictError
 from sag_api.db.models import OctxInstallation, OctxTransfer, Source
 from sag_api.enums import OctxInstallationStatus
@@ -26,7 +27,10 @@ def storage_directory(source: Source | None, engine_manager: EngineManager | Non
     if (config.sag_relational_provider or "sqlite") != "sqlite" and config.sag_vector_provider != "lancedb":
         return None
     overrides = (source.config or {}).get("engine") if source is not None else None
-    return Path((overrides or {}).get("data_dir") or config.data_dir).resolve()
+    custom = (overrides or {}).get("data_dir")
+    if custom:
+        check_engine_override(config, custom)
+    return Path(custom or config.data_dir).resolve()
 
 
 def storage_fingerprint(source: Source | None, engine_manager: EngineManager | None) -> str:

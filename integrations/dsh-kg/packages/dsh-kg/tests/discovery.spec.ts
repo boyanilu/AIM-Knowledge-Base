@@ -1,7 +1,9 @@
-import { describe, expect, it, vi } from 'vitest'
+import { resolve } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FileSystem, FsTarget } from '@deepseek-ai/dsh-fs'
 import {
   discoverConnection,
+  editionDiscovery,
   platformConnectionPaths,
   type DiscoveryFetch,
 } from '../src/connection/discovery.ts'
@@ -37,6 +39,44 @@ function memoryFs(files: Readonly<Record<string, string>>): Pick<FileSystem, 're
 function response(value: unknown, status = 200): ReturnType<DiscoveryFetch> {
   return Promise.resolve({ ok: status >= 200 && status < 300, status, json: async () => value })
 }
+
+describe('editionDiscovery', () => {
+  const file = resolve('a/connection.json')
+  const env = {
+    AIM_EDITION_ID: 'a', SAG_DSH_PUBLIC_URL: 'http://127.0.0.1:8000',
+    SAG_DSH_CONNECTION_FILE: file, KG_DSH_CONNECTION_FILE: file,
+  }
+  const signal = new AbortController().signal
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('checks each export before releasing a token to a tool', async () => {
+    const request = vi.fn().mockResolvedValueOnce(await response({ status: 'ok', edition: 'a' }))
+      .mockResolvedValueOnce(await response({ status: 'ok', edition: 'b' }))
+      .mockResolvedValueOnce(await response({ status: 'ok' }))
+    vi.stubGlobal('fetch', request)
+    const discover = editionDiscovery(env, memoryFs({ [file]: JSON.stringify(descriptor) }))!
+    expect((await discover(signal)).descriptor).toEqual(descriptor)
+    expect(request).toHaveBeenCalledWith(`${descriptor.apiUrl}/system/health`,
+      { signal: expect.any(AbortSignal), redirect: 'error' })
+    await expect(discover(signal)).rejects.toThrow('cannot verify')
+    await expect(discover(signal)).rejects.toThrow('cannot verify')
+  })
+
+  it('never tries the network or another connection for a missing or mismatched export', async () => {
+    const request = vi.fn()
+    vi.stubGlobal('fetch', request)
+    expect(editionDiscovery({}, memoryFs({}))).toBeUndefined()
+    expect(() => editionDiscovery({ ...env, KG_DSH_CONNECTION_FILE: 'b' }, memoryFs({}))).toThrow('incomplete')
+    for (const fs of [
+      memoryFs({}), memoryFs({ [file]: 'bad json' }),
+      memoryFs({ [file]: JSON.stringify({ ...descriptor, apiUrl: 'http://127.0.0.1:8001/api/v1' }) }),
+      memoryFs({ [file]: JSON.stringify({ ...descriptor, mcpUrl: 'http://127.0.0.1:8001/mcp/' }) }),
+    ]) {
+      await expect(editionDiscovery(env, fs)!(signal)).rejects.toThrow('connection file')
+    }
+    expect(request).not.toHaveBeenCalled()
+  })
+})
 
 describe('platformConnectionPaths', () => {
   it('uses only the shared AIM-KB file on Windows unless explicitly overridden', () => {

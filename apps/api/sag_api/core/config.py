@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -22,6 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from sag_api.core.edition import bind_edition
 from sag_api.core.embedding_policy import same_embedding_origin
 from sag_api.core.model_providers import ModelProviderId, get_model_provider
 from sag_api.core.paths import absolute_path
@@ -82,6 +84,11 @@ def normalize_jev_endpoint(value: str | None) -> str | None:
 
 class Settings(BaseSettings):
     _active_data_dir: str | None = PrivateAttr(default=None)
+    _edition_id: str | None = PrivateAttr(default=None)
+
+    @property
+    def edition_id(self) -> str | None:
+        return self._edition_id
 
     model_config = SettingsConfigDict(
         env_prefix="SAG_",
@@ -651,7 +658,9 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    settings = Settings()
+    settings._edition_id = bind_edition(settings, os.environ.get("SAG_EDITION_FILE"))
+    return settings
 
 
 settings = get_settings()

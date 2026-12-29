@@ -38,6 +38,32 @@ async function conflict(env) {
   });
 }
 
+test("edition discovery needs the selected file, matching address and unauthenticated health", async t => {
+  const { env, file } = await fixture(t);
+  const origin = "http://127.0.0.1:8123";
+  Object.assign(env, {
+    AIM_EDITION_ID: "a", SAG_DESKTOP_PORT: "8123", SAG_DESKTOP_API_PORT: "8123",
+    SAG_DSH_PUBLIC_URL: origin, SAG_DSH_CONNECTION_FILE: file,
+  });
+  let edition = "a";
+  const request = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, origin + "/api/v1/system/health");
+    assert.equal(init.headers, undefined);
+    assert.equal(init.redirect, "error");
+    return Response.json({ status: "ok", edition });
+  });
+  await conflict(env);
+  await publish(file, "http://127.0.0.1:8124/api/v1");
+  await conflict(env);
+  assert.equal(request.mock.callCount(), 0);
+  await publish(file, origin + "/api/v1");
+  assert.equal(await discover(env), origin);
+  edition = "b";
+  await conflict(env);
+  edition = undefined;
+  await conflict(env);
+});
+
 test("discovery prefers the actual desktop port, then configured port, public URL and exported API", async t => {
   const { env, file, custom } = await fixture(t);
   assert.equal(await discover(env), "http://127.0.0.1:8000");

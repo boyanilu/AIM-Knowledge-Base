@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sag_api.connectors import registry
 from sag_api.core.async_io import finish_io
 from sag_api.core.config import settings
+from sag_api.core.edition import check_engine_override
 from sag_api.core.error_taxonomy import ErrorCode
 from sag_api.core.errors import ConflictError, NotFoundError, ValidationError
 from sag_api.core.logging import get_logger
@@ -120,6 +121,8 @@ async def create_source(
     if overrides is not None:
         if not isinstance(overrides, dict):
             raise ValidationError("信源的 engine 配置必须是对象")
+        if overrides.get("data_dir"):
+            check_engine_override(settings, overrides["data_dir"])
         if "language" in overrides and overrides["language"] not in ("zh", "en"):
             raise ValidationError("信源的 engine.language 仅支持 zh 或 en")
     source_type = CONNECTOR_SOURCE_TYPE.get(data.connector_kind, SourceType.DOCUMENT)

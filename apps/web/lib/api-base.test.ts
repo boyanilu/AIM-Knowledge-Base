@@ -1,8 +1,34 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { resolveApiBase } from "./api-base";
+import { matchesEdition, resolveApiBase } from "./api-base";
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); delete window.sagDesktop; });
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); delete window.sagDesktop; });
+
+test("an edition never falls back to the current host or the desktop API", () => {
+  vi.stubEnv("NEXT_PUBLIC_AIM_EDITION", "a");
+  vi.stubGlobal("window", {
+    location: { protocol: "http:", hostname: "192.168.1.9" },
+    sagDesktop: { isDesktop: true, apiBase: "http://127.0.0.1:8000" },
+  });
+  expect(resolveApiBase("http://127.0.0.1:8101")).toBe("http://127.0.0.1:8101");
+  expect(() => resolveApiBase()).toThrow("explicit API address");
+});
+
+test("edition health checks are anonymous and reject mismatches, older services and network errors", async () => {
+  const fetcher = vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ status: "ok", edition: "a" }))
+    .mockResolvedValueOnce(Response.json({ status: "ok", edition: "b" }))
+    .mockResolvedValueOnce(Response.json({ status: "ok" }))
+    .mockRejectedValueOnce(new Error("offline"));
+  const check = () => matchesEdition("http://127.0.0.1:8101", "a");
+  expect(await check()).toBe(true);
+  expect(fetcher).toHaveBeenCalledWith("http://127.0.0.1:8101/api/v1/system/health", {
+    credentials: "omit", redirect: "error", cache: "no-store", signal: expect.anything(),
+  });
+  expect(await check()).toBe(false);
+  expect(await check()).toBe(false);
+  expect(await check()).toBe(false);
+});
 
 test("Desktop requests follow the selected runtime API port instead of the build-time port", () => {
   Object.defineProperty(window, "sagDesktop", { configurable: true, value: {

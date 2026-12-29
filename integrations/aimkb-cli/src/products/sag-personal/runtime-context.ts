@@ -70,11 +70,11 @@ export async function createRuntimeContext<TClient>(input: {
   await discoverSession(connection, input.environment);
   const profile = connection.profile;
   const apiBasePath = connection.apiBasePath ?? profile?.apiBasePath ?? "/api/v1";
+  const edition = input.environment.AIM_EDITION_ID;
+  const endpoint = apiBasePath === "/api/v1" ? connection.url : connection.url + apiBasePath;
   const credentialRef =
     connection.credentialRef ??
-    directCredentialRef(
-      apiBasePath === "/api/v1" ? connection.url : `${connection.url}${apiBasePath}`,
-    );
+    directCredentialRef(edition === undefined ? endpoint : `${edition}:${endpoint}`);
   const clientOptions: SagClientOptions = {
     origin: connection.url,
     apiBasePath,

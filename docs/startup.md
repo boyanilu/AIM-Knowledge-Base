@@ -1,6 +1,6 @@
 # 本地启动命令速查
 
-以下命令都在**仓库根目录**执行。用两个 PowerShell 窗口分别启动 API 和 Web，按 `Ctrl+C` 停止对应服务。
+以下命令都在**仓库根目录**执行。按 `Ctrl+C` 停止对应服务。
 
 <details>
 <summary>首次运行时安装依赖（Python 3.12、uv、Node.js 24 和 npm）</summary>
@@ -14,6 +14,34 @@ npm --prefix apps/web ci
 ```
 
 </details>
+
+## 选择甲方版本
+
+安装依赖后，每个版本只需一个终端。需要同时对照时，在两个终端各执行一行。
+
+```powershell
+node scripts/edition.mjs dev a
+node scripts/edition.mjs dev b
+```
+
+| 选择 | Web | API | 数据位置 |
+| --- | --- | --- | --- |
+| `a` | [甲方 A](http://127.0.0.1:3963) | 8963 | `.data/editions/a/` |
+| `b` | [甲方 B](http://127.0.0.1:4007) | 9007 | `.data/editions/b/` |
+| `default` | [通用版独立实例](http://127.0.0.1:3348) | 8348 | `.data/editions/default/` |
+
+首次启动会创建空库。按终端打印的地址打开页面，各版分别登录、配置模型。需要文件配置时，首次启动后在该版数据目录创建 `.env`，重启生效。版本运行密钥和连接文件由服务管理，不要跨版复制。普通开发入口仍使用原有配置和知识库，见下方 API、Web 命令。
+
+端口冲突时可指定 `--api-port 8101 --web-port 3101`。`--data-home <目录>` 指定多个版本的公共父目录，启动器自动追加版本 ID。重启及调用工具时使用同一组参数。改后端代码后重启该版，Web 页面支持热更新。
+
+```powershell
+node scripts/edition.mjs env a
+node scripts/edition.mjs dsh-kg a -- doctor
+node scripts/edition.mjs aimkb a -- auth login --name "开发用户"
+node scripts/edition.mjs aimkb a -- source list
+```
+
+`env` 仅显示本版连接地址和路径。后面三条命令使用本地构建的工具，首次使用前按 [DSH 插件](../integrations/dsh-kg/README.md)或 [个人 CLI](../integrations/aimkb-cli/README.en.md) 的说明安装依赖并构建。登录时把“开发用户”替换为该版 Web 中已有的用户名。详情见[多甲方实施计划及旧库兼容说明](edition-implementation-plan.md)。
 
 ## API 后端（8000）
 

@@ -195,6 +195,8 @@ async def _capabilities(*, current: bool = False) -> dict:
 @router.get("/health")
 async def health() -> dict:
     """存活探针：进程在跑即 200（不触碰依赖）。"""
+    if settings.edition_id is not None:
+        return {"status": "ok", "edition": settings.edition_id, "features": []}
     return {"status": "ok"}
 
 

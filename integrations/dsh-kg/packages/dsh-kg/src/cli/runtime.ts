@@ -5,7 +5,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local'
 import { profileConnectionSettings, type CliProfileOptions } from './profile-settings.js'
 import { resolveConfig } from '../config.js'
-import { discoverConnection, platformConnectionPaths, type DiscoverConnectionOptions } from '../connection/discovery.js'
+import { discoverConnection, editionDiscovery, platformConnectionPaths, type DiscoverConnectionOptions } from '../connection/discovery.js'
 import type { KgConnectionManagerDeps } from '../connection/manager.js'
 import { KgConnectionStore } from '../connection/store.js'
 
@@ -17,7 +17,7 @@ export interface CliDiscoveryOptions {
 
 /** The live local services consumed by the command-line interface. */
 export interface CliRuntime {
-  readonly store: KgConnectionStore
+  readonly store: Pick<KgConnectionStore, 'load' | 'save'>
   readonly discovery: {
     discover(signal: AbortSignal, options?: CliDiscoveryOptions): ReturnType<typeof discoverConnection>
   }
@@ -111,6 +111,18 @@ async function activatedLayer(factory: () => CliRuntimeLayer & PromiseLike<CliRu
 
 /** Start short-lived local settings and credential providers under the shared DSH home. */
 export async function createCliRuntime(options: CliProfileOptions = {}): Promise<CliRuntime> {
+  const fs = runtimeFileSystem()
+  const edition = editionDiscovery(process.env, fs)
+  if (edition) {
+    return {
+      store: {
+        load: async () => undefined,
+        async save() { throw new Error('dsh-kg: edition connections are read-only') },
+      },
+      discovery: { discover: edition },
+      dispose: async () => {},
+    }
+  }
   const ctx = new Context()
   const dshHome = options.dshHome ?? process.env.DSH_HOME
   const providerConfig = { watch: false, ...(dshHome === undefined ? {} : { dshHome }) }
@@ -136,7 +148,6 @@ export async function createCliRuntime(options: CliProfileOptions = {}): Promise
     },
   })
 
-  const fs = runtimeFileSystem()
   const defaults = resolveConfig({})
   if (defaults.mode !== 'local') throw new Error('dsh-kg: local discovery defaults are unavailable')
   return {

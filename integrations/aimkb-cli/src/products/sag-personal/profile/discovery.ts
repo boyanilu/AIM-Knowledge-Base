@@ -56,6 +56,20 @@ async function descriptorOrigin(file: string, optional: boolean): Promise<string
 export async function discoverLocalOrigin(environment: NodeJS.ProcessEnv): Promise<string> {
   try {
     const port = environment.SAG_DESKTOP_PORT ?? environment.SAG_DESKTOP_API_PORT;
+    const edition = environment.AIM_EDITION_ID;
+    if (edition !== undefined) {
+      const file = environment.SAG_DSH_CONNECTION_FILE;
+      const origin = localOrigin(environment.SAG_DSH_PUBLIC_URL);
+      if (!edition || !file || origin !== "http://127.0.0.1:" + port ||
+          port !== environment.SAG_DESKTOP_API_PORT || await descriptorOrigin(file, false) !== origin)
+        throw new Error();
+      const response = await fetch(origin + "/api/v1/system/health", {
+        redirect: "error", signal: AbortSignal.timeout(5000),
+      });
+      const health = await response.json();
+      if (!response.ok || health?.status !== "ok" || health.edition !== edition) throw new Error();
+      return origin;
+    }
     if (port !== undefined) {
       if (!/^[1-9]\d{0,4}$/u.test(port)) throw new Error();
       return localOrigin("http://127.0.0.1:" + port);
@@ -68,7 +82,9 @@ export async function discoverLocalOrigin(environment: NodeJS.ProcessEnv): Promi
     // URL, JSON and filesystem errors can contain credentials or private paths.
     throw new CliError("CONFIG_CONFLICT", "Cannot determine a trusted local SAG address", {
       exitCode: exitCodes.configConflict,
-      hint: "Check the desktop port and SAG connection export or select a saved profile.",
+      hint: environment.AIM_EDITION_ID !== undefined
+        ? "Restart this edition and check its connection export and API port."
+        : "Check the desktop port and SAG connection export or select a saved profile.",
     });
   }
 }

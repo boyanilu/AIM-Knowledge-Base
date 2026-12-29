@@ -224,6 +224,10 @@ export async function runCli(argv: readonly string[], io: CliIo, dependencies: C
     io.stdout(HELP)
     return 0
   }
+  if (command.kind === 'setup' && process.env.AIM_EDITION_ID !== undefined) {
+    io.stderr('当前版本由启动器指定连接，请启动对应后端后运行 dsh-kg doctor。\n')
+    return 1
+  }
 
   let runtime: CliRuntime | undefined
   let code = 1

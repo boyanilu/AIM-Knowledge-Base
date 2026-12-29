@@ -7,7 +7,7 @@ import type {} from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
 import { Config, resolveConfig, type Config as PluginConfig, type ResolvedEmbeddedConfig, type ResolvedLocalConfig } from './config.js'
-import { discoverConnection, platformConnectionPaths } from './connection/discovery.js'
+import { discoverConnection, editionDiscovery, platformConnectionPaths } from './connection/discovery.js'
 import { connectionEditor } from './connection/editor.js'
 import { KgConnectionManager } from './connection/manager.js'
 import type { KgLocalSettings } from './connection/types.js'
@@ -73,12 +73,14 @@ async function applyLocal(ctx: Context, config: ResolvedLocalConfig, connection:
       urls: url ? [url] : config.discoveryUrls,
       fetch: (endpoint, init) => fetch(endpoint, { ...init, redirect: 'error' }),
     }, signal)
+    const edition = editionDiscovery(process.env, ctx.fs)
     const manager = new KgConnectionManager({
-      store, discover,
+      store: edition ? { load: async () => undefined } : store,
+      discover: edition ?? discover,
       requestTimeoutMs: config.requestTimeoutMs,
-      readyCacheTtlMs: config.connectionCacheTtlMs,
+      readyCacheTtlMs: edition ? 0 : config.connectionCacheTtlMs,
     })
-    ctx.inject(['connection'], scope => {
+    if (!edition) ctx.inject(['connection'], scope => {
       scope.connection.fetch?.register(connectionEditor({
         store, discover, timeoutMs: config.requestTimeoutMs, onSaved: () => manager.invalidate(),
       }))
