@@ -1,19 +1,19 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { childEnv, editionPlan } from "../edition.mjs";
+import { childEnv, editionPlan, localModels } from "../edition.mjs";
 
 const script = fileURLToPath(new URL("../edition.mjs", import.meta.url));
 const run = promisify(execFile);
 async function temporary(t) {
-  const home = await mkdtemp(path.join(tmpdir(), "aim-edition-"));
+  const home = await mkdtemp(path.join(await realpath(tmpdir()), "aim-edition-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   return home;
 }
@@ -39,12 +39,32 @@ test("one profile selects each origin, storage directory and local client", () =
   assert.deepEqual(editionPlan("a"), plans[1]);
 });
 
+test("desktop and plugins use the selected public configuration and the same edition root", () => {
+  const plans = ["default", "a", "b"].map(id => editionPlan(id, { desktop: true, dsh: true }));
+  assert.deepEqual(plans.map(plan => plan.profile.features), [[], [], ["pcd"]]);
+  assert.deepEqual(plans.slice(1).map(p => [p.profile.web, p.profile.agent]), [
+    ["火箭知识库", "火箭设计智能体"], ["飞机制造工艺知识库", "钻铆工艺智能体"],
+  ]);
+  assert.equal(new Set(plans.flatMap(p => [p.webPort, p.apiPort, p.dshPort])).size, 9);
+  for (const plan of plans) {
+    const ordinary = editionPlan(plan.id);
+    assert.equal(plan.root, ordinary.root);
+    assert.deepEqual(plan.clientEnv, ordinary.clientEnv);
+    assert.equal(plan.webEnv.SAG_DESKTOP_BUILD, "true");
+    assert.equal(plan.webEnv.SAG_EDITION_FILE, plan.apiEnv.SAG_EDITION_FILE);
+    assert.equal(plan.apiEnv.SAG_EDITION_FILE, plan.clientEnv.SAG_EDITION_FILE);
+    assert.equal(plan.apiEnv.SAG_EDITION_FILE, path.resolve(path.dirname(script), "../editions", plan.id, "profile.json"));
+  }
+  assert.throws(() => editionPlan("a", { dsh: true, "dsh-port": "8963" }), /different ports/);
+});
+
 test("switching editions does not inherit a backend, port, credential or CLI profile", () => {
   const inherited = {
     PATH: "/bin", SAG_DATABASE_URL: "previous", Sag_Data_Dir: "previous", SAG_SECRET_KEY: "previous",
     SAG_SAG_VECTOR_PROVIDER: "es", SAG_TOKEN: "previous", SAG_PROFILE: "previous",
     NEXT_PUBLIC_API_BASE: "previous", DSH_HOME: "previous", KG_DSH_CONNECTION_FILE: "previous",
     AIM_EDITION_ID: "previous", SAG_DESKTOP_PORT: "8000",
+    OPENAI_API_KEY: "previous", DEEPSEEK_API_KEY: "previous", OLLAMA_HOST: "previous",
   };
   const plan = editionPlan("b", { "web-port": "3189", "api-port": "8189" });
   assert.equal(plan.clientEnv.SAG_DESKTOP_API_PORT, "8189");
@@ -56,6 +76,35 @@ test("switching editions does not inherit a backend, port, credential or CLI pro
   assert.equal(inherited.SAG_DESKTOP_PORT, "8000");
 });
 
+test("only the selected library may opt into local model servers without forwarding .env", async t => {
+  const home = await temporary(t);
+  const plan = editionPlan("b", { "data-home": home });
+  const models = path.join(home, "local models");
+  await mkdir(path.join(models, "manifests"), { recursive: true });
+  await mkdir(plan.root);
+  const file = path.join(plan.root, ".env");
+  const marker = path.join(plan.root, ".edition");
+  const configure = url => writeFile(file, [
+    "SAG_LLM_API_KEY=private",
+    "AIM_OLLAMA_LLM_DIR='" + models + "'",
+    "SAG_LLM_BASE_URL=" + url,
+  ].join("\n"));
+  assert.deepEqual(localModels(plan), []);
+  await configure("http://127.0.0.1:16540/v1");
+  await writeFile(marker, "a");
+  assert.throws(() => localModels(plan), /private configuration/);
+  await writeFile(marker, "b");
+  const servers = localModels(plan);
+  assert.equal(servers.length, 1);
+  assert.equal(servers[0].env.OLLAMA_HOST, "127.0.0.1:16540");
+  assert.equal(servers[0].env.OLLAMA_MODELS, models);
+  assert.ok(!JSON.stringify(servers).includes("private"));
+  await configure(plan.apiUrl + "/v1");
+  assert.throws(() => localModels(plan), /dedicated ports/);
+  await configure("https://example.com/v1");
+  assert.throws(() => localModels(plan), /loopback URL/);
+});
+
 test("env is read-only, including in an empty custom home", async t => {
   const home = await temporary(t);
   const { stdout } = await run(process.execPath, [script, "env", "a", "--data-home", home]);
@@ -65,22 +114,29 @@ test("env is read-only, including in an empty custom home", async t => {
   assert.deepEqual(await readdir(home), []);
 });
 
-test("unsupported editions, features and invalid ports fail before any startup", async t => {
+test("new profiles work without a branch, invalid profiles and ports fail before startup", async t => {
   for (const id of ["", "A", "../a", "unknown"]) assert.throws(() => editionPlan(id));
   for (const value of ["0", "65536", "8000x", "-1"]) {
     assert.throws(() => editionPlan("a", { "web-port": value }));
   }
   assert.throws(() => editionPlan("a", { "api-port": "3000", "web-port": "3000" }));
   const repo = await temporary(t);
-  const profile = path.join(repo, "editions/a/profile.json");
+  const profile = path.join(repo, "editions/site-3/profile.json");
   const copy = path.join(repo, "scripts/edition.mjs");
   await mkdir(path.dirname(profile), { recursive: true });
   await mkdir(path.dirname(copy));
   await copyFile(script, copy);
-  const base = { id: "a", web: "A", agent: "Agent", slogan: "Hello", features: [] };
-  for (const change of [{ id: "b" }, { features: ["pcd"] }, { features: ["x", "x"] }, { agent: "" }]) {
+  await copyFile(path.join(path.dirname(script), "edition-profile.cjs"), path.join(repo, "scripts/edition-profile.cjs"));
+  const base = { id: "site-3", web: "新知识库", agent: "Agent", slogan: "Hello", features: [] };
+  await writeFile(profile, JSON.stringify(base));
+  const { stdout } = await run(process.execPath, [copy, "env", base.id]);
+  const client = JSON.parse(stdout);
+  assert.equal(client.AIM_EDITION_ID, base.id);
+  assert.equal(client.SAG_DSH_CONNECTION_FILE, path.join(repo, ".data/editions/site-3/connection.json"));
+  for (const change of [{ id: "b" }, { features: ["unknown"] }, { features: ["pcd", "pcd"] }, { agent: "" },
+    { token: "not-a-public-property" }]) {
     await writeFile(profile, JSON.stringify({ ...base, ...change }));
-    await assert.rejects(run(process.execPath, [copy, "dev", "a"]), /Invalid profile/);
+    await assert.rejects(run(process.execPath, [copy, "dev", base.id]), /Invalid profile/);
   }
   assert.deepEqual((await readdir(repo)).sort(), ["editions", "scripts"]);
 });

@@ -38,13 +38,11 @@ from sag_api.services.agent_domain import (
 )
 from sag_api.services.image_evidence import image_matches_current
 from sag_api.services.image_retrieval import VISUAL_MATCHES
-from sag_api.services.pcd_service import visible_pcd_sources
 from sag_api.services.retrieval_service import publication_snapshot
 from sag_api.tools import ToolContext as HostToolContext
 from sag_api.tools import ToolRegistry
 from sag_api.tools.builtin import WebSearchTool
 from sag_api.tools.mcp import open_agent_mcp_tools
-from sag_api.tools.pcd import PCD_TOOL, is_pcd_lookup
 
 AGENT_MAX_STEPS = 4
 log = get_logger("agent_service")
@@ -157,12 +155,18 @@ async def generate_stream(
     handle = None
     terminal = False
 
-    pcd_lookup = not plan.attachments and is_pcd_lookup(plan.query) and tool_registry.has(PCD_TOOL)
+    pcd_lookup = False
+    if not plan.attachments and settings.has_feature("pcd") and tool_registry.has(PCD_TOOL):
+        from sag_api.tools.pcd import is_pcd_lookup
+
+        pcd_lookup = is_pcd_lookup(plan.query)
     knowledge_only = knowledge_only or pcd_lookup
     pcd_verified = False
 
     async def turn_sources(session):
         if pcd_lookup and not plan.source_ids and agent.is_default:
+            from sag_api.services.pcd_service import visible_pcd_sources
+
             return await visible_pcd_sources(session)
         resolved = await resolve_sources(session, agent, plan.source_ids)
         if pcd_lookup and plan.source_ids and set(plan.source_ids) != {s.id for s in resolved}:
@@ -193,6 +197,7 @@ async def generate_stream(
         image_turn=image_turn,
         image_generation=getattr(runtime_settings, "active_vector_generation", None),
         resolve_visible_sources=current_sources,
+        explicit_source_scope=bool(plan.source_ids),
     )
     sources_changed = False
 
@@ -320,6 +325,7 @@ async def generate_stream(
                     "按入刀、中间、出刀的次序传入厚度。"
                     "查历史 PCD 或历史工况默认 all，只有明确要求旧版时才查 historical。"
                     "仅按工具的匹配行回答，列明文号、页码和工况行号。没有精确命中时不得放宽条件或近似推断。"
+                    "逐行按 layers 判断层数。只有入刀和出刀两层时写双层，含中间层时才写三层。"
                     "材料不限层位时用 identifier 查一次，不能按层位相加。"
                     "只问数量时直接给出 document_count 和 row_count 总数。"
                     "明细是分页的，不得据此推断其他页的版次或状态。"
@@ -577,6 +583,7 @@ async def generate_stream(
 
 # --- 已外迁至 agent_tooling，在此重新导出，对外接口不变 ---
 from sag_api.services.agent_tooling import (  # noqa: E402
+    PCD_TOOL,
     AgentStreamEvent,
     _adapt_tool,
     _append_current_scene,

@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from sag_api.core.edition import bind_edition
+from sag_api.core.edition import EditionProfile, bind_edition
 from sag_api.core.embedding_policy import same_embedding_origin
 from sag_api.core.model_providers import ModelProviderId, get_model_provider
 from sag_api.core.paths import absolute_path
@@ -84,11 +84,18 @@ def normalize_jev_endpoint(value: str | None) -> str | None:
 
 class Settings(BaseSettings):
     _active_data_dir: str | None = PrivateAttr(default=None)
-    _edition_id: str | None = PrivateAttr(default=None)
+    _edition: EditionProfile | None = PrivateAttr(default=None)
+
+    @property
+    def edition(self) -> EditionProfile | None:
+        return self._edition
 
     @property
     def edition_id(self) -> str | None:
-        return self._edition_id
+        return self._edition.id if self._edition else None
+
+    def has_feature(self, feature: str) -> bool:
+        return self._edition is not None and feature in self._edition.features
 
     model_config = SettingsConfigDict(
         env_prefix="SAG_",
@@ -236,6 +243,8 @@ class Settings(BaseSettings):
     # 协议、路由规则和技术默认值统一由 model_providers 注册表维护。
     llm_provider: ModelProviderId = _DEFAULT_LLM_PROVIDER.id
     llm_base_url: str | None = _DEFAULT_LLM_PROVIDER.default_base_url
+    # Opt in only at this exact OpenAI-compatible endpoint.
+    ollama_base_url: str | None = None
     llm_api_key: str | None = None
     # Keep the implicit runtime default stable for existing env-only deployments.
     # New setup forms and provider presets explicitly save the current model.
@@ -658,8 +667,11 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    profile = os.environ.get("SAG_EDITION_FILE")
+    if "AIM_EDITION_ID" in os.environ and not profile:
+        raise RuntimeError("已指定版本，但缺少版本配置文件。")
     settings = Settings()
-    settings._edition_id = bind_edition(settings, os.environ.get("SAG_EDITION_FILE"))
+    settings._edition = bind_edition(settings, profile)
     return settings
 
 

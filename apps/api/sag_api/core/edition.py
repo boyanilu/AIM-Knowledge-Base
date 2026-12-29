@@ -2,23 +2,39 @@
 
 from __future__ import annotations
 
-import json
 import os
-import re
 import secrets
+from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import unquote
 
 from filelock import FileLock
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy.engine import make_url
 
 from sag_api.core.errors import ValidationError
-from sag_api.core.paths import absolute_path, resolved_path
+from sag_api.core.paths import absolute_path, resolved_path, source_location
 
 if TYPE_CHECKING:
     from sag_api.core.config import Settings
+
+
+# Public correlation only. A stale connection file must not direct a client to
+# another library that later reuses the same edition and port.
+INSTANCE_ID = secrets.token_hex(16)
+_Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+class EditionProfile(BaseModel, frozen=True, extra="forbid"):
+    """Only public, process-wide product settings belong in a profile."""
+
+    id: str = Field(pattern=r"^[a-z][a-z0-9-]{0,31}$")
+    web: _Label
+    agent: _Label
+    slogan: _Label
+    features: tuple[Literal["pcd"], ...] = Field(max_length=1)
 
 
 def in_edition(path: str | Path) -> bool:
@@ -60,8 +76,16 @@ def _check_local(path: Path) -> None:
 
 
 def _check_engine(directory: Path) -> None:
-    for path in (directory, directory / "lancedb", directory / "vector-generations", *directory.glob("sag.db*")):
+    clients = directory / "client-access"
+    for path in (
+        directory, directory / "octx", directory / "vector-generations", *directory.glob("sag.db*"),
+        clients, clients / "authority.key", clients / "authority.lock", *clients.glob("sessions.sqlite*"),
+    ):
         _check_local(path)
+    for base in (directory / "lancedb", *(directory / "vector-generations").glob("*")):
+        _check_local(base)
+        for table in base.glob("*.lance"):
+            _check_local(table)
 
 
 def _check_paths(settings: Settings, root: Path) -> None:
@@ -84,6 +108,7 @@ def _check_paths(settings: Settings, root: Path) -> None:
         ".env",
         "connection.json",
         "logs",
+        "desktop",
         "dsh",
         "aimkb",
         ".storage-upgrades",
@@ -98,7 +123,7 @@ def _check_paths(settings: Settings, root: Path) -> None:
     _check_engine(root / "engine")
 
 
-def bind_edition(settings: Settings, profile: str | None) -> str | None:
+def bind_edition(settings: Settings, profile: str | None) -> EditionProfile | None:
     """The launcher selects an empty or previously bound directory as the working directory."""
     if profile is None:
         _check_unbound(settings)
@@ -107,15 +132,15 @@ def bind_edition(settings: Settings, profile: str | None) -> str | None:
     path = Path(profile)
     if not path.is_absolute() or path.name != "profile.json":
         raise RuntimeError("缺少有效的版本配置文件。")
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = EditionProfile.model_validate_json(path.read_bytes())
+    except (ValueError, OSError):
+        raise RuntimeError("版本配置无效，请检查名称、标识和功能。") from None
     edition = path.parent.name
     root = Path.cwd()
     if (
-        not isinstance(data, dict)
-        or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", edition)
-        or data.get("id") != edition
+        data.id != edition
         or os.environ.get("AIM_EDITION_ID", edition) != edition
-        or data.get("features") != []
         or root.name != edition
         or root.resolve() != root
         or in_edition(root.parent)
@@ -130,7 +155,56 @@ def bind_edition(settings: Settings, profile: str | None) -> str | None:
             stream.write(edition + "\n")
     if marker.read_text(encoding="utf-8").strip() != edition:
         raise RuntimeError("知识库版本标识不匹配，已停止启动。")
-    return edition
+    return data
+
+
+def check_document_paths(upload_dir: str, records: Iterable[tuple[str, str]]) -> None:
+    """A copied database can still point at the original installation's files."""
+    for source_id, recorded in records:
+        try:
+            _, original = source_location(upload_dir, source_id, recorded)
+        except (TypeError, ValueError) as error:
+            raise RuntimeError("知识库原件路径不属于本版信源，请核对迁移目录。") from error
+        _check_local(original)
+
+
+def check_job_paths(upload_dir: str, records: Iterable[tuple[str | None, dict, bool]]) -> None:
+    """Old jobs can resume parsing or remove candidates even after a document moves."""
+    root = absolute_path(upload_dir)
+    for source_id, payload, deleting_source in records:
+        if deleting_source:
+            # DELETE_SOURCE keeps target_source_id after the FK is cleared.
+            target_id = payload.get("target_source_id")
+            if source_id and target_id and target_id != source_id:
+                raise RuntimeError("历史任务删除目标与信源不符，请核对迁移目录。")
+            source_id = source_id or target_id
+        artifact = payload.get("input_artifact") or {}
+        request = payload.get("process_request") or {}
+        original = (request.get("source") or {}).get("original_file") or {}
+        files = (
+            payload.get("previous_storage_path"), artifact.get("path"), artifact.get("directory"),
+            original.get("path"), (payload.get("parsed_artifact") or {}).get("path"),
+            (payload.get("document_parser") or {}).get("cache_path"),
+            *(payload.get("artifact_paths") or []),
+        )
+        directories = payload.get("candidate_directories") or []
+        for index, value in enumerate((*files, *directories)):
+            if not value:
+                continue
+            try:
+                if not isinstance(value, str) or ".." in Path(value).parts:
+                    raise ValueError
+                if source_id is None:
+                    target = absolute_path(value)
+                    if len(target.relative_to(root).parts) < 2:
+                        raise ValueError
+                else:
+                    base, target = source_location(upload_dir, source_id, value)
+                    if target == base and not (deleting_source and index >= len(files)):
+                        raise ValueError
+            except (TypeError, ValueError) as error:
+                raise RuntimeError("历史任务路径不属于本版信源，请核对迁移目录。") from error
+            _check_local(target)
 
 
 @contextmanager

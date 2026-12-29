@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, DocumentRestartRequiredError, NotFoundError, ValidationError
 from sag_api.core.paths import absolute_path, long_path, resolved_path, storage_id
 from sag_api.db.base import new_id
@@ -33,7 +34,6 @@ from sag_api.sag.operations import OperationResult, ProcessSourceRequest, docume
 from sag_api.services.document_image_artifacts import image_checkpoint_matches
 from sag_api.services.document_image_artifacts import published_asset_image as published_asset_image
 from sag_api.services.document_images import image_checkpoint, owns_image_phase, vector_target
-from sag_api.services.pcd_service import prepare_pcd_index, replace_pcd_index
 from sag_api.services.settings_service import document_vector_publication
 from sag_api.services.source_operation_service import touch_source_revision
 from sag_api.services.source_version_files import copy_markdown_images
@@ -204,8 +204,6 @@ async def ingest_content(
 
 
 def _document_upload_root(document: Document) -> Path:
-    from sag_api.core.config import settings
-
     return Path(settings.upload_dir) / storage_id(document.source_id)
 
 
@@ -973,7 +971,11 @@ async def reconcile_document_receipt(
 
     from sag_api.services.universe_service import universe_refresh_transaction
 
-    pcd = await prepare_pcd_index(document, job)
+    pcd = None
+    if settings.has_feature("pcd"):
+        from sag_api.services.pcd_service import prepare_pcd_index, replace_pcd_index
+
+        pcd = await prepare_pcd_index(document, job)
     async with document_vector_publication(session, admitted_writer=lease_lost is not None):
         bound = job.payload.get("vector_target")
         runtime = getattr(engine_manager, "settings", None)

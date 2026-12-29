@@ -68,7 +68,7 @@ def test_lock_key_and_restored_engine_remain_local(edition, tmp_path):
     from sag_api.upgrades.types import StorageUpgradeError
 
     settings, profile = edition
-    settings._edition_id = bind_edition(settings, profile)
+    settings._edition = bind_edition(settings, profile)
     _initialize_windows_profile(Path.cwd())
     assert not Path(".env").exists()
     with edition_session(settings):
@@ -91,7 +91,7 @@ def test_source_overrides_cannot_reopen_marked_storage(edition, tmp_path):
     from sag_api.sag.config_builder import build_engine_config
 
     settings, profile = edition
-    settings._edition_id = bind_edition(settings, profile)
+    settings._edition = bind_edition(settings, profile)
     other = tmp_path / "b"
     other.mkdir()
     (other / ".edition").write_text("b")
@@ -107,6 +107,73 @@ def test_source_overrides_cannot_reopen_marked_storage(edition, tmp_path):
     assert shared.read_bytes() == b"foreign database"
 
 
+async def _check_pcd(client, root: Path, source_id: str):
+    """Check both the public surface and the physical tables of the running edition."""
+    from sqlalchemy import inspect
+
+    from sag_api.core.db import engine
+    from sag_api.main import app
+    from sag_api.tools import registry
+    from tests.test_ask_stream import ToolSchemaLLM
+
+    enabled = root.name == "b"
+    prefix = "manufacturing/pcd"
+    tool = "search_pcd_conditions"
+    assert registry.has(tool) is enabled
+    assert ("sag_api.db.models.pcd" in sys.modules) is enabled
+    async with engine.connect() as connection:
+        tables = await connection.run_sync(lambda conn: inspect(conn).get_table_names())
+    assert {t for t in tables if t.startswith("pcd_")} == (
+        {"pcd_indexes", "pcd_conditions", "pcd_references"} if enabled else set()
+    )
+    paths = {p for p in app.openapi()["paths"] if p.startswith(f"/api/v1/{prefix}/")}
+    expected = {"index", "search", "{source_id}/{index_id}/page"} if enabled else set()
+    assert paths == {f"/api/v1/{prefix}/{suffix}" for suffix in expected}
+    connection = json.loads((root / "connection.json").read_text(encoding="utf-8"))
+    headers = {"authorization": "Bearer " + connection["accessToken"]}
+    for auth in ({}, headers):
+        search = await client.post(f"{prefix}/search", headers=auth, json={"source_ids": [source_id]})
+        assert search.status_code == (200 if enabled else 404)
+        if enabled:
+            assert search.json()["row_count"] == 0
+    index = await client.post(f"{prefix}/index", json={"source_id": source_id}, headers=headers)
+    page = await client.get(f"{prefix}/{source_id}/missing/page", headers=headers)
+    assert index.status_code == page.status_code == (401 if enabled else 404)
+    if enabled:
+        assert (await client.post(f"{prefix}/search", headers=headers, json={})).status_code == 422
+        assert (await client.post(f"{prefix}/search", json={})).status_code == 200
+        assert (await client.patch(f"sources/{source_id}", json={"hidden": True})).is_success
+        scope = {"source_ids": [source_id]}
+        assert (await client.post(f"{prefix}/search", headers=headers, json=scope)).status_code == 404
+        assert (await client.post(f"{prefix}/search", json=scope)).status_code == 200
+        assert (await client.patch(f"sources/{source_id}", json={"hidden": False})).is_success
+
+    # A manufacturing number enables only local exact lookup on B. Neither edition
+    # should send that tool or its instructions on ordinary questions.
+    app.state.llm = llm = ToolSchemaLLM()
+    agent = (await client.get("agents/default")).json()
+    for query, exact in (
+        ("根据知识库解释钻铆时如何避免 2024-T3 材料腐蚀", False),
+        ("查 PCD 设备 R-020-L01", enabled),
+    ):
+        base = f"agents/{agent['id']}/threads"
+        thread = (await client.post(base, json={})).json()
+        reply = await client.post(f"{base}/{thread['id']}/ask", json={"query": query, "web_enabled": True})
+        assert reply.status_code == 200
+        request = llm.requests[-1]
+        names = [entry["function"]["name"] for entry in request.tools]
+        system = next(m.content for m in request.messages if m.role == "system")
+        assert (tool in system) is exact
+        if exact:
+            assert names == [tool]
+            assert request.tool_choice == {"type": "function", "function": {"name": tool}}
+            assert request.metadata["web_enabled"] is False
+            assert "未完成 PCD 精确检索" in reply.text
+        else:
+            assert tool not in names and "search_context" in names
+            assert request.metadata["web_enabled"] is True
+
+
 async def _exercise_api():
     """Runs in an isolated interpreter so settings, engines and startup are real."""
     import httpx
@@ -118,7 +185,16 @@ async def _exercise_api():
     async with app.router.lifespan_context(app), httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://local/api/v1/",
     ) as client:
-        assert (await client.get("system/health")).json() == {"status": "ok", "edition": root.name, "features": []}
+        health = (await client.get("system/health")).json()
+        connection = json.loads((root / "connection.json").read_text(encoding="utf-8"))
+        assert len(connection["instanceId"]) == 32
+        assert health == {
+            "status": "ok", "edition": root.name, "features": ["pcd"] if root.name == "b" else [],
+            "instanceId": connection["instanceId"],
+        }
+        wrong = await client.post("auth/login", headers={"X-AIM-Edition": other.name}, json={"name": "Wrong user"})
+        assert wrong.status_code == 409
+        client.headers["X-AIM-Edition"] = root.name
         token = (await client.post("auth/login", json={"name": "Same user"})).json()["access_token"]
         client.headers["authorization"] = "Bearer " + token
         record = root / "source-id"
@@ -133,6 +209,7 @@ async def _exercise_api():
         sources = (await client.get("sources")).json()
         assert [(s["id"], s["description"]) for s in sources] == [(record.read_text(), root.name)]
         assert (await client.get("sources/" + record.read_text())).status_code == 200
+        await _check_pcd(client, root, record.read_text())
         if (other / "source-id").exists():
             assert (await client.get("sources/" + (other / "source-id").read_text())).status_code == 404
             foreign = json.loads((other / "connection.json").read_text(encoding="utf-8"))

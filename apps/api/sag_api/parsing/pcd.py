@@ -7,6 +7,7 @@ import re
 import threading
 import unicodedata
 from bisect import bisect
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -73,6 +74,21 @@ class Sheet:
     drawings: set[str] = field(default_factory=set)
     references: set[tuple[str, str]] = field(default_factory=set)
     rows: list[Condition] = field(default_factory=list)
+
+
+def _control_refs(value: str) -> set[str]:
+    value = re.sub(r"CPS\s+(?=\d)", "CPS", identifier(value))
+    return {code for code in _REF.findall(value) if len(code) <= 128} if _REF.match(value) else set()
+
+
+def _check_controls(sheet: Sheet) -> Sheet:
+    # The search result exposes one reference per control. Retain repeated
+    # identical pairs, but never guess which of two conflicting numbers applies.
+    counts = Counter(item for item, _ in sheet.references)
+    if len(counts) < len(sheet.references):
+        sheet.references = {(item, code) for item, code in sheet.references if counts[item] == 1}
+        sheet.incomplete = True
+    return sheet
 
 
 def _layer(cell: str) -> Layer:
@@ -194,7 +210,7 @@ def _text_sheet(pdf, filename: str, digest: str) -> Sheet | None:
 
     for line in lines[end:]:
         value = "".join(c["text"] for c in line["chars"] if c["x0"] > page.width * 0.65)
-        if not (ref := _REF.match(identifier(value))) or len(ref[0]) > 128:
+        if not (refs := _control_refs(value)):
             continue
         band = slot(line)
         if 0 < band < len(borders):
@@ -211,14 +227,14 @@ def _text_sheet(pdf, filename: str, digest: str) -> Sheet | None:
         if len(near) <= 2:
             for word in near:
                 if 0 < len(item := identifier(word["text"])) <= 64:
-                    sheet.references.add((item, ref[0]))
+                    sheet.references.update((item, ref) for ref in refs)
     if len(pdf.pages) > 1:
         history = identifier(pdf.pages[1].extract_text()).replace(" ", "")
         if "历史记录(已替代)" in history:
             sheet.revision_state = "historical"
         elif "档案状态当前记录" in history:
             sheet.revision_state = "current"
-    return sheet
+    return _check_controls(sheet)
 
 
 # PDFium cannot render pages concurrently in one process.
@@ -312,8 +328,7 @@ def _ocr_sheet(markdown: str, filename: str, digest: str, page=None) -> Sheet:
         row = rows[i]
         if len(row) != 4 or identifier(row[2]).replace(" ", "") != "相应CPS":
             continue
-        ref = _REF.match(identifier(row[3]))
-        if not ref or len(ref[0]) > 128:
+        if not (refs := _control_refs(row[3])):
             continue
         # Extend the link only across rows covered by both merged cells.
         span = cells[i][2].get("rowspan", "1")
@@ -324,8 +339,8 @@ def _ocr_sheet(markdown: str, filename: str, digest: str, page=None) -> Sheet:
             continue
         for covered in group:
             if 0 < len(item := identifier(covered[0])) <= 64:
-                sheet.references.add((item, ref[0]))
-    return sheet
+                sheet.references.update((item, ref) for ref in refs)
+    return _check_controls(sheet)
 
 
 def extract_sheet(path: str, filename: str, markdown: str, expected_sha256: str | None = None) -> Sheet | None:

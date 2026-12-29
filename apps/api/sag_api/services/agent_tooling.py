@@ -41,9 +41,9 @@ from sag_api.services.image_evidence import image_matches_current
 from sag_api.services.retrieval_service import publication_snapshot, published_document_inputs
 from sag_api.tools import ToolContext as HostToolContext
 from sag_api.tools import ToolResult as HostToolResult
-from sag_api.tools.pcd import PCD_TOOL
 
 _repair_answer_image_urls = repair_answer_image_urls
+PCD_TOOL = "search_pcd_conditions"
 _KNOWLEDGE_TOOLS = ["search_context", "get_entity", "read_formula_image"]
 _WEB_TOOLS = ["web_search", "open_webpage"]
 _ALWAYS_TOOLS = ["get_time"]
@@ -342,7 +342,11 @@ class AgentStreamEvent:
 def _enabled_tool_names(agent, *, has_sources: bool = False, knowledge_only: bool = False) -> list[str]:
     persona = agent.persona or {}
     names = persona.get("tools")
-    configured = [name for name in names if isinstance(name, str)] if isinstance(names, list) else []
+    # A saved persona cannot opt ordinary Web turns into the local-only PCD path.
+    configured = (
+        [name for name in names if isinstance(name, str) and name != PCD_TOOL]
+        if isinstance(names, list) else []
+    )
     # 检索是信源挂载带来的基础能力，不应依赖 persona 中是否碰巧保存了 tools 字段。
     knowledge_tools = _KNOWLEDGE_TOOLS if has_sources or getattr(agent, "is_default", False) else []
     if knowledge_only:

@@ -184,10 +184,12 @@ def _replace_connection_file(target: Path, payload: dict[str, object]) -> None:
 
 def _connection_payload(state: DshIntegrationState) -> dict[str, object]:
     from sag_api.core.config import settings
+    from sag_api.core.edition import INSTANCE_ID
 
     return {
         "schemaVersion": 1,
-        "name": "SAG 知识库",
+        **({"instanceId": INSTANCE_ID} if settings.edition else {}),
+        "name": settings.edition.web if settings.edition else "SAG 知识库",
         "apiUrl": f"{settings.dsh_public_url}/api/v1",
         "mcpUrl": f"{settings.dsh_public_url}/mcp/",
         "accessToken": state.token,

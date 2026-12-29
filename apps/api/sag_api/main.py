@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -17,9 +17,9 @@ from sag_api.core.body_limit import RequestBodyLimitMiddleware
 from sag_api.core.chatbot_runtime import CaptureMiddleware
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal, dispose_db, init_db
-from sag_api.core.edition import edition_session
+from sag_api.core.edition import check_document_paths, check_job_paths, edition_session
 from sag_api.core.error_taxonomy import ErrorCode, ErrorLayer, ErrorStage
-from sag_api.core.errors import ApiError
+from sag_api.core.errors import ApiError, ConflictError
 from sag_api.core.logging import RequestContextMiddleware, configure_logging, get_logger
 from sag_api.core.paths import long_path
 from sag_api.sag.config_builder import require_storage_drivers
@@ -57,6 +57,18 @@ async def _runtime(app: FastAPI):
     long_path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
 
     await init_db()
+    if settings.edition is not None:
+        from sqlalchemy import select
+
+        from sag_api.db.models import Document, Job
+        from sag_api.enums import JobType
+
+        async with SessionLocal() as session:
+            paths = await session.execute(select(Document.source_id, Document.storage_path))
+            check_document_paths(settings.upload_dir, paths)
+            jobs = await session.stream(select(Job.source_id, Job.payload, Job.type == JobType.DELETE_SOURCE))
+            async for batch in jobs.partitions(256):
+                check_job_paths(settings.upload_dir, batch)
 
     # 把 DB 里保存的模型配置覆盖到 settings 单例（在构建 LLM/引擎之前）
     from sag_api.services.settings_service import apply_startup_overrides
@@ -98,8 +110,16 @@ async def _runtime(app: FastAPI):
             raise BaseExceptionGroup("application shutdown failed", failures)
 
 
+async def _check_requested_edition(request: Request) -> None:
+    """A browser tab may outlive the server it opened, including on a reused port."""
+    expected = request.headers.getlist("x-aim-edition")
+    if expected and expected != [settings.edition_id]:
+        raise ConflictError("当前知识库与页面版本不一致，请重新打开对应版本。")
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
+        dependencies=[Depends(_check_requested_edition)],
         title=f"{PRODUCT_NAME} API",
         version=__version__,
         summary="开源知识库平台 · 从信息源到知识问答",
@@ -179,7 +199,8 @@ def create_app() -> FastAPI:
 
     @app.get("/", tags=["system"])
     async def root() -> dict:
-        return {"name": PRODUCT_NAME, "version": __version__, "docs": "/docs"}
+        # Personal clients use this protocol identifier when selecting the login flow.
+        return {"name": "SAG", "version": __version__, "docs": "/docs"}
 
     return app
 

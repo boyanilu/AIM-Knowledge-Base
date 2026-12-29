@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from sag_api.core.config import settings
 from sag_api.core.errors import NotFoundError
 from sag_api.tools.base import Tool
 from sag_api.tools.builtin import (
@@ -12,7 +13,6 @@ from sag_api.tools.builtin import (
     SearchContextTool,
     WebSearchTool,
 )
-from sag_api.tools.pcd import SearchPcdConditionsTool
 
 
 class ToolRegistry:
@@ -47,7 +47,10 @@ class ToolRegistry:
 
 registry = ToolRegistry()
 registry.register(SearchContextTool())
-registry.register(SearchPcdConditionsTool())
+if settings.has_feature("pcd"):
+    from sag_api.tools.pcd import SearchPcdConditionsTool
+
+    registry.register(SearchPcdConditionsTool())
 registry.register(ReadFormulaImageTool())
 registry.register(GetEntityTool())
 registry.register(GetTimeTool())

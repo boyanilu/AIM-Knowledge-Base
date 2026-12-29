@@ -117,12 +117,16 @@ async def create_source(
 ) -> Source:
     connector = registry.get(data.connector_kind)
     connector.validate_config(data.config)
-    overrides = data.config.get("engine")
+    config = data.config
+    overrides = config.get("engine")
     if overrides is not None:
         if not isinstance(overrides, dict):
             raise ValidationError("信源的 engine 配置必须是对象")
         if overrides.get("data_dir"):
             check_engine_override(settings, overrides["data_dir"])
+        if settings.edition is not None and "data_dir" in overrides:
+            # Never pin a local directory across a restore or an engine generation change.
+            config = {**config, "engine": {k: v for k, v in overrides.items() if k != "data_dir"}}
         if "language" in overrides and overrides["language"] not in ("zh", "en"):
             raise ValidationError("信源的 engine.language 仅支持 zh 或 en")
     source_type = CONNECTOR_SOURCE_TYPE.get(data.connector_kind, SourceType.DOCUMENT)
@@ -133,7 +137,7 @@ async def create_source(
         source_type=source_type,
         connector_kind=data.connector_kind,
         sag_source_config_id=f"src_{new_id()[:16]}",
-        config=initialize_vector_identity_state(data.config or {}),
+        config=initialize_vector_identity_state(config),
     )
     partition = source.sag_source_config_id
 
