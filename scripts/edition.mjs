@@ -40,7 +40,9 @@ export function editionPlan(id, options = {}) {
     throw new Error("API, Web and DSH require different ports");
   }
   const apiUrl = `http://${host}:${apiPort}`;
-  const webUrl = `http://${host}:${webPort}`;
+  // Next canonicalizes loopback redirects to localhost. Keep the browser,
+  // CORS allowlist and CLI verification page on that same origin.
+  const webUrl = `http://localhost:${webPort}`;
   const home = options["data-home"] ?? path.join(repo, ".data/editions");
   if (!home.trim()) throw new Error("Empty data home");
   const root = path.resolve(home, id);
@@ -296,6 +298,9 @@ async function dev(plan) {
         catch (error) { if (error.code !== "ESRCH") child.kill("SIGTERM"); }
       }
     }
+    // A parent using child_process.fork can keep its IPC channel open after
+    // Electron has closed. The launcher owns no more work at that point.
+    process.channel?.unref();
   }
   function start(command, args, cwd, env, optional = false) {
     const child = spawn(command, args, {

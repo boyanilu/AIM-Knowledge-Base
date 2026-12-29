@@ -31,10 +31,15 @@ export function parseWorkspaceUrl(value: string): { webOrigin: string; appPrefix
 export class WorkspaceProfiles {
   private readonly file: string;
   private readonly directory: string;
-  constructor(directory: string) { this.directory = directory; this.file = path.join(directory, "workspace-profiles.json"); }
+  private readonly localOnly: boolean;
+  constructor(directory: string, localOnly = false) {
+    this.directory = directory;
+    this.file = path.join(directory, "workspace-profiles.json");
+    this.localOnly = localOnly;
+  }
 
   read(): WorkspaceState {
-    if (!existsSync(this.file)) return { schemaVersion: 1, activeId: "local", profiles: [{ ...local }] };
+    if (this.localOnly || !existsSync(this.file)) return { schemaVersion: 1, activeId: "local", profiles: [{ ...local }] };
     const value = JSON.parse(readFileSync(this.file, "utf8")) as WorkspaceState;
     if (value.schemaVersion !== 1 || !Array.isArray(value.profiles) || value.profiles.length > 100) {
       throw new Error("工作区配置版本不受支持，请保留配置并升级应用");
@@ -64,6 +69,7 @@ export class WorkspaceProfiles {
     renameSync(temporary, this.file);
   }
   save(input: RemoteProfileInput): WorkspaceProfile {
+    if (this.localOnly) throw new Error("独立版本仅允许使用本机知识库");
     if (!input || typeof input.name !== "string" || !input.name.trim() || input.name.length > 120 ||
         !["fnos", "standard"].includes(input.deployment)) throw new Error("请填写连接名称与服务器类型");
     const state = this.read(); const endpoint = parseWorkspaceUrl(input.webUrl);
@@ -79,6 +85,7 @@ export class WorkspaceProfiles {
   }
   activate(id: string): void {
     const state = this.read(); if (!state.profiles.some(profile => profile.id === id)) throw new Error("连接不存在");
+    if (this.localOnly) return;
     state.activeId = id; this.write(state);
   }
   remove(id: string): WorkspaceProfile {

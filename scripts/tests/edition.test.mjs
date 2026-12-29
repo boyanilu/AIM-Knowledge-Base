@@ -69,7 +69,7 @@ test("switching editions does not inherit a backend, port, credential or CLI pro
   const plan = editionPlan("b", { "web-port": "3189", "api-port": "8189" });
   assert.equal(plan.clientEnv.SAG_DESKTOP_API_PORT, "8189");
   assert.equal(plan.clientEnv.SAG_DESKTOP_PORT, "8189");
-  assert.equal(plan.webUrl, "http://127.0.0.1:3189");
+  assert.equal(plan.webUrl, "http://localhost:3189");
   for (const values of [plan.apiEnv, plan.clientEnv, plan.webEnv]) {
     assert.deepEqual(childEnv(values, inherited), { PATH: "/bin", ...values });
   }

@@ -13,8 +13,9 @@ function readPort(name: string, fallback: number): number {
 
 export const desktopConfig = {
   apiHost: "127.0.0.1",
-  apiPort: readPort("SAG_DESKTOP_API_PORT", DEFAULT_API_PORT),
-  preferredWebPort: readPort("SAG_DESKTOP_WEB_PORT", DEFAULT_WEB_PORT),
+  // Named installations derive their ports from the edition, independently of shell defaults.
+  get apiPort() { return readPort("SAG_DESKTOP_API_PORT", DEFAULT_API_PORT); },
+  get preferredWebPort() { return readPort("SAG_DESKTOP_WEB_PORT", DEFAULT_WEB_PORT); },
   startupTimeoutMs: 45_000,
   updateCheckDelayMs: 30_000,
   updateCheckIntervalMs: 6 * 60 * 60 * 1000,

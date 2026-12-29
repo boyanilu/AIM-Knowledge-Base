@@ -76,6 +76,31 @@
 
     ReadRegStr $R0 HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
     ReadRegStr $R1 HKCU "${INSTALL_REGISTRY_KEY}" "AIMRoot"
+    ; Each edition has its own registration. A sibling application's
+    ; uninstaller can replace its whole program tree, including any nested
+    ; library. Check the chosen directory and all ancestors for both /D and
+    ; the directory page. Only our own registered flat upgrade is exempt.
+    StrCpy $R4 "$INSTDIR"
+  aimCheckAncestor:
+    System::Call 'kernel32::GetFileAttributesW(w "$R4") i .r0'
+    IntOp $0 $0 & 0x400
+    ${If} $0 != 0
+      Goto aimInvalid
+    ${EndIf}
+    ${If} $R4 != $INSTDIR
+      IfFileExists "$R4\app\resources\app.asar" aimInvalid
+    ${EndIf}
+    ${If} $R4 != $INSTDIR
+    ${OrIf} $R4 != $R0
+    ${OrIf} $R1 != ""
+      IfFileExists "$R4\resources\app.asar" aimInvalid
+    ${EndIf}
+    ${GetParent} "$R4" $R5
+    ${If} $R5 != ""
+    ${AndIf} $R5 != $R4
+      StrCpy $R4 "$R5"
+      Goto aimCheckAncestor
+    ${EndIf}
     ${If} $R0 != ""
       ; Older one-click builds removed their entire program directory. Only
       ; reuse a flat installation if it holds no user storage. Do this check
@@ -127,9 +152,9 @@
     Quit
   aimInvalid:
     ${If} $LANGUAGE == 2052
-      MessageBox MB_OK|MB_ICONSTOP "请选择可写的独立目录。请勿选择现有程序文件夹、链接或含有其他 app 子目录的位置。" /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "请选择可写的独立目录。请勿选择现有应用的安装目录、其子目录或链接。" /SD IDOK
     ${Else}
-      MessageBox MB_OK|MB_ICONSTOP "Select a writable folder outside an existing program folder. Avoid links and unrelated app subfolders." /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "Select a writable folder outside other installation trees. Avoid links and unrelated app subfolders." /SD IDOK
     ${EndIf}
     SetErrorLevel 2
     Quit
