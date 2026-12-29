@@ -1,3 +1,4 @@
 {
-  "repository": "boyanilu/AIM-Knowledge-Base"
+  "repository": "boyanilu/AIM-Knowledge-Base",
+  "skipWindowsForTags": ["v0.0.9"]
 }

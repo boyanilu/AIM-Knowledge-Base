@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.8-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.9-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="许可" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -373,7 +373,9 @@ cd apps/web && npm run build
 
 ### 桌面客户端
 
-正式版发布 CLI 和 DSH 包后会自动构建 Windows x64 安装包，内含 Next.js 工作台和本地 FastAPI 后端。请在 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-*-win-x64.exe`。[桌面版指南](apps/desktop/README.md)介绍安装、更新、数据目录和发布失败后的恢复步骤。
+请从提供 Windows x64 安装包的 [GitHub 正式版](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-*-win-x64.exe`。安装包内含 Next.js 工作台和本地 FastAPI 后端。[桌面版指南](apps/desktop/README.md)介绍安装、更新、数据目录和发布失败后的恢复步骤。
+
+0.0.9 不发布 Windows 安装包，本次桌面更新通道仍指向 [0.0.8](https://github.com/boyanilu/AIM-Knowledge-Base/releases/tag/v0.0.8)。
 
 ### 直接使用 AIM Knowledge Engine
 

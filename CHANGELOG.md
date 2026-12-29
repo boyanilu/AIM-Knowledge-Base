@@ -8,6 +8,19 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+## [0.0.9] - 2026-12-29
+
+### Upgrade notes
+
+- **No Windows installer for 0.0.9.** This release includes source archives, the personal CLI and three DSH packages. The [0.0.8 Windows installer](https://github.com/boyanilu/AIM-Knowledge-Base/releases/tag/v0.0.8) and desktop update channel stay unchanged. The fixes below are available from source.
+- For a source installation, back up your data and configuration, then update the API and Web app together. Upgrading from 0.0.8 keeps `aimlab-sag` 0.1.1 from PyPI and reuses existing libraries and saved conversations without a migration or a full reindex.
+
+### Fixed
+
+- Saved chat citations can open the original text after a snapshot restore when the same source, document version and chunk can be verified. If the original is unavailable, the chat shows any excerpt saved with the answer and warns that it may be incomplete. Refreshing an unchanged answer keeps its preview open (#104).
+- Windows builds from source now bundle verified tokenizer data so local tokenization works without fetching replacement files on first use (#101).
+- Entering a source in exploration mode now shows its first event window on the first click (#102).
+
 ## [0.0.8] - 2026-12-28
 
 ### Upgrade notes

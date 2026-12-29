@@ -11,7 +11,7 @@ import { dshPackages } from './dsh-release-assets.mjs';
 export const MANUAL_CHANNEL = 'desktop-manual-updates';
 const stableTag = /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const repositoryPattern = /^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/;
-const { repository: publicRepository } = JSON.parse(
+const { repository: publicRepository, skipWindowsForTags } = JSON.parse(
   await readFile(new URL('../apps/desktop/release-policy.json', import.meta.url), 'utf8'),
 );
 
@@ -132,6 +132,10 @@ function verifyWindowsAssets(assets, files, checksums, { partial = false } = {})
 // A new build cannot safely replace artifacts from a previous attempt.
 export async function desktopReleaseState(tag, run = gh) {
   const assets = await checkRelease(publicRepository, tag, run);
+  if (skipWindowsForTags.includes(tag)) {
+    if (assets.size !== packageNames.length) throw new Error(`Unexpected Windows assets for ${tag}`);
+    return 'disabled';
+  }
   const channel = await readChannel(publicRepository, run);
   if (!assets.has(manifest)) return 'build';
 
@@ -181,6 +185,7 @@ export async function publishDesktopRelease({ repository: target, tag, assetsDir
   if (typeof target !== 'string' || target.toLowerCase() !== publicRepository.toLowerCase()) {
     throw new Error(`Desktop releases must target ${publicRepository}`);
   }
+  if (skipWindowsForTags.includes(tag)) throw new Error(`Windows publication is disabled for ${tag}`);
   const repository = publicRepository;
   const payload = await prepareWindowsRelease({ assetsDir, repository, tag });
   const channel = await readChannel(repository, run);
