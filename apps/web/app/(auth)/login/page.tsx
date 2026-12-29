@@ -70,9 +70,12 @@ export default function LaunchPage() {
   return (
     <main className="relative flex min-h-[100svh] w-full flex-col px-5 py-5 sm:px-9 sm:py-7">
       <header className="relative z-30 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5" aria-label={productName}>
-          {AIM_DESKTOP ? (
-            <Image src={PRODUCT_ICON} alt="" width={32} height={32} priority className="rounded-full" />
+        <div className="flex min-w-0 items-center gap-2.5" aria-label={productName}>
+          {AIM_DESKTOP || process.env.NEXT_PUBLIC_AIM_EDITION ? (
+            <Image
+              src={PRODUCT_ICON} alt="" width={36} height={36} priority
+              className="size-9 shrink-0 rounded-md bg-white object-contain"
+            />
           ) : (
             <span className="grid size-8 place-items-center rounded-md border bg-background/70 shadow-soft backdrop-blur-md">
               <Sparkles className="size-4" />
@@ -88,7 +91,7 @@ export default function LaunchPage() {
 
       <section className="relative z-20 flex flex-1 items-center justify-center py-8 sm:py-10">
         <div className="w-full max-w-[352px] animate-fade-in text-center">
-          <h1 className="font-display text-3xl font-semibold tracking-normal sm:text-4xl">
+          <h1 className="font-display text-balance text-2xl font-semibold tracking-normal sm:text-3xl">
             {t("hero")}
           </h1>
 

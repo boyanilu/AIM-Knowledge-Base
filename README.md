@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.9-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.10-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -184,7 +184,7 @@ You can also switch the parsing method to **AnyDoc** in settings (or set `SAG_DO
 
 #### Parse PDFs with a local MinerU service
 
-SAG supports a self-hosted MinerU 4.4.6 Tasks API for PDF parsing. See the [MinerU setup guide](docs/mineru-setup.md) for installation, model preparation, service startup, host and Docker configuration, proxy settings, verification, and troubleshooting.
+SAG detects the self-hosted MinerU V1 Tasks API (4.2.3, 4.4.6 and 4.5.6) and the older 3.4.5 API. See the [MinerU setup guide](docs/mineru-setup.md) for installation, the new 4.5 model bundle, host and Docker configuration, and verification.
 
 ### Search and verify the source
 
@@ -195,6 +195,8 @@ Search across sources or restrict the query to selected sources. Without an expl
 The Agent searches the knowledge sources in the current scope, streams the answer, and attaches clickable citations. The same conversation path is also available through an OpenAI-compatible endpoint.
 
 With image embeddings configured, search by image or attach up to four images to a chat message. Send images alone for an explanation or select **Ask about this image** on an earlier upload. Open a figure citation to check its passage or preview the parsed image. Similar figures can come from different documents. See [multimodal search and figure citations (Chinese)](docs/multimodal-qa.md).
+
+The [aircraft manufacturing edition](setup.md) includes [PCD exact search (Chinese)](docs/pcd-search.md) for drilling and riveting records. Filter by document number, fastener, equipment and ordered material layers, then open the PDF page to check the matching row.
 
 Select sources with `@` to narrow a question's knowledge scope. Each question keeps its selected-source badges in conversation history, and Retry reuses that saved scope. The badges show the selected search scope; the answer's citations show the evidence actually used. See [source scope in chat history](docs/chat-source-scope.md).
 
@@ -339,6 +341,8 @@ The central dependency rule is simple: application code reaches the engine throu
 
 ### Local development
 
+Run the [rocket and aircraft manufacturing editions (Chinese)](setup.md) from the same checkout. Each process has its own databases, uploads, indexes and login state.
+
 On Windows, see the [PowerShell startup commands (in Chinese)](docs/startup.md) for the API, Web app and optional MinerU service.
 
 In Bash, start the backend and frontend in separate terminals from the repository root.
@@ -371,9 +375,7 @@ cd apps/web && npm run build
 
 ### Desktop client
 
-For Windows x64, download `AIM-Knowledge-Base-Setup-*-win-x64.exe` from a [GitHub release](https://github.com/boyanilu/AIM-Knowledge-Base/releases) that includes a desktop build. The installer bundles the Next.js workbench and local FastAPI backend. The [desktop guide](apps/desktop/README.md) covers installation, updates, data locations and release recovery.
-
-Version 0.0.9 ships without a Windows installer. The desktop update channel stays on [0.0.8](https://github.com/boyanilu/AIM-Knowledge-Base/releases/tag/v0.0.8) for this release.
+For Windows x64, open the [latest release](https://github.com/boyanilu/AIM-Knowledge-Base/releases/latest) and follow the Windows link to the installer (`AIM-Knowledge-Base-Setup-*-win-x64.exe`) if the release is a patch. After v0.0.9, only maintainer-selected `X.Y.0` releases ship a new installer. It includes the Next.js workbench and local FastAPI backend. See the [desktop guide](apps/desktop/README.md) for installation, updates and data locations.
 
 ### Use AIM Knowledge Engine directly
 

@@ -12,7 +12,7 @@ import { checkReprocess, restartCode, verifyProcessJob } from "./reprocess.js";
 import { SagClient } from "@zleap-ai/sag-sdk/personal";
 import { approveDocumentDelete, DeleteDeclined, reviewDeletion, verifyDeleteReceipt, type DeleteApproval } from "./delete.js";
 import { z } from "zod";
-import { isProfileCredentialRef, type ResolvedConnection } from "../profile/resolve.js";
+import { editionLauncher, isProfileCredentialRef, type ResolvedConnection } from "../profile/resolve.js";
 import { toPersonalCliError, type SagClientOptions } from "./client.js";
 import { httpError, isLoopback } from "./local-api.js";
 import { waitForSubmission, waitSettings } from "./jobs.js";
@@ -96,7 +96,7 @@ function trustedProfile(
   }
   // Pin recovery commands to the original loopback origin even if the desktop
   // publishes a different port or a new default profile is created later.
-  return profileName ? "aimkb --profile " + profileName : "aimkb --url " + connection.url;
+  return editionLauncher(connection) ?? (profileName ? "aimkb --profile " + profileName : "aimkb --url " + connection.url);
 }
 
 export function trustedUserToken(token: SagClientOptions["token"]) {

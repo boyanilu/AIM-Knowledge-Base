@@ -17,6 +17,7 @@ import {
   type KgTextIngest,
 } from './api-client.js'
 import type { KgCapabilityDescriptor } from '../connection/types.js'
+import type { PcdRequest, PcdResponse } from './pcd.js'
 
 /** One search section with an opaque read reference for the model-facing tool. */
 export interface KgEvidence {
@@ -50,6 +51,7 @@ export interface KgGateway {
   listSources(signal: AbortSignal): Promise<readonly KgSource[]>
   createSource(request: CreateSourceRequest, signal: AbortSignal): Promise<KgSource>
   search(request: KgSearchRequest, signal: AbortSignal): Promise<KgGatewaySearchResult>
+  searchPcd(request: PcdRequest, signal: AbortSignal): Promise<PcdResponse>
   read(request: { readonly evidenceRef: string }, signal: AbortSignal): Promise<KgChunk>
   readImage(request: { readonly imageUrl: string; readonly maxBytes: number }, signal: AbortSignal): Promise<KgDownloadedImage>
   readFormula(request: FormulaRequest, signal: AbortSignal): Promise<KgDownloadedImage>
@@ -69,6 +71,7 @@ export function createKgGateway(api: KgApiClient): KgGateway {
     capabilities: signal => api.capabilities(signal),
     listSources: signal => api.listSources(signal),
     createSource: (request, signal) => api.createSource(request, signal),
+    searchPcd: (request, signal) => api.searchPcd(request, signal),
     async search(request, signal) {
       const result = await api.search(request, signal)
       return {

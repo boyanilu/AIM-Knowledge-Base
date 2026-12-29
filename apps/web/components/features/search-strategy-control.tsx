@@ -1,8 +1,9 @@
 "use client";
 
-import { Check, ChevronDown, ShieldQuestion, Sparkles, Zap } from "lucide-react";
+import { Check, ChevronDown, ScanLine, ShieldQuestion, Sparkles, Zap } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { ComponentType } from "react";
+import { PCD_ENABLED } from "@/lib/edition";
 
 import {
   DropdownMenu,
@@ -36,11 +37,13 @@ export function SearchStrategyControl({
   value,
   defaultValue,
   onValueChange,
+  onPcdSearch,
   disabledMap,
 }: {
   value: SearchStrategy;
   defaultValue: SearchStrategy;
   onValueChange: (value: SearchStrategy) => void;
+  onPcdSearch?: () => void;
   /**
    * 后端 capabilities.search_strategies_disabled 直接透传;未传时全部可用。
    * key 缺失即启用,存在即灰置 + Tooltip 展示 message。
@@ -48,6 +51,7 @@ export function SearchStrategyControl({
   disabledMap?: SearchStrategyDisabledMap;
 }) {
   const t = useTranslations("SearchStrategies");
+  const pcd = useTranslations("Pcd");
   const currentStrategy = getSearchStrategy(value);
   const CurrentIcon = STRATEGY_ICONS[currentStrategy.value];
 
@@ -130,6 +134,15 @@ export function SearchStrategyControl({
               </Tooltip>
             );
           })}
+          {PCD_ENABLED && onPcdSearch && (
+            <DropdownMenuItem onSelect={onPcdSearch} className="items-start gap-2.5 px-2 py-2">
+              <ScanLine className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                <span className="block text-xs font-medium">{pcd("title")}</span>
+                <span className="mt-0.5 block text-[11px] text-muted-foreground">{pcd("modeHint")}</span>
+              </span>
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </TooltipProvider>

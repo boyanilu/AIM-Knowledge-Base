@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "scenario": "tool",
+  "endpoint_profile": "dashscope",
+  "provider": "openai",
+  "model": "qwen3.8-flash",
+  "provenance": {
+    "source": "captured",
+    "reference": "20261229T025413Z-5ydlnrjk",
+    "transformations": [
+      {
+        "operation": "trim",
+        "path": "SSE framing, request bodies and unneeded response metadata"
+      },
+      {
+        "operation": "redact",
+        "path": "id, item_id and call_id (consistent aliases)"
+      },
+      {
+        "operation": "redact",
+        "path": "reasoning text, summary, deltas and encrypted_content"
+      }
+    ],
+    "captured_at": "2026-12-29T02:54:13Z",
+    "sdk_versions": {
+      "httpx": "0.28.1",
+      "litellm": "1.103.0",
+      "openai": "2.45.0"
+    },
+    "request": {
+      "tool_choice": "auto",
+      "reasoning_effort": "low",
+      "reasoning_summary": null,
+      "max_output_tokens": 2048
+    }
+  },
+  "turns": [
+    {
+      "events": [
+        {"sequence_number": 0, "type": "response.created", "response": {"output": [], "id": "id_1", "status": "queued"}},
+        {"sequence_number": 1, "type": "response.in_progress", "response": {"output": [], "id": "id_1", "status": "in_progress"}},
+        {"sequence_number": 2, "item": {"summary": [], "id": "id_2", "type": "reasoning", "status": "in_progress"}, "output_index": 0, "type": "response.output_item.added"},
+        {"delta": "[redacted]", "sequence_number": 3, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_2"},
+        {"delta": "[redacted]", "sequence_number": 4, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_2"},
+        {"delta": "[redacted]", "sequence_number": 5, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_2"},
+        {"delta": "[redacted]", "sequence_number": 6, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_2"},
+        {"delta": "[redacted]", "sequence_number": 7, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_2"},
+        {"delta": "[redacted]", "sequence_number": 8, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_2"},
+        {"delta": "[redacted]", "sequence_number": 9, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_2"},
+        {"delta": "[redacted]", "sequence_number": 10, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_2"},
+        {"delta": "[redacted]", "sequence_number": 11, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_2"},
+        {"delta": "[redacted]", "sequence_number": 12, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_2"},
+        {"sequence_number": 13, "text": "[redacted]", "output_index": 0, "type": "response.reasoning_text.done", "content_index": 0, "item_id": "id_2"},
+        {"sequence_number": 14, "item": {"summary": [{"type": "summary_text", "text": "[redacted]"}], "id": "id_2", "type": "reasoning", "status": "completed"}, "output_index": 0, "type": "response.output_item.done"},
+        {"sequence_number": 15, "item": {"name": "lookup_sample", "arguments": "", "id": "id_3", "type": "function_call", "call_id": "id_4", "status": "in_progress"}, "output_index": 1, "type": "response.output_item.added"},
+        {"delta": "{\"code\": \"AIM-", "sequence_number": 16, "output_index": 1, "type": "response.function_call_arguments.delta", "item_id": "id_3"},
+        {"delta": "001", "sequence_number": 17, "output_index": 1, "type": "response.function_call_arguments.delta", "item_id": "id_3"},
+        {"delta": "\"", "sequence_number": 18, "output_index": 1, "type": "response.function_call_arguments.delta", "item_id": "id_3"},
+        {"delta": "}", "sequence_number": 19, "output_index": 1, "type": "response.function_call_arguments.delta", "item_id": "id_3"},
+        {"name": "lookup_sample", "sequence_number": 20, "arguments": "{\"code\": \"AIM-001\"}", "output_index": 1, "type": "response.function_call_arguments.done", "item_id": "id_3"},
+        {"sequence_number": 21, "item": {"name": "lookup_sample", "arguments": "{\"code\": \"AIM-001\"}", "id": "id_3", "type": "function_call", "call_id": "id_4", "status": "completed"}, "output_index": 1, "type": "response.output_item.done"},
+        {"sequence_number": 22, "type": "response.completed", "response": {"usage": {"total_tokens": 438, "input_tokens_details": {"cache_write_tokens": 0, "cached_tokens": 0}, "output_tokens": 65, "input_tokens": 373, "output_tokens_details": {"reasoning_tokens": 32}, "x_details": [{"input_tokens_details": {"text_tokens": 72}, "prompt_tokens_details": {"cached_tokens": 0}, "total_tokens": 438, "x_billing_type": "response_api", "output_tokens": 65, "input_tokens": 373, "output_tokens_details": {"reasoning_tokens": 32, "text_tokens": 32}}]}, "output": [{"summary": [{"type": "summary_text", "text": "[redacted]"}], "id": "id_2", "type": "reasoning", "status": "completed"}, {"name": "lookup_sample", "arguments": "{\"code\": \"AIM-001\"}", "id": "id_3", "type": "function_call", "call_id": "id_4", "status": "completed"}], "id": "id_1", "status": "completed"}}
+      ],
+      "expected": {
+        "text": "",
+        "calls": [
+          {
+            "call_id": "id_4",
+            "name": "lookup_sample",
+            "arguments": "{\"code\": \"AIM-001\"}",
+            "output": "{\"value\":\"blue\"}"
+          }
+        ],
+        "finish_reason": "tool_calls",
+        "usage": {
+          "prompt_tokens": 373,
+          "completion_tokens": 65,
+          "total_tokens": 438,
+          "prompt_tokens_details": {
+            "cache_write_tokens": 0,
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 32
+          }
+        }
+      }
+    },
+    {
+      "events": [
+        {"sequence_number": 0, "type": "response.created", "response": {"output": [], "id": "id_5", "status": "queued"}},
+        {"sequence_number": 1, "type": "response.in_progress", "response": {"output": [], "id": "id_5", "status": "in_progress"}},
+        {"sequence_number": 2, "item": {"summary": [], "id": "id_6", "type": "reasoning", "status": "in_progress"}, "output_index": 0, "type": "response.output_item.added"},
+        {"delta": "[redacted]", "sequence_number": 3, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_6"},
+        {"delta": "[redacted]", "sequence_number": 4, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_6"},
+        {"delta": "[redacted]", "sequence_number": 5, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_6"},
+        {"delta": "[redacted]", "sequence_number": 6, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_6"},
+        {"delta": "[redacted]", "sequence_number": 7, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_6"},
+        {"delta": "[redacted]", "sequence_number": 8, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_6"},
+        {"delta": "[redacted]", "sequence_number": 9, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_6"},
+        {"delta": "[redacted]", "sequence_number": 10, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_6"},
+        {"delta": "[redacted]", "sequence_number": 11, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_6"},
+        {"delta": "[redacted]", "sequence_number": 12, "output_index": 0, "type": "response.reasoning_text.delta", "content_index": 0, "item_id": "id_6"},
+        {"sequence_number": 13, "text": "[redacted]", "output_index": 0, "type": "response.reasoning_text.done", "content_index": 0, "item_id": "id_6"},
+        {"sequence_number": 14, "item": {"summary": [{"type": "summary_text", "text": "[redacted]"}], "id": "id_6", "type": "reasoning", "status": "completed"}, "output_index": 0, "type": "response.output_item.done"},
+        {"sequence_number": 15, "item": {"id": "id_7", "role": "assistant", "type": "message", "content": [], "status": "in_progress"}, "output_index": 1, "type": "response.output_item.added"},
+        {"sequence_number": 16, "output_index": 1, "type": "response.content_part.added", "content_index": 0, "item_id": "id_7", "part": {"text": "", "type": "output_text"}},
+        {"sequence_number": 17, "content_index": 0, "item_id": "id_7", "delta": "blue", "output_index": 1, "type": "response.output_text.delta"},
+        {"sequence_number": 18, "content_index": 0, "item_id": "id_7", "text": "blue", "output_index": 1, "type": "response.output_text.done"},
+        {"sequence_number": 19, "output_index": 1, "type": "response.content_part.done", "content_index": 0, "item_id": "id_7", "part": {"text": "blue", "type": "output_text"}},
+        {"sequence_number": 20, "item": {"id": "id_7", "role": "assistant", "type": "message", "content": [{"text": "blue", "type": "output_text"}], "status": "completed"}, "output_index": 1, "type": "response.output_item.done"},
+        {"sequence_number": 21, "type": "response.completed", "response": {"usage": {"total_tokens": 487, "input_tokens_details": {"cache_write_tokens": 0, "cached_tokens": 0}, "output_tokens": 28, "input_tokens": 459, "output_tokens_details": {"reasoning_tokens": 24}, "x_details": [{"input_tokens_details": {"text_tokens": 158}, "prompt_tokens_details": {"cached_tokens": 0}, "total_tokens": 487, "x_billing_type": "response_api", "output_tokens": 28, "input_tokens": 459, "output_tokens_details": {"reasoning_tokens": 24, "text_tokens": 3}}]}, "output": [{"summary": [{"type": "summary_text", "text": "[redacted]"}], "id": "id_6", "type": "reasoning", "status": "completed"}, {"id": "id_7", "role": "assistant", "type": "message", "content": [{"text": "blue", "type": "output_text"}], "status": "completed"}], "id": "id_5", "status": "completed"}}
+      ],
+      "expected": {
+        "text": "blue",
+        "calls": [],
+        "finish_reason": "stop",
+        "usage": {
+          "prompt_tokens": 459,
+          "completion_tokens": 28,
+          "total_tokens": 487,
+          "prompt_tokens_details": {
+            "cache_write_tokens": 0,
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 24
+          }
+        }
+      }
+    }
+  ]
+}

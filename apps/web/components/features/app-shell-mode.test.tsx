@@ -10,6 +10,7 @@ import { APP_INITIALIZATION_STORAGE_KEYS } from "@/lib/app-initialization";
 import { clearToken, setToken } from "@/lib/auth";
 import type { Capabilities } from "@/lib/types";
 import messages from "@/messages/zh-CN.json";
+import webPackage from "@/package.json";
 import { AppShell, useApp } from "./app-shell";
 import { useSearchWorkspace } from "./search/search-provider";
 import { SourceCreateForm } from "./source-create-form";
@@ -72,6 +73,16 @@ async function visit(url: string, children?: React.ReactNode) {
 function button(label: string) {
   return container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 }
+
+it("shows one knowledge base title and keeps it in the header when the sidebar collapses", async () => {
+  await visit("/chat");
+  const title = messages.Metadata.productName;
+  const brand = container.querySelector('[data-sidebar="header"] a');
+  expect(brand?.textContent).toBe(`${title}v${webPackage.version}`);
+  expect(container.querySelector("header")?.textContent).not.toContain(title);
+  await act(async () => button(messages.Sidebar.collapse)!.click());
+  expect(container.querySelector('header a[href="/chat"]')?.textContent).toBe(title);
+});
 
 it.each(["missing", "rejected"])("loads a fresh login document after a %s session at startup", async (session) => {
   if (session === "missing") clearToken();

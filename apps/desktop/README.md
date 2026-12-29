@@ -39,18 +39,52 @@ npm run dev
 
 Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启动 Web 和 API，首选端口分别是 32101 和 8000。端口占用时自动选择空闲端口。macOS 开发版继续复用 3000 和 8000 上已有的服务。退出 Electron 时，开发脚本会关闭自己启动的子进程。
 
+### 按版本启动和打包
+
+完成依赖安装后，在仓库根目录运行以下任一命令。开发版由同一个启动器管理 Web、API 和 Electron。同一版本的桌面和浏览器共用知识库，可以直接在浏览器访问启动日志中的地址。
+
+```powershell
+node scripts/edition.mjs dev a --desktop
+node scripts/edition.mjs dev b --desktop
+```
+
+开发数据默认保存在仓库的 `.data/editions/<id>/`，窗口会话和本机权限保存在该目录的 `desktop/` 下。关闭桌面窗口后再切换同版的启动方式。不同版本可以同时运行。启动器会在桌面端 TypeScript 变更后重新编译。
+
+Windows 上按顺序构建客户版。每次构建会刷新 Web 构建缓存，安装器分别写入 `apps/desktop/release/a/` 和 `apps/desktop/release/b/`。
+
+```powershell
+node scripts/edition.mjs build a --desktop
+node scripts/edition.mjs build b --desktop
+cd apps/desktop
+npm run test:windows-backend -- release/b/win-unpacked
+npm run test:packaged-web -- release/b/win-unpacked
+```
+
+安装包固定携带选定的 [版本配置](../../editions) 和图标，首次启动创建独立空库。请为 A 和 B 选择同级目录，例如 `D:\AIM\a` 和 `D:\AIM\b`，安装器会拒绝共用目录或嵌套安装。安装后的数据位于所选目录的 `data/<id>/`，免安装预览版位于 `%APPDATA%\AIM Knowledge Base-<id>\data\<id>\`。按 `Ctrl+Shift+W` 可查看实际位置。桌面版只连接本版的本机工作区，连接信息写在该库的 `connection.json`。安装程序不会接管未标注版本的旧知识库或复制开发数据。客户版关闭公共自动更新，请使用相同 ID 的安装包原地升级。
+
+下文的默认安装位置、NAS 和公共更新渠道适用于未指定版本的桌面端。
+
 ## 用户下载与更新
 
-桌面版仅发布 Windows x64 安装包。请在 [AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-<版本>-win-x64.exe`。Latest 标记表示最新正式版，部分版本不提供安装包。0.0.9 仅发布源码、个人版 CLI 和三个 DSH 包，本次桌面更新通道仍指向 [0.0.8](https://github.com/boyanilu/AIM-Knowledge-Base/releases/tag/v0.0.8)。
+桌面版仅发布 Windows x64 安装包。[Latest](https://github.com/boyanilu/AIM-Knowledge-Base/releases/latest) 指向最新代码版本。若是修订版，请点发布说明中的 Windows 链接，到上一个桌面版下载 `AIM-Knowledge-Base-Setup-<版本>-win-x64.exe`。桌面版的安装包在 Windows 构建和质量检查通过后出现。
 
 - NSIS 安装器和 Windows「已安装的应用」中的发布方为 `aimlab`。安装器当前未签名，Windows 安全提示仍可能显示“未知发布者”。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 对照同一版本的 `SHA256SUMS.txt`。
 - 客户端后台检查更新。点击“下载更新”后才下载，完成后点击“重启并安装”才安装。普通退出或重启会保留原版本。
 
 ## GitHub 发布流程
 
-1. 通过发布 PR 将准备好的版本合入 `main`，再使用发布脚本创建并推送 `vX.Y.Z` 注解标签。[Release](../../.github/workflows/release.yml) 在隔离环境中安装验证[个人版 CLI](../../integrations/aimkb-cli/README.md) 和[三个 DSH 包](../../integrations/dsh-kg/docs/releasing.md)，校验四个包的独立版本，再创建带更新日志、下载链接和安装命令的 GitHub 正式版。GitHub 自动提供源码 ZIP 和 tar.gz。
-2. 四个包发布成功后，Release 在同一次运行中使用该标签调用 [Desktop Release](../../.github/workflows/desktop-release.yml)。工作流核对版本和四个附件，再读取[桌面发布策略](release-policy.json)。列入 `skipWindowsForTags` 的标签保留质量检查，跳过 Windows 构建和发布，手动补发也会被拒绝。其余标签的质量检查与 Windows x64 构建并行执行，全部通过后才会上传安装包和[发布更新通道](#发布更新通道)。
-3. 在 [Actions → Release](https://github.com/boyanilu/AIM-Knowledge-Base/actions/workflows/release.yml) 查看 **Windows Desktop** 任务并完成[更新验收](#更新验收)。桌面阶段失败时，已有的四个包会保留。如果上传中断，使用原构建产物重试失败的发布任务。完整发布后重跑会核对摘要和更新通道，验证通过即跳过构建。
+以下流程从 v0.0.9 之后生效。历史版本沿用各自标签上的工作流。
+
+1. 在最新 `dev` 上汇总本批改动。修订版可用 `node scripts/release-public.mjs --next-patch` 计算下一版本，桌面版由维护者指定 `X.Y.0`。准备版本与更新日志，测试后通过发布 PR 合入 `main`。
+2. 对合并提交执行 `node scripts/release-public.mjs --tag-only X.Y.Z --dry-run`，确认后去掉 `--dry-run` 推送注解标签。推送本身不会发布。确认标签与提交一致，再从该标签启动 [Release](../../.github/workflows/release.yml)。
+
+   ```powershell
+   $tag = Read-Host "已推送的稳定标签 (vX.Y.Z)"
+   gh workflow run release.yml --repo boyanilu/AIM-Knowledge-Base --ref "$tag"
+   ```
+
+3. 在 [Release 运行记录](https://github.com/boyanilu/AIM-Knowledge-Base/actions/workflows/release.yml)核对标签和提交。验证 Latest、源码、[个人版 CLI](../../integrations/aimkb-cli/README.md) 和[三个 DSH 包](../../integrations/dsh-kg/docs/releasing.md)。修订版到此结束，确认只有四个附件，Windows 链接和更新通道仍指向原桌面版。
+4. 仅对明确批准的 `X.Y.0`，按下节启动 [Desktop Release](../../.github/workflows/desktop-release.yml)。完成[更新验收](#更新验收)后再发布下一版。中断时用原构建产物重跑失败的任务，保留已有标签和附件。
 
 ### 手动测试与补发
 
@@ -59,12 +93,12 @@ Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启�
 | 运行来源 | `publish_tag` | 结果 |
 | --- | --- | --- |
 | `main` | 留空 | 完成质量检查、Windows 打包、安装和更新测试。构建产物保留 7 天，不对外发布。 |
-| 与目标标签同一提交的 `main` 或该标签 | 最新稳定标签 `vX.Y.Z` | 检查通过后向已有的稳定版追加 Windows 文件，再更新应用内渠道。 |
+| 与目标标签同一提交的 `main` 或该标签 | 最新稳定标签 `vX.Y.0` | 检查通过后向已有的稳定版追加 Windows 文件，再更新应用内渠道。 |
 
 补发前检查对应版本的 Release 和 Desktop Release 记录，确认四个包已齐全，桌面版尚未发布且没有正在进行的构建。旧标签沿用当时的工作流，例如 `v0.0.6` 的安装包就通过手动流程补发。即使 `main` 已前进，也可在 PowerShell 指定最新稳定标签。
 
 ```powershell
-$tag = Read-Host "最新稳定版本标签 (vX.Y.Z)"
+$tag = Read-Host "获准发布桌面端的最新标签 (vX.Y.0)"
 gh workflow run desktop-release.yml --repo boyanilu/AIM-Knowledge-Base --ref "$tag" -f "publish_tag=$tag"
 ```
 
@@ -101,11 +135,11 @@ node ../../scripts/desktop-update-feed.mjs --verify "v$version" release
 | `SAG_DESKTOP_PYTHON` | `apps/api/.venv` 中的 Python | 构建 sidecar 使用的解释器 |
 | `SAG_PYTHON_DIST_DIR` | API 默认冻结产物目录 | 复用 CI 中已构建的 sidecar |
 
-桌面端与网页端统一显示「火箭设计知识库」。智能体名称由 [DSH 品牌插件](../../integrations/dsh-brand/README.md)单独设置。
+桌面端和网页端共用[版本配置](../../editions)的 `web` 名称。A 版和未选版显示「火箭结构设计知识库」，B 版显示「飞机制造工艺知识库」，通用版 `default` 显示「AIM 知识库」。版本号只在网页工作台侧栏显示。智能体名称由 [DSH 品牌插件](../../integrations/dsh-brand/README.md)单独设置。
 
-本地工作台沿用网页端的[商火标志](../web/public/shanghuo-emblem.png)、侧栏名称和版本号。启动页、工作区窗口和应用图标使用同一标志的 [PNG 版本](assets/shanghuo.png)，打包时由 electron-builder 生成系统和安装器图标。
+各版的系统任务栏、应用和安装器统一使用[蓝色 AIM 图标](assets/aim.png)。窗口内的启动页、工作区和侧栏显示所选版本的公司图标。未提供 `icon.png` 时，启动页和工作区使用[商火标志](assets/shanghuo.png)。各版保留独立的应用 ID、快捷方式名称和数据目录。
 
-Windows 的桌面和开始菜单快捷方式显示「火箭设计知识库」。可执行文件、安装目录、用户配置目录和更新通道沿用 AIM Knowledge Base，升级时无需迁移数据。
+Windows 桌面和开始菜单快捷方式在知识库名后附加版本 ID，例如「火箭结构设计知识库 (a)」。未选版仅显示知识库名。修改显示名称不会改变应用标识、安装目录或数据目录。
 
 本机窗口通过受限的 preload 获取实际 API 地址。已有服务占用首选 API 端口时，主进程将空闲端口同时传给窗口、API 和 DSH。远程工作区继续使用各自的服务器和独立会话。
 
@@ -171,6 +205,8 @@ macOS 继续使用 `~/Library/Application Support/SAG/`。直接运行 Windows �
 上传成功后，脚本创建或更新预发布渠道 `desktop-manual-updates`，仅替换 `latest.yml`。替换前备份旧文件，失败时重试并尝试恢复。渠道始终保持预发布状态，正式版仍为 Latest。
 
 ### 更新验收
+
+从上一个实际提供安装包的版本升级，跳过中间的修订版。在隔离的旧库副本上核对数据、配置、查询和历史对话。更新通道应直接指向新的安装包。
 
 在 Windows x64 确认客户端能发现新版本。拒绝下载时不应下载文件，反复点击和定时检查不应覆盖当前下载。下载完成后退出和重新启动应保留原版本，只有点击“重启并安装”才升级。请用实际安装包验收。
 

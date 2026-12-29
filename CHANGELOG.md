@@ -8,6 +8,26 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+## [0.0.10] - 2026-12-29
+
+### Upgrade notes
+
+- Back up your data and configuration, then update the API and Web app together. Keep your usual startup command to reopen your existing library. Selecting an edition, including `default`, opens a separate data directory. Follow the [edition guide](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.10/docs/edition-implementation-plan.md) before moving data. The engine stays on `aimlab-sag` 0.1.1. An upgrade from 0.0.9 requires no full vector rebuild (#109).
+- Patch releases ship source, the personal CLI and three DSH packages. Windows installers and desktop updates ship separately for selected `X.Y.0` releases (#106). The CLI and DSH package versions and filenames have not changed. Download the new archives into an empty directory and reinstall the packages you use to get the new features (#109, #110).
+- If you upgrade a self-hosted MinerU service to 4.5, [download and verify the new models](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.10/docs/mineru-setup.md) before restarting it. Existing services can stay on their current version (#112).
+
+### Added
+
+- The [edition launcher](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.10/setup.md) runs the rocket design, aircraft manufacturing and general editions side by side with separate libraries, settings, sign-ins and conversations. Web and desktop show the knowledge base title, while DSH uses the agent name. Desktop builds share the AIM taskbar icon (#109, #111, #113).
+- The aircraft edition adds [PCD exact search](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.10/docs/pcd-search.md) in Web, chat, the CLI and local DSH. Match complete identifiers and ordered material layers on a single production row, then check the row against the original PDF in Web. For existing PDFs, choose **Index existing files** → **Build index**. This uses saved documents and parsed tables without model calls or vector changes (#110).
+
+### Fixed
+
+- Knowledge bundles retain valid vectors when some are missing. Import shows the expected reuse and rebuild counts per source before confirmation and the actual counts afterward. Rebuilding may incur embedding charges. Re-export older bundles from the original library to recover vectors omitted from those archives (#114).
+- MinerU 4.5 inline figure links now jump to the correct image across document sections. Excerpts without the image show a plain label. Rebuilding the PCD index also recovers complete drawing numbers joined by OCR in a drawing cell (#112).
+- Responses API streams continue past unfamiliar events and report their counts in turn diagnostics. Incomplete or refused turns cannot trigger tool calls. Configured Ollama endpoints can process extraction schemas with large length limits while AIM still validates the result (#108, #109).
+- A source refresh requested while a graph rebuild finishes is now preserved (#110).
+
 ## [0.0.9] - 2026-12-29
 
 ### Upgrade notes

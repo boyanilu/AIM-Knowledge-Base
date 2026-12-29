@@ -1,5 +1,6 @@
 """ORM 模型聚合导入 —— 保证 Base.metadata 注册全部表。"""
 
+from sag_api.core.config import settings
 from sag_api.db.models.agent import Agent, AgentBinding, Message, Thread
 from sag_api.db.models.document import Document
 from sag_api.db.models.job import Job
@@ -23,6 +24,9 @@ from sag_api.db.models.universe import (
     UniversePartition,
 )
 from sag_api.db.models.user import User
+
+if settings.has_feature("pcd"):
+    from sag_api.db.models import pcd  # noqa: F401
 
 __all__ = [
     "Agent",

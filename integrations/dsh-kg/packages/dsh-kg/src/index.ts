@@ -7,7 +7,7 @@ import type {} from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
 import { Config, resolveConfig, type Config as PluginConfig, type ResolvedEmbeddedConfig, type ResolvedLocalConfig } from './config.js'
-import { discoverConnection, platformConnectionPaths } from './connection/discovery.js'
+import { discoverConnection, editionDiscovery, platformConnectionPaths } from './connection/discovery.js'
 import { connectionEditor } from './connection/editor.js'
 import { KgConnectionManager } from './connection/manager.js'
 import type { KgLocalSettings } from './connection/types.js'
@@ -17,6 +17,7 @@ import { KgRuntimeSupervisor } from './runtime/supervisor.js'
 import { createDocumentTools, kgDeleteApprovalGate } from './tools/documents.js'
 import { createImageTool } from './tools/image.js'
 import { createIngestTextTool } from './tools/ingest.js'
+import { createPcdTool } from './tools/pcd.js'
 import { createReadTool } from './tools/read.js'
 import { createSearchTool } from './tools/search.js'
 import { createSourceTools } from './tools/sources.js'
@@ -73,12 +74,14 @@ async function applyLocal(ctx: Context, config: ResolvedLocalConfig, connection:
       urls: url ? [url] : config.discoveryUrls,
       fetch: (endpoint, init) => fetch(endpoint, { ...init, redirect: 'error' }),
     }, signal)
+    const edition = editionDiscovery(process.env, ctx.fs)
     const manager = new KgConnectionManager({
-      store, discover,
+      store: edition ? { load: async () => undefined } : store,
+      discover: edition ?? discover,
       requestTimeoutMs: config.requestTimeoutMs,
-      readyCacheTtlMs: config.connectionCacheTtlMs,
+      readyCacheTtlMs: edition ? 0 : config.connectionCacheTtlMs,
     })
-    ctx.inject(['connection'], scope => {
+    if (!edition) ctx.inject(['connection'], scope => {
       scope.connection.fetch?.register(connectionEditor({
         store, discover, timeoutMs: config.requestTimeoutMs, onSaved: () => manager.invalidate(),
       }))
@@ -94,10 +97,20 @@ async function applyLocal(ctx: Context, config: ResolvedLocalConfig, connection:
       createUploadTool(manager, config, ctx.fs),
       createIngestTextTool(manager, config),
     ]
-
     ctx.systemPrompt.section({ name: 'tool:dsh-kg', order: 112, text: KG_LOCAL_SYSTEM_PROMPT })
     for (const tool of tools) ctx.tools.register(tool)
     ctx.on('tools/pre-execute', kgDeleteApprovalGate)
+
+    // Keep common tools available during the anonymous pre-login probe.
+    // Each call still verifies the edition and authenticated capability.
+    const selected = edition && await edition(AbortSignal.timeout(config.requestTimeoutMs)).catch(() => undefined)
+    if (selected?.editionFeatures?.includes('pcd')) {
+      ctx.tools.register(createPcdTool(manager, config))
+      ctx.systemPrompt.section({
+        name: 'tool:dsh-kg:pcd', order: 113,
+        text: 'For PCD identifiers and drilling/riveting conditions use kg_search_pcd. Cite file, revision, page and row number. Distinguish simulations from original files and flag incomplete indexes.',
+      })
+    }
     yield () => undefined
   }, 'dsh-kg: local connection and tools')
 }
@@ -106,6 +119,9 @@ async function applyLocal(ctx: Context, config: ResolvedLocalConfig, connection:
 export async function apply(ctx: Context, config: PluginConfig): Promise<void> {
   const resolved = resolveConfig(config)
   if (resolved.mode === 'embedded') {
+    if (process.env.AIM_EDITION_ID !== undefined || process.env.SAG_EDITION_FILE !== undefined) {
+      throw new Error('dsh-kg: an edition requires its local API')
+    }
     await ctx.inject(['subprocess'], child => applyEmbedded(child, resolved))
     return
   }

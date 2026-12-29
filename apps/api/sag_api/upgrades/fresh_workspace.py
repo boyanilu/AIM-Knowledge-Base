@@ -312,7 +312,8 @@ class FreshKnowledgeWorkspaceAdapter:
             except StorageUpgradeError:
                 shutil.rmtree(journal.target_engine)
 
-        await initialize_workspace(build_engine_config(settings, overrides={"data_dir": str(journal.target_engine)}))
+        target = settings.model_copy(update={"data_dir": str(journal.target_engine)})
+        await initialize_workspace(build_engine_config(target))
 
         try:
             FreshKnowledgeWorkspaceAdapter._require_current_target(settings, journal)

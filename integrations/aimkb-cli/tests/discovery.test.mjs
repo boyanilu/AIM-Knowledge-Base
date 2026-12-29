@@ -23,9 +23,9 @@ async function fixture(t) {
   return { env, file, custom: join(home, "private-export.json") };
 }
 
-async function publish(file, apiUrl) {
+async function publish(file, apiUrl, instanceId) {
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, JSON.stringify({ schemaVersion: 1, apiUrl, accessToken: "private-connector" }));
+  await writeFile(file, JSON.stringify({ schemaVersion: 1, apiUrl, instanceId, accessToken: "private-connector" }));
 }
 
 async function conflict(env) {
@@ -37,6 +37,58 @@ async function conflict(env) {
     return true;
   });
 }
+
+test("edition discovery needs the selected file, matching address and unauthenticated health", async t => {
+  const { env } = await fixture(t);
+  const origin = "http://127.0.0.1:8123";
+  const profile = join(env.HOME, "a", "profile.json");
+  const file = join(env.HOME, "data", "a", "connection.json");
+  await mkdir(dirname(profile));
+  await writeFile(profile, JSON.stringify({ id: "a", web: "A", agent: "AI", slogan: "Test", features: [] }));
+  Object.assign(env, {
+    AIM_EDITION_ID: "a", SAG_DESKTOP_PORT: "8123", SAG_DESKTOP_API_PORT: "8123",
+    SAG_EDITION_FILE: profile, SAG_CLIENT_PUBLIC_URL: origin,
+    SAG_CLI_CONFIG: join(dirname(file), "aimkb", "config.yaml"),
+    SAG_DSH_PUBLIC_URL: origin, SAG_DSH_CONNECTION_FILE: file,
+  });
+  let edition = "a";
+  let instanceId = "a".repeat(32);
+  const request = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, origin + "/api/v1/system/health");
+    assert.equal(init.headers, undefined);
+    assert.equal(init.redirect, "error");
+    return Response.json({ status: "ok", edition, features: [], instanceId });
+  });
+  await conflict(env);
+  await publish(file, "http://127.0.0.1:8124/api/v1", instanceId);
+  await conflict(env);
+  assert.equal(request.mock.callCount(), 0);
+  await publish(file, origin + "/api/v1");
+  await conflict(env);
+  await publish(file, origin + "/api/v1", "bad");
+  await conflict(env);
+  await publish(file, origin + "/api/v1", instanceId);
+  const stale = join(env.HOME, "data", "b", "connection.json");
+  const journal = join(dirname(stale), "aimkb", "config.yaml");
+  await publish(stale, origin + "/api/v1", instanceId);
+  await conflict({ ...env, SAG_CLI_CONFIG: journal });
+  await conflict({ ...env, SAG_DSH_CONNECTION_FILE: stale, SAG_CLI_CONFIG: journal });
+  await conflict({ ...env, SAG_CLIENT_PUBLIC_URL: "http://127.0.0.1:8124" });
+  await conflict({ ...env, SAG_EDITION_FILE: undefined });
+  await conflict({ ...env, AIM_EDITION_ID: "b" });
+  assert.equal(request.mock.callCount(), 0);
+  assert.equal(await discover(env), origin);
+  instanceId = undefined;
+  await conflict(env);
+  instanceId = "b".repeat(32);
+  await conflict(env);
+  await publish(file, origin + "/api/v1", instanceId);
+  assert.equal(await discover(env), origin);
+  edition = "b";
+  await conflict(env);
+  edition = undefined;
+  await conflict(env);
+});
 
 test("discovery prefers the actual desktop port, then configured port, public URL and exported API", async t => {
   const { env, file, custom } = await fixture(t);

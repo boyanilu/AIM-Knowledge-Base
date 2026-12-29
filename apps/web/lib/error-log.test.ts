@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 
 import { DiagnosticsStore } from "./diagnostics";
+import { matchesEdition } from "./api-base";
 import { captureException, listenForErrors, loadErrors, reportError } from "./error-log";
 
 const getToken = vi.hoisted(() => vi.fn((): string | null => "test-token"));
@@ -13,6 +14,26 @@ afterEach(() => {
   getToken.mockReset();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+it("holds authenticated diagnostics locally until the expected edition has been verified", async () => {
+  const base = "http://127.0.0.1:8963";
+  vi.stubEnv("NEXT_PUBLIC_AIM_EDITION", "a");
+  vi.stubEnv("NEXT_PUBLIC_API_BASE", base);
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ status: "ok", edition: "a", features: [] }))
+    .mockResolvedValue({ ok: true });
+  vi.stubGlobal("fetch", fetch);
+  getToken.mockReturnValue(token("a".repeat(32)));
+  await reportError({ operation: "window", code: "javascript_error" });
+  expect((await loadErrors()).entries).toHaveLength(1);
+  expect(fetch).not.toHaveBeenCalled();
+  vi.stubEnv("NEXT_PUBLIC_AIM_EDITION", "b");
+  expect((await loadErrors()).entries).toHaveLength(0);
+  vi.stubEnv("NEXT_PUBLIC_AIM_EDITION", "a");
+  expect(await matchesEdition(base, "a")).toBe(true);
+  await reportError({ operation: "window", code: "javascript_error" });
+  expect(fetch.mock.calls[1][0]).toBe(`${base}/api/v1/system/errors`);
 });
 
 it("reports only safe runtime metadata and releases both listeners", () => {

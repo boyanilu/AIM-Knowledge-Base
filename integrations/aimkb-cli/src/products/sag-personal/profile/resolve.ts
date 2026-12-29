@@ -1,6 +1,7 @@
 import { normalizeApiBasePath } from "@zleap-ai/sag-sdk/personal";
 import { CliError, exitCodes } from "../../../shared/cli/errors.js";
 import { getOwnProfile, type CliConfig, type Profile } from "./schema.js";
+import { selectedEdition } from "./discovery.js";
 
 const PROFILE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/u;
 const CREDENTIAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
@@ -21,6 +22,7 @@ export interface ConnectionOptions {
 
 export interface ResolvedConnection {
   url: string;
+  edition?: ReturnType<typeof selectedEdition>;
   /** Only set after unauthenticated SAG discovery for this invocation. */
   detectedMode?: "local" | "password";
   profileName?: string;
@@ -29,6 +31,13 @@ export interface ResolvedConnection {
   apiBasePath?: string;
   environmentToken?: string;
   source: ConnectionSource;
+}
+
+/** Don't print a private data directory or suggest a command that loses it. */
+export function editionLauncher(connection: ResolvedConnection): string | undefined {
+  if (!connection.edition) return;
+  return "the original launcher (edition " + connection.edition.id + ", --api-port " +
+    new URL(connection.url).port + ", same --web-port and --data-home settings) followed by --";
 }
 
 export function validateProfileName(name: string): string {
@@ -127,6 +136,17 @@ export function resolveConnection(
   config: CliConfig,
 ): ResolvedConnection {
   const environmentToken = environment.SAG_TOKEN?.trim() || undefined;
+  const edition = selectedEdition(environment);
+  if (edition) {
+    if (options.profile !== undefined || options.url !== undefined || environment.SAG_PROFILE !== undefined ||
+        environment.SAG_URL !== undefined || environmentToken) {
+      throw new CliError("CONFIG_CONFLICT", "An edition cannot use a separate profile, URL or token", {
+        exitCode: exitCodes.configConflict,
+      });
+    }
+    // Ignore the user's current profile. discoverLocalOrigin verifies the local export first.
+    return { url: "", source: "local-probe", edition };
+  }
   // Never interpret an empty selector expanded by an agent as "use the default account".
   if (options.profile === "" || options.url === "" ||
       (!options.url && !options.profile && environment.SAG_PROFILE === "")) {

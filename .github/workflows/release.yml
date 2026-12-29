@@ -1,9 +1,7 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,12 +9,17 @@ permissions:
 jobs:
   packages:
     name: Build and test the AIM-KB CLI and DSH packages
-    if: github.repository == 'boyanilu/AIM-Knowledge-Base' && github.event.created && !github.event.deleted
+    if: github.repository == 'boyanilu/AIM-Knowledge-Base'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
+      - name: Require an explicit version tag
+        if: github.ref_type != 'tag'
+        run: |
+          echo "::error::Dispatch Release with --ref vX.Y.Z."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -89,18 +92,22 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/packages
       - name: Revalidate the tag and build release notes from the verified packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           node scripts/release-public.mjs --verify-latest "$GITHUB_REF_NAME" "$GITHUB_SHA"
           repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           archive="$repo/archive/refs/tags/$GITHUB_REF_NAME"
+          desktop=$(gh release download desktop-manual-updates --repo "$GITHUB_REPOSITORY" \
+            --pattern latest.yml --output - | jq -er '.version')
           previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "$GITHUB_REF_NAME" HEAD 2>/dev/null || true)
           {
+            node scripts/release-public.mjs --published-notes "$GITHUB_REF_NAME" "$desktop"
+            printf '\n'
             printf '## Source code\n\n[ZIP](%s.zip) · [tar.gz](%s.tar.gz)\n\n' "$archive" "$archive"
             node scripts/cli-release-asset.mjs "$RUNNER_TEMP/packages/cli" "$repo/releases/download/$GITHUB_REF_NAME"
             node scripts/dsh-release-assets.mjs "$RUNNER_TEMP/packages/dsh" "$repo/releases/download/$GITHUB_REF_NAME"
-            printf '## Changes\n\n'
-            node scripts/release-public.mjs --notes "$GITHUB_REF_NAME"
             if [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               printf '\n[Compare %s with %s](%s/compare/%s...%s)\n' "$previous" "$GITHUB_REF_NAME" "$repo" "$previous" "$GITHUB_REF_NAME"
             fi
@@ -127,13 +134,11 @@ jobs:
           gh release create "$GITHUB_REF_NAME" "${packages[@]}" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --target "$GITHUB_SHA" --latest \
             --title "AIM Knowledge Base $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
-
-  desktop:
-    name: Windows Desktop
-    needs: publish
-    uses: ./.github/workflows/desktop-release.yml
-    with:
-      publish_tag: ${{ github.ref_name }}
-    # The called workflow restricts write access to its final publish job.
-    permissions:
-      contents: write
+      - name: Verify patch assets without accessing the desktop channel
+        if: ${{ !endsWith(github.ref_name, '.0') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          state=$(node scripts/desktop-update-feed.mjs --check-release "$GITHUB_REF_NAME")
+          [[ "$state" == disabled ]]

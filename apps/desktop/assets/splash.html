@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'">
-  <title>火箭设计知识库</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'">
+  <title>火箭结构设计知识库</title>
+  <script src="./brand.js" defer></script>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -22,8 +23,9 @@
     /* The horizontal wordmark is centered in the square web emblem. */
     img { width: 164px; height: 36px; margin-left: -11px; object-fit: cover; clip-path: inset(0 1px); }
     h1 { margin: 34px 0 0; font-size: 34px; line-height: 1.35; font-weight: 600; letter-spacing: .04em; }
-    .tagline { margin: 4px 0 0; font-size: 14px; letter-spacing: .12em; color: #cee6ff; }
-    .tagline::before { content: ""; display: inline-block; width: 22px; height: 3px; margin-right: 9px; vertical-align: middle; background: #ff6267; }
+    .custom-icon svg { display: none; }
+    .custom-icon img { width: 100px; height: 64px; margin: 0; padding: 6px; object-fit: contain; border-radius: 8px; background: white; }
+    .custom-icon h1 { margin-top: 16px; }
     p { margin: auto 0 12px; font-size: 13px; color: #e0efff; }
     .track { height: 2px; overflow: hidden; background: #c4dcff40; }
     .track::after {
@@ -68,9 +70,8 @@
     </g>
   </svg>
   <main>
-    <img src="./shanghuo.png" alt="中国商业火箭">
-    <h1>火箭设计知识库</h1>
-    <div class="tagline" lang="en">knowledge base</div>
+    <img id="brand-icon" decoding="sync" alt="中国商业火箭">
+    <h1 id="product">火箭结构设计知识库</h1>
     <p role="status">正在准备工作区…</p>
     <div class="track" aria-hidden="true"></div>
   </main>

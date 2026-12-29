@@ -112,7 +112,7 @@ function documentDetail(total: number, statuses: DocumentStatusTotals): string {
 
 export async function runDoctor(
   client: DoctorClient,
-  input: { url: string; profileName?: string },
+  input: { url: string; profileName?: string; loginHint?: string },
 ): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [];
   let sagVersion: string | undefined;
@@ -164,9 +164,9 @@ export async function runDoctor(
       detail: `${user.name} <${user.email}>`,
     });
   } catch (error) {
-    checks.push(
-      errorCheck("authentication", error, "Run `aimkb auth login` or set SAG_TOKEN."),
-    );
+    const check = errorCheck("authentication", error, "Run `aimkb auth login` or set SAG_TOKEN.");
+    if (input.loginHint) check.hint = input.loginHint;
+    checks.push(check);
   }
 
   if (!authenticated) {

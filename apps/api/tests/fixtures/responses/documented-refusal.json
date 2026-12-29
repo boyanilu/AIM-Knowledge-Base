@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "scenario": "refusal",
+  "endpoint_profile": "openai-reference",
+  "model": "unspecified",
+  "provenance": {
+    "source": "documented",
+    "reference": "https://developers.openai.com/api/reference/resources/responses/streaming-events",
+    "transformations": []
+  },
+  "turns": [
+    {
+      "events": [
+        {
+          "type": "response.refusal.delta",
+          "item_id": "msg_123",
+          "output_index": 0,
+          "content_index": 0,
+          "delta": "refusal text so far",
+          "sequence_number": 1
+        }
+      ],
+      "expected": {"error_status": 422}
+    }
+  ]
+}

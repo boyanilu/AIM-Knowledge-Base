@@ -718,6 +718,60 @@ export interface ImageHit {
   score: number;
 }
 
+export type PcdSearchRequest = Partial<Record<
+  "identifier" | "fastener" | "device" | "drawing" | "item" | "ref" | "revision" |
+  "entry" | "middle" | "exit" | "entry_mm" | "middle_mm" | "exit_mm" | "total_mm",
+  string
+>> & {
+  source_ids?: string[];
+  revision_mode?: "all" | "current" | "historical" | "unknown";
+  row_no?: number;
+  layer_count?: 2 | 3;
+  offset?: number;
+  page_size?: number;
+};
+
+export interface PcdIndexResponse {
+  scanned: number;
+  indexed: number;
+  incomplete: number;
+  next_id: string | null;
+}
+
+export interface PcdHit {
+  index_id: string;
+  source_id: string;
+  source_name: string;
+  document_id: string;
+  filename: string;
+  code: string;
+  revision: string;
+  revision_state: "current" | "historical" | "unknown";
+  method: "text" | "ocr";
+  simulated: boolean;
+  outside_range: boolean;
+  fastener: string;
+  device: string;
+  drawings: string[];
+  references: Record<string, string>;
+  layers: { side: "entry" | "middle" | "exit"; material: string; thickness_mm: string }[];
+  total_mm: string;
+  page: number;
+  row_no: number;
+  raw: string;
+  bbox: [number, number, number, number] | null;
+}
+
+export interface PcdSearchResponse {
+  indexed_documents: number;
+  incomplete_documents: number;
+  issues: { source_name: string; filename: string; rejected_rows: number[] }[];
+  document_count: number;
+  row_count: number;
+  hits: PcdHit[];
+  next_offset: number | null;
+}
+
 export interface SearchResponse {
   query: string;
   sections: Section[];
@@ -1064,11 +1118,14 @@ export interface KnowledgeBundleModelInfo {
 
 export type KnowledgeBundleModel = string | KnowledgeBundleModelInfo;
 
-export interface KnowledgeBundleImageIndex {
-  status: "enabled" | "disabled" | "empty" | "no_originals";
+export interface KnowledgeBundleVectorCounts {
   total: number;
   reused: number;
   rebuilt: number;
+}
+
+export interface KnowledgeBundleImageIndex extends KnowledgeBundleVectorCounts {
+  status: "enabled" | "disabled" | "empty" | "no_originals";
   rebuild_reasons?: Record<string, number>;
 }
 
@@ -1089,6 +1146,7 @@ export interface KnowledgeBundleSource {
   vector_identity_status?: "compatible" | "partial" | "missing" | "incompatible";
   vector_reuse_roles?: string[];
   vector_rebuild_roles?: string[];
+  vector_counts?: KnowledgeBundleVectorCounts;
   image_index?: KnowledgeBundleImageIndex;
 }
 

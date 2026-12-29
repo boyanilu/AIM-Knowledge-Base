@@ -1,15 +1,19 @@
 // Native releases are built on the target OS. Preserve the published Windows upgrade identity.
 const { author } = require("./package.json");
+const { profile, fingerprint, icon: editionIcon, productName, release, resources } = require("./scripts/edition.cjs");
 const windows = process.platform === "win32";
-// Keep the package name, executable and Electron userData directory stable.
-const windowsProduct = "AIM Knowledge Base";
-const portalName = require("../web/messages/zh-CN.json").Metadata.productName;
+const portalName = profile?.web ?? require("../web/messages/zh-CN.json").Metadata.productName;
+const defaultId = windows ? "io.github.boyanilu.aimkb" : "ai.aimlab.sag";
+const suffix = profile ? "-" + profile.id : "";
 // electron-builder converts this PNG for the app and the NSIS installer/uninstaller.
-const icon = "assets/shanghuo.png";
+const icon = "assets/aim.png";
 const updateBaseUrl = process.env.SAG_UPDATE_BASE_URL?.replace(/\/+$/, "");
 const updateGitHubRepository = process.env.SAG_UPDATE_GITHUB_REPOSITORY?.trim();
 const shouldNotarize = process.env.SAG_NOTARIZE === "true";
 
+if (profile && (updateBaseUrl || updateGitHubRepository || process.env.SAG_DESKTOP_APP_ID)) {
+  throw new Error("An edition has a fixed application ID and cannot use a shared update channel.");
+}
 if (updateBaseUrl && updateGitHubRepository) {
   throw new Error(
     "Configure only one update provider: SAG_UPDATE_BASE_URL or SAG_UPDATE_GITHUB_REPOSITORY.",
@@ -34,12 +38,13 @@ const publish = githubPublishConfig(updateGitHubRepository)
 
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
-  appId: process.env.SAG_DESKTOP_APP_ID || (windows ? "io.github.boyanilu.aimkb" : "ai.aimlab.sag"),
-  productName: windows ? windowsProduct : "SAG",
-  ...(windows && {
+  appId: profile ? defaultId + "." + profile.id : (process.env.SAG_DESKTOP_APP_ID || defaultId),
+  productName,
+  ...((windows || profile) && {
     extraMetadata: {
-      name: "aim-knowledge-base-desktop",
-      productName: windowsProduct,
+      name: "aim-knowledge-base-desktop" + suffix,
+      productName,
+      ...(profile && { aimEdition: { id: profile.id, fingerprint } }),
       description: portalName,
       author: { name: author },
     },
@@ -50,30 +55,33 @@ module.exports = {
   npmRebuild: false,
   electronUpdaterCompatibility: ">=2.16",
   directories: {
-    output: "release",
+    output: release,
     buildResources: "assets"
   },
   files: [
     "dist/**/*",
     "assets/splash.html",
+    "assets/brand.js",
     "assets/workspaces.html",
     "assets/workspaces.js",
     icon,
+    ...(!editionIcon ? ["assets/shanghuo.png"] : []),
     "package.json"
   ],
   extraResources: [
     {
-      from: "build/resources/web",
+      from: resources + "/web",
       to: "web"
     },
     {
-      from: "build/resources/backend",
+      from: resources + "/backend",
       to: "backend"
     },
     {
-      from: "build/resources/runtime-manifest.json",
+      from: resources + "/runtime-manifest.json",
       to: "runtime-manifest.json"
-    }
+    },
+    ...(profile ? [{ from: resources + "/editions/" + profile.id, to: "editions/" + profile.id }] : []),
   ],
   mac: {
     icon,
@@ -88,7 +96,7 @@ module.exports = {
         arch: ["arm64"]
       }
     ],
-    artifactName: "SAG-${version}-mac-${arch}.${ext}",
+    artifactName: "SAG" + suffix + "-${version}-mac-${arch}.${ext}",
     hardenedRuntime: true,
     gatekeeperAssess: false,
     notarize: shouldNotarize
@@ -104,7 +112,7 @@ module.exports = {
         arch: ["x64"]
       }
     ],
-    artifactName: "AIM-Knowledge-Base-Setup-${version}-win-${arch}.${ext}"
+    artifactName: "AIM-Knowledge-Base" + suffix + "-Setup-${version}-win-${arch}.${ext}"
   },
   nsis: {
     oneClick: false,
@@ -114,10 +122,10 @@ module.exports = {
     include: "assets/installer.nsh",
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
-    shortcutName: portalName,
+    shortcutName: profile ? portalName + " (" + profile.id + ")" : portalName,
     differentialPackage: true,
     deleteAppDataOnUninstall: false
   },
   // Explicit null prevents electron-builder from inferring a GitHub update channel for local builds.
-  ...(windows || publish ? { publish } : {})
+  ...(windows || publish || profile ? { publish } : {})
 };

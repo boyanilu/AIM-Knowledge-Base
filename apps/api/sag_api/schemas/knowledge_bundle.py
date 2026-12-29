@@ -105,10 +105,10 @@ class KnowledgeBundleTransferOut(BaseModel):
             for item in checkpoint.get("model_profiles", {}).get("sources") or []
             if isinstance(item, dict)
         }
-        restored_images = {
-            str(item["bundle_source_id"]): item["image_index"]
+        restored = {
+            str(item["bundle_source_id"]): item
             for item in checkpoint.get("imported_sources") or []
-            if item.get("bundle_source_id") and item.get("image_index")
+            if item.get("bundle_source_id")
         }
         sources = []
         for raw in raw_sources:
@@ -126,6 +126,7 @@ class KnowledgeBundleTransferOut(BaseModel):
                     "vector_identity_status",
                     "vector_reuse_roles",
                     "vector_rebuild_roles",
+                    "vector_counts",
                     "image_index",
                 ):
                     if key in manifest:
@@ -140,8 +141,10 @@ class KnowledgeBundleTransferOut(BaseModel):
                 ):
                     if key in profile:
                         item[key] = profile[key]
-            if source_id in restored_images:
-                item["image_index"] = restored_images[source_id]
+            if result := restored.get(source_id):
+                for key in ("image_index", "vector_counts"):
+                    if result.get(key):
+                        item[key] = result[key]
             counts = item.get("counts")
             if isinstance(counts, dict) and counts.get("documents") is not None:
                 item["document_count"] = counts["documents"]

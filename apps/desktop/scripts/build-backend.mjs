@@ -23,9 +23,14 @@ try {
   );
 }
 
+// Freeze the same backend for all editions. Its imports must not open any library.
+const buildEnv = Object.fromEntries(Object.entries(process.env)
+  .filter(([key]) => !/^(SAG_|AIM_|DSH_|KG_|PYTHONPATH$)/i.test(key)));
+buildEnv.PYTHON_DOTENV_DISABLED = "1";
 // Exercise the same image-vector imports as a new desktop profile before freezing.
 const probe = spawn(python, ["-c", "import PyInstaller, dashscope, sag_api.sag.image_vectors"], {
   cwd: apiRoot,
+  env: buildEnv,
   stdio: "inherit",
 });
 const probeCode = await new Promise((resolve) => {
@@ -54,7 +59,7 @@ const child = spawn(
   {
     cwd: apiRoot,
     env: {
-      ...process.env,
+      ...buildEnv,
       PYINSTALLER_CONFIG_DIR: pyinstallerConfig,
     },
     stdio: "inherit",

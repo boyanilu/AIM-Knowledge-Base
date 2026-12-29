@@ -277,7 +277,10 @@ export function toPersonalCliError(error: unknown): CliError {
                             : exitCodes.internalError;
   return new CliError(error.code as CliErrorCode, error.message, {
     ...(exitCode === exitCodes.authRequired
-      ? { hint: "Run aimkb auth login for the same SAG connection. Check any pending operation before retrying." }
+      ? { hint: (process.env.AIM_EDITION_ID === undefined
+          ? "Run aimkb auth login for the same SAG connection."
+          : "Run auth login with the same edition launcher, --api-port, --web-port and --data-home.")
+          + " Check any pending operation before retrying." }
       : {}),
     ...(error.status === undefined ? {} : { status: error.status }),
     ...(error.requestId ? { requestId: error.requestId } : {}),

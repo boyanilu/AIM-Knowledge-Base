@@ -4,7 +4,7 @@ import * as React from "react";
 import { useTranslations } from "next-intl";
 import { useParams, usePathname } from "next/navigation";
 
-import { DEFAULT_AGENT_AVATAR } from "@/lib/branding";
+import { DEFAULT_AGENT_AVATAR, DEFAULT_AGENT_NAME } from "@/lib/branding";
 import { useApp } from "@/components/features/app-shell";
 import {
   useConversationIndex,
@@ -73,14 +73,14 @@ export default function ChatPage() {
         active={appMode === "normal"}
         avatarNode={avatarNode}
         heroNode={heroNode}
-        emptyTitle={agent.name}
+        emptyTitle={agent.name === DEFAULT_AGENT_NAME ? t("emptyTitle") : agent.name}
         suggestions={[
           t("suggestionSummary"),
           t("suggestionConclusions"),
           t("suggestionTimeline"),
         ]}
         emptyHint={agent.persona?.greeting || t("emptyHint")}
-        placeholder={t("placeholder", { name: agent.name })}
+        placeholder={t("placeholder")}
       />
     </div>
   );

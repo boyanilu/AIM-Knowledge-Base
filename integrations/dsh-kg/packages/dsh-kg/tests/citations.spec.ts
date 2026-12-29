@@ -5,7 +5,7 @@ import { validateJsonSchemaValue, type ToolExecutionSuccess, type ToolRunContext
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolveConfig } from '../src/config.ts'
 import { decodeLocalEvidenceRef, KgApiClient, readBounded } from '../src/local/api-client.ts'
-import { CitationPreviews } from '../src/local/citations.ts'
+import { CitationPreviews, figureReader } from '../src/local/citations.ts'
 import { createKgGateway } from '../src/local/gateway.ts'
 import { prunePreviews } from '../src/local/preview.ts'
 import { createReadTool } from '../src/tools/read.ts'
@@ -56,6 +56,18 @@ function request(href: string, view = 'markdown', session = sessionId) {
 }
 
 describe('local KG citations', () => {
+  it('revalidates edition identity before materializing a figure from an earlier search', async () => {
+    const { connection, manager, http } = setup()
+    const old = await manager.ensureConnected()
+    const replacement = { ...connection.descriptor, accessToken: 'rotated-test-value' }
+    const current = { ...old, discovery: { source: 'file' as const, descriptor: old.descriptor, diagnostics: [], editionFeatures: [] } }
+    const verify = vi.fn().mockResolvedValue({ ...old, descriptor: replacement })
+    const reader = figureReader({ current, ensureConnected: verify }, sessionId)!
+    await expect(reader.gateway.readImage({ imageUrl: asset, maxBytes: 1024 }, exec.signal)).rejects.toThrow('connection changed')
+    expect(verify).toHaveBeenCalledOnce()
+    expect(http).not.toHaveBeenCalled()
+  })
+
   it('keeps formula crops out of Markdown and fetches one from a signed, revision-bound click', async () => {
     const { host, http, connection } = setup()
     const { citationHref } = await host.link(connection, sessionId, hit)

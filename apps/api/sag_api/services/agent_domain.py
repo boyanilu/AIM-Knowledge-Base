@@ -186,6 +186,9 @@ async def update_agent(
         agent.avatar = avatar
     if persona is not None:
         agent.persona = persona
+    # 用户在设置中主动改回旧名称时，保留选择，避免下次读取误判为升级前的默认值。
+    if agent.is_default and settings.edition and _is_legacy_default_agent(agent):
+        agent.persona = {**agent.persona, "custom_name": True}
     await session.commit()
     await session.refresh(agent)
     return agent
@@ -197,8 +200,15 @@ _DEFAULT_PERSONA = {"greeting": _DEFAULT_GREETING, "system_prompt": ""}
 
 def _is_legacy_default_agent(agent: Agent) -> bool:
     """仅识别旧版本完全未自定义的默认助手，避免覆盖用户修改。"""
-    return (agent.name, agent.avatar) in {("sag", "s"), ("sag", "S"), ("Zleap", "AI")} and (
-        agent.persona == _DEFAULT_PERSONA
+    if agent.name == DEFAULT_AGENT_NAME or agent.persona != _DEFAULT_PERSONA:
+        return False
+    if (agent.name, agent.avatar) in {("sag", "s"), ("sag", "S"), ("Zleap", "AI")}:
+        return True
+    # Earlier editions used the DSH display name for Web and desktop as well.
+    return (
+        settings.edition is not None
+        and agent.avatar == DEFAULT_AGENT_AVATAR
+        and agent.name in {settings.edition.agent, "AIDesigner", "AIMworker"}
     )
 
 
@@ -206,7 +216,7 @@ async def get_default_agent(session: AsyncSession) -> Agent:
     """默认 agent（开箱即用的主对话入口）：get-or-create，幂等。"""
     agent = await session.scalar(select(Agent).where(Agent.is_default.is_(True)))
     if agent is not None:
-        if agent.name == "AIMworker":
+        if settings.edition is None and agent.name == "AIMworker":
             agent.name = DEFAULT_AGENT_NAME
         elif _is_legacy_default_agent(agent):
             agent.name = DEFAULT_AGENT_NAME

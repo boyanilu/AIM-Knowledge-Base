@@ -55,7 +55,7 @@ def _legacy_cache(raw: Path) -> tuple[Path | None, bool]:
     return files._under(raw.parent, stems.pop() + ".md"), False
 
 
-def _read_markdown(path: Path, digest: str | None) -> str | None:
+def read_publication_markdown(path: Path, digest: str | None) -> str | None:
     try:
         if resolved_path(path) != path:
             raise ValidationError("解析文件路径已重定向")
@@ -142,7 +142,7 @@ def image_checkpoint_matches(document: Document, job: Job) -> bool:
     )
 
 
-async def _publication(
+async def publication_artifacts(
     session: AsyncSession, source: Source, publication: str | None, legacy_id: str | None,
 ) -> Row | None:
     owner = Document.sag_source_id == publication if publication is not None else Document.id == legacy_id
@@ -157,6 +157,7 @@ async def _publication(
             Job.id.label("job_id"), Job.source_id.label("job_source"), Job.type, Job.status,
             Job.image_checkpoint, revision.label("revision"),
             Job.payload["parsed_artifact", "path"].as_string().label("parsed"),
+            Job.payload["processing_identity", "original_sha256"].as_string().label("original_sha256"),
             _request_field("source", "original_file", "path").label("original"),
             _request_field("source", "descriptor", "data_source_id").label("config"),
             _request_field("source", "descriptor", "source_id").label("article"),
@@ -222,7 +223,7 @@ async def _resolve(
 ) -> DocumentImageArtifacts:
     # An old in-memory Document must never select the new publication's files,
     # even when the filenames are identical.
-    row = await _publication(session, source, publication, legacy_id)
+    row = await publication_artifacts(session, source, publication, legacy_id)
     if row is None or document is not None and (
         document.id != row.id or document.source_id != source.id or document.storage_path != row.storage_path
         or document.published_operation_id != row.published_operation_id
@@ -252,7 +253,7 @@ async def _resolve(
         assets = Path(assets_dir_for(str(parsed))).name
         if document is None:
             return DocumentImageArtifacts("", parsed.parent, assets, True, "parsed")
-        markdown = await asyncio.to_thread(_read_markdown, parsed, row.digest)
+        markdown = await asyncio.to_thread(read_publication_markdown, parsed, row.digest)
         if markdown is not None:
             return DocumentImageArtifacts(markdown, parsed.parent, assets, True, "parsed", native)
 
@@ -285,7 +286,7 @@ async def _resolve(
         if cache:
             if await _claimed_cache(session, row, cache):
                 return DocumentImageArtifacts()
-            markdown = await asyncio.to_thread(_read_markdown, cache, row.digest)
+            markdown = await asyncio.to_thread(read_publication_markdown, cache, row.digest)
             if markdown is not None:
                 return DocumentImageArtifacts(markdown, cache.parent, cache.with_suffix(".assets").name, True, "legacy")
 

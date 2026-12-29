@@ -11,6 +11,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sag_api.core.config import Settings
+from sag_api.core.edition import check_engine_override
 from sag_api.core.error_taxonomy import ErrorCode
 from sag_api.core.errors import ConflictError
 from sag_api.core.logging import get_logger
@@ -118,6 +119,7 @@ async def inspect(
             for config in await session.scalars(select(Source.config)):
                 custom = ((config or {}).get("engine") or {}).get("data_dir")
                 if custom:
+                    check_engine_override(target, custom)
                     roots.add(Path(custom).absolute())
             data_dirs = tuple(sorted(map(str, roots)))
             local = await asyncio.to_thread(vector_schema.inspect_lancedb, data_dirs, target.active_vector_generation)

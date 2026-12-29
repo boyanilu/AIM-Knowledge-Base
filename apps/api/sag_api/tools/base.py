@@ -66,6 +66,8 @@ class ToolContext:
     # trace previews, even when no candidate image survives the display filter.
     image_publications: set[tuple[str, str, str, str, str | None]] = field(default_factory=set, repr=False)
     resolve_visible_sources: Callable[[], Awaitable[list[Source]]] | None = field(default=None, repr=False)
+    # A per-turn @ selection can include hidden sources. Persistent bindings cannot.
+    explicit_source_scope: bool = False
 
     @property
     def image_inputs(self) -> dict[int, str | None]:

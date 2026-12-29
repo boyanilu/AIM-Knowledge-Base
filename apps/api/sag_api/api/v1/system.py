@@ -15,12 +15,14 @@ from sag_api.api.v1.chatbot import SecretSafeRoute, probe_result
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal, get_session
 from sag_api.core.deps import get_current_user, get_current_user_or_connector
+from sag_api.core.edition import INSTANCE_ID
 from sag_api.core.error_log import recent_errors
 from sag_api.core.errors import ApiError, ConflictError, ForbiddenError, ValidationError
 from sag_api.core.logging import get_logger
 from sag_api.core.model_providers import model_provider_catalog
 from sag_api.db.models import Source, User
 from sag_api.generation import LLMClient
+from sag_api.generation.responses.diagnostics import stream_diagnostics_for_run
 from sag_api.mcp.server import MCP_TOOL_DETAILS, MCP_TOOL_NAMES
 from sag_api.sag.engine_manager import EngineManager
 from sag_api.sag.image_vectors import is_image_embedding_enabled
@@ -136,6 +138,8 @@ def _dsh_urls(request: Request) -> tuple[str, str]:
 def _dsh_capability_descriptor(state: dsh_integration_service.DshIntegrationState) -> DshCapabilityDescriptor:
     """Project persisted source selection without exposing the connector credential."""
     capabilities = list(DSH_CAPABILITIES)
+    if settings.has_feature("pcd"):
+        capabilities.append("knowledge.search.pcd")
     if is_image_embedding_enabled(settings):
         capabilities.append("knowledge.search.image")
     return DshCapabilityDescriptor(
@@ -155,7 +159,7 @@ def _dsh_connection_descriptor(
     """Build a directly usable descriptor for the current HTTP origin."""
     api_url, mcp_url = _dsh_urls(request)
     return DshConnectionDescriptor(
-        name="SAG 知识库",
+        name=settings.edition.web if settings.edition else "SAG 知识库",
         apiUrl=api_url,
         mcpUrl=mcp_url,
         accessToken=state.token,
@@ -194,6 +198,11 @@ async def _capabilities(*, current: bool = False) -> dict:
 @router.get("/health")
 async def health() -> dict:
     """存活探针：进程在跑即 200（不触碰依赖）。"""
+    if settings.edition is not None:
+        return {
+            "status": "ok", "edition": settings.edition.id, "features": list(settings.edition.features),
+            "instanceId": INSTANCE_ID,
+        }
     return {"status": "ok"}
 
 
@@ -245,6 +254,7 @@ async def run_diagnostics(
             "citations": sanitize_config(answer.citations),
         },
         "error_history": await run_in_threadpool(recent_errors, user.id, run_id=run_id),
+        "stream_diagnostics": stream_diagnostics_for_run(user.id, run_id),
     }
 
 
@@ -423,7 +433,7 @@ async def knowledge_mcp_descriptor(
     source_count = await session.scalar(select(func.count(Source.id))) or 0
     base = str(request.base_url).rstrip("/")
     return {
-        "name": "SAG 知识库",
+        "name": settings.edition.web if settings.edition else "SAG 知识库",
         "scope": "knowledge_base",
         "source_count": source_count,
         "tools": list(MCP_TOOL_NAMES),

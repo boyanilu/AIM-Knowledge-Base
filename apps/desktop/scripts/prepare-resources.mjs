@@ -6,17 +6,17 @@ import {
   readFile,
   readlink,
   realpath,
-  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import selection from "./edition.cjs";
 
 const desktopRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(desktopRoot, "../..");
 const webRoot = path.join(repoRoot, "apps", "web");
-const resourcesRoot = path.join(desktopRoot, "build", "resources");
+const resourcesRoot = path.join(desktopRoot, selection.resources);
 const webTarget = path.join(resourcesRoot, "web");
 const backendTarget = path.join(resourcesRoot, "backend");
 const standaloneSource = path.join(webRoot, ".next", "standalone");
@@ -79,6 +79,10 @@ async function verifyContainedRelativeSymlinks(root) {
   return symlinkCount;
 }
 
+const marker = path.join(webRoot, ".next", "desktop-edition");
+if ((await exists(marker) ? await readFile(marker, "utf8") : null) !== selection.fingerprint) {
+  throw new Error("Web build belongs to another edition. Rebuild with npm run build:web.");
+}
 if (!(await exists(path.join(standaloneSource, "server.js")))) {
   throw new Error(
     "Next.js standalone output is missing. Run npm run build:web first.",
@@ -94,23 +98,34 @@ if (!(await exists(path.join(backendSource, process.platform === "win32" ? "sag-
 
 await rm(resourcesRoot, { recursive: true, force: true });
 await mkdir(resourcesRoot, { recursive: true });
-await cp(standaloneSource, webTarget, { recursive: true });
-const standaloneModules = path.join(webTarget, "node_modules");
+if (selection.profile) {
+  const destination = path.join(resourcesRoot, "editions", selection.profile.id);
+  await mkdir(destination, { recursive: true });
+  await writeFile(path.join(destination, "profile.json"), JSON.stringify(selection.profile));
+  if (selection.icon) await cp(selection.icon, path.join(destination, "icon.png"));
+}
+// Next may trace a developer's local environment into standalone output.
+const publicFile = file => !/^(?:\.env(?:\..*)?|\.secret|\.data|sag\.db|connection\.json)$/i.test(path.basename(file));
+const standaloneModules = path.join(standaloneSource, "node_modules");
 const packagedModules = path.join(webTarget, "runtime_modules");
 if (!(await exists(standaloneModules))) {
   throw new Error("Next.js standalone output does not contain node_modules.");
 }
-// electron-builder excludes every directory named node_modules, including
-// extraResources. Rename the standalone dependency directory and expose it
-// through NODE_PATH when Electron starts the local web runtime.
-await rename(standaloneModules, packagedModules);
+// electron-builder excludes node_modules. Copy straight to the NODE_PATH
+// directory so Windows readers can't block a rename of the populated tree.
+await cp(standaloneSource, webTarget, {
+  recursive: true,
+  filter: file => file !== standaloneModules && publicFile(file),
+});
+await cp(standaloneModules, packagedModules, { recursive: true, filter: publicFile });
 await mkdir(path.join(webTarget, ".next"), { recursive: true });
 await cp(staticSource, path.join(webTarget, ".next", "static"), { recursive: true });
 if (await exists(publicSource)) {
   const unusedBrandAssets = new Set(["aim-kb.png", "beihang-emblem.png", "sag-icon.png"]);
+  if (selection.icon) unusedBrandAssets.add("shanghuo-emblem.png");
   await cp(publicSource, path.join(webTarget, "public"), {
     recursive: true,
-    filter: file => !unusedBrandAssets.has(path.basename(file)),
+    filter: file => publicFile(file) && !unusedBrandAssets.has(path.basename(file)),
   });
 }
 await mkdir(backendTarget, { recursive: true });
@@ -121,6 +136,9 @@ const packagedBackend = path.join(backendTarget, "sag-api");
 await cp(backendSource, packagedBackend, {
   recursive: true,
   verbatimSymlinks: true,
+  // uv's editable install records the local checkout URL, including the user name.
+  filter: file => !(path.basename(file) === "direct_url.json"
+    && /^sag_api-.*\.dist-info$/i.test(path.basename(path.dirname(file)))),
 });
 const backendSymlinkCount = await verifyContainedRelativeSymlinks(packagedBackend);
 
@@ -145,6 +163,9 @@ await writeFile(
       desktopVersion: desktopPackage.version,
       webVersion: webPackage.version,
       backendVersion,
+      ...(selection.profile && {
+        edition: { id: selection.profile.id, fingerprint: selection.fingerprint }, productName: selection.productName,
+      }),
       apiPort: Number(process.env.SAG_DESKTOP_API_PORT || 8000),
       generatedAt: new Date().toISOString(),
     },

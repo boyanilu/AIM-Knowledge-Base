@@ -151,7 +151,7 @@ def request_body(model: str, messages: list[dict], params: dict, *, stream: bool
     return body
 
 
-def decode_response(response: dict) -> tuple[str, list[dict], dict]:
+def decode_response(response: dict, *, streamed_text: str = "") -> tuple[str, list[dict], dict]:
     status = response.get("status")
     if status != "completed":
         raise invalid("Responses generation incomplete or failed; no tool calls accepted")
@@ -159,6 +159,10 @@ def decode_response(response: dict) -> tuple[str, list[dict], dict]:
     calls = []
     ids = set()
     for item in response.get("output", []):
+        # Compatible endpoints may omit item status. An explicit unfinished item
+        # invalidates the entire turn, including any other parallel tool calls.
+        if item.get("status") not in (None, "completed"):
+            raise invalid("Responses output item incomplete or failed; no tool calls accepted")
         kind = item.get("type")
         if kind == "message":
             for part in item.get("content", []):
@@ -168,14 +172,22 @@ def decode_response(response: dict) -> tuple[str, list[dict], dict]:
                     raise invalid("Unsupported Responses output content")
                 text.append(part["text"])
         elif kind == "function_call":
-            if not item.get("call_id") or item["call_id"] in ids or not isinstance(item.get("arguments"), str):
+            call_id, name = item.get("call_id"), item.get("name")
+            if (
+                not isinstance(call_id, str)
+                or not call_id.strip()
+                or call_id in ids
+                or not isinstance(name, str)
+                or not name.strip()
+                or not isinstance(item.get("arguments"), str)
+            ):
                 raise invalid("Malformed Responses function call")
-            ids.add(item["call_id"])
+            ids.add(call_id)
             calls.append(
                 {
-                    "id": item["call_id"],
+                    "id": call_id,
                     "type": "function",
-                    "function": {"name": item["name"], "arguments": item["arguments"]},
+                    "function": {"name": name, "arguments": item["arguments"]},
                 }
             )
         elif kind != "reasoning":
@@ -193,6 +205,9 @@ def decode_response(response: dict) -> tuple[str, list[dict], dict]:
     if raw.get("output_tokens_details"):
         usage["completion_tokens_details"] = raw["output_tokens_details"]
     answer = "".join(text)
+    if streamed_text and streamed_text != answer:
+        # A rejected final frame must never become the next turn's replay.
+        raise invalid("Responses completed text does not match streamed text")
     state = replay.get()
     if state is not None and calls:
         state[tuple(call["id"] for call in calls)] = ((answer, copy.deepcopy(calls)), copy.deepcopy(response["output"]))

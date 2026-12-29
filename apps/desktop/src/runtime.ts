@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 import {
   spawn,
@@ -11,6 +11,7 @@ import { app, utilityProcess, type UtilityProcess } from "electron";
 import log from "electron-log/main";
 
 import { desktopConfig } from "./config";
+import { createEditionDirectory, runtimeEnvironment, verifyEdition, type DesktopEdition } from "./edition";
 import { isPortAvailable, resolveApiPort } from "./runtime-ports";
 import { manageProcess, terminateProcessTree, waitForHttp } from "./managed-process";
 import { RuntimeStartError } from "./runtime-controller";
@@ -20,6 +21,7 @@ import {
 } from "./runtime-state";
 import {
   desktopApiEnvironment,
+  editionProfileEnvironment,
   localHttpOrigin,
   storageBootstrapPolicy,
   windowsProfileEnvironment,
@@ -45,7 +47,7 @@ function pipeUtilityLogs(child: UtilityProcess, name: string): void {
   child.on("exit", (code) => log.info(`${name} exited with code ${code}`));
 }
 
-function startNextRuntime(webRoot: string, port: number): StartedProcess {
+function startNextRuntime(webRoot: string, port: number, edition?: DesktopEdition): StartedProcess {
   const serverEntry = path.join(webRoot, "server.js");
   if (!existsSync(serverEntry)) {
     throw new Error(`Packaged Next.js server not found: ${serverEntry}`);
@@ -54,7 +56,7 @@ function startNextRuntime(webRoot: string, port: number): StartedProcess {
   const child = utilityProcess.fork(bootstrapEntry, [], {
     cwd: webRoot,
     env: {
-      ...process.env,
+      ...runtimeEnvironment(edition),
       NODE_ENV: "production",
       HOSTNAME: desktopConfig.apiHost,
       NODE_PATH: path.join(webRoot, "runtime_modules"),
@@ -98,6 +100,7 @@ function startPythonRuntime(
   controlToken: string,
   apiPort: number,
   storage: WindowsStorage | null,
+  edition?: DesktopEdition,
 ): StartedProcess {
   const executable = backendExecutable(resourcesPath);
   if (!existsSync(executable)) {
@@ -105,14 +108,17 @@ function startPythonRuntime(
   }
   const secretKey = loadOrCreateRuntimeSecret(userDataDir);
   // Do not pre-create .data in an unpacked profile. Its presence marks an existing library.
-  if (storage?.relative === "../data") {
+  if (edition) {
+    if (!storage) throw new Error("桌面版本缺少数据目录");
+    createEditionDirectory(storage.data);
+  } else if (storage?.relative === "../data") {
     mkdirSync(storage.cwd, { recursive: true });
     mkdirSync(storage.data, { recursive: true });
   }
   const child = spawn(executable, [], {
     cwd: storage?.cwd ?? userDataDir,
     env: {
-      ...process.env,
+      ...runtimeEnvironment(edition),
       PYTHONUNBUFFERED: "1",
       PYTHONDONTWRITEBYTECODE: "1",
       SAG_ENVIRONMENT: "prod",
@@ -120,7 +126,9 @@ function startPythonRuntime(
       SAG_SECRET_KEY: secretKey,
       SAG_DESKTOP_CONTROL_TOKEN: controlToken,
       SAG_CORS_ORIGINS: webOrigin,
-      ...(storage && windowsProfileEnvironment(userDataDir, storage, app.getPath("appData"))),
+      ...(storage && (edition
+        ? editionProfileEnvironment(userDataDir, storage, edition, localHttpOrigin(desktopConfig.apiHost, apiPort), webOrigin)
+        : windowsProfileEnvironment(userDataDir, storage, app.getPath("appData")))),
       ...desktopApiEnvironment(desktopConfig.apiHost, apiPort),
       SAG_STORAGE_BOOTSTRAP_POLICY: storageBootstrapPolicy(process.platform),
     },
@@ -148,20 +156,31 @@ function startPythonRuntime(
 async function controlRequest(apiUrl: string, token: string, action: "activity" | "shutdown"): Promise<{ active?: boolean }> {
   const response = await fetch(`${apiUrl}/_desktop/${action}`, {
     method: "POST", headers: { "x-sag-desktop-token": token }, signal: AbortSignal.timeout(2_000),
+    redirect: "error", credentials: "omit",
   });
   if (!response.ok) { await response.body?.cancel(); throw new Error(`Desktop ${action} unavailable`); }
   return await response.json() as { active?: boolean };
 }
 
-export async function startPackagedRuntime(signal: AbortSignal, storage: WindowsStorage | null): Promise<ManagedRuntime> {
+async function inspectActivity(apiUrl: string, controlToken: string): Promise<boolean> {
+  const result = await controlRequest(apiUrl, controlToken, "activity");
+  if (typeof result.active !== "boolean") throw new Error("Invalid activity response");
+  return result.active;
+}
+
+export async function startPackagedRuntime(
+  signal: AbortSignal, storage: WindowsStorage | null, edition?: DesktopEdition,
+): Promise<ManagedRuntime> {
   const host = desktopConfig.apiHost;
   const userDataDir = app.getPath("userData");
+  // Stable, different origins even if the two products first start on separate days.
+  const slot = edition && createHash("sha256").update(edition.id).digest().readUInt16BE() % 1000;
   const webPort = await resolveStableWebPort(
     userDataDir,
-    desktopConfig.preferredWebPort,
+    slot === undefined ? desktopConfig.preferredWebPort : 33100 + slot,
     (port) => isPortAvailable(host, port),
   );
-  const apiPort = await resolveApiPort(host, desktopConfig.apiPort, webPort);
+  const apiPort = await resolveApiPort(host, slot === undefined ? desktopConfig.apiPort : 18100 + slot, webPort);
   log.info(`Resolved API port ${apiPort}`);
   log.info(`Resolved stable web port ${webPort} (origin http://localhost:${webPort})`);
   const webHealthUrl = localHttpOrigin(host, webPort);
@@ -181,8 +200,8 @@ export async function startPackagedRuntime(signal: AbortSignal, storage: Windows
     if (errors.length) throw new AggregateError(errors, "本地服务清理失败，请退出应用后重试");
   })().catch((error: unknown) => { stopping = undefined; throw error; });
   try {
-    processes.push(startNextRuntime(webRoot, webPort));
-    processes.push(startPythonRuntime(process.resourcesPath, userDataDir, webUrl, controlToken, apiPort, storage));
+    processes.push(startNextRuntime(webRoot, webPort, edition));
+    processes.push(startPythonRuntime(process.resourcesPath, userDataDir, webUrl, controlToken, apiPort, storage, edition));
     const failure = Promise.race(processes.map((child) => child.failure));
     const probing = new AbortController();
     try {
@@ -197,15 +216,12 @@ export async function startPackagedRuntime(signal: AbortSignal, storage: Windows
           ),
         ]),
       ]);
+      if (edition && storage) await verifyEdition(apiUrl, edition, path.join(storage.data, "connection.json"), signal);
       signal.throwIfAborted();
     } finally { probing.abort(); }
     return {
       webUrl, apiUrl, failure, stop,
-      inspectActivity: async () => {
-        const result = await controlRequest(apiUrl, controlToken, "activity");
-        if (typeof result.active !== "boolean") throw new Error("Invalid activity response");
-        return result.active;
-      },
+      inspectActivity: () => inspectActivity(apiUrl, controlToken),
     };
   } catch (error) {
     try { await stop(); } catch (cleanupError) {
@@ -215,13 +231,20 @@ export async function startPackagedRuntime(signal: AbortSignal, storage: Windows
   }
 }
 
-export async function waitForDevelopmentRuntime(webUrl: string, signal: AbortSignal): Promise<ManagedRuntime> {
-  await waitForHttp(webUrl, desktopConfig.startupTimeoutMs, signal);
+export async function waitForDevelopmentRuntime(
+  webUrl: string, signal: AbortSignal, edition?: DesktopEdition, activityToken?: string,
+): Promise<ManagedRuntime> {
+  const apiUrl = localHttpOrigin(desktopConfig.apiHost, desktopConfig.apiPort);
+  if (edition) await verifyEdition(apiUrl, edition, process.env.SAG_DSH_CONNECTION_FILE, signal);
+  // A cold Next dev server compiles the login route on its first request. Give
+  // that request time to finish instead of aborting and restarting every second.
+  const timeout = edition ? 120_000 : desktopConfig.startupTimeoutMs;
+  await waitForHttp(webUrl, timeout, signal, edition ? timeout : undefined);
   return {
     webUrl,
-    apiUrl: localHttpOrigin(desktopConfig.apiHost, desktopConfig.apiPort),
+    apiUrl,
     failure: new Promise<Error>(() => {}),
-    inspectActivity: async () => false,
+    inspectActivity: () => edition && activityToken ? inspectActivity(apiUrl, activityToken) : Promise.resolve(false),
     stop: async () => {},
   };
 }

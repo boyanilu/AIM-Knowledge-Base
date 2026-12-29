@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import type { DesktopEdition } from "./edition";
 
 export type StorageBootstrapPolicy = "prompt" | "windows_fresh";
 
@@ -30,12 +31,49 @@ export type WindowsStorage = {
   cwd: string;
   data: string;
   logs: string | null;
-  relative: "./.data" | "../data";
+  relative: "./.data" | "../data" | ".";
 };
 
 function hasLibrary(directory: string): boolean {
   return ["sag.db", "engine", "uploads", ".storage-upgrades"]
     .some(name => existsSync(path.join(directory, name)));
+}
+
+/** Never migrate an unlabelled Windows library into a customer edition. */
+export function editionStorage(
+  userData: string,
+  edition: DesktopEdition,
+  resources?: string,
+  developmentRoot?: string,
+): WindowsStorage {
+  const program = resources && path.dirname(resources);
+  const installed = program && path.basename(program).toLowerCase() === "app" ? path.dirname(program) : null;
+  const data = developmentRoot ?? path.join(installed ?? userData, "data", edition.id);
+  if (path.basename(data) !== edition.id) throw new Error("桌面数据目录与版本不匹配");
+  return { cwd: data, data, relative: ".", logs: installed ? path.join(installed, "logs", edition.id) : null };
+}
+
+export function editionProfileEnvironment(
+  userData: string,
+  storage: WindowsStorage,
+  edition: DesktopEdition,
+  apiUrl: string,
+  webUrl: string,
+): Record<string, string> {
+  if (storage.cwd !== storage.data || storage.relative !== "." || path.basename(storage.data) !== edition.id) {
+    throw new Error("桌面版本不能共用数据目录");
+  }
+  return {
+    ...windowsProfileEnvironment(userData, storage),
+    AIM_EDITION_ID: edition.id,
+    SAG_EDITION_FILE: edition.file,
+    PYTHON_DOTENV_DISABLED: "1",
+    SAG_DATA_DIR: path.join(storage.data, "engine"),
+    SAG_DSH_CONNECTION_FILE: path.join(storage.data, "connection.json"),
+    SAG_DSH_LOCAL_DISCOVERY: "false",
+    SAG_CLIENT_PUBLIC_URL: apiUrl,
+    SAG_CLIENT_WEB_URL: webUrl,
+  };
 }
 
 /** NSIS owns only <chosen folder>/app. Keep old profiles in place and never

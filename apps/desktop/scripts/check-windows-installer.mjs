@@ -27,6 +27,10 @@ const cache = path.join(realpathSync(process.env.LOCALAPPDATA), name + "-updater
 assert(!existsSync(cache), "Test cache must be unique");
 const root = path.join(sandbox, "自选 目录");
 const app = path.join(root, "app");
+const other = path.join(sandbox, "other");
+const otherApp = path.join(other, "app");
+const nested = [otherApp, path.join(otherApp, "nested", "child"), path.join(other, "data", "other")];
+const testFolders = [app, root, ...nested.map(folder => path.join(folder, "app"))];
 const fixture = path.join(sandbox, "fixture");
 const executable = productName + ".exe";
 const uninstaller = "Uninstall " + executable;
@@ -72,7 +76,7 @@ function run(file, args, expected = 0) {
 }
 
 function uninstall(folder) {
-  assert([app, root].includes(folder) && realpathSync(folder) === folder);
+  assert(testFolders.includes(folder) && realpathSync(folder) === folder && folder.startsWith(sandbox + path.sep));
   const copy = path.join(sandbox, "remove.exe");
   copyFileSync(path.join(folder, uninstaller), copy);
   run(copy, ["_?=" + folder]);
@@ -85,11 +89,18 @@ try {
   const setup = await installer(false);
   const previous = await installer(true);
 
-  const unrelated = path.join(sandbox, "other", "app");
-  mkdirSync(unrelated, { recursive: true });
-  writeFileSync(path.join(unrelated, "keep"), "unrelated");
-  run(setup, ["/D=" + path.dirname(unrelated)], 2);
-  assert.equal(readFileSync(path.join(unrelated, "keep"), "utf8"), "unrelated");
+  // A different application's per-user registry key is invisible to this installer.
+  // Its program directory, descendants and sibling data must survive our installation.
+  mkdirSync(path.join(otherApp, "resources"), { recursive: true });
+  writeFileSync(path.join(otherApp, "resources", "app.asar"), "other");
+  const sibling = path.join(other, "data", "a", "sag.db");
+  mkdirSync(path.dirname(sibling), { recursive: true });
+  writeFileSync(sibling, "sibling library");
+  for (const destination of [other, ...nested]) {
+    run(setup, ["/D=" + destination], 2);
+    assert.equal(readFileSync(path.join(otherApp, "resources", "app.asar"), "utf8"), "other");
+    assert(!existsSync(path.join(destination, "app", executable)));
+  }
 
   run(previous, ["/D=" + root]);
   assert(existsSync(path.join(root, executable)));
@@ -112,6 +123,7 @@ try {
   const retained = [
     "data/sag.db", "data/engine/向量.arrow", "data/uploads/文 档.md",
     "data/.storage-upgrades/backups/old.db", "data/logs/errors.jsonl",
+    "data/b/.edition", "data/b/sag.db", "data/b/engine/向量.arrow", "data/b/uploads/文 档.pdf",
     "config/.env", "logs/main.log", "unrelated.txt",
   ];
   for (const file of retained) {
@@ -119,6 +131,7 @@ try {
     writeFileSync(path.join(root, file), file, { flag: "wx" });
   }
   const verify = () => {
+    assert.equal(readFileSync(sibling, "utf8"), "sibling library");
     for (const file of retained) assert.equal(readFileSync(path.join(root, file), "utf8"), file);
   };
   run(setup, ["/D=" + path.join(app, "nested")], 2);
@@ -136,9 +149,9 @@ try {
   verify();
   uninstall(app);
   verify();
-  console.log("Verified custom path, legacy upgrade, in-place update, uninstall and reinstall.");
+  console.log("Verified foreign tree rejection, sibling install, legacy upgrade, in-place update, uninstall and reinstall.");
 } finally {
-  for (const folder of [app, root]) {
+  for (const folder of testFolders) {
     if (existsSync(path.join(folder, uninstaller))) uninstall(folder);
   }
   // electron-builder copies the installer into its per-user update cache.

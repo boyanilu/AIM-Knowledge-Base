@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.9-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.10-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="许可" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -184,7 +184,7 @@ PDF 在 MinerU 配置完整时优先使用 MinerU；未配置或解析失败时�
 
 #### 使用本地 MinerU 服务解析 PDF
 
-SAG 支持通过自托管 MinerU 4.4.6 Tasks API 解析 PDF。安装、模型准备、服务启动、宿主机与 Docker 配置、代理设置、验证和故障排查统一见 [MinerU 部署指南](docs/mineru-setup.md)。
+SAG 自动识别自托管 MinerU 的 V1 Tasks API（4.2.3、4.4.6、4.5.6）和 3.4.5 旧版接口。安装、升级到 4.5 所需的新模型、宿主机与 Docker 配置及验证步骤见 [MinerU 部署指南](docs/mineru-setup.md)。
 
 ### 检索并核对原文
 
@@ -195,6 +195,8 @@ SAG 支持通过自托管 MinerU 4.4.6 Tasks API 解析 PDF。安装、模型准
 Agent 会在本轮知识范围内检索、流式生成回答，并附上可点击引用。同一套对话能力也通过 OpenAI 兼容接口开放。
 
 配置图片向量服务后，可以在搜索页以图搜图，或在一条消息中上传最多 4 张图片。只发图片时默认解读图意。要追问已上传的图片，点击 **继续问这张图**。点击图源可核对图片所在的原文或查看解析件。相似图片可能来自不同文档。详见[多模态检索与图源核对](docs/multimodal-qa.md)。
+
+在[飞机制造工艺版](setup.md)的搜索页选择 [PCD 精确检索](docs/pcd-search.md)，可按文号、紧固件、设备和有序材料层查找钻铆工况，并打开 PDF 原页核对。
 
 通过 `@` 选择信源，可以缩小某个问题的知识检索范围。每个问题选择的信源标签会保留在对话历史中，点击“重试”时会复用该问题保存的范围。标签表示选定的检索范围，回答中的引用表示实际使用的证据。详见[对话历史中的信源范围](docs/chat-source-scope.md)。
 
@@ -341,6 +343,8 @@ docs/assets/readme/         README 配图与示意图
 
 ### 本地开发
 
+从同一份代码运行[火箭版或飞机制造工艺版](setup.md)。两版使用独立的数据库、原件、索引和登录状态，可以并行启动。
+
 Windows 用户可直接查看 [PowerShell 启动命令速查](docs/startup.md)，其中包含 API、Web 和可选的 MinerU 服务。
 
 使用 Bash 时，从仓库根目录分别启动后端和前端。
@@ -373,9 +377,7 @@ cd apps/web && npm run build
 
 ### 桌面客户端
 
-请从提供 Windows x64 安装包的 [GitHub 正式版](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-*-win-x64.exe`。安装包内含 Next.js 工作台和本地 FastAPI 后端。[桌面版指南](apps/desktop/README.md)介绍安装、更新、数据目录和发布失败后的恢复步骤。
-
-0.0.9 不发布 Windows 安装包，本次桌面更新通道仍指向 [0.0.8](https://github.com/boyanilu/AIM-Knowledge-Base/releases/tag/v0.0.8)。
+在[最新发布页](https://github.com/boyanilu/AIM-Knowledge-Base/releases/latest)下载 Windows x64 安装包 `AIM-Knowledge-Base-Setup-*-win-x64.exe`。如果最新版本是修订版，请使用说明中的 Windows 链接。自 v0.0.9 之后，仅维护者指定的 `X.Y.0` 版本提供新安装包，内含 Next.js 工作台和本地 FastAPI 后端。[桌面版指南](apps/desktop/README.md)介绍安装、更新和数据目录。
 
 ### 直接使用 AIM Knowledge Engine
 

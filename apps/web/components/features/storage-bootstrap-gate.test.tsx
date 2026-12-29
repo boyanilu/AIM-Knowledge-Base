@@ -144,11 +144,40 @@ beforeEach(() => {
 afterEach(() => {
   document.body.replaceChildren();
   clearToken();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 describe("storage bootstrap state", () => {
+  it("keeps the existing login private until the expected edition responds on retry", async () => {
+    vi.stubEnv("NEXT_PUBLIC_AIM_EDITION", "b");
+    setToken("edition-b-session");
+    const load = vi.spyOn(api, "storageBootstrap").mockResolvedValue(status("ready"));
+    const health = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ status: "ok", edition: "a", features: [] }))
+      .mockResolvedValueOnce(Response.json({ status: "ok", edition: "b", features: [] }));
+    const { container, root } = await mountGate();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("已停止连接");
+    expect(load).not.toHaveBeenCalled();
+    expect(api.authStatus).not.toHaveBeenCalled();
+    expect(getToken()).toBe("edition-b-session");
+    await click(button(container, "重试"));
+    expect(health).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("应用已挂载");
+    health.mockResolvedValueOnce(Response.json({ status: "ok", edition: "b", features: ["pcd"] }));
+    await act(async () => root.render(
+      <NextIntlClientProvider locale="en-US" timeZone="UTC" messages={messages}>
+        <StorageBootstrapGate><div>应用已挂载</div></StorageBootstrapGate>
+      </NextIntlClientProvider>,
+    ));
+    expect(container.textContent).not.toContain("应用已挂载");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("已停止连接");
+    expect(load).toHaveBeenCalledOnce();
+    await unmount(root, container);
+  });
+
   it("maps every backend phase to the gate view", () => {
     expect(viewForStorageBootstrap(status("ready")).kind).toBe("ready");
     expect(viewForStorageBootstrap(status("choice_required")).kind).toBe("choice");

@@ -38,11 +38,13 @@ interface LogoutInput {
   store: CredentialStore;
 }
 
-export function requireKeychain(store: CredentialStore): void {
+export function requireKeychain(store: CredentialStore, editionSelected = false): void {
   if (store.kind !== "keychain")
     throw new CliError("CONFIG_CONFLICT", "Saving a personal login requires a system keychain", {
       exitCode: exitCodes.configConflict,
-      hint: "Enable the system keychain or use a personal SAG_TOKEN. Device profiles can use --credential-store file with --session-file.",
+      hint: editionSelected
+        ? "Enable the system keychain and retry with the same edition launcher."
+        : "Enable the system keychain or use a personal SAG_TOKEN. Device profiles can use --credential-store file with --session-file.",
     });
 }
 
