@@ -25,7 +25,7 @@ jobs:
   quality:
     name: Release quality gates
     needs: metadata
-    if: needs.metadata.outputs.state == 'build'
+    if: needs.metadata.outputs.state == 'build' || needs.metadata.outputs.state == 'disabled'
     uses: ./.github/workflows/ci.yml
 
   metadata:
@@ -59,7 +59,7 @@ jobs:
             state=$(node scripts/desktop-update-feed.mjs --check-release "$RELEASE_TAG")
           fi
           echo "Desktop release state: $state"
-          [[ "$state" == build || "$state" == published ]] || exit 1
+          [[ "$state" == build || "$state" == published || "$state" == disabled ]] || exit 1
           echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -129,6 +129,7 @@ jobs:
     name: Publish Windows installer and update channel
     # A reusable workflow receives the caller's push event.
     if: >-
+      needs.metadata.outputs.state == 'build' &&
       github.repository == 'boyanilu/AIM-Knowledge-Base' && inputs.publish_tag != '' &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'push' && github.event.created && !github.event.deleted &&

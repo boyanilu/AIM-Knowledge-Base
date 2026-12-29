@@ -100,6 +100,27 @@ const desktopRelease = {
 const partialRelease = { ...desktopRelease, assets: desktopRelease.assets.slice(0, -1) };
 const updateChannel = { draft: false, prerelease: true, assets: [{ name: 'latest.yml' }, { name: 'latest-mac.yml' }] };
 
+test('v0.0.9 keeps the four packages and leaves Windows publication and the update channel disabled', async () => {
+  const { desktopReleaseState, publishDesktopRelease } = await import(script);
+  const tag = 'v0.0.9';
+  const calls = [];
+  const run = args => {
+    calls.push(args);
+    return JSON.stringify(args[1].endsWith('/' + tag) ? packageRelease : updateChannel);
+  };
+  assert.equal(await desktopReleaseState(tag, run), 'disabled');
+  assert.deepEqual(calls, [['api', `repos/${repository}/releases/tags/${tag}`]]);
+  await assert.rejects(publishDesktopRelease({ repository, tag, run }), /Windows publication is disabled/);
+  assert.equal(calls.length, 1);
+  await assert.rejects(desktopReleaseState(tag, () => JSON.stringify(stableRelease)), /Missing DSH or CLI/);
+  const unexpected = { ...packageRelease, assets: [...packageRelease.assets, uploadedAsset('SHA256SUMS.txt')] };
+  await assert.rejects(desktopReleaseState(tag, () => JSON.stringify(unexpected)), /Unexpected Windows assets/);
+
+  const next = 'v0.0.10';
+  assert.equal(await desktopReleaseState(next, args =>
+    JSON.stringify(args[1].endsWith('/' + next) ? packageRelease : updateChannel)), 'build');
+});
+
 test('desktop builds start once and a verified release can be rerun without another build', async (t) => {
   const { desktopReleaseState, prepareWindowsRelease } = await import(script);
   const tag = 'v0.0.4';

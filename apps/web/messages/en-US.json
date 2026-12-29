@@ -1805,6 +1805,8 @@
       "fallbackHeading": "Source excerpt",
       "loadFailed": "Failed to load source text",
       "imageExpired": "The source for this version of the image is unavailable. Search again.",
+      "savedExcerpt": "Saved excerpt [{number}]",
+      "originalUnavailable": "The original is unavailable. This excerpt was saved with the answer and may be incomplete.",
       "showFormula": "View original formula",
       "hideFormula": "Hide original formula",
       "selectFormula": "Select a formula in this passage",
