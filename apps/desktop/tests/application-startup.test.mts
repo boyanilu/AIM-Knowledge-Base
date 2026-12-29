@@ -10,6 +10,18 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
 
+const defaultTitle = "火箭结构设计知识库";
+
+test("local startup pages use one knowledge-base title before a profile is selected", () => {
+  const splash = fs.readFileSync(new URL("../assets/splash.html", import.meta.url), "utf8");
+  const manager = fs.readFileSync(new URL("../assets/workspaces.html", import.meta.url), "utf8");
+  for (const page of [splash, manager]) {
+    assert.ok(page.includes(`<title>${defaultTitle}`));
+    assert.ok(page.includes(`id="product">${defaultTitle}<`));
+  }
+  assert.doesNotMatch(splash, /knowledge base|智能体/i);
+});
+
 // Execute the compiled real main/updater startup; replace Electron and network boundaries only.
 for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${scenario} startup restores its workspace without opening connection settings`, async t => {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "sag-main-startup-")));
@@ -95,7 +107,7 @@ for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${sc
   const main = windows.find(window => window.url);
   if (scenario === "fresh") {
     const splash = windows.find(window => window.file.endsWith("splash.html"));
-    assert.equal(splash?.options.title, "火箭设计知识库");
+    assert.equal(splash?.options.title, defaultTitle);
     assert.equal(main?.options.title, splash.options.title);
     assert.equal(main.options.icon, path.join(directory, "assets", "shanghuo.png"));
   }

@@ -28,7 +28,7 @@ node scripts/edition.mjs dev b
 
 | 选择 | Web | API | 数据位置 |
 | --- | --- | --- | --- |
-| `a` | [火箭知识库](http://localhost:3963) | 8963 | `.data/editions/a/` |
+| `a` | [火箭结构设计知识库](http://localhost:3963) | 8963 | `.data/editions/a/` |
 | `b` | [飞机制造工艺知识库，含 PCD](http://localhost:4007) | 9007 | `.data/editions/b/` |
 | `default` | [通用版独立实例](http://localhost:3348) | 8348 | `.data/editions/default/` |
 

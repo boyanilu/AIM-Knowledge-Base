@@ -1,6 +1,6 @@
 {
   "Metadata": {
-    "productName": "火箭设计知识库",
+    "productName": "火箭结构设计知识库",
     "versionLabel": "{name}，版本 {version}",
     "description": "上传信息，创建助手，带引用对话 · 开源知识助手平台"
   },
@@ -241,7 +241,6 @@
     "waitingRetry": "等待后台重试"
   },
   "AppSidebar": {
-    "brandTagline": "knowledge base",
     "localIdentity": "本地身份",
     "identitySettings": "本地身份设置",
     "signOut": "退出到启动页",
@@ -1527,7 +1526,8 @@
     "suggestionConclusions": "这份资料的关键结论是什么？",
     "suggestionTimeline": "帮我梳理其中的时间线",
     "emptyHint": "我在。上传资料到知识库，或直接问我任何问题。",
-    "placeholder": "向 {name} 发送消息，输入 @ 指定知识库"
+    "emptyTitle": "想了解什么？",
+    "placeholder": "输入问题，按 @ 选择信源"
   },
   "Conversation": {
     "copyFailed": "复制失败",
@@ -1971,7 +1971,7 @@
         "conclusions": "这份资料的关键结论是什么？",
         "timeline": "帮我梳理其中的时间线"
       },
-      "placeholder": "向 {name} 发送消息，输入 @ 指定知识库",
+      "placeholder": "输入问题，按 @ 选择信源",
       "loading": "正在载入对话"
     },
     "detail": {

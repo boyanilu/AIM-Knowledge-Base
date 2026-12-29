@@ -31,7 +31,6 @@ const nextConfig = {
     NEXT_PUBLIC_AIM_DESKTOP_BUILD: desktop ? "1" : "0",
     NEXT_PUBLIC_AIM_EDITION: edition?.id ?? "",
     NEXT_PUBLIC_AIM_PRODUCT: edition?.web ?? "",
-    NEXT_PUBLIC_AIM_AGENT: edition?.agent ?? "",
     NEXT_PUBLIC_AIM_SLOGAN: edition?.slogan ?? "",
     NEXT_PUBLIC_AIM_CUSTOM_ICON: edition?.icon ? "1" : "0",
     NEXT_PUBLIC_AIM_PCD: edition?.features.includes("pcd") ? "1" : "0",

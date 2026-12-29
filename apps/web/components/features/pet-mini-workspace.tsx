@@ -1286,7 +1286,7 @@ export function PetMiniWorkspace({
                   t("answer.suggestions.timeline"),
                 ]}
                 draftPrompt={answerDraft}
-                placeholder={t("answer.placeholder", { name: answerIdentity.name })}
+                placeholder={t("answer.placeholder")}
                 onCitationClick={openAnswerCitation}
                 onToolMatchClick={openAnswerToolMatch}
               />

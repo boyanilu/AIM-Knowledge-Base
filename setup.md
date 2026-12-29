@@ -7,9 +7,9 @@ node scripts/edition.mjs dev a
 node scripts/edition.mjs dev b
 ```
 
-| 入口 | Web | 智能体 | API | 独立数据目录 |
+| 入口 | Web 和桌面 | DSH 智能体 | API | 独立数据目录 |
 | --- | --- | --- | --- | --- |
-| `a` | [火箭知识库](http://localhost:3963) | 火箭设计智能体 | 8963 | `.data/editions/a/` |
+| `a` | [火箭结构设计知识库](http://localhost:3963) | 火箭设计智能体 | 8963 | `.data/editions/a/` |
 | `b` | [飞机制造工艺知识库](http://localhost:4007) | 钻铆工艺智能体 | 9007 | `.data/editions/b/` |
 | `default` | [通用版](http://localhost:3348) | AIDesigner | 8348 | `.data/editions/default/` |
 

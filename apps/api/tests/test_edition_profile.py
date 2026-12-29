@@ -81,22 +81,38 @@ def test_historical_cleanup_and_resume_paths_are_confined_even_after_source_dele
 
 
 @pytest.mark.asyncio
-async def test_brand_migration_only_renames_an_untouched_legacy_default(monkeypatch):
+@pytest.mark.parametrize("edition", ["a", "b", "default"])
+async def test_brand_migration_only_renames_an_untouched_legacy_default(monkeypatch, edition):
     from sag_api.db.models import Agent
     from sag_api.services import agent_domain
 
-    active = profile("a")
+    active = profile(edition)
     monkeypatch.setattr(settings, "_edition", active)
-    monkeypatch.setattr(agent_domain, "DEFAULT_AGENT_NAME", active.agent)
+    monkeypatch.setattr(agent_domain, "DEFAULT_AGENT_NAME", active.web)
+    default = {"greeting": "我在。上传资料到知识库，或直接问我任何问题。", "system_prompt": ""}
     session = AsyncMock()
-    for name, greeting, expected in (
-        ("AIDesigner", "我在。上传资料到知识库，或直接问我任何问题。", "火箭设计智能体"),
-        ("AIDesigner", "Custom greeting", "AIDesigner"),
-        ("Alice", "Custom greeting", "Alice"),
-    ):
-        session.scalar.return_value = Agent(
-            name=name, is_default=True, avatar="AI", persona={"greeting": greeting, "system_prompt": ""},
-        )
+    for name in {active.agent, "AIDesigner", "AIMworker"}:
+        session.scalar.return_value = Agent(name=name, is_default=True, avatar="AI", persona=dict(default))
         agent = await agent_domain.get_default_agent(session)
-        assert (agent.name, agent.persona["greeting"]) == (expected, greeting)
-    assert session.commit.await_count == 1
+        assert (agent.name, agent.avatar, agent.persona) == (active.web, "AI", default)
+        await agent_domain.get_default_agent(session)
+        session.commit.assert_awaited_once()
+        session.reset_mock()
+
+        session.get.return_value = agent
+        await agent_domain.update_agent(session, "existing", name=name, persona=dict(default))
+        session.reset_mock()
+        assert (await agent_domain.get_default_agent(session)).name == name
+        session.commit.assert_not_awaited()
+
+    for name, avatar, persona in (
+        ("Alice", "AI", default),
+        (active.agent, "HQ", default),
+        (active.agent, "AI", {**default, "system_prompt": "Custom instructions"}),
+        ("AIDesigner", "AI", {**default, "greeting": "Custom greeting"}),
+        ("AIMworker", "AI", {**default, "tools": ["echo"]}),
+    ):
+        session.scalar.return_value = Agent(name=name, is_default=True, avatar=avatar, persona=dict(persona))
+        agent = await agent_domain.get_default_agent(session)
+        assert (agent.name, agent.avatar, agent.persona) == (name, avatar, persona)
+    session.commit.assert_not_awaited()

@@ -135,11 +135,11 @@ node ../../scripts/desktop-update-feed.mjs --verify "v$version" release
 | `SAG_DESKTOP_PYTHON` | `apps/api/.venv` 中的 Python | 构建 sidecar 使用的解释器 |
 | `SAG_PYTHON_DIST_DIR` | API 默认冻结产物目录 | 复用 CI 中已构建的 sidecar |
 
-桌面端与网页端统一显示「火箭设计知识库」。智能体名称由 [DSH 品牌插件](../../integrations/dsh-brand/README.md)单独设置。
+桌面端和网页端共用[版本配置](../../editions)的 `web` 名称。A 版和未选版显示「火箭结构设计知识库」，B 版显示「飞机制造工艺知识库」，通用版 `default` 显示「AIM 知识库」。版本号只在网页工作台侧栏显示。智能体名称由 [DSH 品牌插件](../../integrations/dsh-brand/README.md)单独设置。
 
-本地工作台沿用网页端的[商火标志](../web/public/shanghuo-emblem.png)、侧栏名称和版本号。启动页、工作区窗口和应用图标使用同一标志的 [PNG 版本](assets/shanghuo.png)，打包时由 electron-builder 生成系统和安装器图标。
+启动页、工作区窗口和应用图标沿用所选版本的 `icon.png`，未提供图标时使用[商火标志](assets/shanghuo.png)。打包时由 electron-builder 生成系统和安装器图标。
 
-Windows 的桌面和开始菜单快捷方式显示「火箭设计知识库」。可执行文件、安装目录、用户配置目录和更新通道沿用 AIM Knowledge Base，升级时无需迁移数据。
+Windows 桌面和开始菜单快捷方式在知识库名后附加版本 ID，例如「火箭结构设计知识库 (a)」。未选版仅显示知识库名。修改显示名称不会改变应用标识、安装目录或数据目录。
 
 本机窗口通过受限的 preload 获取实际 API 地址。已有服务占用首选 API 端口时，主进程将空闲端口同时传给窗口、API 和 DSH。远程工作区继续使用各自的服务器和独立会话。
 

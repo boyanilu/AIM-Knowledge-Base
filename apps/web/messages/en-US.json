@@ -1,6 +1,6 @@
 {
   "Metadata": {
-    "productName": "火箭设计知识库",
+    "productName": "火箭结构设计知识库",
     "versionLabel": "{name} version {version}",
     "description": "Upload knowledge, create assistants, and chat with citations · Open-source knowledge assistant platform"
   },
@@ -241,7 +241,6 @@
     "waitingRetry": "Waiting for background retry"
   },
   "AppSidebar": {
-    "brandTagline": "knowledge base",
     "localIdentity": "Local identity",
     "identitySettings": "Local identity settings",
     "signOut": "Return to launch page",
@@ -1527,7 +1526,8 @@
     "suggestionConclusions": "What are the key conclusions in this material?",
     "suggestionTimeline": "Help me organize the timeline",
     "emptyHint": "I’m here. Upload material to Knowledge or ask me anything.",
-    "placeholder": "Message {name}; type @ to choose a knowledge source"
+    "emptyTitle": "What would you like to know?",
+    "placeholder": "Ask a question. Type @ to choose a knowledge source"
   },
   "Conversation": {
     "copyFailed": "Copy failed",
@@ -1971,7 +1971,7 @@
         "conclusions": "What are the key conclusions in this material?",
         "timeline": "Help me organize the timeline"
       },
-      "placeholder": "Message {name}. Type @ to choose a knowledge source",
+      "placeholder": "Ask a question. Type @ to choose a knowledge source",
       "loading": "Loading conversation"
     },
     "detail": {

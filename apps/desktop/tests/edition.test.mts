@@ -31,7 +31,11 @@ test("customer builds have different installer identities and contain only their
   const a = JSON.parse(builder("a").stdout);
   const b = JSON.parse(builder("b").stdout);
   for (const field of ["appId", "productName"]) assert.notEqual(a[field], b[field]);
-  assert.notEqual(a.nsis.shortcutName, b.nsis.shortcutName);
+  for (const [id, config] of [["a", a], ["b", b]] as const) {
+    const { web } = JSON.parse(readFileSync(profile(id), "utf8"));
+    assert.equal(config.extraMetadata.description, web);
+    assert.equal(config.nsis.shortcutName, `${web} (${id})`);
+  }
   assert.notEqual(a.win.artifactName, b.win.artifactName);
   assert.notEqual(a.directories.output, b.directories.output);
   assert.equal(b.publish, null);
