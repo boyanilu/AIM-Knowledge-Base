@@ -206,7 +206,10 @@ async def get_default_agent(session: AsyncSession) -> Agent:
     """默认 agent（开箱即用的主对话入口）：get-or-create，幂等。"""
     agent = await session.scalar(select(Agent).where(Agent.is_default.is_(True)))
     if agent is not None:
-        if agent.name == "AIMworker":
+        if agent.name == "AIMworker" or (
+            settings.edition and agent.name == "AIDesigner" and agent.avatar == "AI"
+            and agent.persona == _DEFAULT_PERSONA and DEFAULT_AGENT_NAME != agent.name
+        ):
             agent.name = DEFAULT_AGENT_NAME
         elif _is_legacy_default_agent(agent):
             agent.name = DEFAULT_AGENT_NAME

@@ -3,28 +3,40 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { waitForHttp } from "../dist/managed-process.js";
-import { desktopApiEnvironment, storageBootstrapPolicy, windowsProfileEnvironment, windowsStorage } from "../dist/runtime-policy.js";
+import { desktopEdition, runtimeEnvironment, verifyEdition } from "../dist/edition.js";
+import { desktopApiEnvironment, editionProfileEnvironment, editionStorage, storageBootstrapPolicy, windowsProfileEnvironment, windowsStorage } from "../dist/runtime-policy.js";
 import { resolveApiPort } from "../dist/runtime-ports.js";
 
 if (process.platform !== "win32") throw new Error("Run this check on Windows after package:win.");
-const executable = path.resolve("release/win-unpacked/resources/backend/sag-api/sag-api.exe");
+const resources = path.resolve(process.argv[2] ?? "release/win-unpacked", "resources");
+const manifest = JSON.parse(await readFile(path.join(resources, "runtime-manifest.json"), "utf8"));
+const edition = desktopEdition(true, resources, manifest.edition);
+const executable = path.join(resources, "backend/sag-api/sag-api.exe");
 await access(executable);
+const internal = path.join(path.dirname(executable), "_internal");
+const metadata = (await readdir(internal)).filter(name => /^sag_api-.*\.dist-info$/i.test(name));
+assert.equal(metadata.length, 1);
+await access(path.join(internal, metadata[0], "METADATA"));
+await assert.rejects(access(path.join(internal, metadata[0], "direct_url.json")), { code: "ENOENT" });
 const host = "127.0.0.1";
 const port = await resolveApiPort(host, 0, 0);
 const api = desktopApiEnvironment(host, port);
 const token = randomBytes(32).toString("hex");
 const directory = await mkdtemp(path.join(tmpdir(), "AIM 测试 "));
 const roaming = path.join(directory, "Roaming");
-const userData = path.join(roaming, "AIM Knowledge Base");
+const userData = path.join(roaming, manifest.productName ?? "AIM Knowledge Base");
 const root = path.join(directory, "安装 目录");
-const storage = windowsStorage(userData, path.join(root, "app", "resources"));
-const profile = windowsProfileEnvironment(userData, storage, roaming);
+const installed = path.join(root, "app", "resources");
+const storage = edition ? editionStorage(userData, edition, installed) : windowsStorage(userData, installed);
+const profile = edition
+  ? editionProfileEnvironment(userData, storage, edition, api.SAG_DSH_PUBLIC_URL, "http://localhost:32100")
+  : windowsProfileEnvironment(userData, storage, roaming);
 await mkdir(storage.cwd, { recursive: true });
 await mkdir(storage.data, { recursive: true });
 const child = spawn(executable, [], {
@@ -32,7 +44,7 @@ const child = spawn(executable, [], {
   windowsHide: true,
   stdio: ["ignore", "inherit", "inherit"],
   env: {
-    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^SAG_/i.test(key))),
+    ...Object.fromEntries(Object.entries(runtimeEnvironment(edition)).filter(([key]) => !/^SAG_/i.test(key))),
     ...api,
     ...profile,
     SAG_ENVIRONMENT: "prod",
@@ -50,15 +62,22 @@ try {
     waitForHttp(url + "/api/v1/system/ready", 60_000, controller.signal),
     closed.then(([code]) => { throw new Error("Windows API exited before readiness: " + code); }),
   ]);
-  const capabilities = await (await fetch(url + "/api/v1/system/capabilities")).json();
-  assert.equal(capabilities.embedding_model, "qwen3-vl-embedding");
-  assert.equal(capabilities.image_embedding_enabled, true);
-  assert.equal(capabilities.max_upload_mb, 256);
-  assert((await stat(path.join(root, "data", "sag.db"))).size > 0);
-  await access(path.join(root, "config", ".env"));
+  if (edition) {
+    await verifyEdition(url, edition, profile.SAG_DSH_CONNECTION_FILE, controller.signal);
+    assert.equal((await readFile(path.join(storage.data, ".edition"), "utf8")).trim(), edition.id);
+    await assert.rejects(access(path.join(roaming, "AIM-KB", "connection.json")), { code: "ENOENT" });
+    await assert.rejects(access(path.join(root, "data", "sag.db")), { code: "ENOENT" });
+  } else {
+    const capabilities = await (await fetch(url + "/api/v1/system/capabilities")).json();
+    assert.equal(capabilities.embedding_model, "qwen3-vl-embedding");
+    assert.equal(capabilities.image_embedding_enabled, true);
+    assert.equal(capabilities.max_upload_mb, 256);
+    await access(path.join(root, "config", ".env"));
+  }
+  assert((await stat(path.join(storage.data, "sag.db"))).size > 0);
   await assert.rejects(access(path.join(userData, ".data")), { code: "ENOENT" });
   await assert.rejects(access(path.join(root, "config", ".data")), { code: "ENOENT" });
-  const connection = JSON.parse(await readFile(path.join(roaming, "AIM-KB", "connection.json"), "utf8"));
+  const connection = JSON.parse(await readFile(profile.SAG_DSH_CONNECTION_FILE, "utf8"));
   assert.equal(connection.apiUrl, url + "/api/v1");
   assert.equal(connection.mcpUrl, url + "/mcp/");
   const stop = await fetch(url + "/_desktop/shutdown", {

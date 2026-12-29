@@ -1,7 +1,25 @@
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import createNextIntlPlugin from "next-intl/plugin";
 
 const withNextIntl = createNextIntlPlugin("./i18n/request.ts");
-const windowsDesktop = process.env.SAG_DESKTOP_BUILD === "true" && process.platform === "win32";
+const desktop = process.env.SAG_DESKTOP_BUILD === "true";
+const windowsDesktop = desktop && process.platform === "win32";
+
+// Read only the selected edition at build time. Standalone servers do not need
+// access to the checkout, its other profiles or a runtime profile selector.
+function readEdition(file, id) {
+  if (file === undefined && id === undefined) return;
+  if (!id) throw new Error("Expected an edition ID");
+  const { readEditionProfile } = createRequire(import.meta.url)("../../scripts/edition-profile.cjs");
+  const profile = readEditionProfile(file, id);
+  const icon = path.join(path.dirname(file), "icon.png");
+  return { ...profile, icon: existsSync(icon) ? icon : undefined };
+}
+
+const edition = readEdition(process.env.SAG_EDITION_FILE, process.env.NEXT_PUBLIC_AIM_EDITION);
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
@@ -10,6 +28,17 @@ const nextConfig = {
   // Windows-specific shortcuts and local model setup are independent of branding.
   env: {
     NEXT_PUBLIC_AIM_DESKTOP: windowsDesktop ? "1" : "0",
+    NEXT_PUBLIC_AIM_DESKTOP_BUILD: desktop ? "1" : "0",
+    NEXT_PUBLIC_AIM_EDITION: edition?.id ?? "",
+    NEXT_PUBLIC_AIM_PRODUCT: edition?.web ?? "",
+    NEXT_PUBLIC_AIM_AGENT: edition?.agent ?? "",
+    NEXT_PUBLIC_AIM_SLOGAN: edition?.slogan ?? "",
+    NEXT_PUBLIC_AIM_CUSTOM_ICON: edition?.icon ? "1" : "0",
+  },
+  webpack(config) {
+    config.resolve.alias["edition-icon.png$"] = edition?.icon
+      ?? fileURLToPath(new URL("./public/shanghuo-emblem.png", import.meta.url));
+    return config;
   },
   // Packaged Desktop resources are signed and must stay immutable at runtime.
   // The image optimizer writes to distDir/cache/images; serve bundled images directly.

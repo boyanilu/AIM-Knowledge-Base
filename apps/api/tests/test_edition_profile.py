@@ -1,0 +1,97 @@
+"""The process selects its product before registering routes or opening the library."""
+
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+
+from sag_api.core.config import settings
+from sag_api.core.edition import EditionProfile, check_document_paths, check_job_paths
+from sag_api.core.paths import storage_id
+
+PROFILES = Path(__file__).resolve().parents[3] / "editions"
+
+
+def profile(name: str) -> EditionProfile:
+    return EditionProfile.model_validate_json((PROFILES / name / "profile.json").read_bytes())
+
+
+def test_no_optional_features_are_enabled_by_default(monkeypatch):
+    for value in (None, profile("default"), profile("a"), profile("b")):
+        monkeypatch.setattr(settings, "_edition", value)
+        assert not settings.has_feature("unknown")
+        if value:
+            assert value.features == ()
+
+
+def test_only_public_configuration_and_known_features_are_accepted():
+    original = profile("b").model_dump()
+    for change in ({"features": ["unknown"]}, {"features": None},
+                   {"web": " "}, {"token": "private"}, {"id": "../a"}):
+        with pytest.raises(ValueError):
+            EditionProfile.model_validate_json(json.dumps({**original, **change}))
+
+
+def test_originals_must_belong_to_this_library_and_source(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source = "3cba20d38bda44c290fcbe3dc307b401"
+    base = Path("uploads", storage_id(source))
+    base.mkdir(parents=True)
+    file = base / "sample.pdf"
+    file.write_bytes(b"test")
+    root = str(tmp_path / "uploads")
+    for name in (file, file.absolute(), Path("uploads", source, "old.pdf")):
+        check_document_paths(root, [(source, str(name))])
+    for wrong in (tmp_path.parent / "b" / file, "uploads/another/doc.pdf", base / ".." / "another/doc.pdf"):
+        with pytest.raises(RuntimeError, match="本版信源"):
+            check_document_paths(root, [(source, str(wrong))])
+    (base / "copy.pdf").hardlink_to(file)
+    with pytest.raises(RuntimeError, match="共享文件"):
+        check_document_paths(root, [(source, str(file))])
+
+
+def test_historical_cleanup_and_resume_paths_are_confined_even_after_source_deletion(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = str(tmp_path / "uploads")
+    old = str(tmp_path.parent / "a" / "uploads" / "source" / "file.pdf")
+    check_job_paths(root, [
+        ("source", {"input_artifact": {"path": "uploads/source/file.pdf"}, "parsed_artifact": {"path": None}}, False),
+        (None, {"artifact_paths": ["uploads/retired/file.pdf"]}, False),
+        (None, {"target_source_id": "retired", "candidate_directories": ["uploads/retired"]}, True),
+    ])
+    for record in (
+        {"previous_storage_path": old}, {"input_artifact": {"path": old}},
+        {"input_artifact": {"directory": old}}, {"process_request": {"source": {"original_file": {"path": old}}}},
+        {"parsed_artifact": {"path": old}}, {"document_parser": {"cache_path": old}},
+        {"artifact_paths": ["uploads/source/file.pdf", old]}, {"candidate_directories": [old]},
+        {"candidate_directories": ["uploads/source"]},
+    ):
+        for source in ("source", None):
+            with pytest.raises(RuntimeError, match="历史任务路径"):
+                check_job_paths(root, [(source, record, False)])
+    for record in ({"artifact_paths": ["uploads/source"]}, {"candidate_directories": ["uploads/other"]}):
+        with pytest.raises(RuntimeError, match="历史任务路径"):
+            check_job_paths(root, [(None, {**record, "target_source_id": "source"}, True)])
+
+
+@pytest.mark.asyncio
+async def test_brand_migration_only_renames_an_untouched_legacy_default(monkeypatch):
+    from sag_api.db.models import Agent
+    from sag_api.services import agent_domain
+
+    active = profile("a")
+    monkeypatch.setattr(settings, "_edition", active)
+    monkeypatch.setattr(agent_domain, "DEFAULT_AGENT_NAME", active.agent)
+    session = AsyncMock()
+    for name, greeting, expected in (
+        ("AIDesigner", "我在。上传资料到知识库，或直接问我任何问题。", "火箭设计智能体"),
+        ("AIDesigner", "Custom greeting", "AIDesigner"),
+        ("Alice", "Custom greeting", "Alice"),
+    ):
+        session.scalar.return_value = Agent(
+            name=name, is_default=True, avatar="AI", persona={"greeting": greeting, "system_prompt": ""},
+        )
+        agent = await agent_domain.get_default_agent(session)
+        assert (agent.name, agent.persona["greeting"]) == (expected, greeting)
+    assert session.commit.await_count == 1

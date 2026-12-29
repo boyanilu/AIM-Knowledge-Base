@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { parseConnectionDescriptor } from './connection/descriptor.js'
-import { KG_SETUP_COMMAND } from './connection/guidance.js'
+import { KG_EDITION_LOGIN, KG_SETUP_COMMAND } from './connection/guidance.js'
 import {
   KgConnectionManager,
   type KgConnectionManagerDeps,
@@ -47,9 +47,11 @@ const HELP = `用法：
 
 const RECOVERY = `请启动 KG 后重试；也可运行 ${KG_SETUP_COMMAND} 重新发现。\n`
 
+const EDITION_HELP = '用法：\n  dsh-kg doctor\n'
+
 function usage(io: CliIo, message?: string): number {
   if (message !== undefined) io.stderr(`${message}\n`)
-  io.stderr(HELP)
+  io.stderr(process.env.AIM_EDITION_ID === undefined ? HELP : EDITION_HELP)
   return 2
 }
 
@@ -105,6 +107,10 @@ function redactedMessage(error: unknown, secrets: readonly string[] = []): strin
 
 function diagnostic(report: KgConnectionReport, io: CliIo): void {
   if (report.status !== 'ready') {
+    if (report.unauthorized && report.discovery?.editionFeatures) {
+      io.stderr(KG_EDITION_LOGIN + '\n')
+      return
+    }
     io.stderr(`KG 未就绪：${report.status}\n`)
     for (const error of report.errors ?? []) io.stderr(`- ${redactedMessage(error)}\n`)
     for (const item of report.discovery?.diagnostics ?? []) io.stderr(`- ${redactedMessage(item.action)}\n`)
@@ -221,8 +227,12 @@ export async function runCli(argv: readonly string[], io: CliIo, dependencies: C
   const command = parse(argv, io)
   if (typeof command === 'number') return command
   if (command.kind === 'help') {
-    io.stdout(HELP)
+    io.stdout(process.env.AIM_EDITION_ID === undefined ? HELP : EDITION_HELP)
     return 0
+  }
+  if (command.kind === 'setup' && process.env.AIM_EDITION_ID !== undefined) {
+    io.stderr('当前版本由启动器指定连接，请启动对应后端后运行 dsh-kg doctor。\n')
+    return 1
   }
 
   let runtime: CliRuntime | undefined

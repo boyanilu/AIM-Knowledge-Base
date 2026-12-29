@@ -9,7 +9,32 @@ import litellm
 import pytest
 
 from sag_api.core.config import Settings
-from sag_api.core.litellm_policy import install_litellm_policy, uninstall_litellm_policy
+from sag_api.core.litellm_policy import (
+    apply_litellm_completion_policy,
+    install_litellm_policy,
+    uninstall_litellm_policy,
+)
+
+
+def test_ollama_grammar_workaround_only_changes_the_selected_wire_schema():
+    endpoint = "http://127.0.0.1:16540/v1"
+    settings = Settings.model_construct(ollama_base_url=endpoint)
+    schema = {
+        "type": "json_schema",
+        "json_schema": {"schema": {"anyOf": [
+            {"type": "string", "minLength": 1, "maxLength": 100_000},
+            {"type": "string", "maxLength": 32},
+        ]}},
+    }
+    request = {"model": "openai/local", "api_base": endpoint + "/", "response_format": schema}
+    result = apply_litellm_completion_policy(settings, request)
+    assert result["response_format"]["json_schema"]["schema"]["anyOf"] == [
+        {"type": "string", "minLength": 1},
+        {"type": "string", "maxLength": 32},
+    ]
+    assert schema["json_schema"]["schema"]["anyOf"][0]["maxLength"] == 100_000
+    for url in ("http://127.0.0.1:16541/v1", endpoint + "/other"):
+        assert apply_litellm_completion_policy(settings, {**request, "api_base": url})["response_format"] == schema
 
 
 @pytest.mark.asyncio

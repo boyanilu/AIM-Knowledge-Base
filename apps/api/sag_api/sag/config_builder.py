@@ -29,6 +29,7 @@ from aimlab.sag.config import (
 from aimlab.sag.core.adapters import build_response_format
 
 from sag_api.core.config import Settings
+from sag_api.core.edition import check_engine_override
 
 # LLM 未配置时的占位符：允许 EngineConfig 构造 / start() 建 schema（离线路径），
 # 真正的 ingest / extract / search 会在运行时因缺少凭证而报错（服务层已前置守卫）。
@@ -184,6 +185,8 @@ def build_llm_config(settings: Settings, *, fallback_key: str = _PLACEHOLDER) ->
 
 def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None = None) -> EngineConfig:
     overrides = overrides or {}
+    if overrides.get("data_dir"):
+        check_engine_override(settings, overrides["data_dir"])
     data_dir = str(overrides.get("data_dir") or settings.data_dir)
 
     embedding = EmbeddingConfig(

@@ -1,7 +1,7 @@
 import { isAttachmentError } from '@deepseek-ai/dsh-attachment'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import type { KgConnectionManager, KgConnectionReport } from '../connection/manager.js'
-import { KG_DOCTOR_COMMAND, KG_SETUP_COMMAND } from '../connection/guidance.js'
+import { KG_DOCTOR_COMMAND, KG_EDITION_LOGIN, KG_SETUP_COMMAND } from '../connection/guidance.js'
 import type { KgConnectionDescriptor, KgCapabilityDescriptor } from '../connection/types.js'
 import { KgApiError } from '../local/api-client.js'
 import type { KgGateway } from '../local/gateway.js'
@@ -42,6 +42,7 @@ export function localInputError(message: string): never {
 }
 
 function connectionError(report: KgConnectionReport): Error {
+  if (report.unauthorized && report.discovery?.editionFeatures) return new Error(KG_EDITION_LOGIN)
   switch (report.status) {
     case 'not-found':
       return new Error(KG_NOT_FOUND_MESSAGE)

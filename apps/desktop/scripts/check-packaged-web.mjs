@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { lstat, readdir, readlink } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { desktopEdition } from "../dist/edition.js";
 
 const app = process.argv[2] && path.resolve(process.argv[2]);
 const windows = process.platform === "win32";
@@ -14,8 +15,14 @@ if (!app || (!windows && process.platform !== "darwin")) {
   throw new Error("Pass the win-unpacked directory on Windows or the SAG.app bundle on macOS.");
 }
 const web = windows ? path.join(app, "resources", "web") : path.join(app, "Contents", "Resources", "web");
-const executable = windows ? path.join(app, "AIM Knowledge Base.exe") : path.join(app, "Contents", "MacOS", "SAG");
-const iconName = "shanghuo-emblem.png";
+const resources = path.dirname(web);
+assert.ok((await lstat(path.join(web, "runtime_modules", "next", "package.json"))).isFile());
+await assert.rejects(lstat(path.join(web, "node_modules")), { code: "ENOENT" });
+const manifest = JSON.parse(await readFile(path.join(resources, "runtime-manifest.json"), "utf8"));
+const edition = desktopEdition(true, resources, manifest.edition);
+const product = manifest.productName ?? (windows ? "AIM Knowledge Base" : "SAG");
+const executable = windows ? path.join(app, product + ".exe") : path.join(app, "Contents", "MacOS", product);
+let iconPath = "/shanghuo-emblem.png";
 function verifySignature() {
   if (windows) return;
   const result = spawnSync("codesign", ["--verify", "--deep", "--strict", app], { encoding: "utf8" });
@@ -71,23 +78,31 @@ try {
   for (const locale of ["zh-CN", "en-US"]) {
     const html = await (await fetch(`${origin}/login`, { headers: { "Accept-Language": locale } })).text();
     assert.ok(html.includes(`<html lang="${locale}"`), `Expected the ${locale} login page`);
-    assert.match(html, /<title>火箭设计知识库<\/title>/);
-    assert.match(html, /<link rel="icon" href="\/shanghuo-emblem\.png"/);
+    assert.ok(html.includes(`<title>${edition?.web ?? "火箭设计知识库"}</title>`));
+    const iconUrl = /<link rel="icon" href="([^"]+)"/.exec(html)?.[1];
+    if (edition?.icon) {
+      assert.match(iconUrl ?? "", /^\/_next\/static\/media\/[-a-zA-Z0-9_.]+\.png$/);
+      iconPath = iconUrl;
+    } else assert.equal(iconUrl, iconPath);
     assert.doesNotMatch(html, /AIM Knowledge Base|aim-kb\.png|beihang-emblem|sag-icon/);
   }
-  for (const unused of ["aim-kb.png", "beihang-emblem.png", "sag-icon.png"]) {
+  const unusedAssets = ["aim-kb.png", "beihang-emblem.png", "sag-icon.png", "icon.png", "icon.svg"];
+  if (edition?.icon) unusedAssets.push("shanghuo-emblem.png");
+  for (const unused of unusedAssets) {
     assert.equal((await fetch(`${origin}/${unused}`)).status, 404);
   }
-  const optimized = await fetch(`${origin}/_next/image?url=%2F${iconName}&w=64&q=75`, {
+  const optimized = await fetch(`${origin}/_next/image?url=${encodeURIComponent(iconPath)}&w=64&q=75`, {
     headers: { Accept: "image/webp" },
     signal: AbortSignal.timeout(10000),
   });
   imageStatus = optimized.status;
   await optimized.arrayBuffer();
-  const icon = await fetch(`${origin}/${iconName}`, { signal: AbortSignal.timeout(10000) });
+  const icon = await fetch(origin + iconPath, { signal: AbortSignal.timeout(10000) });
   assert.equal(icon.status, 200);
   iconType = icon.headers.get("content-type");
-  iconBytes = (await icon.arrayBuffer()).byteLength;
+  const image = Buffer.from(await icon.arrayBuffer());
+  if (edition?.icon) assert.ok(image.equals(await readFile(edition.icon)), "Packaged UI must use the selected icon");
+  iconBytes = image.byteLength;
 } finally {
   child.kill("SIGTERM");
   let timer;

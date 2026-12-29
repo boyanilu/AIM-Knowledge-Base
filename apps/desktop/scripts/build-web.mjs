@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
-import { rm } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import selection from "./edition.cjs";
 
 const desktopRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const webRoot = path.resolve(desktopRoot, "../web");
@@ -14,7 +15,8 @@ const child = spawn("npm", ["run", "build"], {
   env: {
     ...process.env,
     SAG_DESKTOP_BUILD: "true",
-    NEXT_PUBLIC_API_BASE: `http://localhost:${apiPort}`,
+    ...(selection.profile && { NEXT_PUBLIC_AIM_EDITION: selection.profile.id }),
+    NEXT_PUBLIC_API_BASE: `http://${selection.profile ? "127.0.0.1" : "localhost"}:${apiPort}`,
     NEXT_PUBLIC_ENABLE_WINDOW_SCALING: "false",
   },
   stdio: "inherit",
@@ -26,3 +28,6 @@ const exitCode = await new Promise((resolve) => {
 });
 
 if (exitCode !== 0) process.exit(exitCode);
+if (selection.profile) {
+  await writeFile(path.join(webRoot, ".next", "desktop-edition"), selection.fingerprint);
+}

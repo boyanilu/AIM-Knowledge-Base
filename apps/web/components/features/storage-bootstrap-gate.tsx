@@ -10,7 +10,8 @@ import {
   RotateCw,
 } from "lucide-react";
 
-import { api, ApiError } from "@/lib/api";
+import { api, API_BASE, ApiError } from "@/lib/api";
+import { matchesEdition } from "@/lib/api-base";
 import { getToken, setToken, clearToken } from "@/lib/auth";
 import { createStorageBootstrapPoller } from "@/lib/storage-bootstrap";
 import type {
@@ -330,6 +331,17 @@ export function StorageBootstrapGate({ children }: { children: React.ReactNode }
   const load = React.useCallback(async () => {
     setErrorMessage(null);
     try {
+      const edition = process.env.NEXT_PUBLIC_AIM_EDITION;
+      if (edition && !(await matchesEdition(API_BASE, edition))) {
+        if (mountedRef.current) {
+          // A language refresh may revalidate an already mounted workspace.
+          setStatus(null);
+          setAuthenticated(false);
+          setErrorMessage(t("editionMismatch", { edition }));
+        }
+        return;
+      }
+      if (!mountedRef.current) return;
       const nextStatus = await loadStatus(loadInitialStatus);
       if (!mountedRef.current) return;
       if (nextStatus.phase === "ready") {
@@ -467,8 +479,10 @@ export function StorageBootstrapGate({ children }: { children: React.ReactNode }
     return (
       <main className="grid min-h-[100svh] place-items-center bg-background px-5">
         <div className="text-center">
-          <Spinner className="mx-auto size-6" />
-          <p className="mt-3 text-sm text-muted-foreground">
+          {errorMessage
+            ? <AlertTriangle className="mx-auto size-6 text-destructive" />
+            : <Spinner className="mx-auto size-6" />}
+          <p className="mt-3 text-sm text-muted-foreground" role={errorMessage ? "alert" : undefined}>
             {errorMessage ?? t("loading")}
           </p>
           {errorMessage ? (

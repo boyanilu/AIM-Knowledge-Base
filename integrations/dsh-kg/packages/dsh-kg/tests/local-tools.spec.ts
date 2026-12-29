@@ -741,6 +741,10 @@ describe('local KG tools', () => {
 
     const unreachable = managerWith(gateway(), { status: 'unreachable', errors: [`fetch failed ${descriptor.accessToken}`] })
     await expect(createStatusTool(unreachable, config).execute({}, exec)).rejects.not.toThrow(descriptor.accessToken)
+    const fresh = managerWith(gateway(), {
+      status: 'unreachable', unauthorized: true, discovery: { source: 'file', descriptor, diagnostics: [], editionFeatures: [] },
+    })
+    await expect(createStatusTool(fresh, config).execute({}, exec)).rejects.toThrow('知识库页面登录')
   })
 
   it('connects before validating every tool and gives all twelve the same not-found recovery', async () => {

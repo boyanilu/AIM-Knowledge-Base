@@ -84,7 +84,7 @@ export function manageProcess(child: EventEmitter, options: ProcessOptions) {
   };
 }
 
-export async function waitForHttp(url: string, timeoutMs: number, signal: AbortSignal): Promise<void> {
+export async function waitForHttp(url: string, timeoutMs: number, signal: AbortSignal, requestMs = 1_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown;
   while (Date.now() < deadline) {
@@ -92,7 +92,7 @@ export async function waitForHttp(url: string, timeoutMs: number, signal: AbortS
     try {
       const response = await fetch(url, {
         cache: "no-store",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.min(1_000, deadline - Date.now())))]),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.min(requestMs, deadline - Date.now())))]),
       });
       await response.body?.cancel();
       if (response.ok) return;

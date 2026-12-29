@@ -1,3 +1,4 @@
+import { editionStorageKey } from "./edition";
 import {
   isWorkspaceSection,
   type WorkspaceSection,
@@ -22,7 +23,7 @@ export const APP_INITIALIZATION_STORAGE_KEYS = Object.freeze({
   legacyWorkspaceMini: "sag:workspace-mini-mode",
   legacyPetEnabled: "sag:pet",
   petCollapsed: "sag:pet-collapsed",
-  quickModelSetupDismissed: "sag:onboarding:model-setup-dismissed:v1",
+  quickModelSetupDismissed: editionStorageKey("sag:onboarding:model-setup-dismissed:v1"),
   themeBeforeExplore: "sag:theme-before-workspace-collapse",
 });
 

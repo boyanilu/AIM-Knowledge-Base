@@ -5,8 +5,13 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import editionProfile from "../../../scripts/edition-profile.cjs";
 
-const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const root = process.argv[2] ?? dirname(dirname(fileURLToPath(import.meta.url)));
+const expected = process.argv[3] ? editionProfile.readEditionProfile(process.argv[3]) : {
+  agent: "火箭总体结构辅助设计智能体",
+  slogan: "开始本次结构设计任务",
+};
 const failures = [];
 const check = (condition, message) => {
   if (!condition) failures.push(message);
@@ -95,7 +100,7 @@ check(
 const brandName = registrations.find((entry) => entry.definition.name === "sidebar.brand.name");
 const brandElement = brandName.component();
 check(
-  brandElement.children[0] === "火箭总体结构辅助设计智能体",
+  brandElement.children[0] === expected.agent,
   `unexpected brand name: ${brandElement.children[0]}`,
 );
 
@@ -108,6 +113,7 @@ check(
   "sidebar mark must match the packaged icon",
 );
 check(image.props.width === 24, `sidebar emblem should render at slot size, got ${image.props.width}`);
+assert.equal(image.props.alt, expected.id ? expected.agent + "标识" : "结构设计助手标识");
 
 const hero = registrations.find((entry) => entry.definition.name === "conversation.hero.brand.mark");
 const marker = hero.component();
@@ -118,20 +124,20 @@ assert.equal(mount(null), undefined, "React may clear a ref that returned no cle
 assert.equal(observers.length, 0);
 
 const dispose = mount(heroAnchor(true));
-assert.equal(title.textContent, "开始本次结构设计任务");
+assert.equal(title.textContent, expected.slogan);
 const [observer] = observers;
 const replacement = { childElementCount: 0, textContent: "Into the Unknown" };
 group.firstElementChild = replacement;
 observer.callback();
 assert.equal(title.textContent, "  探索未至之境  ", "the previous node must recover its exact text");
-assert.equal(replacement.textContent, "开始本次结构设计任务", "a rerendered headline must be updated");
+assert.equal(replacement.textContent, expected.slogan, "a rerendered headline must be updated");
 observer.callback();
 dispose();
 assert.equal(observer.disconnects, 1);
 assert.equal(replacement.textContent, "Into the Unknown", "unmount must restore the latest original text");
 
 const disposeAgain = mount(heroAnchor(true));
-assert.equal(replacement.textContent, "开始本次结构设计任务");
+assert.equal(replacement.textContent, expected.slogan);
 replacement.textContent = "宿主更新后的标语";
 observers[1].callback();
 disposeAgain();

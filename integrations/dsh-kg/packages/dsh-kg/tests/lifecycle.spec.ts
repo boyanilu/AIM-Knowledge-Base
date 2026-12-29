@@ -1,4 +1,5 @@
 import { PassThrough } from 'node:stream'
+import { resolve } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createVolatile, updateVolatile } from '@deepseek-ai/cosmokit'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -78,7 +79,7 @@ class MemorySettingsProvider extends Service {
   }
 }
 
-function localServices(ctx: Context): void {
+function localServices(ctx: Context, files: Record<string, string> = {}): void {
   const records = new Map<CredentialKey, CredentialRecord>()
   ctx.provide('credentials', {
     readRecord: (key: CredentialKey) => Promise.resolve(records.get(key)),
@@ -91,8 +92,11 @@ function localServices(ctx: Context): void {
     deleteRecord(key: CredentialKey) { records.delete(key); return Promise.resolve() },
   } as unknown as Context['credentials'])
   ctx.provide('fs', {
-    resolve: () => Promise.reject(new Error('missing test file')),
-    readText: () => Promise.reject(new Error('missing test file')),
+    resolve: async (path: string) => {
+      if (!(path in files)) throw new Error('missing test file')
+      return { displayPath: path }
+    },
+    readText: async (target: { displayPath: string }) => files[target.displayPath],
   } as unknown as FileSystem)
   ctx.provide('attachments', {
     imageLimits: { maxImageBytes: 1024, maxMessageImageBytes: 2048 },
@@ -140,6 +144,43 @@ function managerFor(gateway: KgGateway) {
 }
 
 describe('Cordis lifecycle', () => {
+  it.each(['a', 'b'])('starts ordinary tools offline and rejects a stale instance before authentication (%s)', async id => {
+    const ctx = await base()
+    await ctx.plugin(MemorySettingsProvider)
+    const file = resolve(id, 'connection.json')
+    const profile = resolve(id, 'profile.json')
+    const origin = 'http://127.0.0.1:8000'
+    const instanceId = 'f'.repeat(32)
+    localServices(ctx, {
+      [file]: JSON.stringify({ schemaVersion: 1, name: 'KG', apiUrl: origin + '/api/v1', mcpUrl: origin + '/mcp/', accessToken: 'unused', instanceId }),
+      [profile]: JSON.stringify({ id, features: [] }),
+    })
+    vi.stubEnv('AIM_EDITION_ID', id)
+    vi.stubEnv('SAG_EDITION_FILE', profile)
+    vi.stubEnv('SAG_DSH_CONNECTION_FILE', file)
+    vi.stubEnv('KG_DSH_CONNECTION_FILE', file)
+    vi.stubEnv('SAG_DSH_PUBLIC_URL', origin)
+    const check = vi.fn(async () => Response.json({ status: 'ok', edition: id, instanceId: 'a'.repeat(32), features: [] }))
+    vi.stubGlobal('fetch', check)
+    try {
+      const fork = ctx.plugin(DshKg, {})
+      await fork
+      expect(check).not.toHaveBeenCalled()
+      expect(ctx.tools.getAll()).toHaveLength(12)
+      expect(ctx.tools.get('kg_search')).toBeDefined()
+      const status = await executeTool(ctx, {
+        callId: ToolCallId('stale'), name: 'kg_status', arguments: {}, signal: new AbortController().signal,
+      })
+      expect(status.isError).toBe(true)
+      expect(check).toHaveBeenCalledExactlyOnceWith(origin + '/api/v1/system/health', { redirect: 'error', signal: expect.any(AbortSignal) })
+      await fork.dispose()
+      expect(ctx.tools.get('kg_search')).toBeUndefined()
+    } finally {
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('defaults to local mode, starts no sidecar, registers twelve tools, and disposes every contribution', async () => {
     const ctx = await base()
     await ctx.plugin(MemorySettingsProvider)

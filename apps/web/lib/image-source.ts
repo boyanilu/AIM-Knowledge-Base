@@ -1,5 +1,6 @@
 import { API_BASE } from "./api";
 import { getToken } from "./auth";
+import { editionFetch } from "./edition";
 import type { Citation, ImageCitationRef } from "./types";
 
 export const AUTH_ASSET_IMAGE_RE = /^\/api\/v1\/sources\/[^/]+\/assets\/[^/]+\/images\/.+/;
@@ -76,7 +77,7 @@ function resolveAuthAssetUrl(src: string): string {
 async function downloadAssetImage(candidate: string, signal: AbortSignal): Promise<string | null> {
   try {
     const token = getToken();
-    const response = await fetch(resolveAuthAssetUrl(candidate), {
+    const response = await editionFetch(resolveAuthAssetUrl(candidate), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       signal,
     });
