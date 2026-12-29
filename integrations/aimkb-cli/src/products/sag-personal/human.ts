@@ -25,7 +25,7 @@ function renderCapabilities(report: CapabilitiesReport): string {
   const image = server.imageEmbeddingEnabled;
   const verified = Object.keys(report.permissions).filter((name) => report.permissions[name] === "allowed");
   return [
-    "AIM-KB " + report.mode + " | " + report.status,
+    (report.product ?? "AIM-KB") + " " + report.mode + " | " + report.status,
     "Sources: " + report.sourceCount + " visible, " + report.searchableSourceCount + " eligible for search",
     "Server capabilities: " + server.status,
     "  Default strategy: " + (server.defaultStrategy ?? "unknown"),

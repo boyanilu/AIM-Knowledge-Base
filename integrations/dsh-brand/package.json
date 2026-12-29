@@ -27,8 +27,8 @@
   ],
   "scripts": {
     "check": "node scripts/check.mjs",
-    "test": "node scripts/test-client.mjs",
-    "pack": "node scripts/check.mjs && node scripts/test-client.mjs && node scripts/pack.mjs"
+    "test": "node scripts/test-client.mjs && node --test scripts/test-editions.mjs",
+    "pack": "node scripts/check.mjs && npm test && node scripts/pack.mjs"
   },
   "dsh": {
     "bundle": {

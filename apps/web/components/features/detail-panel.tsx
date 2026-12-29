@@ -18,6 +18,7 @@ import {
 
 import { api, ApiError } from "@/lib/api";
 import { getToken } from "@/lib/auth";
+import { editionFetch } from "@/lib/edition";
 import type { Citation, CitationEventRef, Doc } from "@/lib/types";
 import { formatBytes, formatDate, formatTokenCount, relativeTime } from "@/lib/format";
 import { documentParserStatus } from "@/lib/document-parser-status";
@@ -432,7 +433,7 @@ function OriginalDocumentPreview({
     }
     (async () => {
       try {
-        const res = await fetch(previewUrl, {
+        const res = await editionFetch(previewUrl, {
           headers: {
             Authorization: `Bearer ${getToken() ?? ""}`,
             "Accept-Language": locale,
@@ -490,7 +491,7 @@ function OriginalDocumentPreview({
 
   async function download() {
     try {
-      const res = await fetch(fileUrl, {
+      const res = await editionFetch(fileUrl, {
         headers: {
           Authorization: `Bearer ${getToken() ?? ""}`,
           "Accept-Language": locale,
@@ -584,7 +585,7 @@ function ParsedDocumentPreview({ doc }: { doc: Doc }) {
     let alive = true;
     const controller = new AbortController();
     setState({ phase: "loading" });
-    fetch(parsedUrl, {
+    editionFetch(parsedUrl, {
       headers: {
         Authorization: `Bearer ${getToken() ?? ""}`,
         "Accept-Language": locale,

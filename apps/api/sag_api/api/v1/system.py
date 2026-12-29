@@ -15,6 +15,7 @@ from sag_api.api.v1.chatbot import SecretSafeRoute, probe_result
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal, get_session
 from sag_api.core.deps import get_current_user, get_current_user_or_connector
+from sag_api.core.edition import INSTANCE_ID
 from sag_api.core.error_log import recent_errors
 from sag_api.core.errors import ApiError, ConflictError, ForbiddenError, ValidationError
 from sag_api.core.logging import get_logger
@@ -156,7 +157,7 @@ def _dsh_connection_descriptor(
     """Build a directly usable descriptor for the current HTTP origin."""
     api_url, mcp_url = _dsh_urls(request)
     return DshConnectionDescriptor(
-        name="SAG 知识库",
+        name=settings.edition.web if settings.edition else "SAG 知识库",
         apiUrl=api_url,
         mcpUrl=mcp_url,
         accessToken=state.token,
@@ -195,6 +196,11 @@ async def _capabilities(*, current: bool = False) -> dict:
 @router.get("/health")
 async def health() -> dict:
     """存活探针：进程在跑即 200（不触碰依赖）。"""
+    if settings.edition is not None:
+        return {
+            "status": "ok", "edition": settings.edition.id, "features": list(settings.edition.features),
+            "instanceId": INSTANCE_ID,
+        }
     return {"status": "ok"}
 
 
@@ -425,7 +431,7 @@ async def knowledge_mcp_descriptor(
     source_count = await session.scalar(select(func.count(Source.id))) or 0
     base = str(request.base_url).rstrip("/")
     return {
-        "name": "SAG 知识库",
+        "name": settings.edition.web if settings.edition else "SAG 知识库",
         "scope": "knowledge_base",
         "source_count": source_count,
         "tools": list(MCP_TOOL_NAMES),

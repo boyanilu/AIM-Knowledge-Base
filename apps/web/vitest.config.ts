@@ -25,6 +25,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": fileURLToPath(new URL(".", import.meta.url)),
+      "edition-icon.png": fileURLToPath(new URL("./public/shanghuo-emblem.png", import.meta.url)),
     },
   },
 });

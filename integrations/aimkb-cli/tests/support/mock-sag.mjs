@@ -126,5 +126,5 @@ export async function mockSag(t, respond, {
       return { code: error.code, stdout: error.stdout, stderr: error.stderr };
     }
   }
-  return { requests, run, origin, home };
+  return { requests, run, origin, home, env };
 }

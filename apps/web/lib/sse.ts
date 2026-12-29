@@ -1,5 +1,6 @@
 import { API_BASE } from "./api";
 import { getToken } from "./auth";
+import { editionFetch } from "./edition";
 import { getDiagnosticsStore } from "./diagnostics";
 import { reportError } from "./error-log";
 import { readClientLocale } from "../i18n/client";
@@ -138,7 +139,7 @@ async function streamPost(
   const startMs = Date.now();
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, {
+    response = await editionFetch(`${API_BASE}${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

@@ -87,6 +87,20 @@ def _json_schema_request(request: Mapping[str, Any]) -> bool:
     )
 
 
+def _ollama_format(value: Any) -> Any:
+    # Ollama compiles maxLength into a grammar repetition. Large bounds on
+    # extraction fields (up to 100,000) prevent even a short response. Leave
+    # the engine's validation schema intact and change only the wire copy.
+    if isinstance(value, list):
+        return [_ollama_format(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            name: _ollama_format(item) for name, item in value.items()
+            if not (name == "maxLength" and isinstance(item, int) and item > 512)
+        }
+    return value
+
+
 def _with_json_object(request: Mapping[str, Any]) -> dict[str, Any]:
     changed = dict(request)
     changed["response_format"] = {"type": "json_object"}
@@ -202,6 +216,9 @@ def apply_litellm_completion_policy(
         normalized["extra_body"] = dict(settings.llm_extra_body)
 
     model = str(normalized.get("model") or settings.routed_llm_model)
+    if settings.ollama_base_url and _json_schema_request(normalized):
+        if _capability_key(normalized, settings).base_url == settings.ollama_base_url.rstrip("/"):
+            normalized["response_format"] = _ollama_format(normalized["response_format"])
     if model.startswith("sag_responses/"):
         from sag_api.core.responses import Config as ResponsesConfig
         from sag_api.generation.responses.policy import normalize_thinking

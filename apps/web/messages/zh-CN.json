@@ -124,6 +124,7 @@
     "unknownVersion": "早期",
     "loading": "正在检查知识库存储状态…",
     "loadFailed": "存储状态检查失败，请重试。",
+    "editionMismatch": "无法确认当前后端属于版本 {edition}，已停止连接。请检查启动命令和端口后重试。",
     "pollFailed": "暂时无法获取升级进度，将继续重试。",
     "loginTitle": "使用现有账户登录",
     "loginDescription": "此维护流程仅供已有账户确认，不会创建新账户。",

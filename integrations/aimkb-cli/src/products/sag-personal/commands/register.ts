@@ -14,6 +14,7 @@ import { renderPersonalHuman, type SearchDisplayOptions } from "../human.js";
 import { documentStatus, getDocument, listDocuments, selectDocumentSource } from "../knowledge/document.js";
 import { milliseconds } from "../knowledge/jobs.js";
 import { getEntityContext, grep, outline, read } from "../knowledge/operations.js";
+import { selectedEdition } from "../profile/discovery.js";
 import { readImage } from "../knowledge/read-image.js";
 import { MAX_IMAGE_MIB } from "../knowledge/local-api.js";
 import {
@@ -216,7 +217,8 @@ function addAuthCommands(
   auth
     .command("login")
     .option("--name <name>", "Exact existing local user name (a different name may rename the local user)")
-    .option("--web-url <url>", "Device approval page if the server does not advertise one")
+    .addOption(new Option("--web-url <url>", "Device approval page if the server does not advertise one")
+      .hideHelp(runtime.environment.AIM_EDITION_ID !== undefined))
     .option(
       "--no-browser",
       "Show the browser approval URL and user code without opening a browser",
@@ -251,6 +253,11 @@ function addAuthCommands(
                 "Recovering the previously approved device session.\n",
               );
             } else {
+              if (context.connection.edition && new URL(attempt.verificationUri).origin !== runtime.environment.SAG_CLIENT_WEB_URL)
+                throw new CliError("CONFIG_CONFLICT", "The approval page belongs to a different Web origin", {
+                  exitCode: exitCodes.configConflict,
+                  hint: "Use the same edition and Web port as the running application.",
+                });
               runtime.writeStderr(
                 `Approve ${attempt.userCode} at ${attempt.verificationUri}\n`,
               );
@@ -294,7 +301,8 @@ function addAuthCommands(
             { exitCode: exitCodes.invalidArgument },
           );
         if (context.connection.detectedMode === "local" && !options.name && !process.stdin.isTTY)
-          throw new CliError("AUTH_REQUIRED", "Run aimkb auth login --name with the exact existing local user name.", {
+          throw new CliError("AUTH_REQUIRED", context.connection.edition ? loginHint(context.connection)
+            : "Run aimkb auth login --name with the exact existing local user name.", {
             exitCode: exitCodes.authRequired,
           });
         emit(
@@ -325,9 +333,10 @@ function addAuthCommands(
   auth.command("status").action(async () => {
     const context = await personalContext(program, runtime, "status");
     const showStatus = <T extends { authenticated: boolean }>(result: T) => {
-      const { detectedMode, url } = context.connection;
+      const { detectedMode, edition, url } = context.connection;
       emit(program, runtime, detectedMode ? {
         ...result, url, mode: detectedMode,
+        ...(edition ? { edition: edition.id, product: edition.web } : {}),
         ...(!result.authenticated ? { hint: loginHint(context.connection) } : {}),
       } : result);
     };
@@ -465,6 +474,7 @@ function addKnowledgeCommands(
         context.client,
         {
           url: context.connection.url,
+          ...(context.connection.edition ? { loginHint: loginHint(context.connection) } : {}),
           ...(context.connection.profileName
             ? { profileName: context.connection.profileName }
             : {}),
@@ -635,7 +645,8 @@ function addKnowledgeCommands(
   program.hook("preSubcommand", separateImageUrl);
   program
     .command("read-image")
-    .description(`Save one original image (up to ${MAX_IMAGE_MIB} MiB). Place any service --url before read-image.`)
+    .description(`Save one original image (up to ${MAX_IMAGE_MIB} MiB).` +
+      (runtime.environment.AIM_EDITION_ID === undefined ? " Place any service --url before read-image." : ""))
     .requiredOption("--url <image-url>", "Image URL from search or read-chunk")
     .requiredOption("--dest <file>", "New local file in an existing directory (no overwrite)")
     .action(async (options: { url: string; dest: string }) => {
@@ -660,7 +671,11 @@ export function registerPersonalSagCommands(
   program: Command,
   runtime: PersonalSagRuntime,
 ): void {
-  addProfileCommands(program, runtime);
+  const edition = selectedEdition(runtime.environment);
+  if (edition) {
+    program.description(edition.web);
+    for (const flag of program.options) if (["--profile", "--url"].includes(flag.long ?? "")) flag.hideHelp();
+  } else addProfileCommands(program, runtime);
   addAuthCommands(program, runtime);
   addKnowledgeCommands(program, runtime);
   registerPersonalWrites(program, runtime, {

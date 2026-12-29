@@ -43,6 +43,18 @@ Use the verified source ID for `A` and the returned `evidence_ref` for `REF`. Re
 
 Use `aimkb --json document status D1 --source A` to check one document. Published text can remain `searchable` when image indexing fails. A source is marked searchable when it has at least one document and all its documents are searchable. For a failed document, an authorized local `document reprocess` retries only the images if indexing failed or resumes other work from its checkpoint. Confirm a fresh parse of a failed document in the AIM-KB UI.
 
+## Connect to a selected edition
+
+Build the CLI and start the selected edition. From the repository root, sign in separately for each edition, data directory and API port. Use the exact existing local username. Replace `b` with `a` for edition A.
+
+```sh
+node scripts/edition.mjs aimkb b -- auth login
+node scripts/edition.mjs aimkb b -- --json auth status
+node scripts/edition.mjs aimkb b -- --json source list
+```
+
+If you started with `--data-home`, `--api-port` or `--web-port`, put the same options before the double dash. The CLI checks the selected server and features and rejects alternate URLs, profiles and token overrides.
+
 ## Use with an agent
 
 Ask the agent to read `skills/aimkb-cli/SKILL.md` from the repository root. The build copies these instructions into `dist/skills/aimkb-cli/SKILL.md`. For automatic discovery, copy that skill directory to `.agents/skills/aimkb-cli` for Codex or `.claude/skills/aimkb-cli` for Claude Code in your project. The agent needs permission to run Node.js and reach the service.

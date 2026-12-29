@@ -4,6 +4,10 @@ import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+if (process.env.SAG_EDITION_FILE !== undefined || process.env.AIM_EDITION_ID !== undefined) {
+  throw new Error("Use node scripts/edition.mjs dev <id> --desktop from the repository root.");
+}
+
 const require = createRequire(import.meta.url);
 const desktopRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const webRoot = path.resolve(desktopRoot, "../web");

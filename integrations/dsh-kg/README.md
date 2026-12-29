@@ -34,6 +34,12 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 
 使用导出文件时，请在文件所在目录执行命令，或将 `./agent-connection.json` 替换为实际路径。
 
+## 在 AIM 仓库中按版本运行
+
+安装完本仓库的依赖并打包后，从**仓库根目录**运行 `node scripts/edition.mjs dev b --dsh`。首次使用先在知识库页面登录，再在另一个终端运行 `node scripts/edition.mjs dsh-kg b -- doctor`。将 `b` 换成 `a` 即可检查另一个版本。启动器为每个版本提供各自的本地连接和 DSH 目录，版本模式禁用 `setup` 和 embedded 引擎。
+
+每次连接都会核对版本、功能清单和本次启动的实例 ID。若更换数据目录或重启后出现连接错误，请确认对应版本的 API 已就绪，使用相同的 `--data-home` 重新启动 DSH，避免沿用旧的 `connection.json`。
+
 ## 安装问答 skill
 
 `skills/kg-knowledge-qa/` 是配套的问答 skill，约定检索范围、证据取舍、引用编号和图片处理方式，减少会话中的试探性检索。dsh 会扫描项目根目录的 `.dsh/skills/`、`~/.dsh/skills/`（或 `$DSH_HOME/skills/`）以及 `~/.agents/skills/`，每个 skill 使用 `<name>/SKILL.md` 形式。

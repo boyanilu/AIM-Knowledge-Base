@@ -1,6 +1,7 @@
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { release as osRelease, version as osVersion } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import {
   app,
@@ -24,7 +25,8 @@ import {
 import { createUpdaterController, type UpdaterController } from "./updater";
 import { RuntimeController } from "./runtime-controller";
 import { localMineruPort, setLocalMineruPort } from "./local-mineru";
-import { windowsStorage } from "./runtime-policy";
+import { createEditionDirectory, desktopEdition, developmentRoot } from "./edition";
+import { editionStorage, windowsStorage } from "./runtime-policy";
 import { ExitController } from "./exit-controller";
 import { WorkspaceProfiles, type WorkspaceProfile, type RemoteProfileInput } from "./workspace-profiles";
 import { WorkspaceController, trustedFrame, type WorkspaceDestination } from "./workspace-controller";
@@ -32,20 +34,40 @@ import { RemoteWebBoundary, type RemoteWindowBinding } from "./remote-web-bounda
 import { FnOsHostContext, type HostWindow } from "./fnos-host-context";
 
 const windows = process.platform === "win32";
-const product = "火箭设计知识库";
-const windowIcon = path.join(app.getAppPath(), "assets", "shanghuo.png");
+const edition = desktopEdition(app.isPackaged, process.resourcesPath,
+  app.isPackaged ? require("../package.json").aimEdition : undefined);
+const product = edition?.web ?? "火箭设计知识库";
+const windowIcon = edition?.icon ?? path.join(app.getAppPath(), "assets", "shanghuo.png");
+const brand = edition && { query: { product, icon: edition.icon ? pathToFileURL(edition.icon).href : "" } };
+const devRoot = edition && !app.isPackaged ? developmentRoot(edition) : undefined;
+// The launcher owns shutdown. Keep its activity token out of renderer and utility environments.
+const activityToken = devRoot ? process.env.SAG_DESKTOP_CONTROL_TOKEN : undefined;
+if (activityToken) delete process.env.SAG_DESKTOP_CONTROL_TOKEN;
 
-if (!app.isPackaged) {
+if (edition) {
+  // Electron derives this directory from the edition-specific productName in app.asar.
+  // Keep the same boundary when a portable launcher supplies --user-data-dir.
+  const directory = devRoot ? path.join(devRoot, "desktop") : app.getPath("userData");
+  if (!devRoot && path.basename(directory) !== require("../package.json").productName) {
+    throw new Error("桌面用户目录与安装版本不匹配");
+  }
+  createEditionDirectory(directory);
+  app.setPath("userData", directory);
+  app.setPath("sessionData", directory);
+  app.setName(product);
+  if (windows) app.setAppUserModelId("io.github.boyanilu.aimkb." + edition.id);
+} else if (!app.isPackaged) {
   // Keep the existing profiles in sync with scripts/dev.mjs across UI renames.
   const profile = windows ? "AIM Knowledge Base Development" : "SAG Development";
   app.setPath("userData", path.join(app.getPath("appData"), profile));
 }
 
-const storage = windows
-  ? windowsStorage(app.getPath("userData"), app.isPackaged ? process.resourcesPath : undefined)
-  : null;
+const resources = app.isPackaged ? process.resourcesPath : undefined;
+const storage = edition ? editionStorage(app.getPath("userData"), edition, resources, devRoot)
+  : windows ? windowsStorage(app.getPath("userData"), resources) : null;
 const logs = storage?.logs;
 if (logs) {
+  if (edition) createEditionDirectory(logs);
   app.setAppLogsPath(logs);
   // electron-log uses its own userData/logs default on Windows.
   log.transports.file.resolvePathFn = ({ fileName = "main.log" }) => path.join(logs, fileName);
@@ -67,8 +89,8 @@ let workspaceGeneration = 0;
 
 const runtime = new RuntimeController<ManagedRuntime>(
   (signal) => app.isPackaged
-    ? startPackagedRuntime(signal, storage)
-    : waitForDevelopmentRuntime(process.env.SAG_DESKTOP_DEV_WEB_URL || "http://127.0.0.1:3000", signal),
+    ? startPackagedRuntime(signal, storage, edition)
+    : waitForDevelopmentRuntime(process.env.SAG_DESKTOP_DEV_WEB_URL || "http://127.0.0.1:3000", signal, edition, activityToken),
   (state) => {
     log.info("Desktop runtime", state);
     if (state.phase === "error" && !quitting) void presentRuntimeFailure(state.message);
@@ -106,7 +128,7 @@ log.transports.file.maxSize = 5 * 1024 * 1024;
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) app.quit();
 
-const profiles = new WorkspaceProfiles(app.getPath("userData"));
+const profiles = new WorkspaceProfiles(app.getPath("userData"), !!edition);
 const workspaces = new WorkspaceController(profiles, {
   startLocal: async () => (await runtime.start()).webUrl,
   stopLocal: () => runtime.stop(),
@@ -191,13 +213,13 @@ function showWorkspaceManager(): void {
   managerWindow.webContents.on("will-navigate", event => event.preventDefault());
   managerWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   managerWindow.on("closed", () => { managerWindow = null; });
-  void managerWindow.loadFile(path.join(app.getAppPath(), "assets", "workspaces.html"));
+  void managerWindow.loadFile(path.join(app.getAppPath(), "assets", "workspaces.html"), brand);
 }
 function installWorkspaceMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(process.platform === "darwin" ? [{ role: "appMenu" as const }] : []),
     { label: "工作区", submenu: [
-      { label: windows ? "工作区连接与本机权限…" : "NAS / 远程连接…", accelerator: "CmdOrCtrl+Shift+W", click: showWorkspaceManager },
+      { label: edition ? "本机知识库与权限…" : windows ? "工作区连接与本机权限…" : "NAS / 远程连接…", accelerator: "CmdOrCtrl+Shift+W", click: showWorkspaceManager },
       { label: "重试当前工作区", click: () => { const id = profiles.read().activeId; if (id) void openWorkspace(id).catch(error => { workspaceMessage = String(error); showWorkspaceManager(); }); } },
     ] },
     { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
@@ -299,7 +321,7 @@ function createSplashWindow(): BrowserWindow {
       sandbox: true,
     },
   });
-  void window.loadFile(path.join(app.getAppPath(), "assets", "splash.html"));
+  void window.loadFile(path.join(app.getAppPath(), "assets", "splash.html"), brand);
   window.once("ready-to-show", () => window.show());
   return window;
 }
@@ -323,12 +345,12 @@ function showStartupError(error: unknown): void {
   log.error("Desktop startup failed", error);
   const safeMessage = escapeHtml(message);
   const html =
-    `<meta charset="utf-8"><title>${product} · 启动失败</title><style>`
+    `<meta charset="utf-8"><title>${escapeHtml(product)} · 启动失败</title><style>`
       + `body{margin:0;background:#004ea1;color:white;font:14px system-ui;`
       + `display:grid;place-items:center;min-height:100vh;-webkit-app-region:drag}`
       + `main{width:420px}p{color:#e0efff;line-height:1.6;overflow-wrap:anywhere;`
       + `max-height:160px;overflow:auto;-webkit-app-region:no-drag}`
-      + `</style><main><h2>${product} 启动失败</h2><p>${safeMessage}</p></main>`;
+      + `</style><main><h2>${escapeHtml(product)} 启动失败</h2><p>${safeMessage}</p></main>`;
   void splashWindow?.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
 }
 
@@ -572,7 +594,7 @@ function createMainWindow(webUrl: string, profile?: WorkspaceProfile): BrowserWi
 function bootstrap(): Promise<void> {
   if (booting) return booting;
   if (quitting) return Promise.resolve();
-  if (!updater) updater = createUpdaterController(() => mainWindow, {
+  if (!edition && !updater) updater = createUpdaterController(() => mainWindow, {
     beforeInstall: async () => {
       const prepared = await exitController.prepare("update");
       if (prepared) quitAllowed = true;

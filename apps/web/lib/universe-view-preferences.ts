@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { editionStorageKey } from "./edition";
 
 import {
   universeNodeKey,
@@ -9,9 +10,9 @@ import {
 
 export const UNIVERSE_VIEW_PREFERENCES_VERSION = 7;
 export const UNIVERSE_VIEW_PREFERENCES_STORAGE_KEY =
-  "sag:universe-view-preferences:v7";
+  editionStorageKey("sag:universe-view-preferences:v7");
 export const UNIVERSE_ENTITY_CATEGORIES_STORAGE_KEY =
-  "sag:universe-entity-categories";
+  editionStorageKey("sag:universe-entity-categories");
 
 const UNIVERSE_VIEW_PREFERENCES_CHANGE_EVENT =
   "sag:universe-view-preferences-change";

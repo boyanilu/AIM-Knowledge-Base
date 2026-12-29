@@ -339,6 +339,8 @@ The central dependency rule is simple: application code reaches the engine throu
 
 ### Local development
 
+Run the [rocket and aircraft manufacturing editions (Chinese)](setup.md) from the same checkout. Each process has its own databases, uploads, indexes and login state.
+
 On Windows, see the [PowerShell startup commands (in Chinese)](docs/startup.md) for the API, Web app and optional MinerU service.
 
 In Bash, start the backend and frontend in separate terminals from the repository root.

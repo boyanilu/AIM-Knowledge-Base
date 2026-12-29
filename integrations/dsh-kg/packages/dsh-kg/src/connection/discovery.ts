@@ -1,4 +1,4 @@
-import { posix, win32 } from 'node:path'
+import { basename, dirname, isAbsolute, posix, win32 } from 'node:path'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { parseConnectionDescriptor, V1_SERVER_PREFIX } from './descriptor.js'
 import { KG_SETUP_COMMAND } from './guidance.js'
@@ -30,6 +30,8 @@ export interface DiscoveryResult {
   readonly source: 'file' | 'loopback' | undefined
   readonly descriptor: KgConnectionDescriptor | undefined
   readonly diagnostics: readonly DiscoveryDiagnostic[]
+  /** Features confirmed by both the selected profile and the matching API. */
+  readonly editionFeatures?: readonly string[]
 }
 
 /** The filesystem and network candidates to inspect in their supplied order. */
@@ -179,4 +181,59 @@ export async function discoverConnection(options: DiscoverConnectionOptions, sig
     }
   }
   return { source: undefined, descriptor: undefined, diagnostics }
+}
+
+async function readEditionJson(fs: DiscoverConnectionOptions['fs'], path: string, signal: AbortSignal) {
+  abortIfNeeded(signal)
+  const target = await fs.resolve(path, { signal })
+  const data: unknown = JSON.parse(await fs.readText(target, signal))
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid edition file')
+  return data as Record<string, unknown>
+}
+
+/** An edition is pinned to one local export. Check the API before using its token. */
+export function editionDiscovery(env: NodeJS.ProcessEnv, fs: DiscoverConnectionOptions['fs']) {
+  const { AIM_EDITION_ID: id, SAG_EDITION_FILE: profile, SAG_DSH_CONNECTION_FILE: file, SAG_DSH_PUBLIC_URL: origin } = env
+  if (id === undefined && profile === undefined) return
+  if (!id || !/^[a-z][a-z0-9-]{0,31}$/u.test(id) || !file || !isAbsolute(file) || file !== env.KG_DSH_CONNECTION_FILE
+    || (profile !== undefined && (!isAbsolute(profile) || basename(profile) !== 'profile.json' || basename(dirname(profile)) !== id
+      || basename(file) !== 'connection.json' || basename(dirname(file)) !== id))
+    || !origin || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/u.test(origin)) {
+    throw new Error('dsh-kg: incomplete edition configuration')
+  }
+  return async (signal: AbortSignal): Promise<DiscoveryResult> => {
+    const request: DiscoveryFetch = (url, init) => fetch(url, { ...init, redirect: 'error' })
+    // A different data root can reuse the same edition and port. Only the
+    // selected local export should match the running API's per-start ID.
+    let descriptor: KgConnectionDescriptor
+    let instanceId: string
+    try {
+      const { instanceId: exported, ...fields } = await readEditionJson(fs, file, signal)
+      if (typeof exported !== 'string' || !/^[a-f0-9]{32}$/u.test(exported)) throw new Error('Invalid instance ID')
+      instanceId = exported
+      descriptor = parseConnectionDescriptor(fields)
+      if (descriptor.apiUrl !== `${origin}/api/v1` || descriptor.mcpUrl !== `${origin}/mcp/`) throw new Error('Unexpected endpoint')
+    } catch {
+      abortIfNeeded(signal)
+      throw new Error(`dsh-kg: check the connection file and restart edition ${id}`)
+    }
+    const response = await fetchWithTimeout(request, `${descriptor.apiUrl}/system/health`, signal)
+    const health = await response.json()
+    if (!response.ok || !health || typeof health !== 'object' || !('edition' in health)
+      || health.edition !== id || !('status' in health) || health.status !== 'ok'
+      || !('instanceId' in health) || health.instanceId !== instanceId) {
+      throw new Error(`dsh-kg: cannot verify edition ${id}`)
+    }
+    const result = { source: 'file', descriptor, diagnostics: [] } as const
+    if (!profile) return { ...result, editionFeatures: [] }
+    const selected = await readEditionJson(fs, profile, signal)
+    const features = selected.features
+    if (selected.id !== id || !Array.isArray(features) || !('features' in health)
+      || !Array.isArray(health.features) || health.features.length !== features.length
+      || new Set(health.features).size !== features.length
+      || !health.features.every(feature => typeof feature === 'string' && features.includes(feature))) {
+      throw new Error('dsh-kg: edition features do not match')
+    }
+    return { ...result, editionFeatures: health.features }
+  }
 }

@@ -12,10 +12,13 @@ import uvicorn
 
 def _initialize_windows_profile(directory: Path) -> None:
     """Seed new AIM profiles once. An existing database may use any embedding space."""
+    from sag_api.core.edition import in_edition
     from sag_api.core.embedding_presets import QUICK_SETUP_EMBEDDINGS
 
     path = directory / ".env"
     data = (directory / os.environ.get("SAG_DATA_DIR", "./.data/engine")).parent
+    if "SAG_EDITION_FILE" in os.environ or in_edition(directory) or in_edition(data):
+        return
     if path.exists() or (directory / ".data").exists():
         return
     if any((data / name).exists() for name in ("sag.db", "engine", "uploads", ".storage-upgrades")):

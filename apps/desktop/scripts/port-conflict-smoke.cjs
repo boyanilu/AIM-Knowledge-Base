@@ -23,12 +23,14 @@ mkdirSync(path.join(resources, "web"), { recursive: true });
 mkdirSync(path.join(resources, "backend", "sag-api"), { recursive: true });
 writeFileSync(path.join(resources, "web", "server.js"), "fixture");
 writeFileSync(path.join(resources, "backend", "sag-api", process.platform === "win32" ? "sag-api.exe" : "sag-api"), "fixture");
-const resolver = stripTypeScriptTypes(readFileSync(path.join(desktopRoot, "../web/lib/api-base.ts"), "utf8"))
-  .replace("export function resolveApiBase", "function resolveApiBase");
+const modules = new Map(["api-base", "edition"].map(name => [
+  "/" + name, stripTypeScriptTypes(readFileSync(path.join(desktopRoot, "../web/lib/" + name + ".ts"), "utf8")),
+]));
 const servers = new Set();
 const windows = new Set();
 const controls = [];
 let apiEnvironment;
+let active = false;
 
 function listen(server, port = 0) {
   return new Promise((resolve, reject) => {
@@ -48,9 +50,23 @@ function child(server) {
   return process;
 }
 function startWeb(_entry, _args, options) {
-  const server = createServer((_req, res) => {
+  const server = createServer((req, res) => {
+    if (modules.has(req.url)) {
+      res.setHeader("Content-Type", "text/javascript");
+      res.end(modules.get(req.url));
+      return;
+    }
     res.setHeader("Content-Type", "text/html");
-    res.end(`<html><body><h1>Port conflict acceptance</h1><script>${resolver}\nwindow.resolveApiBase = resolveApiBase;</script></body></html>`);
+    // The browser module has neither a Node process nor Next's compile-time substitutions.
+    res.end(`<html><body><h1>Port conflict acceptance</h1>
+      <script>window.process = { env: { NEXT_PUBLIC_AIM_DESKTOP_BUILD: "1" } };</script>
+      <script type="module">
+      import { resolveApiBase } from "/api-base";
+      window.resolveApiBase = (configured, edition) => {
+        process.env.NEXT_PUBLIC_AIM_EDITION = edition;
+        return resolveApiBase(configured);
+      };
+    </script></body></html>`);
   });
   const process = child(server);
   void listen(server, Number(options.env.PORT)).catch(error => process.emit("error", error));
@@ -66,7 +82,7 @@ function startApi(_executable, _args, options) {
       assert.equal(req.method, "POST");
       controls.push(req.url);
     }
-    res.end(JSON.stringify({ active: false, marker: "selected-api" }));
+    res.end(JSON.stringify({ status: "ok", edition: "b", features: [], instanceId: "selected", active, marker: "selected-api" }));
     if (req.url === "/_desktop/shutdown") res.on("finish", () => process.kill());
   });
   const process = child(server);
@@ -86,16 +102,18 @@ async function run() {
   const webPort = await listen(candidate);
   await close(candidate);
   const exports = {};
+  const connection = path.join(directory, "connection.json");
+  const desktopConfig = {
+    apiHost: "127.0.0.1", apiPort: 8000, preferredWebPort: webPort, startupTimeoutMs: 10_000,
+  };
   runInNewContext(readFileSync(path.join(output, "runtime.js"), "utf8"), {
     exports, __dirname: output, AbortController, AbortSignal, fetch, URL,
-    process: { platform: process.platform, env: process.env, resourcesPath: resources },
+    process: { platform: process.platform, env: { ...process.env, SAG_DSH_CONNECTION_FILE: connection }, resourcesPath: resources },
     require: id => id === "electron" ? {
       app: { getPath: () => directory }, utilityProcess: { fork: startWeb },
     } : id === "electron-log/main" ? { info() {}, error() {} }
       : id === "node:child_process" ? { spawn: startApi }
-      : id === "./config" ? { desktopConfig: {
-        apiHost: "127.0.0.1", apiPort: 8000, preferredWebPort: webPort, startupTimeoutMs: 10_000,
-      } } : loadCompiled(id),
+      : id === "./config" ? { desktopConfig } : loadCompiled(id),
   });
   let previousWebUrl;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -116,18 +134,33 @@ async function run() {
     const result = await window.webContents.executeJavaScript(`(async () => {
       const base = window.resolveApiBase('http://localhost:8000');
       const response = await fetch(base + '/api/v1/auth/status');
-      return { base, status: response.status, data: await response.json() };
+      const named = window.resolveApiBase('http://127.0.0.1:8000', 'b');
+      return { base, named, status: response.status, data: await response.json() };
     })()`);
     assert.equal(result.base, runtime.apiUrl);
+    assert.equal(result.named, runtime.apiUrl);
     assert.equal(result.status, 200);
     assert.equal(result.data.marker, "selected-api");
+    if (attempt === 0) {
+      // A named development shell inspects activity, but the launcher owns the server.
+      desktopConfig.apiPort = Number(new URL(runtime.apiUrl).port);
+      writeFileSync(connection, JSON.stringify({ apiUrl: runtime.apiUrl + "/api/v1", instanceId: "selected" }));
+      active = true;
+      const development = await exports.waitForDevelopmentRuntime(runtime.webUrl, new AbortController().signal,
+        { id: "b", features: [] }, apiEnvironment.SAG_DESKTOP_CONTROL_TOKEN);
+      assert.equal(await development.inspectActivity(), true);
+      await development.stop();
+      assert.deepEqual(controls, ["/_desktop/activity"]);
+      desktopConfig.apiPort = 8000;
+      active = false;
+    }
     assert.equal(await runtime.inspectActivity(), false);
     window.destroy(); windows.delete(window);
     await runtime.stop();
     assert.equal(await isPortAvailable("127.0.0.1", Number(new URL(runtime.apiUrl).port)), true);
     assert.equal(await isPortAvailable("127.0.0.1", 8000), false, "foreign owner remains untouched");
   }
-  assert.deepEqual(controls, ["/_desktop/activity", "/_desktop/shutdown", "/_desktop/activity", "/_desktop/shutdown"]);
+  assert.deepEqual(controls, ["/_desktop/activity", "/_desktop/activity", "/_desktop/shutdown", "/_desktop/activity", "/_desktop/shutdown"]);
   console.log(`PASS ${process.platform}: occupied 8000, renderer API, activity/shutdown, restart origin, foreign owner preserved`);
 }
 

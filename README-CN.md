@@ -341,6 +341,8 @@ docs/assets/readme/         README 配图与示意图
 
 ### 本地开发
 
+从同一份代码运行[火箭版或飞机制造工艺版](setup.md)。两版使用独立的数据库、原件、索引和登录状态，可以并行启动。
+
 Windows 用户可直接查看 [PowerShell 启动命令速查](docs/startup.md)，其中包含 API、Web 和可选的 MinerU 服务。
 
 使用 Bash 时，从仓库根目录分别启动后端和前端。

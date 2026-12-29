@@ -39,6 +39,31 @@ npm run dev
 
 Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启动 Web 和 API，首选端口分别是 32101 和 8000。端口占用时自动选择空闲端口。macOS 开发版继续复用 3000 和 8000 上已有的服务。退出 Electron 时，开发脚本会关闭自己启动的子进程。
 
+### 按版本启动和打包
+
+完成依赖安装后，在仓库根目录运行以下任一命令。开发版由同一个启动器管理 Web、API 和 Electron。同一版本的桌面和浏览器共用知识库，可以直接在浏览器访问启动日志中的地址。
+
+```powershell
+node scripts/edition.mjs dev a --desktop
+node scripts/edition.mjs dev b --desktop
+```
+
+开发数据默认保存在仓库的 `.data/editions/<id>/`，窗口会话和本机权限保存在该目录的 `desktop/` 下。关闭桌面窗口后再切换同版的启动方式。不同版本可以同时运行。启动器会在桌面端 TypeScript 变更后重新编译。
+
+Windows 上按顺序构建客户版。每次构建会刷新 Web 构建缓存，安装器分别写入 `apps/desktop/release/a/` 和 `apps/desktop/release/b/`。
+
+```powershell
+node scripts/edition.mjs build a --desktop
+node scripts/edition.mjs build b --desktop
+cd apps/desktop
+npm run test:windows-backend -- release/b/win-unpacked
+npm run test:packaged-web -- release/b/win-unpacked
+```
+
+安装包固定携带选定的 [版本配置](../../editions) 和图标，首次启动创建独立空库。请为 A 和 B 选择同级目录，例如 `D:\AIM\a` 和 `D:\AIM\b`，安装器会拒绝共用目录或嵌套安装。安装后的数据位于所选目录的 `data/<id>/`，免安装预览版位于 `%APPDATA%\AIM Knowledge Base-<id>\data\<id>\`。按 `Ctrl+Shift+W` 可查看实际位置。桌面版只连接本版的本机工作区，连接信息写在该库的 `connection.json`。安装程序不会接管未标注版本的旧知识库或复制开发数据。客户版关闭公共自动更新，请使用相同 ID 的安装包原地升级。
+
+下文的默认安装位置、NAS 和公共更新渠道适用于未指定版本的桌面端。
+
 ## 用户下载与更新
 
 桌面版仅发布 Windows x64 安装包。[Latest](https://github.com/boyanilu/AIM-Knowledge-Base/releases/latest) 指向最新代码版本。若是修订版，请点发布说明中的 Windows 链接，到上一个桌面版下载 `AIM-Knowledge-Base-Setup-<版本>-win-x64.exe`。桌面版的安装包在 Windows 构建和质量检查通过后出现。

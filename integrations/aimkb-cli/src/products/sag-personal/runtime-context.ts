@@ -6,6 +6,7 @@ import { toPersonalCliError, type SagClientOptions } from "./knowledge/client.js
 import { isLoopback } from "./knowledge/local-api.js";
 import { createLocalWriteChannel, detectLoginMode } from "./knowledge/local-write.js";
 import { discoverLocalOrigin } from "./profile/discovery.js";
+import { emptyConfig } from "./profile/schema.js";
 import type { ConfigStore } from "./profile/store.js";
 import { personalToken, requireKeychain } from "./authentication/auth.js";
 import {
@@ -13,6 +14,7 @@ import {
   FileSessionStore,
 } from "./authentication/session-store.js";
 import {
+  editionLauncher,
   resolveConnection,
   type ConnectionOptions,
   type ResolvedConnection,
@@ -33,7 +35,7 @@ function directCredentialRef(endpoint: string): string {
 // direct-login key for local SAG. Never import a desktop or connector token.
 async function discoverSession(connection: ResolvedConnection, environment: NodeJS.ProcessEnv) {
   if (connection.profile || connection.apiBasePath) return;
-  if (connection.source === "local-probe") connection.url = await discoverLocalOrigin(environment);
+  if (connection.source === "local-probe") connection.url = await discoverLocalOrigin(environment, connection.edition);
   if (connection.environmentToken || !isLoopback(connection.url)) return;
   try {
     connection.detectedMode = await detectLoginMode({ origin: connection.url, timeoutMs: 5000 });
@@ -44,6 +46,9 @@ async function discoverSession(connection: ResolvedConnection, environment: Node
 }
 
 export function loginHint(connection: ResolvedConnection) {
+  const launcher = editionLauncher(connection);
+  if (launcher) return "Use " + launcher + " auth login" + (connection.detectedMode === "password"
+    ? " and approve this device in the same edition." : " --name <existing-user-name>.");
   const target = connection.source === "explicit-url" ? " --url " + connection.url : "";
   return connection.detectedMode === "password"
     ? "Run aimkb auth login" + target + " and approve this device in AIM-KB."
@@ -62,19 +67,26 @@ export async function createRuntimeContext<TClient>(input: {
   const connection = resolveConnection(
     input.options,
     input.environment,
-    await input.configStore.load(),
+    input.environment.AIM_EDITION_ID === undefined ? await input.configStore.load() : emptyConfig(),
   );
+  if (connection.edition && input.verificationUri !== undefined &&
+      input.verificationUri !== input.environment.SAG_CLIENT_WEB_URL) {
+    throw new CliError("CONFIG_CONFLICT", "An edition cannot use a different device approval URL", {
+      exitCode: exitCodes.configConflict,
+    });
+  }
   // Auto-detection would otherwise issue requests before the login storage check.
   if (input.purpose === "login" && !connection.profile && !connection.apiBasePath && !connection.environmentToken)
-    requireKeychain(input.credentialStore);
+    requireKeychain(input.credentialStore, !!connection.edition);
   await discoverSession(connection, input.environment);
   const profile = connection.profile;
   const apiBasePath = connection.apiBasePath ?? profile?.apiBasePath ?? "/api/v1";
+  const edition = connection.edition;
+  const endpoint = apiBasePath === "/api/v1" ? connection.url : connection.url + apiBasePath;
   const credentialRef =
     connection.credentialRef ??
-    directCredentialRef(
-      apiBasePath === "/api/v1" ? connection.url : `${connection.url}${apiBasePath}`,
-    );
+    directCredentialRef(edition === undefined ? endpoint :
+      JSON.stringify([edition.id, input.environment.SAG_DSH_CONNECTION_FILE, endpoint]));
   const clientOptions: SagClientOptions = {
     origin: connection.url,
     apiBasePath,

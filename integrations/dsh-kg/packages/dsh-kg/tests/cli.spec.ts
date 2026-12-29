@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   isDirectCliEntry,
   runCli,
@@ -50,7 +50,7 @@ function dependencies(options: {
   readonly saved?: KgConnectionDescriptor
   readonly discovered?: KgConnectionDescriptor
 } = {}) {
-  const discovery = vi.fn(async () => ({
+  const discovery = vi.fn<CliRuntime['discovery']['discover']>(async () => ({
     source: options.discovered === undefined ? undefined : 'loopback' as const,
     descriptor: options.discovered,
     diagnostics: [],
@@ -72,6 +72,36 @@ function dependencies(options: {
 }
 
 describe('dsh-kg CLI', () => {
+  describe('edition connection', () => {
+    afterEach(() => vi.unstubAllEnvs())
+
+    it('offers doctor and blocks setup without loading a saved connection', async () => {
+      vi.stubEnv('AIM_EDITION_ID', 'a')
+      const { deps, runtime } = dependencies({ saved: descriptor })
+      const capture = output()
+      expect(await runCli(['--help'], capture.io, deps)).toBe(0)
+      expect(capture.stdout[0]).toContain('dsh-kg doctor')
+      expect(capture.stdout[0]).not.toContain('setup')
+      expect(await runCli(['setup', '--url', 'http://127.0.0.1:8080'], capture.io, deps)).toBe(1)
+      expect(runtime.store.load).not.toHaveBeenCalled()
+      expect(runtime.store.save).not.toHaveBeenCalled()
+      expect(runtime.discovery.discover).not.toHaveBeenCalled()
+    })
+
+    it('guides a fresh edition through first login and checks it again on retry', async () => {
+      vi.stubEnv('AIM_EDITION_ID', 'b')
+      const { deps, runtime } = dependencies()
+      runtime.discovery.discover.mockResolvedValue({ source: 'file', descriptor, diagnostics: [], editionFeatures: [] })
+      runtime.inspect.mockResolvedValueOnce({ ...ready, status: 'unreachable', unauthorized: true })
+      const capture = output()
+      expect(await runCli(['doctor'], capture.io, deps)).toBe(1)
+      expect(capture.stderr[0]).toContain('知识库页面登录')
+      expect(await runCli(['doctor'], capture.io, deps)).toBe(0)
+      expect(runtime.discovery.discover).toHaveBeenCalledTimes(2)
+      expect(runtime.store.save).not.toHaveBeenCalled()
+    })
+  })
+
   it('recognizes a pnpm bin symlink as the direct CLI entry without treating an import as execution', () => {
     const cliPath = join(tmpdir(), 'profile', 'node_modules', '@aimlab', 'dsh-kg', 'lib', 'cli.js')
     const moduleUrl = pathToFileURL(cliPath).href
