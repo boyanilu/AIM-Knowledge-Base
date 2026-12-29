@@ -373,13 +373,22 @@ async def _prepare_universe_refresh(
 ) -> tuple[Job, bool]:
     """Prepare at most one queued refresh for a user while the caller holds the lock."""
     if mark_dirty and source_id is not None:
-        dirty = await session.scalar(
-            select(UniverseDirtySource).where(
+        # A rebuild may clear the previous revision outside the scheduler lock.
+        # Update in the database so a concurrent delete either loses its revision
+        # match or completes first and leaves us to create a new marker.
+        changed = await session.execute(
+            update(UniverseDirtySource)
+            .where(
                 UniverseDirtySource.user_id == user_id,
                 UniverseDirtySource.source_id == source_id,
             )
+            .values(
+                reason=reason[:64],
+                revision=UniverseDirtySource.revision + 1,
+                updated_at=datetime.now(UTC),
+            )
         )
-        if dirty is None:
+        if changed.rowcount == 0:
             session.add(
                 UniverseDirtySource(
                     user_id=user_id,
@@ -388,10 +397,6 @@ async def _prepare_universe_refresh(
                     revision=1,
                 )
             )
-        else:
-            dirty.reason = reason[:64]
-            dirty.revision = int(dirty.revision or 0) + 1
-            dirty.updated_at = datetime.now(UTC)
 
     queued_jobs = list(
         (

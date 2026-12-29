@@ -2,7 +2,6 @@
 
 import asyncio
 import uuid
-from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -85,10 +84,55 @@ async def test_manual_rebuild_coalesces_one_queued_job():
 
 
 @pytest.mark.asyncio
+async def test_refresh_replaces_marker_being_cleared_by_a_rebuild():
+    """A second visibility change can arrive while the previous rebuild is committing."""
+    from sqlalchemy import delete, event
+
+    from sag_api.core.db import SessionLocal
+    from sag_api.db.models import UniverseDirtySource
+    from sag_api.services.universe_service import _prepare_universe_refresh
+
+    user_id, source_id = await _create_user_and_source()
+    async with SessionLocal() as worker, SessionLocal() as scheduler:
+        old = UniverseDirtySource(user_id=user_id, source_id=source_id, reason="initial")
+        worker.add(old)
+        await worker.commit()
+        await worker.execute(delete(UniverseDirtySource).where(UniverseDirtySource.id == old.id))
+
+        # Keep the delete uncommitted until the scheduler starts its write. A
+        # preceding SELECT would still see the old row under SQLite WAL.
+        writing = asyncio.Event()
+        connection = await scheduler.connection()
+
+        @event.listens_for(connection.sync_connection, "before_cursor_execute")
+        def on_write(_conn, _cursor, _sql, _params, context, _many):
+            if context.isupdate or context.isinsert:
+                writing.set()
+
+        async def finish_rebuild():
+            await asyncio.wait_for(writing.wait(), timeout=5)
+            await worker.commit()
+
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(finish_rebuild())
+            job, created = await _prepare_universe_refresh(
+                scheduler, user_id=user_id, source_id=source_id, reason="source_updated", mark_dirty=True,
+            )
+            await scheduler.commit()
+
+        assert created and job.payload["user_id"] == user_id
+        rows = await worker.scalars(
+            select(UniverseDirtySource).filter_by(user_id=user_id, source_id=source_id)
+        )
+        fresh = rows.one()
+        assert fresh.id != old.id and fresh.revision == 1 and fresh.reason == "source_updated"
+
+
+@pytest.mark.asyncio
 async def test_rebuild_only_clears_captured_dirty_revision():
     from sag_api.core.db import SessionLocal
     from sag_api.db.models import UniverseDirtySource
-    from sag_api.services.universe_service import rebuild_universe_overview
+    from sag_api.services.universe_service import _prepare_universe_refresh, rebuild_universe_overview
 
     user_id, source_id = await _create_user_and_source()
     async with SessionLocal() as session:
@@ -118,11 +162,9 @@ async def test_rebuild_only_clears_captured_dirty_revision():
     task = asyncio.create_task(build())
     await asyncio.wait_for(called.wait(), timeout=2)
     async with SessionLocal() as session:
-        dirty = await session.get(UniverseDirtySource, dirty_id)
-        assert dirty is not None
-        dirty.revision += 1
-        dirty.reason = "changed_during_build"
-        dirty.updated_at = datetime.now(UTC)
+        await _prepare_universe_refresh(
+            session, user_id=user_id, source_id=source_id, reason="changed_during_build", mark_dirty=True,
+        )
         await session.commit()
     proceed.set()
     await asyncio.wait_for(task, timeout=5)
@@ -131,6 +173,7 @@ async def test_rebuild_only_clears_captured_dirty_revision():
         dirty = await session.get(UniverseDirtySource, dirty_id)
         assert dirty is not None
         assert dirty.revision == 2
+        assert dirty.reason == "changed_during_build"
 
 
 @pytest.mark.asyncio
