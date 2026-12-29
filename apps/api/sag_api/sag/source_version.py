@@ -15,6 +15,7 @@ from pathlib import Path
 import aiosqlite
 import orjson
 from aimlab.sag import storage as sag_storage
+from aimlab.sag.exceptions import ValidationError as PartitionError
 from aimlab.sag.operations import DeleteDataSourceRequest
 from aimlab.sag.partitions import PARTITION_KINDS, PublishedPartition, restore_partition
 
@@ -192,6 +193,57 @@ async def _manifest(db, source_id: str) -> dict:
     ):
         raise ValueError("Unexpected source version manifest")
     return manifest
+
+
+async def archived_chunk(directory: Path, source_id: str, chunk_id: str) -> tuple[dict, dict] | None:
+    """Probe the exact archive key. The caller must verify the archive seal before using a match."""
+    try:
+        async with _open_archive(directory) as db:
+            await db.execute("PRAGMA trusted_schema=OFF")
+            rows = await db.execute_fetchall(
+                "SELECT record FROM graph WHERE kind='chunks' AND id=? LIMIT 2", (chunk_id,),
+            )
+            if not rows:
+                return None
+            (encoded,), = rows
+            manifest = await _manifest(db, source_id)
+        record = orjson.loads(encoded)
+        metadata = record["extra_data"]
+        if (
+            record["id"] == chunk_id and record["source_type"] == "ARTICLE"
+            and record["source_id"] in manifest["inputs"] and record["article_id"] == record["source_id"]
+            and not record["conversation_id"]
+            and isinstance(metadata, dict)
+            and all(metadata.get(key) for key in ("client_key", "source_version", "chunk_version"))
+        ):
+            return manifest["inputs"], record
+    except (aiosqlite.Error, KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
+async def restored_chunk_id(manager: EngineManager, source: Source, input_id: str, saved: dict) -> str | None:
+    """Cold restores remap the graph's IDs, while the authored chunk and its metadata stay intact."""
+    partition = source.sag_source_config_id
+    fields = ("source_type", "rank", "heading", "content", "raw_content", "chunk_length", "extra_data")
+    match = None
+    try:
+        async with (
+            manager.read(partition, source) as engine,
+            engine.resources.relational.session_factory()() as session,
+        ):
+            view = PublishedPartition(session, partition, [input_id])
+            async for row in view.rows("chunks"):
+                if (
+                    row["data_source_id"] == partition and row["source_id"] == input_id
+                    and row["generation_id"] is None and all(row[key] == saved[key] for key in fields)
+                ):
+                    if match is not None:
+                        return None
+                    match = row["id"]
+    except PartitionError:
+        return None
+    return match
 
 
 async def verify_partition(

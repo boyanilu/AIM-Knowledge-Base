@@ -12,7 +12,7 @@ import re
 import stat
 from collections.abc import Callable, Collection, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path, PureWindowsPath
 from typing import TypeVar
 
@@ -95,6 +95,20 @@ def snapshot_dir(source_id: str, snapshot_id: str) -> Path:
         if long_path(legacy).exists():
             return legacy
     return current
+
+
+@contextmanager
+def snapshot_graph(source_id: str, snapshot_id: str) -> Iterator[Path]:
+    """The indexed lookup and the seal verification must cover the same link-free file."""
+    path = _under(snapshot_dir(source_id, snapshot_id), "engine", "graph.sqlite3")
+    before = _stat(path)
+    yield path
+    after = _stat(path)
+    if (
+        not os.path.samestat(before, after)
+        or before.st_mtime_ns != after.st_mtime_ns or before.st_size != after.st_size
+    ):
+        raise ValidationError("读取期间快照索引已变化")
 
 
 def _check_root(root: Path, source_id: str | None = None) -> None:

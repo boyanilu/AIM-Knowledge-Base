@@ -140,6 +140,11 @@ async def citation_chunk(
             if candidate is not None and candidate.publication_id in publications:
                 chunk = candidate
                 break
+    if chunk is None and source.active_snapshot_id:
+        from sag_api.services.snapshot_citations import restored_citation
+
+        chunk = await restored_citation(session, source, chunk_id, engine)
+        partition = source.sag_source_config_id
     if chunk is None:
         raise NotFoundError("原文分块不存在")
     # A plain text preview needs a revision only if it offers formula checks.
