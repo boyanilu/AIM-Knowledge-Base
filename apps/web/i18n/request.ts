@@ -1,5 +1,6 @@
 import { cookies, headers } from "next/headers";
 import { getRequestConfig } from "next-intl/server";
+import { editionMessages } from "./edition";
 
 import {
   defaultLocale,
@@ -16,7 +17,7 @@ export default getRequestConfig(async () => {
     ? savedLocale
     : localeFromAcceptLanguage(headerStore.get("accept-language")) || defaultLocale;
 
-  const messages = (await import(`../messages/${locale}.json`)).default;
+  const messages = editionMessages((await import(`../messages/${locale}.json`)).default);
   return {
     locale,
     messages,

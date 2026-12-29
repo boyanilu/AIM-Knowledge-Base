@@ -51,7 +51,6 @@ import {
   sectionCitation,
 } from "@/components/features/search/search-panel-sections";
 import { SearchStrategyControl } from "@/components/features/search-strategy-control";
-import { PcdSearch } from "./pcd-search";
 import { EmptyState } from "@/components/features/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toggle } from "@/components/ui/toggle";
@@ -67,6 +66,13 @@ const SearchGraph = dynamic(() => import("@/components/features/search-graph"), 
   ssr: false,
   loading: () => <Skeleton className="h-[560px] rounded-lg" />,
 });
+
+const PcdSearch = process.env.NEXT_PUBLIC_AIM_PCD === "1"
+  ? dynamic(() => import("./pcd-search").then(module => module.PcdSearch), {
+      ssr: false,
+      loading: () => <Skeleton className="h-72 rounded-lg" />,
+    })
+  : null;
 
 function mentionTerm(query: string): string | null {
   const at = query.lastIndexOf("@");
@@ -378,7 +384,7 @@ export function SearchPanel({
     setShowPcd(true);
   }
 
-  if (showPcd) {
+  if (PcdSearch && showPcd) {
     return (
       <div ref={rootRef} className={cn("h-full min-h-0 overflow-y-auto p-4 sm:p-6", className)}>
         <PcdSearch
@@ -612,7 +618,7 @@ export function SearchPanel({
                 </button>
               )}
               <SearchStrategyControl
-                onPcdSearch={showContentSwitcher ? openPcd : undefined}
+                onPcdSearch={PcdSearch && showContentSwitcher ? openPcd : undefined}
                 value={search.strategy}
                 defaultValue={search.defaultStrategy}
                 onValueChange={changeStrategy}
@@ -703,14 +709,16 @@ export function SearchPanel({
               {t("recentActivity")}
             </ToggleGroupItem>
           </ToggleGroup>
-          <button
-            type="button"
-            onClick={openPcd}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium hover:bg-muted"
-          >
-            <ScanLine className="size-3.5" />
-            {pcd("title")}
-          </button>
+          {PcdSearch && (
+            <button
+              type="button"
+              onClick={openPcd}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium hover:bg-muted"
+            >
+              <ScanLine className="size-3.5" />
+              {pcd("title")}
+            </button>
+          )}
         </div>
       )}
 

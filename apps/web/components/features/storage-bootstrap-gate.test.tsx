@@ -155,8 +155,8 @@ describe("storage bootstrap state", () => {
     setToken("edition-b-session");
     const load = vi.spyOn(api, "storageBootstrap").mockResolvedValue(status("ready"));
     const health = vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({ status: "ok", edition: "a" }))
-      .mockResolvedValueOnce(Response.json({ status: "ok", edition: "b" }));
+      .mockResolvedValueOnce(Response.json({ status: "ok", edition: "a", features: [] }))
+      .mockResolvedValueOnce(Response.json({ status: "ok", edition: "b", features: [] }));
     const { container, root } = await mountGate();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("已停止连接");
     expect(load).not.toHaveBeenCalled();
@@ -166,6 +166,15 @@ describe("storage bootstrap state", () => {
     expect(health).toHaveBeenCalledTimes(2);
     expect(load).toHaveBeenCalledOnce();
     expect(container.textContent).toContain("应用已挂载");
+    health.mockResolvedValueOnce(Response.json({ status: "ok", edition: "b", features: ["pcd"] }));
+    await act(async () => root.render(
+      <NextIntlClientProvider locale="en-US" timeZone="UTC" messages={messages}>
+        <StorageBootstrapGate><div>应用已挂载</div></StorageBootstrapGate>
+      </NextIntlClientProvider>,
+    ));
+    expect(container.textContent).not.toContain("应用已挂载");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("已停止连接");
+    expect(load).toHaveBeenCalledOnce();
     await unmount(root, container);
   });
 

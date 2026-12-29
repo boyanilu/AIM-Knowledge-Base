@@ -1,4 +1,5 @@
-import { resolveApiBase } from "./api-base";
+import { matchesEdition, resolveApiBase } from "./api-base";
+import { EDITION_HEADER, editionFetch } from "./edition";
 import { getToken, redirectExpiredSession } from "./auth";
 import { getDiagnosticsStore } from "./diagnostics";
 import { reportError } from "./error-log";
@@ -254,7 +255,7 @@ async function streamGlobalSearch(
   const searchStartMs = Date.now();
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}/api/v1/search/stream`, {
+    response = await editionFetch(`${API_BASE}/api/v1/search/stream`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -482,6 +483,12 @@ interface RequestOptions extends RequestInit {
   timeoutMs?: number | null;
 }
 
+function pcdRequest<T>(path: string, opts: RequestOptions): Promise<T> {
+  // Inline the build flag so inactive bundles also omit the endpoint.
+  if (process.env.NEXT_PUBLIC_AIM_PCD !== "1") return Promise.reject(new Error("Search feature unavailable in this edition"));
+  return request<T>(`/api/v1/manufacturing/pcd/${path}`, opts);
+}
+
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const { redirectOnUnauthorized = true, timeoutMs = 30_000, responseType, ...requestInit } = opts;
   const token = getToken();
@@ -504,7 +511,7 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const startMs = Date.now();
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...requestInit, headers, signal });
+    res = await editionFetch(`${API_BASE}${path}`, { ...requestInit, headers, signal });
   } catch (e) {
     const durationMs = Date.now() - startMs;
     const isAbort = Boolean(requestInit.signal?.aborted)
@@ -775,19 +782,19 @@ function embeddingResetBody(target: EmbeddingResetDraft, scope: EmbeddingResetSc
   return JSON.stringify({ scope, target: scope === "images_only" ? {} : target, confirmation_token: confirmationToken });
 }
 
+async function authenticate(action: "login" | "register", body: object) {
+  const edition = process.env.NEXT_PUBLIC_AIM_EDITION;
+  if (edition && !(await matchesEdition(API_BASE, edition))) {
+    throw new ApiError(409, "edition_mismatch", clientErrorMessage("editionMismatch"));
+  }
+  return request<TokenResponse>(`/api/v1/auth/${action}`, { method: "POST", body: JSON.stringify(body) });
+}
+
 export const api = {
   // auth / system
   authStatus: () => request<AuthStatus>("/api/v1/auth/status"),
-  register: (b: { email: string; password: string; name?: string }) =>
-    request<TokenResponse>("/api/v1/auth/register", {
-      method: "POST",
-      body: JSON.stringify(b),
-    }),
-  login: (b: { name?: string; email?: string; password?: string }) =>
-    request<TokenResponse>("/api/v1/auth/login", {
-      method: "POST",
-      body: JSON.stringify(b),
-    }),
+  register: (b: { email: string; password: string; name?: string }) => authenticate("register", b),
+  login: (b: { name?: string; email?: string; password?: string }) => authenticate("login", b),
   me: () => request<User>("/api/v1/auth/me"),
   storageBootstrap: () =>
     request<StorageBootstrapStatus>("/api/v1/system/storage-bootstrap", {
@@ -981,6 +988,8 @@ export const api = {
     new Promise<UploadDocumentResult>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open("POST", `${API_BASE}/api/v1/sources/${sid}/documents`);
+      const edition = process.env.NEXT_PUBLIC_AIM_EDITION;
+      if (edition) xhr.setRequestHeader(EDITION_HEADER, edition);
       xhr.setRequestHeader("Authorization", `Bearer ${getToken() ?? ""}`);
       xhr.setRequestHeader("Accept-Language", readClientLocale());
       if (options?.folderImportId) {
@@ -1180,16 +1189,16 @@ export const api = {
 
   // 搜索
   indexPcd: (sourceId: string, afterId: string | null, signal?: AbortSignal) =>
-    request<PcdIndexResponse>("/api/v1/manufacturing/pcd/index", {
+    pcdRequest<PcdIndexResponse>("index", {
       method: "POST", body: JSON.stringify({ source_id: sourceId, after_id: afterId }), signal,
     }),
   searchPcd: (body: PcdSearchRequest, signal?: AbortSignal) =>
-    request<PcdSearchResponse>("/api/v1/manufacturing/pcd/search", {
+    pcdRequest<PcdSearchResponse>("search", {
       method: "POST", body: JSON.stringify(body), signal,
     }),
   pcdPage: (sourceId: string, indexId: string, signal?: AbortSignal) =>
-    request<Blob>(
-      `/api/v1/manufacturing/pcd/${encodeURIComponent(sourceId)}/${encodeURIComponent(indexId)}/page`,
+    pcdRequest<Blob>(
+      `${encodeURIComponent(sourceId)}/${encodeURIComponent(indexId)}/page`,
       { responseType: "blob", signal, cache: "no-store", redirect: "error" },
     ),
   globalSearch: (b: GlobalSearchBody, signal?: AbortSignal) =>
@@ -1378,7 +1387,7 @@ export const api = {
     }),
   downloadDshConnection: async (): Promise<Blob> => {
     const token = getToken();
-    const res = await fetch(`${API_BASE}/api/v1/system/dsh/export`, {
+    const res = await editionFetch(`${API_BASE}/api/v1/system/dsh/export`, {
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         "Accept-Language": readClientLocale(),
@@ -1412,7 +1421,7 @@ export const api = {
     }),
   downloadKnowledgeBundleArtifact: async (transferId: string, signal?: AbortSignal): Promise<Blob> => {
     const token = getToken();
-    const res = await fetch(
+    const res = await editionFetch(
       `${API_BASE}/api/v1/knowledge-bundle/exports/${encodeURIComponent(transferId)}/artifact`,
       {
         signal,
@@ -1476,7 +1485,7 @@ export const api = {
     `${API_BASE}/api/v1/octx/transfers/${transferId}/artifact`,
   downloadOctxArtifact: async (transferId: string): Promise<Blob> => {
     const token = getToken();
-    const res = await fetch(
+    const res = await editionFetch(
       `${API_BASE}/api/v1/octx/transfers/${transferId}/artifact`,
       {
         headers: {

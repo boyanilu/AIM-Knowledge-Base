@@ -1,6 +1,7 @@
 import type { OctxTransfer, OctxTransferStatus } from "@/lib/types";
+import { editionStorageKey } from "./edition";
 
-export const OCTX_EXPORT_TASKS_STORAGE_KEY = "sag:octx-export-tasks:v1";
+export const OCTX_EXPORT_TASKS_STORAGE_KEY = editionStorageKey("sag:octx-export-tasks:v1");
 const MAX_PERSISTED_TASKS = 10;
 
 export type OctxExportStage =

@@ -17,6 +17,7 @@ const messages = {
     searchIdleTimeout: "搜索流长时间无响应，请重试",
     cancelled: "请求已取消",
     network: "网络异常，请稍后重试",
+    editionMismatch: "无法确认后端版本，已停止请求。请检查当前版本并刷新页面。",
     searchFailed: "检索失败",
     invalidResult: "搜索结果事件顺序或格式无效",
     summaryBeforeResult: "搜索总结出现在检索结果之前",
@@ -97,6 +98,7 @@ const messages = {
     searchIdleTimeout: "The search stream stopped responding. Try again.",
     cancelled: "Request cancelled",
     network: "Network error. Try again shortly.",
+    editionMismatch: "Could not verify the backend edition. Check the running edition and reload the page.",
     searchFailed: "Search failed",
     invalidResult: "The search result event order or format is invalid",
     summaryBeforeResult: "A search summary arrived before the search result",
@@ -199,7 +201,8 @@ export function serverErrorMessage(
 
   const normalizedCode = (code ?? "").toLowerCase();
   let key: ClientErrorKey = "serverRequestFailed";
-  if (normalizedCode === "image_input_unsupported") key = "imageInputUnsupported";
+  if (normalizedCode === "edition_mismatch") key = "editionMismatch";
+  else if (normalizedCode === "image_input_unsupported") key = "imageInputUnsupported";
   else if (normalizedCode === "image_decoder_unavailable") key = "imageDecoderUnavailable";
   else if (normalizedCode === "vector_schema_busy") key = "vectorSchemaBusy";
   else if (normalizedCode === "vector_schema_protected") key = "vectorSchemaProtected";

@@ -3,6 +3,7 @@
 import { Check, ChevronDown, ScanLine, ShieldQuestion, Sparkles, Zap } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { ComponentType } from "react";
+import { PCD_ENABLED } from "@/lib/edition";
 
 import {
   DropdownMenu,
@@ -133,7 +134,7 @@ export function SearchStrategyControl({
               </Tooltip>
             );
           })}
-          {onPcdSearch && (
+          {PCD_ENABLED && onPcdSearch && (
             <DropdownMenuItem onSelect={onPcdSearch} className="items-start gap-2.5 px-2 py-2">
               <ScanLine className="mt-0.5 size-3.5 shrink-0" />
               <span>

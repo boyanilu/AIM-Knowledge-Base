@@ -333,9 +333,15 @@ export function StorageBootstrapGate({ children }: { children: React.ReactNode }
     try {
       const edition = process.env.NEXT_PUBLIC_AIM_EDITION;
       if (edition && !(await matchesEdition(API_BASE, edition))) {
-        if (mountedRef.current) setErrorMessage(t("editionMismatch", { edition }));
+        if (mountedRef.current) {
+          // A language refresh may revalidate an already mounted workspace.
+          setStatus(null);
+          setAuthenticated(false);
+          setErrorMessage(t("editionMismatch", { edition }));
+        }
         return;
       }
+      if (!mountedRef.current) return;
       const nextStatus = await loadStatus(loadInitialStatus);
       if (!mountedRef.current) return;
       if (nextStatus.phase === "ready") {

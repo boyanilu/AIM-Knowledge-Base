@@ -1,4 +1,5 @@
-import { resolveApiBase } from "./api-base";
+import { canReportErrors, resolveApiBase } from "./api-base";
+import { editionFetch, editionStorageKey } from "./edition";
 import { getToken } from "./auth";
 
 export interface ErrorEntry {
@@ -30,13 +31,16 @@ type BrowserError = {
   run_id?: string;
 };
 
-const endpoint = () => `${resolveApiBase(process.env.NEXT_PUBLIC_API_BASE)}/api/v1/system/errors`;
+function endpoint() {
+  const base = resolveApiBase(process.env.NEXT_PUBLIC_API_BASE);
+  return canReportErrors(base) ? `${base}/api/v1/system/errors` : undefined;
+}
 const reported = new WeakSet<Error>();
 let anonymousErrors: ErrorEntry[] = [];
 
 // Partition offline history by the account. Only the server authenticates requests.
 function storageKey(token: string | null) {
-  const prefix = "sag.error-log.v1";
+  const prefix = editionStorageKey("sag.error-log.v1");
   try {
     const payload = token?.split(".")[1];
     if (payload) {
@@ -81,8 +85,9 @@ export async function reportError(issue: BrowserError, requestId?: string | null
   try {
     token = getToken();
     if (token) anonymousErrors = [];
-    if (token && navigator.onLine && issue.code !== "network") {
-      const response = await fetch(endpoint(), {
+    const url = endpoint();
+    if (token && url && navigator.onLine && issue.code !== "network") {
+      const response = await editionFetch(url, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`, "Content-Type": "application/json",
@@ -134,7 +139,9 @@ export async function loadErrors() {
     anonymousErrors = [];
     const key = storageKey(token);
     if (key) entries = localErrors(key);
-    const response = await fetch(endpoint(), {
+    const url = endpoint();
+    if (!url) return { entries, offline: true };
+    const response = await editionFetch(url, {
       headers: { Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(5000),

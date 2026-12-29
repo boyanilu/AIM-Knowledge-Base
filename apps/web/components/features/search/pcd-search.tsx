@@ -240,7 +240,7 @@ export function PcdSearch({ initialIdentifier, scope, sources, onBack }: Props) 
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
+    <div data-pcd-search className="mx-auto flex w-full max-w-4xl flex-col gap-5">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-lg font-semibold">{t("title")}</h1>
         <Button type="button" variant="ghost" size="sm" onClick={onBack}>

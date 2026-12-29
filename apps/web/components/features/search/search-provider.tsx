@@ -4,6 +4,7 @@ import * as React from "react";
 import { useTranslations } from "next-intl";
 
 import { api, ApiError } from "@/lib/api";
+import { editionStorageKey } from "@/lib/edition";
 import { isSourceDeleting } from "@/lib/source-activity";
 import { getEffectiveSearchStrategy, type SearchStrategy } from "@/lib/retrieval-config";
 import type { ActivityItem, SearchResponse, Source } from "@/lib/types";
@@ -85,7 +86,7 @@ interface SearchWorkspaceContextValue extends SearchWorkspaceState {
 }
 
 const SearchWorkspaceContext = React.createContext<SearchWorkspaceContextValue | null>(null);
-const SEARCH_HISTORY_KEY = "sag:search-history";
+const SEARCH_HISTORY_KEY = editionStorageKey("sag:search-history");
 const SEARCH_HISTORY_LIMIT = 20;
 const SEARCH_CONTENT_PREFERENCE_KEY = "sag:search-content-preference";
 

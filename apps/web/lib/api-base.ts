@@ -1,6 +1,17 @@
+import { PCD_ENABLED } from "./edition";
+
 /** 浏览器通过局域网 IP 打开前端时，自动将 API 指向同主机 8000 端口。 */
 export function resolveApiBase(configured?: string): string {
   if (process.env.NEXT_PUBLIC_AIM_EDITION) {
+    // An installed desktop application can select a free local port on launch.
+    if (process.env.NEXT_PUBLIC_AIM_DESKTOP_BUILD === "1" &&
+        typeof window !== "undefined" && window.sagDesktop?.isDesktop) {
+      const base = window.sagDesktop.apiBase;
+      if (!base || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(base) || Number(base.split(":")[2]) > 65535) {
+        throw new Error("Invalid desktop API address");
+      }
+      return base;
+    }
     if (!configured) throw new Error("An edition requires an explicit API address");
     return configured;
   }
@@ -23,15 +34,26 @@ export function resolveApiBase(configured?: string): string {
   return configured || "http://localhost:8000";
 }
 
+// Global error listeners can run before the storage gate has finished.
+let verifiedBase: string | undefined;
+
+export function canReportErrors(base: string) {
+  return !process.env.NEXT_PUBLIC_AIM_EDITION || verifiedBase === base;
+}
+
 /** Check the target without a cookie or a bearer token before loading the library. */
 export async function matchesEdition(base: string, expected: string): Promise<boolean> {
+  verifiedBase = undefined;
   try {
     const response = await fetch(`${base}/api/v1/system/health`, {
       credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) return false;
     const health = await response.json();
-    return health.status === "ok" && health.edition === expected;
+    const matches = health.status === "ok" && health.edition === expected && Array.isArray(health.features)
+      && (PCD_ENABLED ? health.features.length === 1 && health.features[0] === "pcd" : health.features.length === 0);
+    if (matches && expected === process.env.NEXT_PUBLIC_AIM_EDITION) verifiedBase = base;
+    return matches;
   } catch {
     return false;
   }

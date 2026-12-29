@@ -1,5 +1,7 @@
+import { editionStorageKey } from "./edition";
+
 export const PET_DRAFT_EVENT = "sag:pet-draft";
-export const PET_DRAFT_KEY = "sag:pet-draft";
+export const PET_DRAFT_KEY = editionStorageKey("sag:pet-draft");
 
 export interface PetDraftPayload {
   text: string;

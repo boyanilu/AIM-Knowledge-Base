@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from "next-intl";
 
 import { api } from "@/lib/api";
 import { getToken } from "@/lib/auth";
+import { editionFetch } from "@/lib/edition";
 import { cn } from "@/lib/utils";
 
 // 附件需带 Bearer 访问：blob URL 会话级缓存（图片数量有限，不主动回收）
@@ -38,7 +39,7 @@ export function AuthImage({
       return;
     }
     let alive = true;
-    fetch(api.attachmentUrl(id), {
+    editionFetch(api.attachmentUrl(id), {
       headers: {
         Authorization: `Bearer ${getToken() ?? ""}`,
         "Accept-Language": locale,

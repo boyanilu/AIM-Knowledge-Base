@@ -35,6 +35,10 @@ async function render(
 const retrieval_stats = { requested_strategy: "multi_jev", effective_strategy: "multi_jev", fallback_used: true, ranking: { method: "jev", fallback_reason: "synthetic_provider_failure" } };
 
 describe("chat retrieval execution status", () => {
+  it("does not surface disabled tools from saved activity", async () => {
+    expect(await render({ kind: "tool", step: 1, name: "search_pcd_conditions" })).toBe("");
+  });
+
   it.each(["zh-CN", "en-US"] as const)("labels only directly linked image passages in %s", async (locale) => {
     const text = await render({
       kind: "tool", step: 1, name: "search_context",
