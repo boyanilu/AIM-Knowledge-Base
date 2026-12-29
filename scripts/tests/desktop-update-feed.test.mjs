@@ -100,6 +100,28 @@ const desktopRelease = {
 const partialRelease = { ...desktopRelease, assets: desktopRelease.assets.slice(0, -1) };
 const updateChannel = { draft: false, prerelease: true, assets: [{ name: 'latest.yml' }, { name: 'latest-mac.yml' }] };
 
+test('v0.0.9 and later patches only verify the four packages and cannot write to the feed', async () => {
+  const { desktopReleaseState, publishDesktopRelease } = await import(script);
+  for (const tag of ['v0.0.9', 'v0.0.10', 'v1.2.1', 'v1.2.10']) {
+    const calls = [];
+    const run = args => {
+      calls.push(args);
+      return JSON.stringify(packageRelease);
+    };
+    assert.equal(await desktopReleaseState(tag, run), 'disabled');
+    await assert.rejects(publishDesktopRelease({ repository, tag, run }), /Windows publication is disabled/);
+    assert.deepEqual(calls, [['api', `repos/${repository}/releases/tags/${tag}`]]);
+  }
+});
+
+test('patch verification rejects missing packages and accidental Windows uploads', async () => {
+  const { desktopReleaseState } = await import(script);
+  const tag = 'v0.0.10';
+  await assert.rejects(desktopReleaseState(tag, () => JSON.stringify(stableRelease)), /Missing DSH or CLI/);
+  const unexpected = { ...packageRelease, assets: [...packageRelease.assets, uploadedAsset('SHA256SUMS.txt')] };
+  await assert.rejects(desktopReleaseState(tag, () => JSON.stringify(unexpected)), /Unexpected Windows assets/);
+});
+
 test('desktop builds start once and a verified release can be rerun without another build', async (t) => {
   const { desktopReleaseState, prepareWindowsRelease } = await import(script);
   const tag = 'v0.1.0';
@@ -169,15 +191,6 @@ async function publication(t, {
   catch (value) { error = value; }
   return { calls, error, uploaded };
 }
-
-test('patches cannot start a desktop release or write to the Windows feed', async () => {
-  const { desktopReleaseState, publishDesktopRelease } = await import(script);
-  const run = () => assert.fail('A patch must not touch GitHub');
-  for (const tag of ['v0.0.10', 'v1.2.1', 'v1.2.10', 'v1.2.00']) {
-    await assert.rejects(desktopReleaseState(tag, run), /requires a vX.Y.0/);
-    await assert.rejects(publishDesktopRelease({ tag, repository, run }), /requires a vX.Y.0/);
-  }
-});
 
 test('publication rejects another repository before calling GitHub', async (t) => {
   const { calls, error } = await publication(t, { target: 'Zleap-AI/SAG' });

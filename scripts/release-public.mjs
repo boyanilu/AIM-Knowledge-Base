@@ -189,8 +189,9 @@ function publishedNotes(version, desktop) {
     const to = versions.indexOf(version);
     if (from <= to || to < 0) fail(`missing or out-of-order desktop baseline v${desktop}`);
     sections.push(`## Windows updates since [v${desktop}](${repo}/compare/v${desktop}...v${version})\n`);
+    // Keep historical upgrade instructions separate from the current release.
     for (const patch of versions.slice(to + 1, from)) {
-      sections.push(`### v${patch}\n\n${changelogNotes(changelog, patch)}`);
+      sections.push(`<details>\n<summary>v${patch} release notes</summary>\n\n${changelogNotes(changelog, patch)}\n</details>\n`);
     }
     if (from === to + 1) sections.push("All changes are listed above.\n");
   }

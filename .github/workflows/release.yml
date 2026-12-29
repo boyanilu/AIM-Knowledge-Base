@@ -124,10 +124,6 @@ jobs:
           if [[ -n "$existing" ]]; then
             jq -e '.draft == false and .prerelease == false' <<< "$existing" > /dev/null ||
               { echo "::error::Existing release is a draft or prerelease"; exit 1; }
-            if [[ "$GITHUB_REF_NAME" != *.0 ]]; then
-              jq -e '.assets | length == 4' <<< "$existing" > /dev/null ||
-                { echo "::error::Unexpected assets on a patch release"; exit 1; }
-            fi
             for file in "${packages[@]}"; do
               jq -e --arg name "${file##*/}" 'any(.assets[]; .name == $name and .state == "uploaded" and .size > 0)' <<< "$existing" > /dev/null ||
                 { echo "::error::Existing release is missing ${file##*/}. Leaving it unchanged."; exit 1; }
@@ -138,3 +134,11 @@ jobs:
           gh release create "$GITHUB_REF_NAME" "${packages[@]}" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --target "$GITHUB_SHA" --latest \
             --title "AIM Knowledge Base $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+      - name: Verify patch assets without accessing the desktop channel
+        if: ${{ !endsWith(github.ref_name, '.0') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          state=$(node scripts/desktop-update-feed.mjs --check-release "$GITHUB_REF_NAME")
+          [[ "$state" == disabled ]]

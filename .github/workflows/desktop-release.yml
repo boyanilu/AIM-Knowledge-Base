@@ -50,6 +50,7 @@ jobs:
           state=build
           if [[ -n "$RELEASE_TAG" ]]; then
             [[ "$RELEASE_TAG" == "v$version" ]] || { echo "::error::Version and requested tag differ"; exit 1; }
+            [[ "$RELEASE_TAG" == *.0 ]] || { echo "::error::Windows publication requires a vX.Y.0 release tag"; exit 1; }
             node scripts/release-public.mjs --verify-latest "$RELEASE_TAG" "$GITHUB_SHA"
             state=$(node scripts/desktop-update-feed.mjs --check-release "$RELEASE_TAG")
           fi
@@ -122,7 +123,7 @@ jobs:
 
   publish:
     name: Publish Windows installer and update channel
-    if: github.repository == 'boyanilu/AIM-Knowledge-Base' && inputs.publish_tag != ''
+    if: needs.metadata.outputs.state == 'build' && github.repository == 'boyanilu/AIM-Knowledge-Base' && inputs.publish_tag != ''
     needs: [quality, metadata, windows]
     runs-on: ubuntu-24.04
     concurrency: publish-${{ github.repository }}

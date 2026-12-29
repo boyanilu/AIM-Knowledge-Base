@@ -247,17 +247,20 @@ test("release notes link to the actual Windows baseline and roll up intervening 
   const { repository } = await createFixture(t);
   const notes = (current, desktop) => runRelease(repository, "--published-notes", current, desktop);
   await writeFile(path.join(repository, "CHANGELOG.md"),
-    ["0.2.0", "0.1.2", "0.1.1", "0.1.0", "0.0.10", "0.0.9"]
+    ["0.2.0", "0.1.2", "0.1.1", "0.1.0", "0.0.10", "0.0.9", "0.0.8"]
       .map(v => `## [${v}] - 2026-01-01\n\n- change ${v}\n`).join("\n"));
-  const patch = notes("v0.0.10", "0.0.9");
+  const patch = notes("v0.0.10", "0.0.8");
   assert.equal(patch.status, 0, patch.stderr);
-  assert.match(patch.stdout, /no installer.*releases\/tag\/v0\.0\.9/);
+  assert.match(patch.stdout, /no installer.*releases\/tag\/v0\.0\.8/);
   assert.match(patch.stdout, /change 0\.0\.10/);
   assert.doesNotMatch(patch.stdout, /change 0\.0\.9/);
+  assert.deepEqual(notes("v0.1.0", "0.0.8").stdout.match(/change [\d.]+/g),
+    ["change 0.1.0", "change 0.0.10", "change 0.0.9"]);
   const full = notes("v0.2.0", "0.1.0");
   assert.equal(full.status, 0, full.stderr);
+  assert.match(full.stdout, /<summary>v0\.1\.2 release notes<\/summary>[^]*change 0\.1\.2[^]*<\/details>/);
   assert.deepEqual(full.stdout.match(/change [\d.]+/g), ["change 0.2.0", "change 0.1.2", "change 0.1.1"]);
-  assert.notEqual(notes("v0.2.0", "0.0.8").status, 0);
+  assert.notEqual(notes("v0.2.0", "0.0.7").status, 0);
   assert.notEqual(notes("v0.1.1", "0.2.0").status, 0);
 });
 
