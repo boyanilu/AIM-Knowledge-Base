@@ -16,6 +16,8 @@ if (!app || (!windows && process.platform !== "darwin")) {
 }
 const web = windows ? path.join(app, "resources", "web") : path.join(app, "Contents", "Resources", "web");
 const resources = path.dirname(web);
+assert.ok((await lstat(path.join(web, "runtime_modules", "next", "package.json"))).isFile());
+await assert.rejects(lstat(path.join(web, "node_modules")), { code: "ENOENT" });
 const manifest = JSON.parse(await readFile(path.join(resources, "runtime-manifest.json"), "utf8"));
 const edition = desktopEdition(true, resources, manifest.edition);
 const product = manifest.productName ?? (windows ? "AIM Knowledge Base" : "SAG");

@@ -6,7 +6,6 @@ import {
   readFile,
   readlink,
   realpath,
-  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -115,16 +114,18 @@ if (selection.profile) {
 }
 // Next may trace a developer's local environment into standalone output.
 const publicFile = file => !/^(?:\.env(?:\..*)?|\.secret|\.data|sag\.db|connection\.json)$/i.test(path.basename(file));
-await cp(standaloneSource, webTarget, { recursive: true, filter: publicFile });
-const standaloneModules = path.join(webTarget, "node_modules");
+const standaloneModules = path.join(standaloneSource, "node_modules");
 const packagedModules = path.join(webTarget, "runtime_modules");
 if (!(await exists(standaloneModules))) {
   throw new Error("Next.js standalone output does not contain node_modules.");
 }
-// electron-builder excludes every directory named node_modules, including
-// extraResources. Rename the standalone dependency directory and expose it
-// through NODE_PATH when Electron starts the local web runtime.
-await rename(standaloneModules, packagedModules);
+// electron-builder excludes node_modules. Copy straight to the NODE_PATH
+// directory so Windows readers can't block a rename of the populated tree.
+await cp(standaloneSource, webTarget, {
+  recursive: true,
+  filter: file => file !== standaloneModules && publicFile(file),
+});
+await cp(standaloneModules, packagedModules, { recursive: true, filter: publicFile });
 await mkdir(path.join(webTarget, ".next"), { recursive: true });
 await cp(staticSource, path.join(webTarget, ".next", "static"), { recursive: true });
 if (await exists(publicSource)) {
@@ -143,6 +144,9 @@ const packagedBackend = path.join(backendTarget, "sag-api");
 await cp(backendSource, packagedBackend, {
   recursive: true,
   verbatimSymlinks: true,
+  // uv's editable install records the local checkout URL, including the user name.
+  filter: file => !(path.basename(file) === "direct_url.json"
+    && /^sag_api-.*\.dist-info$/i.test(path.basename(path.dirname(file)))),
 });
 const backendSymlinkCount = await verifyContainedRelativeSymlinks(packagedBackend);
 
