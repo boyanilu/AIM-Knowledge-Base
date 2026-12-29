@@ -62,6 +62,17 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
+function sameSavedCitation(current: Citation, saved: Citation) {
+  return current.kind !== "external"
+    && current.n === saved.n
+    && current.source_id === saved.source_id
+    && current.chunk_id === saved.chunk_id
+    && current.source_name === saved.source_name
+    && current.heading === saved.heading
+    && current.snippet === saved.snippet
+    && JSON.stringify(current.event_refs) === JSON.stringify(saved.event_refs);
+}
+
 function MessageActions({
   content,
   runId,
@@ -248,14 +259,24 @@ export function ConversationPanel({
     void runtime.ensureHistory(sessionId);
   }, [active, runtime, sessionId]);
 
-  // A saved excerpt belongs to the answer, even when several answers cite the same chunk.
+  // Refreshing history recreates message and citation objects, including unchanged ones.
   React.useLayoutEffect(() => {
     if (onCitationClick || detailPanel.target?.kind !== "chunk") return;
     const saved = detailPanel.target.savedExcerpt;
-    if (saved && !messages.some((m) => m.id === saved.messageId && m.citations.includes(saved.citation))) {
+    if (!saved) return;
+    const answer = messages.find((m) => m.id === saved.messageId);
+    if (
+      sessionId !== saved.sessionId
+      || !answer
+      || answer.threadId !== saved.threadId
+      || answer.role !== "assistant"
+      || answer.delivery !== "persisted"
+      || answer.content !== saved.messageContent
+      || !answer.citations.some((citation) => sameSavedCitation(citation, saved.citation))
+    ) {
       detailPanel.close();
     }
-  }, [detailPanel, messages, onCitationClick]);
+  }, [detailPanel, messages, onCitationClick, sessionId]);
 
   React.useEffect(() => {
     if (
@@ -354,7 +375,7 @@ export function ConversationPanel({
       if (!citation.chunk_id || !citation.source_id) return;
       const savedExcerpt = !imageUrl && message.role === "assistant" && message.delivery === "persisted"
         && citation.kind !== "external" && citation.snippet?.trim()
-        ? { messageId: message.id, citation }
+        ? { sessionId, threadId: message.threadId, messageId: message.id, messageContent: message.content, citation }
         : undefined;
       detailPanel.open({
         kind: "chunk",
@@ -366,7 +387,7 @@ export function ConversationPanel({
         ...(imageUrl ? { imageUrl } : { eventRefs: citation.event_refs }),
       });
     },
-    [detailPanel, onCitationClick],
+    [detailPanel, onCitationClick, sessionId],
   );
 
   const handleTranscriptMatch = React.useCallback(

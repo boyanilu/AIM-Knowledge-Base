@@ -53,7 +53,13 @@ export type DetailTarget =
       sourceName?: string;
       eventRefs?: CitationEventRef[];
       imageUrl?: string;
-      savedExcerpt?: { messageId: string; citation: Citation };
+      savedExcerpt?: {
+        sessionId: string;
+        threadId: string | null;
+        messageId: string;
+        messageContent: string;
+        citation: Citation;
+      };
     }
   | { kind: "document"; sourceId: string; documentId: string; title?: string };
 
@@ -80,7 +86,10 @@ const DEFAULT_PANEL_SIZE = 34;
 
 function chunkKey(target: Extract<DetailTarget, { kind: "chunk" }>) {
   const { sourceId, chunkId, imageUrl, savedExcerpt } = target;
-  return JSON.stringify([sourceId, chunkId, imageUrl, savedExcerpt?.messageId, savedExcerpt?.citation.n]);
+  return JSON.stringify([
+    sourceId, chunkId, imageUrl, savedExcerpt?.sessionId, savedExcerpt?.threadId,
+    savedExcerpt?.messageId, savedExcerpt?.citation.n,
+  ]);
 }
 
 function sameTarget(a: DetailTarget, b: DetailTarget): boolean {

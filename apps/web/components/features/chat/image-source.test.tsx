@@ -43,13 +43,13 @@ const scroll = vi.fn();
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
-function render(answer = message) {
+function render(answer = message, sessionId = "session") {
   state.messages = [answer];
   return React.act(async () => root.render(
     <NextIntlClientProvider locale="zh-CN" timeZone="UTC" messages={messages}>
       <TooltipProvider>
         <DetailPanelProvider>
-          <ConversationPanel sessionId="session" avatarNode={null} heroNode={null} emptyTitle="" emptyHint="" />
+          <ConversationPanel sessionId={sessionId} avatarNode={null} heroNode={null} emptyTitle="" emptyHint="" />
           <DetailPanelOutlet />
         </DetailPanelProvider>
       </TooltipProvider>
@@ -123,6 +123,35 @@ describe("saved text citations", () => {
     await React.act(async () => actions[1].click());
     expect(container.querySelector("aside blockquote")?.textContent).toBe("另一条摘录");
     expect(container.querySelector("aside h3")?.textContent).toBe("历史摘录 [10]");
+  });
+
+  it.each([200, 404])("keeps the open %s result across a history reload without fetching again", async (status) => {
+    const read = vi.fn(async () => status === 200 ? Response.json({ content: "完整原文" }) : missing());
+    vi.stubGlobal("fetch", read);
+    await render(answer);
+    await click(".answer-prose button");
+    await render(JSON.parse(JSON.stringify(answer)));
+    expect(container.querySelector("aside")?.textContent).toContain(status === 200 ? "完整原文" : citation.snippet);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, ConversationMessage, string?]>([
+    ["session", answer, "other-session"],
+    ["thread", { ...answer, threadId: "other-thread" }],
+    ["role", { ...answer, role: "user" }],
+    ["delivery", { ...answer, delivery: "complete" }],
+    ["answer", { ...answer, content: "更新后的回答 [9]" }],
+    ["citation", { ...answer, citations: [] }],
+    ["source", { ...answer, citations: [{ ...citation, source_id: "other" }] }],
+    ["excerpt", { ...answer, citations: [{ ...citation, snippet: "更新后的摘录" }] }],
+    ["event", { ...answer, citations: [{ ...citation, event_refs: [] }] }],
+  ])("closes a saved excerpt when its %s changes", async (_, next, sessionId) => {
+    vi.stubGlobal("fetch", async () => missing());
+    await render(answer);
+    await click(".answer-prose button");
+    expect(container.querySelector("aside blockquote")).not.toBeNull();
+    await render(next, sessionId);
+    expect(container.querySelector("aside")).toBeNull();
   });
 
   it("waits for the original and uses it in preference to the saved excerpt", async () => {
