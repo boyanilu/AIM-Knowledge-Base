@@ -165,6 +165,7 @@ async def test_only_failed_stream_is_recorded_with_request_and_run_ids(chat):
     completed = (await client.get(f"{RUNS}/{first['run_id']}")).json()
     assert completed["answer"]["status"] == "ok"
     assert completed["error_history"] == [] and not completed["run_config"]["web_enabled"]
+    assert completed["stream_diagnostics"] == []
     assert "private-question" not in str(completed)
     target = f"{RUNS}/{failure['run_id']}"
     exported = await client.get(target)
@@ -179,6 +180,52 @@ async def test_only_failed_stream_is_recorded_with_request_and_run_ids(chat):
     assert data["run_config"]["web_enabled"] is True
     assert data["error_history"] == [failure]
     assert "asked_by_id" not in exported.text and "api_key" not in data["run_config"]
+
+
+async def test_responses_warnings_reach_only_the_owned_run_export(chat, monkeypatch):
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    import litellm
+
+    from sag_api.core.config import Settings
+    from sag_api.generation.llm import LLMClient
+    from sag_api.generation.responses.routing import register
+    from tests.responses.test_protocol import response, sse
+
+    client, url, model = chat
+    config = Settings.model_construct(
+        llm_provider="responses",
+        llm_model="probe",
+        llm_base_url=None,
+        llm_api_key="private-key",
+        llm_responses_endpoint="https://probe.invalid/v1/responses",
+        llm_max_retries=0,
+    )
+
+    def transport(request):
+        assert request.url == config.llm_responses_endpoint
+        unknown = {"type": "response.extra.delta", "delta": "private-payload"}
+        body = sse([unknown, unknown, {"type": "response.completed", "response": response("ok")}])
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    # Keep the HTTP request, Agent task, LiteLLM and Responses decoder in the path.
+    register()
+    router = next(e["custom_handler"] for e in litellm.custom_provider_map if e["provider"] == "sag_responses")
+    monkeypatch.setattr(router, "async_transport", httpx.MockTransport(transport))
+    monkeypatch.setattr(model, "stream_turn", LLMClient(config).stream_turn)
+    result = await client.post(f"{url}/ask", json={"query": "test"})
+    assert "run.completed" in result.text and "private-payload" not in result.text
+    messages = (await client.get(f"{url}/messages")).json()["items"]
+    answer = next(m for m in messages if m["role"] == "assistant")
+    target = f"{RUNS}/{answer['run_id']}"
+    exported = await client.get(target)
+    assert "private-payload" not in exported.text and "private-key" not in exported.text
+    data = exported.json()
+    assert data["answer"]["content"] == "ok" and data["error_history"] == []
+    [warning] = data["stream_diagnostics"]
+    assert warning["event_type"] == "response.extra.delta" and warning["count"] == 2
+    assert warning["model"] == "probe" and warning["protocol"] == "responses"
+    assert (await client.get(PATH)).json() == []
+    assert (await client.get(target, headers=await account())).status_code == 404
 
 
 async def test_run_diagnostics_requires_an_owned_pair_and_filters_sensitive_fields(chat, monkeypatch):

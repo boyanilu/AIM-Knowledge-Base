@@ -5,9 +5,11 @@ import httpx
 import pytest
 from openai import APIError
 
+from sag_api.core import responses_stream
 from sag_api.core.config import Settings
 from sag_api.core.responses import Config
 from sag_api.generation.responses.codec import decode_response, messages_input, replay, request_body
+from sag_api.generation.responses.events import UnknownEventError
 from sag_api.generation.responses.provider import ResponsesProvider
 
 
@@ -210,6 +212,19 @@ class Fragmented(httpx.AsyncByteStream):
         self.closed = True
 
 
+def test_sse_frame_uses_json_type_and_bounds_multiline_utf8_data(monkeypatch):
+    first = 'data: {"type":"response.output_text.delta",'
+    last = 'data: "delta":"你好"}'
+    frames = responses_stream.SSEFrames()
+    for line in ("event: response.error", first, ": keepalive", last):
+        assert frames.line(line) is None
+    assert frames.line("") == {"type": "response.output_text.delta", "delta": "你好"}
+    monkeypatch.setattr(responses_stream, "MAX_STREAM_BYTES", len(first + last))
+    frames.line(first)
+    with pytest.raises(responses_stream.FrameError, match="exceeds"):
+        frames.line(last)
+
+
 @pytest.mark.asyncio
 async def test_stream_fragmentation_tools_usage_and_cleanup():
     events = [
@@ -233,11 +248,26 @@ async def test_stream_fragmentation_tools_usage_and_cleanup():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ending", [None, "response.failed", "response.incomplete", "response.refusal.delta"])
-async def test_failed_stream_never_emits_tools(ending):
+@pytest.mark.parametrize(
+    "failure",
+    [
+        None,
+        {"type": "error"},
+        {"type": "response.error"},
+        {"type": "response.failed"},
+        {"type": "response.incomplete"},
+        {"type": "response.refusal.delta"},
+        {"type": "response.refusal.done"},
+        {"type": "response.cancelled"},
+        {"type": "response.content_part.done", "part": {"type": "refusal"}},
+        {"type": "response.output_item.done", "item": {"type": "message", "content": [{"type": "refusal"}]}},
+    ],
+)
+async def test_failed_stream_never_emits_tools(failure):
     events = [{"type": "response.function_call_arguments.delta", "delta": "{}"}]
-    if ending:
-        events.append({"type": ending})
+    if failure:
+        # A later successful frame must not override an explicit failure or refusal.
+        events.extend([failure, {"type": "response.completed", "response": response("", [function()])}])
     stream = Fragmented(sse(events))
     p = ResponsesProvider(
         Config("openai", "https://example.test/v1/responses"),
@@ -246,15 +276,20 @@ async def test_failed_stream_never_emits_tools(ending):
         ),
     )
     chunks = []
-    with pytest.raises(APIError):
+    with pytest.raises(APIError) as error:
         async for c in p.astreaming(**kwargs()):
             chunks.append(c)
+    assert error.value.status_code == (422 if failure else 502)
     assert not chunks and stream.closed
 
 
 @pytest.mark.asyncio
-async def test_cancellation_closes_http_stream():
-    stream = Fragmented(sse([{"type": "response.output_text.delta", "delta": "partial"}]), block=True)
+async def test_cancellation_closes_http_stream(caplog):
+    started = asyncio.Event()
+    stream = Fragmented(
+        sse([{"type": "response.extra.cancel"}, {"type": "response.output_text.delta", "delta": "partial"}]),
+        block=True,
+    )
     p = ResponsesProvider(
         Config("openai", "https://example.test/v1/responses"),
         async_transport=httpx.MockTransport(
@@ -264,14 +299,116 @@ async def test_cancellation_closes_http_stream():
 
     async def consume():
         async for _ in p.astreaming(**kwargs()):
-            pass
+            started.set()
 
     task = asyncio.create_task(consume())
-    await asyncio.sleep(0.01)
+    await asyncio.wait_for(started.wait(), timeout=5)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert stream.closed
+    assert "response.extra.cancel" in caplog.text
+
+
+def test_unknown_extensions_do_not_change_the_result_or_log_payloads(caplog):
+    events = [{"type": "response.extra.delta", "delta": "private-payload"}] * 100
+    events.extend(
+        [
+            {"type": "response.content_part.added", "part": {"type": "new_part", "text": "private-payload"}},
+            {"type": "response.output_item.done", "item": {"type": "new_item"}},
+            {"type": "response.output_text.delta", "delta": ""},
+            {"type": "response.completed", "response": response("answer", [function()])},
+        ]
+    )
+    data = b": heartbeat\n\ndata: {}\n\n" + sse(events)
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=data)
+    )
+    provider = ResponsesProvider(Config("openai", "https://example.test/v1/responses"), sync_transport=transport)
+    chunks = list(provider.streaming(**kwargs()))
+    assert [chunk["text"] for chunk in chunks if chunk["text"]] == ["answer"]
+    assert [chunk["tool_use"]["id"] for chunk in chunks if chunk["tool_use"]] == ["call_1"]
+    assert chunks[-1]["finish_reason"] == "tool_calls" and chunks[-1]["usage"]["total_tokens"] == 10
+    assert {r.event_type: r.count for r in caplog.records if r.name == "sag.responses"} == {
+        "unknown": 1,
+        "response.extra.delta": 100,
+        "response.content_part.added/new_part": 1,
+        "response.output_item.done/new_item": 1,
+    }
+    assert "private-payload" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"type": "response.extra.delta", "delta": "private-payload"},
+        {"type": "response.output_item.done", "item": {"type": "message", "content": [{"type": "unknown_part"}]}},
+        {"type": "response.reasoning_summary_part.done", "part": {"type": "other_summary"}},
+        {"type": "response.completed", "response": response("", [{"type": "unsupported_tool"}])},
+        {"type": "response.not\na-safe-label", "secret": "private-payload"},
+        {},
+    ],
+)
+async def test_strict_unknown_is_sanitized_and_never_retried(event, caplog):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=f"data: {json.dumps(event)}\n\n")
+
+    provider = ResponsesProvider(
+        Config("openai", "https://example.test/v1/responses"),
+        async_transport=httpx.MockTransport(handler),
+        strict_events=True,
+    )
+    with pytest.raises(UnknownEventError) as error:
+        _ = [c async for c in provider.astreaming(**kwargs(optional_params={"max_retries": 2}))]
+    assert len(requests) == 1
+    assert "private-payload" not in str(error.value) and "\n" not in str(error.value)
+    assert not any(r.name == "sag.responses" for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("ending", "warning"),
+    [
+        (response("different", [function()]), None),
+        (response("answer", [function(), {"type": "x"}]), "response.completed/x"),
+        (response("answer", [function() | {"status": "in_progress"}]), None),
+        (response("answer", [function(), function("call_2") | {"status": "incomplete"}]), None),
+        (response("answer", [function(123)]), None),
+        (response("answer", [function() | {"name": " "}]), None),
+        ({"status": "completed", "output": "invalid"}, None),
+    ],
+)
+async def test_rejected_terminal_never_retains_or_yields_a_tool(ending, warning, caplog):
+    events = [
+        {"type": "response.output_text.delta", "delta": "answer"},
+        {"type": "response.completed", "response": ending},
+    ]
+    stream = Fragmented(sse(events))
+    provider = ResponsesProvider(
+        Config("openai", "https://example.test/v1/responses"),
+        async_transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=stream,
+            )
+        ),
+    )
+    token = replay.set({})
+    try:
+        chunks = []
+        with pytest.raises(APIError) as error:
+            async for chunk in provider.astreaming(**kwargs()):
+                chunks.append(chunk)
+        assert error.value.status_code == 422
+        assert stream.closed and replay.get() == {}
+        assert not any(chunk["tool_use"] or chunk["is_finished"] for chunk in chunks)
+        observed = [r.event_type for r in caplog.records if r.name == "sag.responses"]
+        assert observed == ([warning] if warning else [])
+    finally:
+        replay.reset(token)
 
 
 def test_sync_completion_and_stream():

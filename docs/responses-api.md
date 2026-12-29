@@ -121,6 +121,35 @@ Endpoint/model availability must be verified against the intended deployment.
 See the [official Responses migration guide](https://developers.openai.com/api/docs/guides/migrate-to-responses)
 for request shapes and stateless reasoning continuation.
 
+## Diagnosing an unfamiliar stream event
+
+Both streaming transports use the JSON `type` in each SSE event. A new event or
+nested item type is counted and skipped while the stream continues. The adapter
+still requires a valid `response.completed` with supported output items. A refusal,
+an explicit unfinished item, or a mismatch with streamed text prevents the entire
+turn from contributing tool calls or replay state.
+
+When an attempt closes, including on cancellation or failure, the backend logs
+`unknown_model_stream_event` at warning level. Each record carries a protocol,
+provider setting, model, event type, count for that attempt and an available run
+ID. The provider value denotes the configured authentication mode. These warnings
+omit the endpoint, event body, prompts and tool arguments. Within a process, each
+provider/model/type combination can warn once per 60 seconds, with a total cap of
+60 warnings per 60 seconds. Log counts alone can therefore understate occurrences.
+
+The asking user can export the turn or call
+`GET /api/v1/system/diagnostics/runs/{run_id}`. The `stream_diagnostics` array
+aggregates counts across attempts, including suppressed warnings. Each run keeps
+up to 32 combinations plus an `other` bucket. The process retains up to 200 runs
+for 24 hours after the last contribution. A restart, another worker, or eviction
+can produce an empty array. These warnings do not create error-history entries.
+The rest of the diagnostic export can contain conversation data.
+
+Use the [capture and replay guide](../apps/api/tests/fixtures/responses/README.md)
+to reproduce an unfamiliar event with a fixed probe. Strict offline replay fails
+on new types so that a maintainer can add an explicit handler or document why
+the event can be ignored.
+
 ## Implementation and verification
 
 The native implementation uses `core/model_providers.py`, validated Settings and
@@ -149,8 +178,9 @@ npm run typecheck
 npm run i18n:check
 ```
 
-The tests use controlled HTTP transports and disposable databases. They do not
-establish live OpenAI, Azure, Bedrock, Qwen, or DeepSeek acceptance. Before production,
+Tests replay reviewed DashScope and DeepSeek streams alongside documented and
+synthetic cases using controlled HTTP transports and disposable databases.
+Recorded exchanges only cover the model and options in each fixture. Before production,
 verify authentication, extraction/schema behavior, text streaming, multi-turn tools,
 usage accounting, reasoning replay, cancellation, and supported model options on
 your intended service. Disable Responses by selecting an existing provider and
