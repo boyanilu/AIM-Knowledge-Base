@@ -1,15 +1,10 @@
 name: Desktop Release
 
 on:
-  workflow_call:
-    inputs:
-      publish_tag:
-        type: string
-        required: true
   workflow_dispatch:
     inputs:
       publish_tag:
-        description: 'Leave blank to test on main. To publish Windows x64 and its update channel, enter the exact vX.Y.Z tag for this commit.'
+        description: 'Leave blank to test on main. For an approved Windows release enter the exact vX.Y.0 tag for this commit.'
         type: string
         required: false
         default: ''
@@ -25,7 +20,7 @@ jobs:
   quality:
     name: Release quality gates
     needs: metadata
-    if: needs.metadata.outputs.state == 'build' || needs.metadata.outputs.state == 'disabled'
+    if: needs.metadata.outputs.state == 'build'
     uses: ./.github/workflows/ci.yml
 
   metadata:
@@ -55,11 +50,12 @@ jobs:
           state=build
           if [[ -n "$RELEASE_TAG" ]]; then
             [[ "$RELEASE_TAG" == "v$version" ]] || { echo "::error::Version and requested tag differ"; exit 1; }
+            [[ "$RELEASE_TAG" == *.0 ]] || { echo "::error::Windows publication requires a vX.Y.0 release tag"; exit 1; }
             node scripts/release-public.mjs --verify-latest "$RELEASE_TAG" "$GITHUB_SHA"
             state=$(node scripts/desktop-update-feed.mjs --check-release "$RELEASE_TAG")
           fi
           echo "Desktop release state: $state"
-          [[ "$state" == build || "$state" == published || "$state" == disabled ]] || exit 1
+          [[ "$state" == build || "$state" == published ]] || exit 1
           echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -127,13 +123,7 @@ jobs:
 
   publish:
     name: Publish Windows installer and update channel
-    # A reusable workflow receives the caller's push event.
-    if: >-
-      needs.metadata.outputs.state == 'build' &&
-      github.repository == 'boyanilu/AIM-Knowledge-Base' && inputs.publish_tag != '' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'push' && github.event.created && !github.event.deleted &&
-        github.ref_type == 'tag' && github.ref_name == inputs.publish_tag))
+    if: needs.metadata.outputs.state == 'build' && github.repository == 'boyanilu/AIM-Knowledge-Base' && inputs.publish_tag != ''
     needs: [quality, metadata, windows]
     runs-on: ubuntu-24.04
     concurrency: publish-${{ github.repository }}

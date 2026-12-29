@@ -41,16 +41,25 @@ Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启�
 
 ## 用户下载与更新
 
-桌面版仅发布 Windows x64 安装包。请在 [AIM Knowledge Base Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-<版本>-win-x64.exe`。Latest 标记表示最新正式版，部分版本不提供安装包。0.0.9 仅发布源码、个人版 CLI 和三个 DSH 包，本次桌面更新通道仍指向 [0.0.8](https://github.com/boyanilu/AIM-Knowledge-Base/releases/tag/v0.0.8)。
+桌面版仅发布 Windows x64 安装包。[Latest](https://github.com/boyanilu/AIM-Knowledge-Base/releases/latest) 指向最新代码版本。若是修订版，请点发布说明中的 Windows 链接，到上一个桌面版下载 `AIM-Knowledge-Base-Setup-<版本>-win-x64.exe`。桌面版的安装包在 Windows 构建和质量检查通过后出现。
 
 - NSIS 安装器和 Windows「已安装的应用」中的发布方为 `aimlab`。安装器当前未签名，Windows 安全提示仍可能显示“未知发布者”。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 对照同一版本的 `SHA256SUMS.txt`。
 - 客户端后台检查更新。点击“下载更新”后才下载，完成后点击“重启并安装”才安装。普通退出或重启会保留原版本。
 
 ## GitHub 发布流程
 
-1. 通过发布 PR 将准备好的版本合入 `main`，再使用发布脚本创建并推送 `vX.Y.Z` 注解标签。[Release](../../.github/workflows/release.yml) 在隔离环境中安装验证[个人版 CLI](../../integrations/aimkb-cli/README.md) 和[三个 DSH 包](../../integrations/dsh-kg/docs/releasing.md)，校验四个包的独立版本，再创建带更新日志、下载链接和安装命令的 GitHub 正式版。GitHub 自动提供源码 ZIP 和 tar.gz。
-2. 四个包发布成功后，Release 在同一次运行中使用该标签调用 [Desktop Release](../../.github/workflows/desktop-release.yml)。工作流核对版本和四个附件，再读取[桌面发布策略](release-policy.json)。列入 `skipWindowsForTags` 的标签保留质量检查，跳过 Windows 构建和发布，手动补发也会被拒绝。其余标签的质量检查与 Windows x64 构建并行执行，全部通过后才会上传安装包和[发布更新通道](#发布更新通道)。
-3. 在 [Actions → Release](https://github.com/boyanilu/AIM-Knowledge-Base/actions/workflows/release.yml) 查看 **Windows Desktop** 任务并完成[更新验收](#更新验收)。桌面阶段失败时，已有的四个包会保留。如果上传中断，使用原构建产物重试失败的发布任务。完整发布后重跑会核对摘要和更新通道，验证通过即跳过构建。
+以下流程从 v0.0.9 之后生效。历史版本沿用各自标签上的工作流。
+
+1. 在最新 `dev` 上汇总本批改动。修订版可用 `node scripts/release-public.mjs --next-patch` 计算下一版本，桌面版由维护者指定 `X.Y.0`。准备版本与更新日志，测试后通过发布 PR 合入 `main`。
+2. 对合并提交执行 `node scripts/release-public.mjs --tag-only X.Y.Z --dry-run`，确认后去掉 `--dry-run` 推送注解标签。推送本身不会发布。确认标签与提交一致，再从该标签启动 [Release](../../.github/workflows/release.yml)。
+
+   ```powershell
+   $tag = Read-Host "已推送的稳定标签 (vX.Y.Z)"
+   gh workflow run release.yml --repo boyanilu/AIM-Knowledge-Base --ref "$tag"
+   ```
+
+3. 在 [Release 运行记录](https://github.com/boyanilu/AIM-Knowledge-Base/actions/workflows/release.yml)核对标签和提交。验证 Latest、源码、[个人版 CLI](../../integrations/aimkb-cli/README.md) 和[三个 DSH 包](../../integrations/dsh-kg/docs/releasing.md)。修订版到此结束，确认只有四个附件，Windows 链接和更新通道仍指向原桌面版。
+4. 仅对明确批准的 `X.Y.0`，按下节启动 [Desktop Release](../../.github/workflows/desktop-release.yml)。完成[更新验收](#更新验收)后再发布下一版。中断时用原构建产物重跑失败的任务，保留已有标签和附件。
 
 ### 手动测试与补发
 
@@ -59,12 +68,12 @@ Windows 开发版使用 `%APPDATA%\AIM Knowledge Base Development\`，单独启�
 | 运行来源 | `publish_tag` | 结果 |
 | --- | --- | --- |
 | `main` | 留空 | 完成质量检查、Windows 打包、安装和更新测试。构建产物保留 7 天，不对外发布。 |
-| 与目标标签同一提交的 `main` 或该标签 | 最新稳定标签 `vX.Y.Z` | 检查通过后向已有的稳定版追加 Windows 文件，再更新应用内渠道。 |
+| 与目标标签同一提交的 `main` 或该标签 | 最新稳定标签 `vX.Y.0` | 检查通过后向已有的稳定版追加 Windows 文件，再更新应用内渠道。 |
 
 补发前检查对应版本的 Release 和 Desktop Release 记录，确认四个包已齐全，桌面版尚未发布且没有正在进行的构建。旧标签沿用当时的工作流，例如 `v0.0.6` 的安装包就通过手动流程补发。即使 `main` 已前进，也可在 PowerShell 指定最新稳定标签。
 
 ```powershell
-$tag = Read-Host "最新稳定版本标签 (vX.Y.Z)"
+$tag = Read-Host "获准发布桌面端的最新标签 (vX.Y.0)"
 gh workflow run desktop-release.yml --repo boyanilu/AIM-Knowledge-Base --ref "$tag" -f "publish_tag=$tag"
 ```
 
@@ -171,6 +180,8 @@ macOS 继续使用 `~/Library/Application Support/SAG/`。直接运行 Windows �
 上传成功后，脚本创建或更新预发布渠道 `desktop-manual-updates`，仅替换 `latest.yml`。替换前备份旧文件，失败时重试并尝试恢复。渠道始终保持预发布状态，正式版仍为 Latest。
 
 ### 更新验收
+
+从上一个实际提供安装包的版本升级，跳过中间的修订版。在隔离的旧库副本上核对数据、配置、查询和历史对话。更新通道应直接指向新的安装包。
 
 在 Windows x64 确认客户端能发现新版本。拒绝下载时不应下载文件，反复点击和定时检查不应覆盖当前下载。下载完成后退出和重新启动应保留原版本，只有点击“重启并安装”才升级。请用实际安装包验收。
 

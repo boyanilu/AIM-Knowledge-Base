@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help dev api web install install-api install-web test build setup-dify release release-dry-run compose-config compose-up compose-ps compose-logs compose-down compose-up-postgres compose-down-postgres
+.PHONY: help dev api web install install-api install-web test build setup-dify release release-dry-run next-patch compose-config compose-up compose-ps compose-logs compose-down compose-up-postgres compose-down-postgres
 
 help: ## 显示可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -31,9 +31,12 @@ build: ## 构建前端产物
 setup-dify: ## 生成并保存可选的 Dify 外部知识库 API Key
 	python3 scripts/setup_dify.py
 
-release: ## 为已审核的 origin/main 创建并推送 AIM 稳定版 tag
+release: ## 仅推送已审核的 main 版本标签，随后显式启动 Release
 	@test -n "$(VERSION)" || (echo "VERSION 必填，用法：make release VERSION=X.Y.Z" && exit 1)
 	node scripts/release-public.mjs --tag-only "$(VERSION)"
+
+next-patch: ## 显示当前版本的下一个修订号，不更改文件
+	node scripts/release-public.mjs --next-patch
 
 release-dry-run: ## 校验 tag-only 发布条件，不创建或推送 tag
 	@test -n "$(VERSION)" || (echo "VERSION 必填，用法：make release-dry-run VERSION=X.Y.Z" && exit 1)

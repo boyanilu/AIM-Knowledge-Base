@@ -371,9 +371,7 @@ cd apps/web && npm run build
 
 ### Desktop client
 
-For Windows x64, download `AIM-Knowledge-Base-Setup-*-win-x64.exe` from a [GitHub release](https://github.com/boyanilu/AIM-Knowledge-Base/releases) that includes a desktop build. The installer bundles the Next.js workbench and local FastAPI backend. The [desktop guide](apps/desktop/README.md) covers installation, updates, data locations and release recovery.
-
-Version 0.0.9 ships without a Windows installer. The desktop update channel stays on [0.0.8](https://github.com/boyanilu/AIM-Knowledge-Base/releases/tag/v0.0.8) for this release.
+For Windows x64, open the [latest release](https://github.com/boyanilu/AIM-Knowledge-Base/releases/latest) and follow the Windows link to the installer (`AIM-Knowledge-Base-Setup-*-win-x64.exe`) if the release is a patch. After v0.0.9, only maintainer-selected `X.Y.0` releases ship a new installer. It includes the Next.js workbench and local FastAPI backend. See the [desktop guide](apps/desktop/README.md) for installation, updates and data locations.
 
 ### Use AIM Knowledge Engine directly
 

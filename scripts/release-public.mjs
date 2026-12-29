@@ -80,12 +80,23 @@ function normalizeVersion(value) {
 }
 
 function compareVersions(left, right) {
-  const a = left.split(".").map(Number);
-  const b = right.split(".").map(Number);
+  const a = left.split(".").map(BigInt);
+  const b = right.split(".").map(BigInt);
   for (let index = 0; index < 3; index += 1) {
-    if (a[index] !== b[index]) return a[index] - b[index];
+    if (a[index] !== b[index]) return a[index] < b[index] ? -1 : 1;
   }
   return 0;
+}
+
+function nextPatch(version) {
+  const [major, minor, patch] = normalizeVersion(version).split(".");
+  return `${major}.${minor}.${BigInt(patch) + 1n}`;
+}
+
+function checkPatchStep(current, version) {
+  if (!version.endsWith(".0") && version !== nextPatch(current)) {
+    fail(`expected next patch ${nextPatch(current)} or a maintainer-selected X.Y.0 release`);
+  }
 }
 
 function readText(relativePath) {
@@ -159,6 +170,32 @@ function changelogNotes(changelog, version) {
   const notes = body.join("\n").trim();
   if (!notes) fail(`CHANGELOG.md ${title} section is empty`);
   return `${notes}\n`;
+}
+
+// The installed Windows version can lag several stable source releases.
+function publishedNotes(version, desktop) {
+  const changelog = readText("CHANGELOG.md");
+  const changes = changelogNotes(changelog, version);
+  const repo = `https://github.com/${publicRepository}`;
+  if (compareVersions(desktop, version) > 0) fail("desktop version is ahead of the release");
+  if (!version.endsWith(".0")) {
+    if (desktop === version) fail("a patch cannot be its own desktop baseline");
+    return `## Windows\n\nThis patch has no installer. [Windows desktop v${desktop}](${repo}/releases/tag/v${desktop}) remains available.\n\n## Changes\n\n${changes}`;
+  }
+  const sections = [`## Changes\n\n${changes}`];
+  if (desktop !== version) {
+    const versions = [...changelog.matchAll(/^## \[(\d+\.\d+\.\d+)\] - /gm)].map(match => match[1]);
+    const from = versions.indexOf(desktop);
+    const to = versions.indexOf(version);
+    if (from <= to || to < 0) fail(`missing or out-of-order desktop baseline v${desktop}`);
+    sections.push(`## Windows updates since [v${desktop}](${repo}/compare/v${desktop}...v${version})\n`);
+    // Keep historical upgrade instructions separate from the current release.
+    for (const patch of versions.slice(to + 1, from)) {
+      sections.push(`<details>\n<summary>v${patch} release notes</summary>\n\n${changelogNotes(changelog, patch)}\n</details>\n`);
+    }
+    if (from === to + 1) sections.push("All changes are listed above.\n");
+  }
+  return sections.join("\n");
 }
 
 function bumpJsonVersion(relativePath, version, { lockfile = false } = {}) {
@@ -410,6 +447,7 @@ function assertPreparedVersion(version) {
   if (latestPublicTag && compareVersions(version, normalizeVersion(latestPublicTag)) <= 0) {
     fail(`prepared version ${version} must be greater than latest public tag ${latestPublicTag}`);
   }
+  if (latestPublicTag) checkPatchStep(latestPublicTag, version);
 }
 
 function writeReleaseFiles(currentVersion, version, changelog) {
@@ -460,6 +498,7 @@ async function prepareReleaseMetadata(rawVersion, flags) {
   if (compareVersions(version, currentVersion) <= 0) {
     fail(`new version ${version} must be greater than current version ${currentVersion}`);
   }
+  checkPatchStep(currentVersion, version);
 
   assertReleaseMetadata(currentVersion);
   const changelog = prepareChangelog(version);
@@ -502,7 +541,7 @@ async function publishPreparedTag(rawVersion, flags) {
     publicRemote,
     `refs/tags/${tag}:refs/tags/${tag}`,
   ]);
-  console.log(`release: pushed ${tag}; follow https://github.com/${publicRepository}/actions`);
+  console.log(`release: pushed ${tag}. Start the base release with gh workflow run release.yml --repo ${publicRepository} --ref ${tag}`);
 }
 
 function verifyLatestRelease(rawTag, expectedSha) {
@@ -528,7 +567,11 @@ function verifyLatestRelease(rawTag, expectedSha) {
 }
 
 const args = process.argv.slice(2);
-if (args[0] === "--verify") {
+if (args[0] === "--next-patch") {
+  console.log(nextPatch(args[1] ?? apiVersion()));
+} else if (args[0] === "--published-notes") {
+  process.stdout.write(publishedNotes(normalizeVersion(args[1]), normalizeVersion(args[2])));
+} else if (args[0] === "--verify") {
   const version = normalizeVersion(args[1]);
   assertReleaseMetadata(version);
   console.log(`release: metadata verified for v${version}`);

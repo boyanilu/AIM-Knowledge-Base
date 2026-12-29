@@ -225,6 +225,45 @@ async function prepareAndPushReleaseCommit(fixture) {
   return git(fixture.repository, "rev-parse", "HEAD");
 }
 
+test("patch calculation never promotes a minor version, and only the next patch can be prepared", async (t) => {
+  const { repository } = await createFixture(t);
+  for (const [current, expected] of [["v0.0.9", "0.0.10"], ["0.1.0", "0.1.1"], ["0.1.99", "0.1.100"]]) {
+    assert.equal(runRelease(repository, "--next-patch", current).stdout.trim(), expected);
+  }
+  assert.equal(runRelease(repository, "--next-patch").stdout.trim(), "1.2.3");
+  for (const rejected of ["1.2.4", "1.3.1", "2.0.1"]) {
+    assert.match(runRelease(repository, "--prepare", rejected).stderr, /expected next patch 1\.2\.3/);
+  }
+  assert.equal(git(repository, "status", "--porcelain"), "");
+  assert.equal(runRelease(repository, "--prepare", "1.2.3").status, 0);
+  git(repository, "commit", "-am", "release: v1.2.3");
+  git(repository, "push", "origin", "main");
+  const result = runRelease(repository, "--tag-only", "1.2.3", "--yes");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /workflow run release\.yml .* --ref v1\.2\.3/);
+});
+
+test("release notes link to the actual Windows baseline and roll up intervening patches", async (t) => {
+  const { repository } = await createFixture(t);
+  const notes = (current, desktop) => runRelease(repository, "--published-notes", current, desktop);
+  await writeFile(path.join(repository, "CHANGELOG.md"),
+    ["0.2.0", "0.1.2", "0.1.1", "0.1.0", "0.0.10", "0.0.9", "0.0.8"]
+      .map(v => `## [${v}] - 2026-01-01\n\n- change ${v}\n`).join("\n"));
+  const patch = notes("v0.0.10", "0.0.8");
+  assert.equal(patch.status, 0, patch.stderr);
+  assert.match(patch.stdout, /no installer.*releases\/tag\/v0\.0\.8/);
+  assert.match(patch.stdout, /change 0\.0\.10/);
+  assert.doesNotMatch(patch.stdout, /change 0\.0\.9/);
+  assert.deepEqual(notes("v0.1.0", "0.0.8").stdout.match(/change [\d.]+/g),
+    ["change 0.1.0", "change 0.0.10", "change 0.0.9"]);
+  const full = notes("v0.2.0", "0.1.0");
+  assert.equal(full.status, 0, full.stderr);
+  assert.match(full.stdout, /<summary>v0\.1\.2 release notes<\/summary>[^]*change 0\.1\.2[^]*<\/details>/);
+  assert.deepEqual(full.stdout.match(/change [\d.]+/g), ["change 0.2.0", "change 0.1.2", "change 0.1.1"]);
+  assert.notEqual(notes("v0.2.0", "0.0.7").status, 0);
+  assert.notEqual(notes("v0.1.1", "0.2.0").status, 0);
+});
+
 test("--prepare only edits local release metadata on a dirty feature branch", async (t) => {
   const fixture = await createFixture(t);
   git(fixture.repository, "switch", "-c", "sync/internal-snapshot");

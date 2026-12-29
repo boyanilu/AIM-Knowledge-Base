@@ -373,9 +373,7 @@ cd apps/web && npm run build
 
 ### 桌面客户端
 
-请从提供 Windows x64 安装包的 [GitHub 正式版](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `AIM-Knowledge-Base-Setup-*-win-x64.exe`。安装包内含 Next.js 工作台和本地 FastAPI 后端。[桌面版指南](apps/desktop/README.md)介绍安装、更新、数据目录和发布失败后的恢复步骤。
-
-0.0.9 不发布 Windows 安装包，本次桌面更新通道仍指向 [0.0.8](https://github.com/boyanilu/AIM-Knowledge-Base/releases/tag/v0.0.8)。
+在[最新发布页](https://github.com/boyanilu/AIM-Knowledge-Base/releases/latest)下载 Windows x64 安装包 `AIM-Knowledge-Base-Setup-*-win-x64.exe`。如果最新版本是修订版，请使用说明中的 Windows 链接。自 v0.0.9 之后，仅维护者指定的 `X.Y.0` 版本提供新安装包，内含 Next.js 工作台和本地 FastAPI 后端。[桌面版指南](apps/desktop/README.md)介绍安装、更新和数据目录。
 
 ### 直接使用 AIM Knowledge Engine
 

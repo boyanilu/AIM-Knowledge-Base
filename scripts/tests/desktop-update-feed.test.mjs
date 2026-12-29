@@ -11,12 +11,12 @@ import { dshPackages } from '../dsh-release-assets.mjs';
 const root = new URL('../../', import.meta.url);
 const script = new URL('../desktop-update-feed.mjs', import.meta.url);
 const repository = 'boyanilu/AIM-Knowledge-Base';
-const installer = 'AIM-Knowledge-Base-Setup-0.0.4-win-x64.exe';
+const installer = 'AIM-Knowledge-Base-Setup-0.1.0-win-x64.exe';
 const hash = createHash('sha512').update('windows installer').digest('base64');
 const contents = {
   [installer]: 'windows installer',
   [`${installer}.blockmap`]: 'blockmap',
-  'latest.yml': `version: 0.0.4\npath: ${installer}\nsha512: ${hash}\n`,
+  'latest.yml': `version: 0.1.0\npath: ${installer}\nsha512: ${hash}\n`,
 };
 const files = Object.keys(contents);
 const checksums = files.map(name =>
@@ -54,13 +54,13 @@ test('Windows release hashes only the installer, blockmap and metadata and serve
   const { prepareWindowsRelease } = await import(script);
   const assetsDir = await fixture(t);
   await writeFile(path.join(assetsDir, 'unrelated.zip'), 'ignore');
-  const payload = await prepareWindowsRelease({ assetsDir, repository, tag: 'v0.0.4' });
+  const payload = await prepareWindowsRelease({ assetsDir, repository, tag: 'v0.1.0' });
   assert.deepEqual(payload.files, files);
   assert.equal(payload.checksums, checksums);
   const info = JSON.parse(payload.feed);
-  const url = `https://github.com/${repository}/releases/download/v0.0.4/${installer}`;
-  assert.equal(info.version, '0.0.4');
-  assert.equal(info.releaseName, 'AIM Knowledge Base v0.0.4');
+  const url = `https://github.com/${repository}/releases/download/v0.1.0/${installer}`;
+  assert.equal(info.version, '0.1.0');
+  assert.equal(info.releaseName, 'AIM Knowledge Base v0.1.0');
   assert.deepEqual(info.files, [{ url, sha512: hash, size: Buffer.byteLength(contents[installer]) }]);
   assert.equal(info.path, url);
   assert.equal(info.sha512, hash);
@@ -69,8 +69,8 @@ test('Windows release hashes only the installer, blockmap and metadata and serve
 test('invalid targets, incomplete Windows files and mismatched metadata fail before publication', async (t) => {
   const { prepareWindowsRelease } = await import(script);
   const assetsDir = await fixture(t);
-  const prepare = (options = {}) => prepareWindowsRelease({ assetsDir, repository, tag: 'v0.0.4', ...options });
-  for (const tag of ['../main', 'v0.0.4-beta', 'v0.0.04', '0.0.4']) {
+  const prepare = (options = {}) => prepareWindowsRelease({ assetsDir, repository, tag: 'v0.1.0', ...options });
+  for (const tag of ['../main', 'v0.1.0-beta', 'v0.0.04', '0.1.0']) {
     await assert.rejects(prepare({ tag }), /Expected stable/);
   }
   await assert.rejects(prepare({ repository: '../SAG' }), /Invalid GitHub/);
@@ -100,30 +100,31 @@ const desktopRelease = {
 const partialRelease = { ...desktopRelease, assets: desktopRelease.assets.slice(0, -1) };
 const updateChannel = { draft: false, prerelease: true, assets: [{ name: 'latest.yml' }, { name: 'latest-mac.yml' }] };
 
-test('v0.0.9 keeps the four packages and leaves Windows publication and the update channel disabled', async () => {
+test('v0.0.9 and later patches only verify the four packages and cannot write to the feed', async () => {
   const { desktopReleaseState, publishDesktopRelease } = await import(script);
-  const tag = 'v0.0.9';
-  const calls = [];
-  const run = args => {
-    calls.push(args);
-    return JSON.stringify(args[1].endsWith('/' + tag) ? packageRelease : updateChannel);
-  };
-  assert.equal(await desktopReleaseState(tag, run), 'disabled');
-  assert.deepEqual(calls, [['api', `repos/${repository}/releases/tags/${tag}`]]);
-  await assert.rejects(publishDesktopRelease({ repository, tag, run }), /Windows publication is disabled/);
-  assert.equal(calls.length, 1);
+  for (const tag of ['v0.0.9', 'v0.0.10', 'v1.2.1', 'v1.2.10']) {
+    const calls = [];
+    const run = args => {
+      calls.push(args);
+      return JSON.stringify(packageRelease);
+    };
+    assert.equal(await desktopReleaseState(tag, run), 'disabled');
+    await assert.rejects(publishDesktopRelease({ repository, tag, run }), /Windows publication is disabled/);
+    assert.deepEqual(calls, [['api', `repos/${repository}/releases/tags/${tag}`]]);
+  }
+});
+
+test('patch verification rejects missing packages and accidental Windows uploads', async () => {
+  const { desktopReleaseState } = await import(script);
+  const tag = 'v0.0.10';
   await assert.rejects(desktopReleaseState(tag, () => JSON.stringify(stableRelease)), /Missing DSH or CLI/);
   const unexpected = { ...packageRelease, assets: [...packageRelease.assets, uploadedAsset('SHA256SUMS.txt')] };
   await assert.rejects(desktopReleaseState(tag, () => JSON.stringify(unexpected)), /Unexpected Windows assets/);
-
-  const next = 'v0.0.10';
-  assert.equal(await desktopReleaseState(next, args =>
-    JSON.stringify(args[1].endsWith('/' + next) ? packageRelease : updateChannel)), 'build');
 });
 
 test('desktop builds start once and a verified release can be rerun without another build', async (t) => {
   const { desktopReleaseState, prepareWindowsRelease } = await import(script);
-  const tag = 'v0.0.4';
+  const tag = 'v0.1.0';
   const { feed } = await prepareWindowsRelease({ assetsDir: await fixture(t), repository, tag });
   const state = ({ release = desktopRelease, channel = updateChannel, metadata = feed,
     sums = checksums, builder = contents['latest.yml'] } = {}) => desktopReleaseState(tag, args => {
@@ -142,7 +143,7 @@ test('desktop builds start once and a verified release can be rerun without anot
   await assert.rejects(state({ release: partialRelease }), /original publish job/);
   await assert.rejects(state({ channel: null }), /original publish job/);
   await assert.rejects(state({ sums: 'wrong' }), /SHA256SUMS/);
-  await assert.rejects(state({ metadata: feed.replaceAll('v0.0.4/', 'v0.0.3/') }), /channel mismatch/);
+  await assert.rejects(state({ metadata: feed.replaceAll('v0.1.0/', 'v0.0.3/') }), /channel mismatch/);
   await assert.rejects(state({ builder: contents['latest.yml'].replace(hash, 'wrong') }), /metadata does not match/);
 });
 
@@ -159,7 +160,7 @@ async function publication(t, {
     calls.push(args);
     if (args[0] === 'api') {
       if (args[1] === `repos/${repository}/releases/tags/desktop-manual-updates`) return channel && JSON.stringify(channel);
-      if (args[1] === `repos/${repository}/releases/tags/v0.0.4`) return published && JSON.stringify(published);
+      if (args[1] === `repos/${repository}/releases/tags/v0.1.0`) return published && JSON.stringify(published);
       throw new Error(`Unexpected API call ${args}`);
     }
     if (args[1] === 'download') {
@@ -171,7 +172,7 @@ async function publication(t, {
       const dir = args[args.indexOf('--dir') + 1];
       await writeFile(path.join(dir, filename), previous);
     }
-    if (args[1] === 'upload' && args[2] === 'v0.0.4') {
+    if (args[1] === 'upload' && args[2] === 'v0.1.0') {
       if (args[3].endsWith('SHA256SUMS.txt')) {
         assert.equal(await readFile(args[3], 'utf8'), checksums);
       } else {
@@ -186,7 +187,7 @@ async function publication(t, {
     return '';
   };
   let error;
-  try { await publishDesktopRelease({ repository: target, tag: 'v0.0.4', assetsDir, run }); }
+  try { await publishDesktopRelease({ repository: target, tag: 'v0.1.0', assetsDir, run }); }
   catch (value) { error = value; }
   return { calls, error, uploaded };
 }
@@ -202,7 +203,7 @@ test('first publication preserves all four packages and creates a Windows-only u
   assert.equal(error, undefined);
   const writes = calls.filter((args) => args[0] === 'release' && args[1] !== 'download');
   assert.deepEqual(writes.map((args) => args.slice(1, 3)), [
-    ['upload', 'v0.0.4'], ['upload', 'v0.0.4'], ['create', 'desktop-manual-updates'],
+    ['upload', 'v0.1.0'], ['upload', 'v0.1.0'], ['create', 'desktop-manual-updates'],
   ]);
   assert.equal(path.basename(writes[0][3]), 'SHA256SUMS.txt');
   assert.deepEqual(writes[1].slice(3, writes[1].indexOf('--repo')).map((file) => path.basename(file)), files);
@@ -219,7 +220,7 @@ test('a failed installer upload leaves the channel untouched and a retry only ad
   assert.equal(failed.calls.some((args) => args[2] === 'desktop-manual-updates'), false);
   const retry = await publication(t, { published: partialRelease });
   assert.equal(retry.error, undefined);
-  const upload = retry.calls.find((args) => args[1] === 'upload' && args[2] === 'v0.0.4');
+  const upload = retry.calls.find((args) => args[1] === 'upload' && args[2] === 'v0.1.0');
   assert.deepEqual(upload.slice(3, upload.indexOf('--repo')).map((file) => path.basename(file)), [files.at(-1)]);
   assert.equal(upload.includes('--clobber'), false);
 });
@@ -243,7 +244,7 @@ test('incomplete or mismatched uploads block channel creation and replacement', 
   ]) {
     const { calls, error } = await publication(t, { channel, afterUpload });
     assert.match(error?.message, reason);
-    assert.ok(calls.some(args => args[1] === 'upload' && args[2] === 'v0.0.4'));
+    assert.ok(calls.some(args => args[1] === 'upload' && args[2] === 'v0.1.0'));
     assert.ok(!calls.some(args => args[2] === 'desktop-manual-updates'));
   }
 });
@@ -263,7 +264,7 @@ test('a verification retry keeps the canonical channel from the first publicatio
   const first = await publication(t, { target: repository.toLowerCase() });
   assert.ifError(first.error);
   const feed = JSON.parse(first.uploaded[0]);
-  assert.equal(feed.path, `https://github.com/${repository}/releases/download/v0.0.4/${installer}`);
+  assert.equal(feed.path, `https://github.com/${repository}/releases/download/v0.1.0/${installer}`);
   feed.releaseDate = '2026-01-01T00:00:00.000Z';
   const retry = await publication(t, { published: desktopRelease, previous: JSON.stringify(feed) });
   assert.ifError(retry.error);
