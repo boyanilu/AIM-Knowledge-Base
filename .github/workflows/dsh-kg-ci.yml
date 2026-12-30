@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - editions/**
+      - skills/kg-knowledge-qa/**
       - scripts/edition-profile.cjs
       - integrations/dsh-brand/**
       - integrations/dsh-kg/**
@@ -15,6 +16,7 @@ on:
     branches: [main, dev]
     paths:
       - editions/**
+      - skills/kg-knowledge-qa/**
       - scripts/edition-profile.cjs
       - integrations/dsh-brand/**
       - integrations/dsh-kg/**

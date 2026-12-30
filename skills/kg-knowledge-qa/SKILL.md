@@ -1,6 +1,6 @@
 ---
 name: kg-knowledge-qa
-description: Answers questions using the KG knowledge base. Use when a user asks about stored documents, textbooks, PCD files or drilling and riveting conditions, requests citations, checks a claim or calculation, compares sources or chapters, investigates conflicting evidence, or looks for a passage, formula, table, or figure.
+description: Answers questions using the KG knowledge base. Use when a user asks about stored documents or textbooks, requests citations, checks a claim or calculation, compares sources or chapters, investigates conflicting evidence, or looks for a passage, formula, table, or figure.
 ---
 
 # KG knowledge-base Q&A
@@ -9,7 +9,7 @@ description: Answers questions using the KG knowledge base. Use when a user asks
 
 ## Q&A and retrieval
 
-- 先看用户要确认什么。查 PCD 时优先使用下方的专用工具，其他知识库事实用 `kg_search` 查对象、条件和关键关系。不同角度或独立问题可以并行查。翻译、改写或沿用已有依据时，可直接用现有材料。
+- 先看用户要确认什么。查一般文档时用 `kg_search` 检索对象、条件和关键关系。不同角度或独立问题可以并行查。翻译、改写或沿用已有依据时，可直接用现有材料。
 - **问“有哪些、分几类、步骤是什么”时，核对清单是否完整。** 在所有命中中寻找同一出处的总述、连续编号、末项和下文。开头缺项、末尾仍是分号、表格跨页或总数对不上，都提示可能缺文。别把已见条数当作总数，也别拿相似对象的分类补齐。
 - **遇到断开的段落，沿原文找续文。** 本地 `kg_read` 能补全同一分块内的摘录。需要翻页时按工具返回的偏移量续读。没有下一页只表示这个分块读完了。若内容仍未完，用 `kg_search` 组合原文特有短语、章节标题、已知条目或图表编号，必要时在原范围内聚焦命中所在的知识库，并核对文档和上下文。
 - 结果偏题、重复或有缺口时，换检索角度、调整 `limit` 或选择合适的策略。要求扩大检索时，围绕未解决的问题寻找续文、独立佐证或反例。保留原有来源限制，除非用户明确更改。不要自行联网补缺。
@@ -23,7 +23,6 @@ Local mode provides all tools. Embedded mode exposes only `kg_search` and `kg_re
 | Tool | Arguments | Purpose |
 | --- | --- | --- |
 | `kg_search` | See below | Return citable text, evidence references and available images. |
-| `kg_search_pcd` | `source_ids: string[]`, `group_by?`, exact filters | Search PCDs when the aircraft edition exposes this tool. |
 | `kg_read` | `evidence_ref`, `offset?: integer`, `max_chars?: integer`, embedded `include_events?: boolean` | Read a page of a hit on request or to recover missing text. Local reads stay within the same chunk. |
 | `kg_read_image` | `image_url` or `evidence_ref` + `formula_index`, `caption?` | Inspect one illustration or one original formula crop as a DSH image attachment. |
 | `kg_list_sources` | `{}` | Resolve a named KB to its `sources[].id`. |
@@ -37,24 +36,6 @@ Local mode provides all tools. Embedded mode exposes only `kg_search` and `kg_re
 | `kg_delete_document` | `document_id`, `source_id?` | Delete permanently after user approval. |
 
 `source_id` is one KB ID. Omit only for the intended default or sole KB. `document_id` belongs to that KB. Copy `evidence_ref` exactly from a hit. `offset` counts Unicode characters from 0 (default). `max_chars` is positive, defaulting to the `maxReadChars` cap (40,000 unless configured). Embedded `include_events` adds related event summaries (default `false`).
-
-## PCD exact search
-
-问 CPS 标准正文、条款或表格时，即使涉及设备或紧固件，也要在指定标准的信源中用 `kg_search` 检索、用 `kg_read` 核对原文。问哪些 PCD 引用了该标准时，用下方精确检索的 `ref` 筛选。
-
-- 核对所属文件名和版次，忽略 CPS 与编号之间的空格。引用文件清单不能用来判断本库收录了哪些文件。
-- 查尺寸时核对条款、单位和适用条件，区分成品要求、设备精度与刀具尺寸。仅有转引时说明去向，不补写其他标准中的数值。
-- 核对同条款的中英文。数值冲突时并列两种原文和单位，标为待核实。没有明确勘误或优先级条款时，不判定笔误，不推荐执行任一版本。
-
-飞机制造工艺版提供 `kg_search_pcd` 时，用它查 PCD、钻铆生产控制文件和适用工况。用 `kg_list_sources` 核对信源 ID，明确传入 `source_ids`，原件和模拟件分开查。保留编号、前导零、层位顺序和毫米数值字符串，全部筛选条件要落在同一工况行。没有精确命中时不放宽条件。若专用工具不可用，说明无法做精确统计。
-
-按用户想看的结果选择 `group_by`，与筛选条件分开。
-
-- 默认 `document`。问“设备 X 对应哪些 PCD”只用 `device` 筛选。按文件列文号、汇总行号 `row_numbers` 和原页链接。同文号的不同文件分开列。
-- 明确问工况明细、逐行对比时用 `row`。每行列所需参数并链接该行。
-- 只问某个参数时按其字段去重。问“有哪些设备”用 `device`，问“第 4 行总厚度”传 `row_no: 4` 和 `group_by: total_mm`。只列所问的 `value` 和必要出处，厚度带 mm。不限层位的材料用 `material`。每个取值的文件数和工况数可能重叠。
-
-用 `document_count`、`row_count` 和 `result_count` 分别回答文件总数、工况总数和当前单位的总数。默认只看一页，每页最多 10 项。用户要更多或列全时，保持筛选、分组和页大小，按 `next_offset` 续查。每项原样链接自己的 `citation_href`，文件链接定位首个匹配行，参数链接只举一个出处。图号和控制项引用属于文件，不能据此推断标准正文。按标记提示模拟数据、OCR 和需复核行，不能据此判定生产有效性。
 
 ## kg_search parameters
 

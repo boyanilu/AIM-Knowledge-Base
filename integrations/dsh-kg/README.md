@@ -55,9 +55,9 @@ node scripts/edition.mjs dsh-kg b -- pcd --source-id SOURCE_ID --device R-020-L0
 
 ## 安装问答 skill
 
-`skills/kg-knowledge-qa/` 是配套的问答 skill，约定检索范围、证据取舍、引用编号和图片处理方式，减少会话中的试探性检索。dsh 会扫描项目根目录的 `.dsh/skills/`、`~/.dsh/skills/`（或 `$DSH_HOME/skills/`）以及 `~/.agents/skills/`，每个 skill 使用 `<name>/SKILL.md` 形式。
+使用[按甲方构建的品牌包](../dsh-brand/README.md#按甲方加载问答技能)时，DSH 会自动注册该版本的 `kg-knowledge-qa`，无需手动复制。项目中的同名技能会优先加载。
 
-在仓库根目录安装到当前项目：
+单独使用知识库插件时，可在仓库根目录安装通用问答技能到当前项目，获得检索、引用和图片处理规则。
 
 ```sh
 mkdir -p .dsh/skills

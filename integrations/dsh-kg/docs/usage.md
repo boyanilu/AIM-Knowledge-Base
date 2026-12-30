@@ -197,6 +197,8 @@ Replace `<evidence_ref>` and `<imageUrl>` with the exact values from the corresp
 
 ### Installation paths
 
+An [edition-specific brand](../../dsh-brand/README.md#按甲方加载问答技能) registers its own `kg-knowledge-qa` skill. Enable one brand at a time and start a new conversation after switching. The KG connection and tool permissions stay unchanged. A project copy with the same name takes precedence. Follow the manual steps below for the standalone generic skill.
+
 dsh discovers `<name>/SKILL.md` bundles in `<project>/.dsh/skills`, `~/.dsh/skills` (`$DSH_HOME/skills`), and `~/.agents/skills`.
 
 From the repository root, install it into the current project:

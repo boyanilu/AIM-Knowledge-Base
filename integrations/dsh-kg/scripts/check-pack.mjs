@@ -383,10 +383,15 @@ if (withWebIntegrations) {
   // existing profile with the original unqualified brand and a saved KG link.
   const { packEdition } = await import('../../dsh-brand/scripts/pack.mjs')
   const { selectEditionPlugins } = await import('../../dsh-brand/scripts/edition.mjs')
-  const ids = ['a', 'b']
+  const ids = ['a', 'b', 'default']
   installBundle(...ids.map(id => packEdition(resolve('../../editions', id, 'profile.json'), id)))
   const installed = JSON.parse(await readFile(join(profileDir, 'package.json'), 'utf8'))
   for (const id of ids) assert.ok(installed.dependencies[`@aimlab/dsh-brand-${id}`])
+  const { Context } = hostRequire('@deepseek-ai/cordis')
+  const { SkillRegistry } = hostRequire('@deepseek-ai/dsh-skill')
+  const ctx = new Context()
+  const registry = ctx.plugin(SkillRegistry)
+  await registry
   for (const id of ids) {
     await selectEditionPlugins(profileDir, id)
     const selected = loadProfileDirectory('dsh-kg-pack', profileDir, host.anchor)
@@ -398,8 +403,28 @@ if (withWebIntegrations) {
     assert.ok(rows.some(row => row.id === 'dsh-kg' && !row.disabled))
     assert.equal(await readFile(join(profileDir, 'cordis.patch.yml'), 'utf8'), savedPatch)
     assert.deepEqual(JSON.parse(await readFile(join(profileDir, 'package.json'), 'utf8')).dependencies, installed.dependencies)
+    // Exercise both discovery paths on the installed archive, including disposal
+    // in the same registry before the user enables a different customer.
+    const dir = selected.layers.find(layer => layer.packageName === brands[0].name).packageDir
+    const reader = ctx.plugin(hostRequire('@deepseek-ai/dsh-skill-filesystem'), {
+      includeDefaultRoots: false, customSkillDirs: [join(dir, 'skills')], watch: false,
+    })
+    await reader
+    const expected = await ctx.skills.get('kg-knowledge-qa')
+    assert.ok(expected)
+    await reader.dispose()
+    const plugin = ctx.plugin(await import(pathToFileURL(join(dir, 'index.js')).href))
+    await plugin
+    const skill = await ctx.skills.get('kg-knowledge-qa')
+    assert.equal(skill?.description, expected.description)
+    assert.equal(skill?.content, expected.content.trim())
+    assert.deepEqual(skill.invocation, { modelInvocable: true, userInvocable: true })
+    assert.equal(skill.content.includes('kg_search_pcd'), id === 'b')
+    await plugin.dispose()
+    assert.equal(await ctx.skills.get('kg-knowledge-qa'), undefined)
   }
-  process.stdout.write('verified co-installed edition brands and independent activation in the same Web profile\n')
+  await registry.dispose()
+  process.stdout.write('verified co-installed edition brands and their QA skills in the same Web profile\n')
 }
 await writeFile(join(profileDir, 'cordis.patch.yml'), '- id: dsh-kg\n  config:\n    mode: invalid\n')
 await checkWebProfile(true)
