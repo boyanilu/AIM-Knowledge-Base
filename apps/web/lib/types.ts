@@ -233,7 +233,7 @@ export interface Citation {
   event_refs?: CitationEventRef[];
   image_refs?: ImageCitationRef[];
   /** A physical condition row is bound to the published PCD index, without a chunk ID. */
-  pcd?: Pick<PcdHit, "index_id" | "filename" | "code" | "page" | "row_no">;
+  pcd?: Pick<PcdHit, "index_id" | "filename" | "code" | "page" | "row_no"> & { simulated?: boolean };
   /** Source chunk used to locate the original passage; not rendered as event copy. */
   snippet: string;
   score: number;

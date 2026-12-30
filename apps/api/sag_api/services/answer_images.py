@@ -30,7 +30,8 @@ log = get_logger("answer_images")
 # The tools emit inline links with encoded paths. Quoted examples and incomplete
 # Markdown must never be counted as a choice of evidence, including on cancellation.
 _FENCE = re.compile(r"^ {0,3}(~{3,}|`{3,})")
-_PCD_ROW_LIST = re.compile(r"""\b(?:row_numbers|outside_range_rows)["']?[ \t]*[=:：][ \t]*$""")
+# Match the Web renderer's identifier boundary even after unspaced Chinese prose.
+_PCD_ROW_LIST = re.compile(r"""(?<![A-Za-z0-9_])(?:row_numbers|outside_range_rows)["']?\s*[=:：]\s*$""")
 _MATH_END = {r"\(": r"\)", r"\[": r"\]", "$$": "$$"}
 _TOKEN = re.compile(
     r"\\(?:sqrt[ \t]*)?\[\d+\]|(?P<math>\\[()\[\]]|\$\$)|\$(?!\s)(?:\\.|[^\\$\n])+\$|\\.|(?P<ticks>`+)"

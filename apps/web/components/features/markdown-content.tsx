@@ -265,7 +265,9 @@ function markMinerUImageAnchors(tree: MdNode) {
   return targets;
 }
 
-function remarkCitationLinks(validNumbers: ReadonlySet<string>) {
+const PCD_ROW_LIST = /\b(?:row_numbers|outside_range_rows)["']?\s*[=:：]\s*$/;
+
+function remarkCitationLinks(citations: ReadonlyMap<string, Citation>) {
   return () => {
     const visit = (node: MdNode, targets: ReadonlySet<string>) => {
       if (node.type === "link") {
@@ -295,7 +297,11 @@ function remarkCitationLinks(validNumbers: ReadonlySet<string>) {
           // A bracketed number is only interactive when the backend supplied
           // traceable metadata for that exact number. Never manufacture a
           // disabled "citation" control for model-invented references.
-          if (!match[1] || !validNumbers.has(match[1])) continue;
+          if (!match[1]) continue;
+          const citation = citations.get(match[1]);
+          if (!citation) continue;
+          // Streamed row lists arrive before the server marks them as inline code.
+          if (citation.pcd && PCD_ROW_LIST.test(child.value.slice(last, match.index))) continue;
           if (match.index > last) {
             parts.push({ type: "text", value: child.value.slice(last, match.index) });
           }
@@ -760,7 +766,7 @@ export const MarkdownContent = React.memo(function MarkdownContent({
     );
   }, [citations]);
   const citationPlugin = React.useMemo(
-    () => remarkCitationLinks(new Set(citationByNumber.keys())),
+    () => remarkCitationLinks(citationByNumber),
     [citationByNumber],
   );
   const imageSources = React.useMemo(() => indexImageSources(citationByNumber.values()), [citationByNumber]);

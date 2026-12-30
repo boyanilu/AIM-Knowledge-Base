@@ -20,6 +20,21 @@ function renderMarkdown(content: string, streaming = false, citations?: Citation
   );
 }
 
+it("keeps singleton PCD row lists literal while streaming and links the actual source", () => {
+  const pcd = { index_id: "sheet", code: "PCD-T1-FX5-B", filename: "sheet.pdf", page: 1, row_no: 4 };
+  const html = renderMarkdown(
+    'row_numbers=[2]，{"outside_range_rows": [2]}，row_numbers ：\t[2]。'
+      + ' `[2]` [2](https://example.org) \\sqrt[2]{9} 来源 [2]',
+    true,
+    [{ n: 2, source_id: "source", chunk_id: null, heading: "工况 4", snippet: "", score: 0, pcd }],
+  );
+  expect(html.match(/<button\b/g)).toHaveLength(1);
+  expect(html).toContain('title="工况 4">原页 [2]</button>');
+  expect(html).toContain("<code>[2]</code>");
+  expect(html).toContain('href="https://example.org"');
+  expect(html).toContain("\\sqrt[2]{9}");
+});
+
 describe("MarkdownContent math rendering", () => {
   it.each([
     { content: "\\sqrt[3]{8}=2 [3]", literal: "\\sqrt[3]{8}=2", streaming: false },

@@ -497,6 +497,8 @@ async def test_chat_cites_physical_rows_across_pages_without_guessing_from_rank(
     answer, refs = finalize(text, page.citations)
     assert "row_numbers=`[2]`" in answer and "outside_range_rows=`[9]`" in answer
     assert "[999]" not in answer and [ref["n"] for ref in refs] == [6]
+    crowded = '工况row_numbers：[2]，{"outside_range_rows": [9]} [6]'
+    assert finalize(crowded, page.citations)[0] == '工况row_numbers：`[2]`，{"outside_range_rows": `[9]`} [6]'
     literal = "`row_numbers=[2]` [6]"
     assert finalize(literal, page.citations)[0] == literal
 
