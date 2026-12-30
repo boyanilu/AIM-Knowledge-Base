@@ -223,7 +223,10 @@ it.each([true, false])("follows the original expansion only on success (%s)", as
   expect(api.universeTimeline).toHaveBeenCalledTimes(1);
   expect(node("X")).toBeDefined();
   expect(scene.data.links).toHaveLength(1);
-  expect(document.body.textContent).toContain(messages.KnowledgeUniverse.accumulation.snapshotChanged);
+  const notice = Array.from(document.querySelectorAll('[role="status"]'))
+    .find((item) => item.textContent === messages.KnowledgeUniverse.accumulation.snapshotChanged);
+  expect(document.querySelector("[data-universe-context-return]")).not.toBeNull();
+  expect(notice?.classList.contains("bottom-20")).toBe(true);
   expand.mockRejectedValueOnce(new ApiError(503, "unavailable", "unavailable"));
   await React.act(async () => scene.onExploreMore?.(node("X")));
   expect(expand.mock.calls.map(([request]) => request.snapshot_id)).toEqual(["snap1", "snap1", null]);

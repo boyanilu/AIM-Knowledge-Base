@@ -3915,8 +3915,8 @@ export function KnowledgeUniverse({
 
       {(moreHint || error) && (
         <div className={cn(
-          "pointer-events-none absolute bottom-5 left-1/2 z-10 max-w-md -translate-x-1/2 rounded-md border border-border/60 bg-background/72 px-3 py-2 text-[11px] text-muted-foreground shadow-soft backdrop-blur-md",
-          timelineJourney.enabled && "bottom-20",
+          "pointer-events-none absolute left-1/2 z-10 max-w-md -translate-x-1/2 rounded-md border border-border/60 bg-background/72 px-3 py-2 text-[11px] text-muted-foreground shadow-soft backdrop-blur-md",
+          contextualWorkspaceActive || timelineControlsVisible ? "bottom-20" : "bottom-5",
         )} role="status" aria-live="polite">
           {error || moreHint}
         </div>
