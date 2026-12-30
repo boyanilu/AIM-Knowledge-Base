@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import { api, ApiError } from "@/lib/api";
 import { getDiagnosticsStore } from "@/lib/diagnostics";
+import { extensionOf, uploadValidator } from "@/lib/folder-import";
 import { uploadConcurrencyGuidance } from "@/lib/upload-guidance";
 import { cn } from "@/lib/utils";
 import { Progress } from "@/components/ui/progress";
@@ -37,10 +38,6 @@ export function UploadZone({
     total: number;
   } | null>(null);
 
-  const extOf = (name: string) => {
-    const i = name.lastIndexOf(".");
-    return i >= 0 ? name.slice(i).toLowerCase() : "";
-  };
   const accept = allowedExts && allowedExts.length > 0 ? allowedExts.join(",") : undefined;
   const guidance = uploadConcurrencyGuidance(compact);
 
@@ -48,15 +45,17 @@ export function UploadZone({
     if (!files || files.length === 0) return;
     setBusy(true);
     let ok = 0;
+    const validate = uploadValidator(allowedExts ?? [], maxMb * 1024 * 1024);
     for (const file of Array.from(files)) {
-      // 客户端先行拦截：不支持的扩展名即时提示，省一次往返
-      if (allowedExts && allowedExts.length > 0 && !allowedExts.includes(extOf(file.name))) {
-        toast.error(t("unsupportedType", { name: file.name }));
-        continue;
-      }
-      // 客户端先行拦截：超过单文件上限即时提示，避免超大文件白传后被服务端拒绝
-      if (file.size > maxMb * 1024 * 1024) {
-        toast.error(t("fileTooLarge", { name: file.name, maxMb }));
+      const rejection = validate(file);
+      if (rejection) {
+        const reason = {
+          unsupported_type: "unsupportedType",
+          file_too_large: "fileTooLarge",
+          empty_file: "emptyFile",
+          missing_name: "missingName",
+        } as const;
+        toast.error(t(reason[rejection], { name: file.name, maxMb }));
         continue;
       }
       try {
@@ -74,7 +73,7 @@ export function UploadZone({
           document_id: doc.id,
           filename: file.name,
           size_bytes: file.size,
-          content_type: file.type || extOf(file.name),
+          content_type: file.type || extensionOf(file.name),
           status: doc.status,
           chunk_count: doc.chunk_count,
           event_count: doc.event_count,

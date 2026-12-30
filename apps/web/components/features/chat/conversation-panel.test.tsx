@@ -6,12 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import english from "@/messages/en-US.json";
 import type { ConversationMessage, ConversationSessionSnapshot } from "@/lib/conversation-runtime";
-import type { MessageSourceScope, Source } from "@/lib/types";
+import type { Source } from "@/lib/types";
 import { ConversationPanel } from "./conversation-panel";
 
 const state = vi.hoisted(() => ({
   snapshot: null as ConversationSessionSnapshot | null,
   send: vi.fn(), retry: vi.fn(), activate: vi.fn(), ensureHistory: vi.fn(), setInput: vi.fn(),
+  deleteMessage: vi.fn(),
   sources: [] as Source[],
 }));
 vi.mock("next-intl", () => ({
@@ -25,6 +26,7 @@ vi.mock("./conversation-provider", () => ({
   useConversationSession: () => state.snapshot,
   useConversationRuntime: () => ({
     activate: state.activate, ensureHistory: state.ensureHistory, send: state.send, retry: state.retry,
+    deleteMessage: state.deleteMessage,
     getIndexSnapshot: () => ({ activeRunSessionId: null }),
     getSessionSnapshot: () => ({ run: {} }),
   }),
@@ -33,6 +35,7 @@ vi.mock("./conversation-provider", () => ({
     return {
       input: "Unsent draft", scoped: [{ id: "composer-source", name: "Composer selection" }],
       images: [], webEnabled: false, setInput: state.setInput, historyImage, setHistoryImage,
+      acceptDraft: () => setHistoryImage(undefined),
       setImages: vi.fn(), setScoped: vi.fn(), setWebEnabled: vi.fn(),
     };
   },
@@ -52,7 +55,7 @@ const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.proto
 beforeEach(() => {
   vi.clearAllMocks();
   state.sources = [];
-  state.send.mockResolvedValue({});
+  state.send.mockImplementation(async (_, input) => input.onAccepted?.());
   state.retry.mockResolvedValue({});
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -93,10 +96,13 @@ describe("retry source scope", () => {
     expect(state.send).toHaveBeenCalledWith("session-1", {
       query: "Unsent draft", sourceScope: [{ id: "composer-source", name: "Composer selection" }],
       webEnabled: false, attachmentIds: ["second"], historyMessageId: "question",
+      onAccepted: expect.any(Function),
     });
     expect(container.textContent).not.toContain(english.Conversation.selectedHistoryImage);
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Ask again with the original images"]')!.click());
-    expect(state.retry).toHaveBeenCalledWith("session-1", "answer");
+    expect(state.retry).toHaveBeenCalledWith("session-1", "answer", expect.objectContaining({
+      fallbackScope: [{ id: "composer-source", name: "Composer selection" }],
+    }));
     expect(state.send).toHaveBeenCalledTimes(1);
   });
 
@@ -123,29 +129,27 @@ describe("retry source scope", () => {
     expect(container.textContent).toContain("Composer selection");
   });
 
-  it.each([
-    { label: "scoped", saved: [{ id: "historical-source", name: "Historical source" }], expected: [{ id: "historical-source", name: "Historical source" }] },
-    { label: "default", saved: [], expected: [] },
-    { label: "legacy", saved: null, expected: [{ id: "composer-source", name: "Composer selection" }] },
-  ])("retries a $label question with its saved selection", async ({ saved, expected }) => {
+  it.each(["failed", "cancelled", "persisted", "streaming"] as const)("only allows deleting persisted terminal answers (%s)", async (delivery) => {
     const base: ConversationMessage = {
       id: "question", threadId: "thread-1", role: "user", content: "Original question",
       citations: [], attachments: [], steps: [], createdAt: "2026-07-12T00:00:00Z", delivery: "persisted",
-      sourceScope: saved as MessageSourceScope[] | null,
+      sourceScope: [{ id: "historical-source", name: "Historical source" }],
     };
     state.snapshot = {
       sessionId: "session-1", agentId: "agent-1", threadId: "thread-1", error: null, run: null,
       history: { status: "ready", requestId: 0, hasMore: false, nextCursor: null, error: null },
-      messages: [base, { ...base, id: "answer", role: "assistant", content: "Original answer", sourceScope: null }],
+      messages: [base,
+        { ...base, id: "answer", role: "assistant", content: "Original answer", delivery, persisted: true },
+        { ...base, id: "local", role: "assistant", content: "", delivery: "failed", errorMessage: "Rejected" },
+      ],
     };
     await act(async () => root.render(<ConversationPanel
       sessionId="session-1" avatarNode={null} heroNode={null} emptyTitle="Chat" emptyHint="Ask"
     />));
-    const retry = container.querySelector<HTMLButtonElement>('button[aria-label="Generate answer again"]')!;
-    expect(retry).toBeTruthy();
-    await act(async () => retry.click());
-    expect(state.send).toHaveBeenCalledWith("session-1", expect.objectContaining({
-      query: "Original question", sourceScope: expected,
-    }));
+    const remove = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Delete message"]');
+    expect(remove).toHaveLength(delivery === "streaming" ? 0 : 1);
+    if (delivery === "streaming") return;
+    await act(async () => remove[0].click());
+    expect(state.deleteMessage).toHaveBeenCalledWith("session-1", "answer");
   });
 });

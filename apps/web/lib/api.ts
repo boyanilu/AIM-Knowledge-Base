@@ -771,6 +771,7 @@ async function decideKnowledgeBundleImport(
       body: JSON.stringify({
         action: body.action === "create_new" ? "new" : "update",
         decision_token: current.decision_token,
+        ...(body.action === "overwrite" && body.target_source_ids ? { target_source_ids: body.target_source_ids } : {}),
         ...(body.reset_vectors ? { reset_vectors: true } : {}),
         ...(body.resume === false ? { resume: false } : {}),
       }),
@@ -1188,9 +1189,9 @@ export const api = {
     request(`/api/v1/agents/${id}/threads/${tid}`, { method: "DELETE" }),
 
   // 搜索
-  indexPcd: (sourceId: string, afterId: string | null, signal?: AbortSignal) =>
+  indexPcd: (sourceId: string, afterId: string | null, signal?: AbortSignal, buildId?: string) =>
     pcdRequest<PcdIndexResponse>("index", {
-      method: "POST", body: JSON.stringify({ source_id: sourceId, after_id: afterId }), signal,
+      method: "POST", body: JSON.stringify({ source_id: sourceId, after_id: afterId, build_id: buildId }), signal,
     }),
   searchPcd: (body: PcdSearchRequest, signal?: AbortSignal) =>
     pcdRequest<PcdSearchResponse>("search", {
@@ -1290,6 +1291,8 @@ export const api = {
   getChunk: (sourceId: string, chunkId: string, imageUrl?: string) =>
     request<{
       chunk_id: string;
+      /** Verified target in the active publication after a snapshot restore. */
+      image_url?: string | null;
       formulas?: { labels: string[]; revision: string };
       heading: string;
       content: string;

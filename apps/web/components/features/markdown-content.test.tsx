@@ -8,18 +8,35 @@ import { describe, expect, it, vi } from "vitest";
 
 import { API_BASE } from "@/lib/api";
 import { clearToken, setToken } from "@/lib/auth";
+import type { Citation } from "@/lib/types";
 import messages from "@/messages/zh-CN.json";
 import { ChunkedMarkdown, MarkdownContent } from "./markdown-content";
 
-function renderMarkdown(content: string, streaming = false) {
+function renderMarkdown(content: string, streaming = false, citations?: Citation[]) {
   return renderToStaticMarkup(
     <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
-      <MarkdownContent content={content} streaming={streaming} />
+      <MarkdownContent content={content} streaming={streaming} citations={citations} />
     </NextIntlClientProvider>,
   );
 }
 
 describe("MarkdownContent math rendering", () => {
+  it.each([
+    { content: "\\sqrt[3]{8}=2 [3]", literal: "\\sqrt[3]{8}=2", streaming: false },
+    { content: "\\sqrt [3]{8}=2 [3]", literal: "\\sqrt [3]{8}=2", streaming: false },
+    { content: "\\[3] text [3]", literal: "\\[3] text", streaming: false },
+    { content: "[3] \\(\\sqrt[3]", literal: "\\(\\sqrt[3]", streaming: true },
+    { content: "[3] $\\sqrt[3]", literal: "$\\sqrt[3]", streaming: true },
+    { content: "\\(\\sqrt[3]{8}=2\\) [3]", literal: "<mroot>", streaming: false },
+  ])("links only the prose citation in $content", ({ content, literal, streaming }) => {
+    const html = renderMarkdown(content, streaming, [
+      { n: 3, chunk_id: "c3", source_id: "src", heading: "Third source", snippet: "", score: 1 },
+    ]);
+    expect(html).toContain(literal);
+    expect(html.match(/<button\b/g)).toHaveLength(1);
+    expect(html).toContain('title="Third source">3</button>');
+  });
+
   it("renders the inline and display LaTeX used in issue #138", () => {
     const content = String.raw`行内公式：$A$。
 
@@ -286,9 +303,34 @@ $$`;
     );
   });
 
+  const reference = String.raw`See [\[IMG-1\]](#mineru-inline-p2-img-1).`;
+  const anchor = '<a id="mineru-inline-p2-img-1"></a>';
+  const caption = `${anchor}\n[IMG-1]`;
+  const spacedCaption = ` ${anchor}\r\n [IMG-1] `;
+
+  it.each([caption, spacedCaption])("links only rendered MinerU captions for %s", (figure) => {
+    const html = renderMarkdown(`${reference}\n\n${figure}`);
+    expect(html).toContain('data-mineru-image="mineru-inline-p2-img-1"');
+    expect(html).toContain("<button");
+    expect(html).not.toContain("katex");
+  });
+
+  it.each([
+    "```html\n" + caption + "\n```",
+    "~~~\n" + caption + "\n~~~",
+    "`sample\n" + caption + "\nend`",
+    `${anchor}\n\n[IMG-1]`,
+    `ordinary paragraph\n${caption}`,
+  ])("keeps MinerU labels plain when only a non-caption matches %s", (sample) => {
+    const html = renderMarkdown(`${reference}\n\n${sample}`, true);
+    expect(html).toContain("See [IMG-1].");
+    expect(html).not.toContain("data-mineru-image");
+    expect(html).not.toContain("<button");
+  });
+
   it("locates a MinerU inline figure across blocks by document and page", async () => {
     const link = String.raw`Click [\[IMG-1\]](#mineru-inline-p2-img-1) to begin.`;
-    const figure = '<a id="mineru-inline-p2-img-1"></a>\n[IMG-1]\n\n![](images/page_1_image_3.webp)';
+    const figure = spacedCaption + "\n\n![](images/page_1_image_3.webp)";
     const firstPage = figure.replace("p2-img", "p1-img").replace("page_1", "page_0");
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
@@ -311,6 +353,14 @@ $$`;
       trigger!.click();
       expect(target.scrollIntoView).toHaveBeenCalledOnce();
       expect(document.activeElement).toBe(target);
+      await React.act(() => root.render(
+        <NextIntlClientProvider locale="zh-CN" timeZone="Asia/Shanghai" messages={messages}>
+          <MarkdownContent content={figure} />
+          <ChunkedMarkdown content={`${firstPage}\n\n${"x".repeat(5000)} ${link}\n\n~~~\n${caption}\n~~~`} />
+        </NextIntlClientProvider>,
+      ));
+      expect(container.querySelector(".md-block button")).toBeNull();
+      expect(container.querySelector(".md-block")?.textContent).toContain("Click [IMG-1]");
     } finally {
       await React.act(() => root.unmount());
       container.remove();

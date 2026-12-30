@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { PcdOriginal, type PcdPreviewTarget } from "@/components/features/pcd-original";
 import { Input } from "@/components/ui/input";
 import { api, ApiError } from "@/lib/api";
+import { generateUuidV4 } from "@/lib/uuid";
 import type {
   PcdDocumentHit, PcdGrouping, PcdHit, PcdSearchRequest, PcdSearchResponse, PcdValueHit, Source,
 } from "@/lib/types";
@@ -128,10 +129,11 @@ function IndexExisting({ sourceId, clear }: { sourceId?: string; clear: () => vo
   const t = useTranslations("Pcd");
   const [status, setStatus] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [retryId, setRetryId] = React.useState<string | null>(null);
   const controller = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => controller.current?.abort(), []);
 
-  async function build() {
+  async function build(buildId: string | null) {
     if (!sourceId || busy) return;
     const request = new AbortController();
     controller.current = request;
@@ -140,23 +142,27 @@ function IndexExisting({ sourceId, clear }: { sourceId?: string; clear: () => vo
     setBusy(true);
     clear();
     try {
+      // Revisit the scope on retry. The server verifies each publication
+      // before reusing work committed after a previous response timed out.
+      buildId ??= generateUuidV4();
       do {
         setStatus(t("indexing", totals));
-        const batch = await api.indexPcd(sourceId, after, request.signal);
+        const batch = await api.indexPcd(sourceId, after, request.signal, buildId);
         if (request.signal.aborted) return;
         totals.scanned += batch.scanned;
         totals.indexed += batch.indexed;
         totals.incomplete += batch.incomplete;
         after = batch.next_id;
       } while (after);
+      setRetryId(null);
       setStatus(t("built", totals));
     } catch (e) {
-      if (!request.signal.aborted) setStatus(e instanceof Error ? e.message : t("failed"));
-    } finally {
       if (!request.signal.aborted) {
-        clear();
-        setBusy(false);
+        setRetryId(buildId);
+        setStatus(e instanceof Error ? e.message : t("failed"));
       }
+    } finally {
+      if (!request.signal.aborted) setBusy(false);
     }
   }
 
@@ -165,9 +171,14 @@ function IndexExisting({ sourceId, clear }: { sourceId?: string; clear: () => vo
       <summary className="w-fit cursor-pointer">{t("build")}</summary>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <p className="mr-auto">{t("buildHint")}</p>
-        <Button type="button" size="sm" variant="outline" disabled={!sourceId || busy} onClick={() => void build()}>
-          {busy && <Loader2 className="animate-spin" />}{t("index")}
+        <Button type="button" size="sm" variant="outline" disabled={!sourceId || busy} onClick={() => void build(retryId)}>
+          {busy && <Loader2 className="animate-spin" />}{retryId ? t("retryIndex") : t("index")}
         </Button>
+        {retryId && !busy && (
+          <Button type="button" size="sm" variant="outline" onClick={() => void build(null)}>
+            {t("restartIndex")}
+          </Button>
+        )}
         {status && <p role="status" className="w-full">{status}</p>}
       </div>
     </details>
@@ -362,7 +373,11 @@ export function PcdSearch({ initialIdentifier, scope, sources, onBack }: Props) 
           </Button>
         </div>
       </form>
-      <IndexExisting key={selection} sourceId={sourceIds?.length === 1 ? sourceIds[0] : undefined} clear={clearResults} />
+      <IndexExisting
+        key={sourceIds?.length === 1 ? sourceIds[0] : ""}
+        sourceId={sourceIds?.length === 1 ? sourceIds[0] : undefined}
+        clear={clearResults}
+      />
       <div ref={list} className="space-y-3" aria-live="polite" aria-busy={busy}>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {busy && <p role="status" className="text-sm text-muted-foreground">{t("loading")}</p>}

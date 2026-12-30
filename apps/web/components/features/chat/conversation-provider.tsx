@@ -289,5 +289,21 @@ export function useConversationComposer(sessionId: string) {
     [sessionId, store],
   );
 
-  return { ...draft, setInput, setScoped, setImages, setHistoryImage, setWebEnabled };
+  const acceptDraft = React.useCallback((submittedText: string) => {
+    store.update(sessionId, (current) => {
+      const images = current.images.filter((image) => {
+        if (!draft.images.includes(image)) return true;
+        URL.revokeObjectURL(image.url);
+        return false;
+      });
+      return {
+        ...current,
+        input: current.input === submittedText ? "" : current.input,
+        images,
+        historyImage: current.historyImage === draft.historyImage ? undefined : current.historyImage,
+      };
+    });
+  }, [draft.historyImage, draft.images, sessionId, store]);
+
+  return { ...draft, setInput, setScoped, setImages, setHistoryImage, setWebEnabled, acceptDraft };
 }

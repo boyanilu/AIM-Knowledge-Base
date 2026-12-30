@@ -74,6 +74,36 @@ function button(label: string) {
   return container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 }
 
+it.each([96, 97, 101])("pages through %i threads and refreshes conversation activity", async (count) => {
+  const rows = Array.from({ length: count }, (_, index) => ({
+    id: String(index), agent_id: "agent", title: "Thread " + index,
+    created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+  }));
+  vi.mocked(api.listThreads).mockImplementation(async (_, { limit = 100, offset = 0 } = {}) => {
+    if (limit > 100) throw new Error("Invalid page size");
+    return rows.slice(offset, offset + limit);
+  });
+  let sidebar!: ReturnType<typeof useApp>;
+  function ThreadProbe() {
+    sidebar = useApp();
+    return null;
+  }
+  await visit("/chat", <ThreadProbe />);
+  for (let i = 0; sidebar.hasMoreThreads && i < 20; i++) {
+    await act(async () => sidebar.loadMoreThreads());
+  }
+  expect(sidebar.hasMoreThreads).toBe(false);
+  expect(sidebar.threads).toEqual(rows);
+  if (count < 97) return;
+
+  const [active] = rows.splice(96, 1);
+  rows.unshift({ ...active, updated_at: "2026-01-03T00:00:00Z" });
+  rows[2] = { ...rows[2], title: "Renamed" };
+  await act(async () => sidebar.refreshThreads());
+  expect(sidebar.threads).toEqual(rows);
+  expect(sidebar.threads[0].id).toBe("96");
+});
+
 it("shows one knowledge base title and keeps it in the header when the sidebar collapses", async () => {
   await visit("/chat");
   const title = messages.Metadata.productName;

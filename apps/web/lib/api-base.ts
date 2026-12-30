@@ -36,6 +36,7 @@ export function resolveApiBase(configured?: string): string {
 
 // Global error listeners can run before the storage gate has finished.
 let verifiedBase: string | undefined;
+let latestCheck = 0;
 
 export function canReportErrors(base: string) {
   return !process.env.NEXT_PUBLIC_AIM_EDITION || verifiedBase === base;
@@ -43,18 +44,23 @@ export function canReportErrors(base: string) {
 
 /** Check the target without a cookie or a bearer token before loading the library. */
 export async function matchesEdition(base: string, expected: string): Promise<boolean> {
+  return await checkEdition(base, expected) === "match";
+}
+
+export async function checkEdition(base: string, expected: string): Promise<"match" | "mismatch" | "unavailable"> {
+  const check = ++latestCheck;
   verifiedBase = undefined;
   try {
     const response = await fetch(`${base}/api/v1/system/health`, {
       credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(5000),
     });
-    if (!response.ok) return false;
+    if (!response.ok) return "unavailable";
     const health = await response.json();
     const matches = health.status === "ok" && health.edition === expected && Array.isArray(health.features)
       && (PCD_ENABLED ? health.features.length === 1 && health.features[0] === "pcd" : health.features.length === 0);
-    if (matches && expected === process.env.NEXT_PUBLIC_AIM_EDITION) verifiedBase = base;
-    return matches;
+    if (matches && check === latestCheck && expected === process.env.NEXT_PUBLIC_AIM_EDITION) verifiedBase = base;
+    return matches ? "match" : "mismatch";
   } catch {
-    return false;
+    return "unavailable";
   }
 }

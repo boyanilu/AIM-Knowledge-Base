@@ -9,14 +9,15 @@ import { toolArgumentsPreview } from "@/lib/agent-run-activity";
 import { api } from "@/lib/api";
 import { getDiagnosticsStore } from "@/lib/diagnostics";
 import { notifySourceProvisioned } from "@/lib/document-events";
-import type { ConversationMessage } from "@/lib/conversation-runtime";
+import { conversationSourceLimit, type ConversationMessage } from "@/lib/conversation-runtime";
 import { parsePetDraft, PET_DRAFT_EVENT, PET_DRAFT_KEY } from "@/lib/pet-events";
 import { formatTokenCount, relativeTime } from "@/lib/format";
 import {
   isComposerCompositionKeyEvent,
   shouldSubmitAfterEnter,
 } from "@/lib/composer-keyboard";
-import type { Citation, MessageSourceScope, Source } from "@/lib/types";
+import type { Citation, Source } from "@/lib/types";
+import { clientErrorMessage } from "@/i18n/client-errors";
 import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/clipboard";
 import { useApp } from "@/components/features/app-shell";
@@ -208,6 +209,8 @@ export function ConversationPanel({
   const locale = useLocale();
   const resolvedPlaceholder = placeholder ?? t("defaultPlaceholder");
   const { capabilities } = useApp();
+  const sourceLimit = conversationSourceLimit(capabilities?.search_source_candidate_limit);
+  const sourceLimitMessage = clientErrorMessage("sourceLimit", { count: sourceLimit }, locale);
   const runtime = useConversationRuntime();
   const session = useConversationSession(sessionId);
   const detailPanel = useDetailPanel();
@@ -222,9 +225,9 @@ export function ConversationPanel({
     setScoped,
     webEnabled,
     setWebEnabled,
+    acceptDraft,
   } =
     useConversationComposer(sessionId);
-  const imagesRef = React.useRef(images);
   const [sources, setSources] = React.useState<Source[]>([]);
   const [mentionOpen, setMentionOpen] = React.useState(false);
   const [mentionIdx, setMentionIdx] = React.useState(0);
@@ -244,7 +247,7 @@ export function ConversationPanel({
   const bottomRef = React.useRef<HTMLDivElement>(null);
   const lastScrollAt = React.useRef(0);
   const followOutputRef = React.useRef(true);
-  const sendRef = React.useRef<(text: string, sourceScope?: MessageSourceScope[] | null) => void>(() => {});
+  const sendRef = React.useRef<(text: string) => void>(() => {});
   const lastDraftPromptRef = React.useRef<number | null>(null);
 
   if (!session) throw new Error(t("sessionMissing", { id: sessionId }));
@@ -295,10 +298,6 @@ export function ConversationPanel({
     return () => window.cancelAnimationFrame(frame);
   }, [active, draftPrompt, setInput]);
 
-  React.useEffect(() => {
-    imagesRef.current = images;
-  }, [images]);
-
   const mentionQuery = React.useMemo(() => {
     if (!mentionOpen) return "";
     const at = input.lastIndexOf("@");
@@ -317,8 +316,12 @@ export function ConversationPanel({
 
   const selectMention = React.useCallback(
     (src: { id: string; name: string }) => {
+      if (scoped.length >= sourceLimit && !scoped.some((item) => item.id === src.id)) {
+        toast.error(sourceLimitMessage);
+        return;
+      }
       setScoped((p) =>
-        p.some((x) => x.id === src.id) ? p : [...p, { id: src.id, name: src.name }],
+        p.length >= sourceLimit || p.some((x) => x.id === src.id) ? p : [...p, { id: src.id, name: src.name }],
       );
       setInput((v) => {
         const at = v.lastIndexOf("@");
@@ -327,14 +330,14 @@ export function ConversationPanel({
       setMentionOpen(false);
       textareaRef.current?.focus();
     },
-    [setInput, setScoped],
+    [scoped, setInput, setScoped, sourceLimit, sourceLimitMessage],
   );
   const toggleTranscriptSteps = React.useCallback(
     () => setStepsCollapsed((value) => !value),
     [],
   );
-  sendRef.current = (text, sourceScope) => {
-    void send(text, sourceScope);
+  sendRef.current = (text) => {
+    void send(text);
   };
 
   React.useEffect(() => {
@@ -472,7 +475,8 @@ export function ConversationPanel({
       message,
       previousUser,
     }: ConversationMessageRenderContext<ConversationMessage>) => {
-      const canMutate = message.role === "assistant" && !streaming;
+      const canMutate = message.role === "assistant" && !streaming
+        && message.delivery !== "streaming" && message.delivery !== "pending";
       return (
         <>
           <MessageActions
@@ -481,21 +485,19 @@ export function ConversationPanel({
             citations={message.citations}
             createdAt={message.createdAt}
             retryImages={!!previousUser?.attachments.length}
-            onRetry={canMutate && previousUser
-              ? previousUser.attachments.length
-                ? () => {
-                    followOutputRef.current = true;
-                    setStepsCollapsed(false);
-                    void runtime.retry(sessionId, message.id).catch((error) => {
-                      toast.error(error instanceof Error ? error.message : t("historyImageUnavailable"));
-                    });
-                  }
-                : previousUser.content
-                  ? () => sendRef.current(previousUser.content, previousUser.sourceScope)
-                  : undefined
+            onRetry={canMutate && (message.replyToId || previousUser?.attachments.length || previousUser?.content)
+              ? () => {
+                  followOutputRef.current = true;
+                  setStepsCollapsed(false);
+                  void runtime.retry(sessionId, message.id, {
+                    fallbackScope: scoped, webEnabled, sourceLimit,
+                  }).catch((error) => {
+                    toast.error(error instanceof Error ? error.message : t("connectionInterrupted"));
+                  });
+                }
               : undefined}
             onDelete={
-              canMutate && message.delivery === "persisted"
+              canMutate && message.id && (message.delivery === "persisted" || message.persisted)
                 ? () => void deleteTranscriptMessage(message.id)
                 : undefined
             }
@@ -507,7 +509,7 @@ export function ConversationPanel({
         </>
       );
     },
-    [deleteTranscriptMessage, handleTranscriptCitation, runtime, sessionId, showPromptPreview, streaming, t],
+    [deleteTranscriptMessage, handleTranscriptCitation, runtime, scoped, sessionId, showPromptPreview, sourceLimit, streaming, t, webEnabled],
   );
 
   const transcriptLive = session.run
@@ -560,6 +562,10 @@ export function ConversationPanel({
     try {
       const knownNames = new Set(["对话上传", "Chat uploads", t("chatUploads")]);
       let src = sources.find((source) => knownNames.has(source.name));
+      if (scoped.length >= sourceLimit && !scoped.some((item) => item.id === src?.id)) {
+        toast.error(sourceLimitMessage);
+        return;
+      }
       if (!src) {
         src = await api.createSource({
           name: t("chatUploads"),
@@ -569,7 +575,8 @@ export function ConversationPanel({
         setSources((p) => [...p, src!]);
       }
       await api.uploadDocument(src.id, f);
-      setScoped((p) => (p.some((x) => x.id === src!.id) ? p : [...p, { id: src!.id, name: src!.name }]));
+      setScoped((p) => (p.length >= sourceLimit || p.some((x) => x.id === src!.id)
+        ? p : [...p, { id: src!.id, name: src!.name }]));
       toast.success(t("documentAdded"));
     } catch {
       toast.error(t("documentUploadFailed"));
@@ -606,12 +613,16 @@ export function ConversationPanel({
     });
   }
 
-  async function send(text?: string, sourceScope?: MessageSourceScope[] | null, fromComposer = false) {
+  async function send(text?: string, fromComposer = false) {
     const query = (text ?? input).trim();
-    const pendingImages = images;
+    const pendingImages = fromComposer ? images : [];
     const selectedImage = fromComposer ? historyImage : undefined;
-    const selectedScope = (sourceScope ?? scoped).map((source) => ({ ...source }));
+    const selectedScope = scoped.map((source) => ({ ...source }));
     if ((!query && pendingImages.length === 0 && !selectedImage) || uploadingRef.current) return;
+    if (selectedScope.length > sourceLimit) {
+      toast.error(sourceLimitMessage);
+      return;
+    }
     if (selectedImage && (pendingImages.length || !messages.some((message) =>
       message.role === "user" && message.id === selectedImage.messageId
       && message.attachments[selectedImage.index - 1]?.id === selectedImage.attachmentId
@@ -646,6 +657,7 @@ export function ConversationPanel({
         ...(selectedImage ? { historyMessageId: selectedImage.messageId } : {}),
         sourceScope: selectedScope,
         webEnabled,
+        onAccepted: fromComposer ? () => acceptDraft(text ?? input) : undefined,
       });
 
       // send 在首次 await 前就登记 run；未登记表示被全局并发边界拒绝，保留草稿。
@@ -654,11 +666,6 @@ export function ConversationPanel({
         return;
       }
 
-      setInput("");
-      imagesRef.current = [];
-      setImages([]);
-      if (selectedImage) setHistoryImage();
-      pendingImages.forEach((image) => URL.revokeObjectURL(image.url));
       setStepsCollapsed(false);
       followOutputRef.current = true;
 
@@ -734,7 +741,7 @@ export function ConversationPanel({
       window.requestAnimationFrame(() => {
         const valueAfter = textareaRef.current?.value;
         if (valueAfter === undefined) return;
-        if (shouldSubmitAfterEnter(valueBefore, valueAfter)) send(valueAfter, undefined, true);
+        if (shouldSubmitAfterEnter(valueBefore, valueAfter)) send(valueAfter, true);
       });
     }
   }
@@ -923,6 +930,9 @@ export function ConversationPanel({
                   query: mentionQuery ? t("querySuffix", { query: mentionQuery }) : "",
                 })}
               </p>
+              {scoped.length >= sourceLimit && (
+                <p className="px-2 py-1.5 text-xs text-muted-foreground">{sourceLimitMessage}</p>
+              )}
               {mentionMatches.length === 0 && (
                 <p className="px-2 py-1.5 text-xs text-muted-foreground">{t("noMatchingSources")}</p>
               )}
@@ -933,10 +943,11 @@ export function ConversationPanel({
                     key={src.id}
                     type="button"
                     data-idx={i}
+                    disabled={!on && scoped.length >= sourceLimit}
                     onMouseEnter={() => setMentionIdx(i)}
                     onClick={() => selectMention(src)}
                     className={cn(
-                      "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none transition-colors",
+                      "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none transition-colors disabled:opacity-50",
                       i === mentionIdx ? "bg-muted" : "hover:bg-muted/60",
                     )}
                   >
@@ -1165,7 +1176,7 @@ export function ConversationPanel({
             ) : (
               <Button
                 size="icon"
-                onClick={() => send(undefined, undefined, true)}
+                onClick={() => send(undefined, true)}
                 disabled={submitting || (!input.trim() && images.length === 0 && !historyImage)}
                 title={t("send")}
                 className="size-8 rounded-full shadow-none disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"

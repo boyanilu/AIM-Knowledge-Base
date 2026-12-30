@@ -616,10 +616,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }, []);
 
-  const loadThreadLimit = React.useCallback(async (targetAgent: Agent, limit: number) => {
+  const loadThreadLimit = React.useCallback(async (targetAgent: Agent, limit: number, prefix: Thread[] = []) => {
     const requestId = ++threadRequestIdRef.current;
-    const page = await api.listThreads(targetAgent.id, { limit: limit + 1 });
-    if (requestId !== threadRequestIdRef.current) return;
+    const page = [...prefix];
+    let restarted = false;
+    while (page.length <= limit) {
+      // Re-read the boundary item in case a follow-up moved an older thread.
+      const overlap = page.length ? 1 : 0;
+      const offset = page.length - overlap;
+      const size = Math.min(100, limit + 1 - offset);
+      const rows = await api.listThreads(targetAgent.id, { limit: size, offset });
+      if (requestId !== threadRequestIdRef.current) return;
+      if (overlap && rows[0]?.id !== page.at(-1)?.id) {
+        if (restarted) throw new Error("Thread order changed during pagination");
+        restarted = true;
+        page.length = 0;
+        continue;
+      }
+      page.push(...rows.slice(overlap));
+      if (rows.length < size) break;
+    }
 
     const visible = page.slice(0, limit);
     const expanded = limit > SIDEBAR_THREADS_PAGE_SIZE && visible.length > SIDEBAR_THREADS_PAGE_SIZE;
@@ -647,7 +663,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     loadingMoreThreadsRef.current = true;
     setLoadingMoreThreads(true);
     try {
-      await loadThreadLimit(agent, nextLimit);
+      await loadThreadLimit(agent, nextLimit, threads);
     } catch (error) {
       if (threadLimitRef.current === nextLimit) threadLimitRef.current = previousLimit;
       throw error;
@@ -655,7 +671,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       loadingMoreThreadsRef.current = false;
       setLoadingMoreThreads(false);
     }
-  }, [agent, loadThreadLimit]);
+  }, [agent, loadThreadLimit, threads]);
 
   const collapseThreads = React.useCallback(() => {
     threadRequestIdRef.current += 1;
@@ -842,6 +858,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     >
       <OctxExportProvider>
         <SearchProvider
+          draftOwner={user.id + "/" + agent.id}
           defaultStrategy={
             isSearchStrategy(capabilities?.search_strategy)
               ? capabilities.search_strategy

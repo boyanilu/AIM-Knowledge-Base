@@ -6,7 +6,7 @@ import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { api } from "@/lib/api";
-import type { PcdHit, PcdSearchResponse, Source } from "@/lib/types";
+import type { PcdHit, PcdIndexResponse, PcdSearchResponse, Source } from "@/lib/types";
 import messages from "@/messages/zh-CN.json";
 import { PcdSearch } from "./pcd-search";
 
@@ -136,4 +136,52 @@ it("cancels stale responses and only rebuilds one explicitly selected source in 
   await act(async () => button().click());
   expect(index.mock.calls.map(([id, cursor]) => [id, cursor])).toEqual([["s", null], ["s", "cursor"]]);
   expect(container.textContent).toContain("已检查 11 份 PDF，索引了 3 份 PCD，1 份需复核");
+});
+
+function indexButton(label: string) {
+  return Array.from(container.querySelectorAll("button")).find(button => button.textContent === label)!;
+}
+
+it.each(["success", "failure"])("keeps results and in-flight searches made after a build starts on %s", async outcome => {
+  const form = await render();
+  let finishBuild!: () => void;
+  vi.spyOn(api, "indexPcd").mockReturnValue(new Promise<PcdIndexResponse>((resolve, reject) => {
+    finishBuild = () => outcome === "failure"
+      ? reject(new Error("offline"))
+      : resolve({ scanned: 1, indexed: 1, incomplete: 0, next_id: null });
+  }));
+  let finishSearch!: (result: PcdSearchResponse) => void;
+  const search = vi.spyOn(api, "searchPcd").mockResolvedValueOnce(response)
+    .mockReturnValueOnce(new Promise((resolve) => { finishSearch = resolve; }));
+  await act(async () => indexButton(t.index).click());
+  await act(async () => form.requestSubmit());
+  expect(container.querySelectorAll("article")).toHaveLength(1);
+  await act(async () => form.requestSubmit());
+  await act(async () => finishBuild());
+  expect(container.querySelectorAll("article")).toHaveLength(1);
+  expect(search.mock.calls[1][1]?.aborted).toBe(false);
+  await act(async () => finishSearch({ ...response, group_by: "row", hits: [hit, { ...hit, row_no: 2 }] }));
+  expect(container.querySelectorAll("article")).toHaveLength(2);
+});
+
+it("rechecks the full publication scope with the same build ID on retry and a new ID on restart", async () => {
+  await render();
+  const first = { scanned: 10, indexed: 10, incomplete: 0, next_id: "cursor" };
+  const index = vi.spyOn(api, "indexPcd")
+    .mockResolvedValueOnce(first).mockRejectedValueOnce(new Error("timeout"))
+    .mockResolvedValueOnce(first).mockRejectedValueOnce(new Error("timeout"))
+    .mockResolvedValueOnce(first).mockResolvedValueOnce({ ...first, next_id: null });
+  await act(async () => indexButton(t.index).click());
+  expect(container.textContent).toContain("timeout");
+  await act(async () => indexButton(t.retryIndex).click());
+  const buildId = index.mock.calls[0][3];
+  expect(buildId).toBeTruthy();
+  expect(index.mock.calls.map(([, cursor, , id]) => [cursor, id])).toEqual([
+    [null, buildId], ["cursor", buildId], [null, buildId], ["cursor", buildId],
+  ]);
+  await act(async () => indexButton(t.restartIndex).click());
+  expect(index.mock.calls[4][3]).not.toBe(buildId);
+  expect(index.mock.calls[4][3]).toBe(index.mock.calls[5][3]);
+  expect(container.textContent).toContain("已检查 20 份 PDF，索引了 20 份 PCD");
+  expect(container.textContent).not.toContain(t.retryIndex);
 });

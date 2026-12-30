@@ -648,7 +648,9 @@
   /* The floating assistant would otherwise cover the outer layer inputs on phones. */
   @media (max-width: 767px) {
     body:has([data-pcd-search]) .sag-pet-shell[data-pet-mode="normal"] {
-      display: none;
+      /* Resize handling needs the actual width and height while hidden. */
+      visibility: hidden;
+      pointer-events: none;
     }
   }
 

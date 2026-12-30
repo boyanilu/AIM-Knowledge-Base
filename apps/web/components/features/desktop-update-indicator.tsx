@@ -11,16 +11,13 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
 
-import type { SagDesktopUpdateState } from "@/lib/desktop-bridge";
+import type { SagDesktopBridge, SagDesktopUpdateState } from "@/lib/desktop-bridge";
 
 export type DesktopUpdateState = SagDesktopUpdateState;
 
-export interface DesktopUpdateBridge {
-  getUpdateState(): Promise<DesktopUpdateState>;
-  downloadUpdate(version: string): Promise<{ started: boolean }>;
-  installUpdate(version: string): Promise<{ started: boolean }>;
-  onUpdateState(listener: (state: DesktopUpdateState) => void): () => void;
-}
+export type DesktopUpdateBridge = Pick<SagDesktopBridge,
+  "getUpdateState" | "downloadUpdate" | "installUpdate" | "onUpdateState"
+>;
 
 export function connectDesktopUpdater(
   bridge: DesktopUpdateBridge,
@@ -125,10 +122,14 @@ export function DesktopUpdateIndicator() {
     actionPending.current = true;
     setBusy(true);
     try {
-      const result = operation === "download"
-        ? await bridge.downloadUpdate(version)
-        : await bridge.installUpdate(version);
-      if (!result.started) toast.error(t(operation === "download" ? "downloadUnavailable" : "installUnavailable"));
+      if (operation === "download") {
+        if (!(await bridge.downloadUpdate(version)).started) toast.error(t("downloadUnavailable"));
+      } else {
+        const result = await bridge.installUpdate(version);
+        if (!result.started && result.reason !== "cancelled") {
+          toast.error(t(result.reason === "failed" ? "installFailed" : "installUnavailable"));
+        }
+      }
     } catch {
       toast.error(t(operation === "download" ? "downloadFailed" : "installFailed"));
     } finally {

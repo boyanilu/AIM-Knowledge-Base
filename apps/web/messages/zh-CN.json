@@ -446,6 +446,8 @@
   },
   "UploadZone": {
     "unsupportedType": "{name}：不支持的文件类型",
+    "emptyFile": "{name} 是空文件",
+    "missingName": "缺少文件名",
     "fileTooLarge": "{name}：超过单文件 {maxMb, number}MB 上限",
     "fileFailed": "{name}：{error}",
     "uploadFailed": "上传失败",
@@ -481,8 +483,8 @@
     "conflictsResolved": "所有冲突文件均已决定。",
     "skip": "跳过",
     "addAnyway": "仍然添加",
-    "skipAll": "全部跳过",
-    "addAllAnyway": "全部仍然添加",
+    "skipAll": "跳过已选的待决定项",
+    "addAllAnyway": "添加已选的待决定项",
     "finalConfirmation": "最终确认",
     "confirmDescription": "只会上传这 {count, number} 个已确认文件。",
     "uploadCount": "上传 {count, number} 个文件",
@@ -504,6 +506,7 @@
     "rejection": {
       "unsupported_type": "不支持的文件类型",
       "file_too_large": "文件过大",
+      "empty_file": "文件为空",
       "missing_name": "缺少文件名"
     }
   },
@@ -686,6 +689,8 @@
     "resumeHint": "已匹配相同的 ZIP，将从已保存的位置继续。取消勾选可从头导入。",
     "restartHint": "本次将从头导入。",
     "resumeAction": "上次选择了“{action}”。选择相同的导入方式可继续。",
+    "resumeTargets": "选择与上次相同的覆盖目标可继续导入。更改目标会从头导入。",
+    "previousTarget": "（上次选择）",
     "resumeWithReset": "上次勾选了“重置向量”。再次勾选可继续导入。",
     "resumeWithoutReset": "取消勾选“重置向量”可继续上次的导入。",
     "resumeImport": "继续导入",
@@ -754,6 +759,8 @@
     "resetVectors": "重置向量",
     "resetVectorsHint": "使用当前模型重新生成所有导入信源的文本、图谱和可索引图片向量。",
     "conflictTitle": "检测到 {count, number} 个信源冲突",
+    "chooseConflictTargets": "部分信源无法唯一匹配。如需覆盖，请为每一项选择本地信源或新建，然后选择“覆盖更新已有信源”。同一本地信源只能选择一次。",
+    "chooseConflictTarget": "请选择覆盖目标或新建",
     "conflictDescription": "将覆盖以下 {count, number} 个已有信源；包内其余信源将新建。",
     "decisionLegend": "选择导入方式",
     "createNew": "创建为新信源",
@@ -1741,8 +1748,10 @@
     "build": "为已有文件建立索引",
     "buildHint": "上方选择一个知识库后，可从已发布的 PDF 和解析结果重建 PCD 索引。扫描件需先用 MinerU 解析。",
     "index": "建立索引",
+    "retryIndex": "核对进度并重试",
+    "restartIndex": "从头重建",
     "indexing": "正在建立索引，已检查 {scanned, number} 份 PDF…",
-    "built": "已检查 {scanned, number} 份 PDF，索引了 {indexed, number} 份 PCD，{incomplete, number} 份需复核。",
+    "built": "已检查 {scanned, number} 份 PDF，索引了 {indexed, number} 份 PCD，{incomplete, number} 份需复核。重新查询可查看最新结果。",
     "invalid": "请检查编号和厚度。厚度须为正数，最多三位小数，完整叠层的厚度之和须等于总厚度。",
     "previous": "上一页",
     "next": "下一页"
@@ -1806,6 +1815,7 @@
     "graphView": "图谱视图",
     "viewToggleHint": "当前为{current}，点击切换为{next}",
     "loadMoreFailed": "补充结果失败：{error}",
+    "sourceUnavailable": "无法确认信源 {name}。请重试，或移除该信源后重新选择搜索范围。",
     "retry": "重试",
     "loading": "加载中…",
     "showMoreResults": "显示更多结果",
@@ -1907,8 +1917,8 @@
       "download": "下载",
       "downloadFailed": "下载失败",
       "unsupported": "该文件类型暂不支持预览，可下载查看。",
-      "octxTitle": "此文档来自 OCTX 数据包",
-      "octxDescription": "数据包包含解析后的内容，但未包含原始 PDF 文件，因此无法预览或下载原文件。",
+      "octxTitle": "此文档仅有解析稿",
+      "octxDescription": "导入的数据包未包含原文件，无法预览或下载原件。你可以查看解析后的内容。",
       "viewParsed": "查看解析内容"
     },
     "parsed": {
@@ -2141,6 +2151,7 @@
       "noEventEntities": "这个事件暂未抽取到关联实体"
     },
     "accumulation": {
+      "snapshotChanged": "信源已有更新，当前图谱已保留。请重新展开节点以获取最新关联。",
       "noNewEvidence": "这一批线索已在当前图谱中，没有新增事件"
     },
     "timeline": {
@@ -2377,6 +2388,8 @@
     "requested": "请求模式：{mode}",
     "actual": "实际模式：{mode}",
     "coarse": "粗排",
+    "partialVector": "部分信源使用向量检索。",
+    "llmFallback": "未完成大模型精排的信源已返回粗排结果。",
     "jevFallback": "本次未完成 JEV 精排，已返回粗排结果。",
     "partial": "部分结果：部分信源未完成检索。"
   },

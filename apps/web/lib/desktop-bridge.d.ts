@@ -40,7 +40,7 @@ export interface SagDesktopBridge {
   checkForUpdates(): Promise<{ supported: boolean }>;
   getUpdateState(): Promise<SagDesktopUpdateState>;
   downloadUpdate(version: string): Promise<{ started: boolean }>;
-  installUpdate(version: string): Promise<{ started: boolean }>;
+  installUpdate(version: string): Promise<{ started: boolean; reason?: "cancelled" | "unavailable" | "failed" }>;
   getDiagnosticsInfo(): Promise<SagDesktopDiagnosticsInfo>;
   onUpdateState(
     listener: (state: SagDesktopUpdateState) => void,

@@ -62,23 +62,25 @@ export function RetrievalTestDialog({
   ).map((item) => item.value);
   const fallbackA: SearchStrategy =
     enabledStrategies[0] ?? DEFAULT_SEARCH_STRATEGY;
-  const fallbackB: SearchStrategy =
-    enabledStrategies.find((value) => value !== fallbackA) ??
-    fallbackA;
 
   const [query, setQuery] = React.useState("");
   const [topK, setTopK] = React.useState(8);
   const [compareRequested, setCompare] = React.useState(false);
   const canCompare = enabledStrategies.length > 1;
   const compare = canCompare && compareRequested;
-  const [strategyA, setStrategyA] = React.useState<SearchStrategy>(fallbackA);
-  const [strategyB, setStrategyB] = React.useState<SearchStrategy>(fallbackB);
+  const [preferredA, setStrategyA] = React.useState<SearchStrategy>(fallbackA);
+  const [preferredB, setStrategyB] = React.useState<SearchStrategy>(enabledStrategies[1] ?? fallbackA);
+  const strategyA = enabledStrategies.includes(preferredA) ? preferredA : fallbackA;
+  const strategyB = enabledStrategies.includes(preferredB) && preferredB !== strategyA
+    ? preferredB
+    : enabledStrategies.find((strategy) => strategy !== strategyA) ?? strategyA;
   const [judge, setJudge] = React.useState(true);
   const [results, setResults] = React.useState<Section[] | null>(null);
   const [resultStats, setResultStats] = React.useState<Record<string, unknown>>({});
   const [compareResults, setCompareResults] =
     React.useState<EvalCompareResponse | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const request = React.useRef<AbortController | null>(null);
 
   React.useEffect(() => {
     if (!open) return;
@@ -86,22 +88,24 @@ export function RetrievalTestDialog({
     setResultStats({});
     setCompareResults(null);
     setQuery("");
-  }, [open]);
+    setBusy(false);
+    return () => { request.current?.abort(); };
+  }, [open, sourceId]);
 
   React.useEffect(() => {
-    if (!open) return;
-    setStrategyA(fallbackA);
-    setStrategyB(fallbackB);
-  }, [open, fallbackA, fallbackB]);
+    if (!canCompare) setCompare(false);
+  }, [canCompare]);
 
   async function run(e?: React.FormEvent) {
     e?.preventDefault();
-    if (!query.trim()) return;
+    if (!query.trim() || busy) return;
     if (compare && strategyA === strategyB) {
       toast.error(t("sameStrategyError"));
       return;
     }
     setBusy(true);
+    const controller = new AbortController();
+    request.current = controller;
     try {
       if (compare) {
         const response = await api.evalCompare({
@@ -110,7 +114,8 @@ export function RetrievalTestDialog({
           top_k: topK,
           strategies: [strategyA, strategyB],
           judge,
-        });
+        }, controller.signal);
+        if (controller.signal.aborted) return;
         setCompareResults(response);
         setResults(null);
       } else {
@@ -118,21 +123,22 @@ export function RetrievalTestDialog({
           query,
           source_ids: [sourceId],
           top_k: topK,
-        });
+        }, controller.signal);
+        if (controller.signal.aborted) return;
         setResults(response.sections);
         setResultStats(response.stats);
         setCompareResults(null);
       }
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : t("failed"));
+      if (!controller.signal.aborted) toast.error(err instanceof ApiError ? err.message : t("failed"));
     } finally {
-      setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={cn("max-w-2xl", compare && "max-w-5xl")}>
+      <DialogContent className={cn("max-w-2xl", (compare || compareResults) && "max-w-5xl")}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <FlaskConical className="size-4 text-foreground" />
@@ -222,7 +228,7 @@ export function RetrievalTestDialog({
           )}
         </form>
 
-        {!compare && results && (
+        {results && (
           <div className="flex flex-col gap-2">
             <RetrievalStatus stats={resultStats} />
             <SingleColumn
@@ -234,7 +240,7 @@ export function RetrievalTestDialog({
           </div>
         )}
 
-        {compare && compareResults && (
+        {compareResults && (
           <CompareColumns
             data={compareResults}
             sectionLabel={t("section")}
@@ -277,8 +283,8 @@ function StrategyPicker({
       <Select
         value={value}
         onValueChange={(next) => {
-          const strategy = next as SearchStrategy;
-          if (disabledMap[strategy]) return;
+          const strategy = SEARCH_STRATEGIES.find((entry) => entry.value === next)?.value;
+          if (!strategy || disabledMap[strategy] || strategy === otherValue) return;
           onChange(strategy);
         }}
       >

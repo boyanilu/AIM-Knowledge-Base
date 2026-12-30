@@ -15,6 +15,7 @@ import {
   viewForStorageBootstrap,
 } from "@/lib/storage-bootstrap";
 import type { StorageBootstrapStatus } from "@/lib/types";
+import { SearchProvider, useSearchWorkspace } from "./search/search-provider";
 import {
   StorageBootstrapGate,
   StorageBootstrapGateView,
@@ -150,6 +151,45 @@ afterEach(() => {
 });
 
 describe("storage bootstrap state", () => {
+  it.each(["503", "offline", "mismatch"])("restores a search draft only after rechecking the edition (%s)", async (failure) => {
+    vi.stubEnv("NEXT_PUBLIC_AIM_EDITION", "b");
+    const load = vi.spyOn(api, "storageBootstrap").mockResolvedValue(status("ready"));
+    const health = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ status: "ok", edition: "b", features: [] }));
+    if (failure === "offline") health.mockRejectedValueOnce(new Error("offline"));
+    else if (failure === "503") health.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    else health.mockResolvedValueOnce(Response.json({ status: "ok", edition: "a", features: [] }));
+    health.mockResolvedValueOnce(Response.json({ status: "ok", edition: "b", features: [] }));
+    function SearchInput() {
+      const { query, setQuery } = useSearchWorkspace();
+      return <input value={query} onChange={(event) => setQuery(event.target.value)} />;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const render = (locale: "zh-CN" | "en-US") => act(async () => root.render(
+      <NextIntlClientProvider locale={locale} timeZone="UTC" messages={messages}>
+        <StorageBootstrapGate>
+          <SearchProvider defaultStrategy="vector"><SearchInput /></SearchProvider>
+        </StorageBootstrapGate>
+      </NextIntlClientProvider>,
+    ));
+    try {
+      await render("zh-CN");
+      await enterLoginName(container, "A1");
+      await render("en-US");
+      expect(container.querySelector("input")).toBeNull();
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        failure === "mismatch" ? "已停止连接" : messages.StorageBootstrap.loadFailed,
+      );
+      expect(load).toHaveBeenCalledOnce();
+      await click(button(container, "重试"));
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(container.querySelector("input")?.value).toBe("A1");
+    } finally {
+      await unmount(root, container);
+    }
+  });
+
   it("keeps the existing login private until the expected edition responds on retry", async () => {
     vi.stubEnv("NEXT_PUBLIC_AIM_EDITION", "b");
     setToken("edition-b-session");

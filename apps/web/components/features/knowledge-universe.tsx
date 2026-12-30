@@ -263,6 +263,7 @@ export function KnowledgeUniverse({
   const observedManifestRef = React.useRef(false);
   const manifestVersionRef = React.useRef<string | null>(null);
   const timelineRequestRef = React.useRef<SourceTimelineRequest | null>(null);
+  const timelineIntentRef = React.useRef(0);
   const timelinePageLoaderRef = React.useRef<((
     sourceId: string,
     cause: SourceTimelineLoadCause,
@@ -622,13 +623,9 @@ export function KnowledgeUniverse({
     activation: UniverseActivation,
     origin: UniverseActivationOrigin,
   ) => {
-    const bundles = universeEventBundlesFromActivation(
-      { ...activation, origin },
-      {
-        entityTypes: projectedEntityTypes,
-        documentIds: viewPreferences.documentIds,
-      },
-    );
+    // Store complete evidence. The scene projects the current entity filter,
+    // including changes made while an expansion was in flight.
+    const bundles = universeEventBundlesFromActivation({ ...activation, origin });
     accumulationMetaRef.current = {
       query: activation.query,
       origin,
@@ -664,10 +661,8 @@ export function KnowledgeUniverse({
   }, [
     commitAccumulationProjection,
     dispatchSession,
-    projectedEntityTypes,
     scheduleAccumulationSettle,
     t,
-    viewPreferences.documentIds,
   ]);
 
   React.useEffect(() => {
@@ -779,7 +774,7 @@ export function KnowledgeUniverse({
       : null;
     const eventState = session?.timeline;
     const entityTotal = Math.max(0, viewportSource.entity_count);
-    const eventTotal = Math.max(0, viewportSource.event_count);
+    const eventTotal = Math.max(0, eventState?.totalEvents ?? viewportSource.event_count);
     const residentNodes = working.nodes.filter(
       (node) => node.source_id === viewportSource.source_id,
     );
@@ -865,6 +860,12 @@ export function KnowledgeUniverse({
 
   const focusResult = React.useCallback(() => {
     graphRef.current?.focusResult();
+  }, []);
+
+  const cancelTimelineJourney = React.useCallback(() => {
+    timelineIntentRef.current += 1;
+    const request = timelineRequestRef.current;
+    if (request && request.cause !== "source-entry") request.controller.abort();
   }, []);
 
   const focusPartition = React.useCallback(
@@ -1046,6 +1047,22 @@ export function KnowledgeUniverse({
 
   const invalidateSourceSnapshot = React.useCallback((sourceId: string, epoch: number) => {
     if (epoch !== epochRef.current) return;
+    if (sessionStateRef.current.mode === "accumulation") {
+      // A new expansion can start from a fresh snapshot without discarding
+      // evidence from this or any other source, or opening the timeline.
+      expansionSnapshotsRef.current.delete(sourceId);
+      for (const [key, patch] of expansionCacheRef.current) {
+        if (patch.source_id === sourceId) expansionCacheRef.current.delete(key);
+      }
+      for (const node of workingRef.current.nodes) {
+        if (node.source_id !== sourceId) continue;
+        const key = universeNodeKey(node.kind, node.id, sourceId);
+        cursorsRef.current.delete(key);
+        expandedAnchorsRef.current.delete(key);
+      }
+      setMoreHint(t("accumulation.snapshotChanged"));
+      return;
+    }
     const currentSession = sourceSessionRef.current;
     if (currentSession && currentSession.sourceId !== sourceId) return;
     expandAbortRef.current?.abort();
@@ -1399,7 +1416,8 @@ export function KnowledgeUniverse({
       retainedExplorationRef.current = null;
       contextGraphSessionRef.current = null;
       setContextActivationCount(0);
-      resetScene(eventEpoch);
+      // Shell events and this scene's local requests have independent counters.
+      resetScene(Math.max(eventEpoch, epochRef.current + 1));
     };
     const onResume = () => {
       contextProjectionClosedRef.current = true;
@@ -1421,9 +1439,7 @@ export function KnowledgeUniverse({
       if (!node) return;
       if (value.lock && isConcreteUniverseNode(node)) {
         setTimelinePlaying(false);
-        if (timelineRequestRef.current?.cause !== "source-entry") {
-          timelineRequestRef.current?.controller.abort();
-        }
+        cancelTimelineJourney();
         setLockedKey(node.id);
         setSelectedKey(node.id);
         graphRef.current?.lockNode(node.id);
@@ -1447,6 +1463,7 @@ export function KnowledgeUniverse({
     };
   }, [
     appendActivationToAccumulation,
+    cancelTimelineJourney,
     clearCameraSchedule,
     focusNode,
     focusPartition,
@@ -2351,6 +2368,10 @@ export function KnowledgeUniverse({
           || sourceSessionRef.current !== requestSession
         ) return;
         if (reason instanceof ApiError && reason.code === "snapshot_changed") {
+          if (browseSession && lockedKeyRef.current && lockedKeyRef.current !== anchorKey) {
+            setMoreHint(t("timeline.snapshotReset"));
+            return;
+          }
           invalidateSourceSnapshot(exactNode.sourceId, requestEpoch);
           return;
         }
@@ -2397,12 +2418,16 @@ export function KnowledgeUniverse({
         // A direct journey outranks background work in the opposite direction.
         // Wait for the abort cleanup before recomputing cursors and runway; this
         // prevents an older prefetch finally-block from clearing a newer load.
+        const intent = timelineIntentRef.current;
+        const session = sourceSessionRef.current;
         inFlight.controller.abort();
-        const retry = () => timelinePageLoaderRef.current?.(
-          sourceId,
-          cause,
-          direction,
-        ) ?? Promise.resolve<SourceTimelineLoadResult>("blocked");
+        const retry = (): Promise<SourceTimelineLoadResult> => {
+          if (intent !== timelineIntentRef.current || session !== sourceSessionRef.current) {
+            return Promise.resolve("blocked");
+          }
+          return timelinePageLoaderRef.current?.(sourceId, cause, direction)
+            ?? Promise.resolve("blocked");
+        };
         return inFlight.promise.then(
           retry,
           retry,
@@ -2641,13 +2666,16 @@ export function KnowledgeUniverse({
           }
           return loadResult;
         } catch (reason) {
-          if (reason instanceof ApiError && reason.code === "aborted") {
-            return "blocked";
-          }
+          if (
+            controller.signal.aborted
+            || epoch !== epochRef.current
+            || !interactiveRef.current
+            || sourceSessionRef.current !== session
+            || (reason instanceof ApiError && reason.code === "aborted")
+          ) return "blocked";
           if (
             reason instanceof ApiError
             && reason.code === "snapshot_changed"
-            && sourceSessionRef.current === session
           ) {
             invalidateSourceSnapshot(sourceId, epoch);
             return "blocked";
@@ -2913,7 +2941,12 @@ export function KnowledgeUniverse({
       // The source may already be loading because a prior wheel tick or a
       // click started the same dive. Keep that in-flight session intact so a
       // trackpad cannot restart the timeline on every native wheel event.
-      if (sourceSessionRef.current?.sourceId === sourceId) return;
+      const session = sourceSessionRef.current;
+      const request = timelineRequestRef.current;
+      if (
+        session?.sourceId === sourceId
+        && (session.timeline.deque || (request?.sourceId === sourceId && !request.controller.signal.aborted))
+      ) return;
       activateSource(sourceId);
     },
     [activateSource],
@@ -2931,6 +2964,7 @@ export function KnowledgeUniverse({
         return "blocked";
       }
 
+      const intent = ++timelineIntentRef.current;
       const queryPageSize = session.timeline.queryPageSize ?? universeTimelinePageBundleLimit(
         viewPreferences.temporalPageSize,
         Math.min(
@@ -2961,12 +2995,16 @@ export function KnowledgeUniverse({
           ? session.timeline.deque?.hasOlder
           : session.timeline.deque?.hasNewer;
         if (!edgeAvailable) break;
-        await loadSourceTimelinePage(
+        const result = await loadSourceTimelinePage(
           session.sourceId,
           "journey",
           requestDirection,
         );
-        if (sourceSessionRef.current !== session) return "blocked";
+        if (
+          result !== "loaded"
+          || timelineIntentRef.current !== intent
+          || sourceSessionRef.current !== session
+        ) return "blocked";
       }
 
       const current = session.timeline.window;
@@ -3244,14 +3282,12 @@ export function KnowledgeUniverse({
       setTimelinePlaying(false);
       // Locking is presentation-only. The mini workspace reads through the
       // detail endpoint and expansion stays behind the explicit action.
-      if (timelineRequestRef.current?.cause !== "source-entry") {
-        timelineRequestRef.current?.controller.abort();
-      }
+      cancelTimelineJourney();
       setLockedKey(node.id);
       setSelectedKey(node.id);
       graphRef.current?.lockNode(node.id);
     },
-    [setLockedKey, setSelectedKey],
+    [cancelTimelineJourney, setLockedKey, setSelectedKey],
   );
 
   const handleNodeClick = React.useCallback(
@@ -3293,23 +3329,21 @@ export function KnowledgeUniverse({
     setTimelinePlaying(false);
     if (lockedKeyRef.current) clearSelection();
     else dispatchUniverseInteraction();
+    const intent = timelineIntentRef.current;
     window.requestAnimationFrame(() => {
-      void graphRef.current?.moveTimeline(direction);
+      if (intent === timelineIntentRef.current) void graphRef.current?.moveTimeline(direction);
     });
   }, [clearSelection]);
 
   const returnToTimelineOrigin = React.useCallback(() => {
     setTimelinePlaying(false);
     clearSelection();
-    if (timelineRequestRef.current?.cause !== "source-entry") {
-      timelineRequestRef.current?.controller.abort();
-      timelineRequestRef.current = null;
-    }
+    cancelTimelineJourney();
     clearTimelineSettle();
     const sourceId = sourceSessionRef.current?.sourceId;
     if (sourceId) graphRef.current?.returnToSourceOrigin(sourceId);
     else graphRef.current?.focusOverview();
-  }, [clearSelection, clearTimelineSettle]);
+  }, [cancelTimelineJourney, clearSelection, clearTimelineSettle]);
 
   const handleSceneInteraction = React.useCallback(() => {
     setTimelinePlaying(false);
@@ -3448,15 +3482,12 @@ export function KnowledgeUniverse({
     if (!sourceId) return;
     setTimelinePlaying(false);
     clearSelection();
-    if (timelineRequestRef.current?.cause !== "source-entry") {
-      timelineRequestRef.current?.controller.abort();
-      timelineRequestRef.current = null;
-    }
+    cancelTimelineJourney();
     clearTimelineSettle();
     const result = graphRef.current?.returnToSourceOrigin(sourceId)
       ?? "already-at-origin";
     if (result === "already-at-origin") returnToUniverseHome();
-  }, [clearSelection, clearTimelineSettle, returnToUniverseHome]);
+  }, [cancelTimelineJourney, clearSelection, clearTimelineSettle, returnToUniverseHome]);
 
   React.useEffect(() => {
     const visibleNodeIds = new Set(graphData.nodes.map((node) => node.id));
@@ -3473,12 +3504,12 @@ export function KnowledgeUniverse({
   const handleSceneHover = React.useCallback(() => undefined, []);
 
   React.useEffect(() => {
-    if (!interactive || !manifest || !webglAvailable) return;
+    if (!interactive || manifest?.version === undefined || !webglAvailable) return;
     const frame = window.requestAnimationFrame(() => {
       focusOverview();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [focusOverview, interactive, manifest, webglAvailable]);
+  }, [focusOverview, interactive, manifest?.version, webglAvailable]);
 
   React.useEffect(() => {
     if (interactive) return;
@@ -3489,6 +3520,7 @@ export function KnowledgeUniverse({
     clearTimelineSettle();
     resetUniversePresentation();
     graphRef.current?.pause();
+    timelineIntentRef.current += 1;
     expandAbortRef.current?.abort();
     timelineRequestRef.current?.controller.abort();
     if (snapshotReloadTimerRef.current !== null) {
