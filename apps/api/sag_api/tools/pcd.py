@@ -191,7 +191,8 @@ class SearchPcdConditionsTool(Tool):
             "默认 group_by=document，要求工况明细才用 row，问某一参数的取值时用对应字段名分组。"
             "PCD 文号或不限层位的材料编号用 identifier，不可分别查三个层位再合计。"
             "fastener 是紧固件，device 是设备，entry/middle/exit 是入刀侧/中间层/出刀侧。"
-            "厚度用十进制毫米字符串，用户指定总厚度时用 total_mm。所有条件须同时匹配同一工况行。默认查全部版次。"
+            "厚度用十进制毫米字符串，用户指定总厚度时用 total_mm。所有条件须同时匹配同一工况行。"
+            "“查历史 PCD”指查全部版次，省略 revision_mode。仅在明确限定旧版时用 historical。"
         ),
         parameters=PcdFilters.model_json_schema(),
     )
@@ -265,11 +266,16 @@ class SearchPcdConditionsTool(Tool):
                     item.pop("row_no")
                     item.pop("outside_range")
             item["citation"] = f"[{n}]"
+            origin = hit.model_dump(include={"index_id", "filename", "code", "page"})
+            heading = f"{hit.code} · 第 {hit.page} 页 · 工况 {location.row_no}"
+            if hit.simulated:
+                origin["simulated"] = True
+                heading += "（模拟数据）"
             citations.append({
                 "n": n, "chunk_id": None, "source_id": hit.source_id, "source_name": hit.source_name,
-                "heading": f"{hit.code} · 第 {hit.page} 页 · 工况 {location.row_no}",
+                "heading": heading,
                 "snippet": location.raw, "score": 0,
-                "pcd": {**hit.model_dump(include={"index_id", "filename", "code", "page"}), "row_no": location.row_no},
+                "pcd": {**origin, "row_no": location.row_no},
             })
             if isinstance(hit, PcdFile):
                 if filters.drawing or filters.identifier in hit.drawings:

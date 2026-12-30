@@ -237,6 +237,12 @@ def _finalize_answer_citations(
                 canonical += "\n\n**工况原页示例**\n\n" + "\n".join(
                     f"- {known[n]['heading']} [{n}]" for n in used
                 )
+    # Uncited examples already carry the label in their headings. For a linked
+    # answer, use only the cited files, even when a search returned mixed data.
+    if pcd_examples is not None and explicit and "模拟数据" not in canonical:
+        simulated = [f"[{n}]" for n in explicit if (known[n].get("pcd") or {}).get("simulated")]
+        if simulated:
+            canonical += f"\n\n引用 {'、'.join(simulated)} 来自标有“模拟数据”的文件。"
     return canonical, [
         {
             **known[n], "kind": "internal", "mapped": n in explicit,

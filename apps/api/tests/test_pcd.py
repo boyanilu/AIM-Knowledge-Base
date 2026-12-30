@@ -484,6 +484,31 @@ async def test_chat_cites_physical_rows_across_pages_without_guessing_from_rank(
     assert not (await tool.invoke({"device": "R-020-L1"}, ctx)).citations
 
 
+async def test_chat_retains_simulated_origin_only_for_cited_pcd_files(published):
+    session, source, doc = published
+    ctx = ToolContext(engine_manager=None, sources=[source], original_query="查历史 PCD")
+    tool = SearchPcdConditionsTool()
+    regular = await tool.invoke({}, ctx)
+    table = TABLE.replace("生产控制文件", "模拟数据 生产控制文件")
+    await replace_pcd_index(session, source, doc, _ocr_sheet(table, FILE, "simulated"))
+    await session.commit()
+    ctx.citation_offset = len(regular.citations)
+    simulated = await tool.invoke({}, ctx)
+    assert json.loads(simulated.content)["hits"][0]["simulated"] is True
+    assert "模拟数据" in simulated.citations[0]["heading"]
+    citations = regular.citations + simulated.citations
+
+    def finalize(text):
+        return _finalize_answer_citations(text, citations, pcd_examples=simulated.citations)
+
+    answer, refs = finalize("文件 [1] 和 [2]。")
+    assert answer.split("\n\n")[-1] == "引用 [2] 来自标有“模拟数据”的文件。"
+    assert [ref["n"] for ref in refs] == [1, 2]
+    assert finalize("只看第一份 [1]。")[0] == "只看第一份 [1]。"
+    assert finalize("这是模拟数据 [2]。")[0] == "这是模拟数据 [2]。"
+    assert finalize("共 6 行。")[0].count("模拟数据") == 1
+
+
 async def test_cited_row_preview_rechecks_visibility_row_and_original(published):
     session, source, doc = published
     path = Path(doc.storage_path)
