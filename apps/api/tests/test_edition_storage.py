@@ -130,6 +130,7 @@ async def _check_pcd(client, root: Path, source_id: str):
     paths = {p for p in app.openapi()["paths"] if p.startswith(f"/api/v1/{prefix}/")}
     expected = {
         "index", "search", "{source_id}/{index_id}/page", "{source_id}/{index_id}/rows/{row_no}/preview",
+        "{source_id}/{index_id}/rows/{row_no}/document/{view}",
     } if enabled else set()
     assert paths == {f"/api/v1/{prefix}/{suffix}" for suffix in expected}
     connection = json.loads((root / "connection.json").read_text(encoding="utf-8"))
@@ -142,7 +143,11 @@ async def _check_pcd(client, root: Path, source_id: str):
     index = await client.post(f"{prefix}/index", json={"source_id": source_id}, headers=headers)
     page = await client.get(f"{prefix}/{source_id}/missing/page", headers=headers)
     assert index.status_code == page.status_code == (401 if enabled else 404)
-    preview = f"{prefix}/{source_id}/missing/rows/1/preview"
+    row = f"{prefix}/{source_id}/missing/rows/1"
+    for view in ("pdf", "markdown"):
+        document = await client.get(f"{row}/document/{view}", headers=headers)
+        assert document.status_code == (401 if enabled else 404)
+    preview = f"{row}/preview"
     assert (await client.get(preview, headers=headers)).status_code == 404
     denied = await client.get(preview, headers={"authorization": "Bearer invalid"})
     assert denied.status_code == (401 if enabled else 404)
