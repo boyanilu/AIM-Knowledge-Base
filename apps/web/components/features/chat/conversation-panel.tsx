@@ -371,7 +371,12 @@ export function ConversationPanel({
   const handleTranscriptCitation = React.useCallback(
     (citation: Citation, message: ConversationMessage, imageUrl?: string) => {
       if (citation.pcd && citation.source_id) {
-        setPcdPreview({ ...citation.pcd, source_id: citation.source_id, raw: citation.snippet });
+        // The compact workspace owns its viewer and has no Web detail panel.
+        if (onCitationClick) {
+          setPcdPreview({ ...citation.pcd, source_id: citation.source_id, raw: citation.snippet });
+        } else {
+          detailPanel.open({ kind: "pcd", sourceId: citation.source_id, pcd: citation.pcd, snippet: citation.snippet });
+        }
         return;
       }
       if (onCitationClick) {

@@ -5,6 +5,7 @@ import json
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -23,7 +24,14 @@ from sag_api.parsing.pcd import _ocr_sheet, _scan_boxes, _text_sheet, extract_sh
 from sag_api.sag import RetrievedSection
 from sag_api.schemas.pcd import PcdIndexRequest, PcdSearchRequest
 from sag_api.services.agent_tooling import _finalize_answer_citations
-from sag_api.services.pcd_service import index_pcd_batch, pcd_page, prepare_pcd_index, replace_pcd_index, search_pcd
+from sag_api.services.pcd_service import (
+    index_pcd_batch,
+    pcd_document,
+    pcd_page,
+    prepare_pcd_index,
+    replace_pcd_index,
+    search_pcd,
+)
 from sag_api.services.retrieval_service import publication_snapshot
 from sag_api.tools.base import ToolContext
 from sag_api.tools.builtin import _format_sections
@@ -404,6 +412,45 @@ async def test_cited_row_preview_rechecks_visibility_row_and_original(published)
     path.write_bytes(path.read_bytes() + b"changed")
     with pytest.raises(ConflictError):
         await preview(1)
+
+
+async def test_chat_sidebar_resolves_both_views_against_the_cited_row_and_publication(published):
+    session, source, doc = published
+    path = Path(doc.storage_path)
+    Image.new("RGB", (120, 180), "white").save(path)
+    original = path.read_bytes()
+    sheet = _ocr_sheet(TABLE, FILE, hashlib.sha256(original).hexdigest())
+    await replace_pcd_index(session, source, doc, sheet)
+    await session.commit()
+    index = (await search_pcd(session, PcdSearchRequest(source_ids=[source.id]))).hits[0].index_id
+    engine = SimpleNamespace(get_document_markdown=AsyncMock(return_value=TABLE))
+
+    async def read(view, row=1):
+        return await pcd_document(session, source.id, index, row, view, engine)
+
+    assert await read("pdf") == original
+    assert await read("markdown", 2) == TABLE
+    engine.get_document_markdown.assert_awaited_once_with(source.sag_source_config_id, doc.sag_source_id, source=source)
+    with pytest.raises(NotFoundError):
+        await read("markdown", 7)
+    engine.get_document_markdown.return_value = None
+    assert await read("markdown") == ""
+    path.write_bytes(original + b"changed")
+    with pytest.raises(ConflictError):
+        await read("pdf")
+    path.write_bytes(original)
+
+    async def republish(*args, **kwargs):
+        await replace_pcd_index(session, source, doc, sheet)
+        await session.commit()
+        return "replacement"
+
+    engine.get_document_markdown.side_effect = republish
+    with pytest.raises(ConflictError):
+        await read("markdown")
+    for view in ("pdf", "markdown"):
+        with pytest.raises(NotFoundError):
+            await read(view)
 
 
 async def test_agent_keeps_user_identifiers_and_cannot_override_scope(published):
