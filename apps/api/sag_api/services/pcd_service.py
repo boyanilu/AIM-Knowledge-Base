@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from contextlib import asynccontextmanager
 from io import BytesIO
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import case, delete, func, or_, select, union, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +17,7 @@ from sag_api.core.errors import ConflictError, NotFoundError, ValidationError
 from sag_api.core.paths import long_path
 from sag_api.db.models import Document, Job, Source
 from sag_api.db.models.pcd import PcdCondition, PcdIndex, PcdReference
+from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
 from sag_api.parsing.pcd import Sheet, extract_sheet, identifier, microns, page_image
 from sag_api.schemas.pcd import (
     PcdDocumentHit,
@@ -30,6 +33,9 @@ from sag_api.schemas.pcd import (
 )
 from sag_api.services.document_image_artifacts import publication_artifacts, read_publication_markdown
 from sag_api.services.source_version_files import publication_file_paths
+
+if TYPE_CHECKING:
+    from sag_api.sag import EngineManager
 
 
 def _read_sheet(
@@ -519,13 +525,15 @@ def _first_page(
             return buffer.getvalue()
 
 
-async def pcd_page(
-    session: AsyncSession, source_id: str, index_id: str, *, row_no: int | None = None, include_hidden: bool = False,
-) -> bytes:
+@asynccontextmanager
+async def _cited_publication(
+    session: AsyncSession, source_id: str, index_id: str, row_no: int | None, *, include_hidden: bool,
+):
+    """Resolve old and new chat links by the indexed publication, never by filename."""
     scope = _source_scope([source_id], include_hidden=include_hidden)
-    query = _published(Document.id, Document.storage_path, PcdIndex.sha256, scope=scope).where(
-        PcdIndex.id == index_id, PcdIndex.method != "unreadable"
-    )
+    query = _published(
+        Document.id, Document.storage_path, PcdIndex.sha256, PcdIndex.input_id, PcdIndex.config_id, scope=scope,
+    ).where(PcdIndex.id == index_id, PcdIndex.method != "unreadable")
     if row_no is not None:
         query = (
             query.join(PcdCondition, PcdCondition.index_id == PcdIndex.id)
@@ -537,9 +545,42 @@ async def pcd_page(
         raise NotFoundError("PCD 原件不可用")
     await session.commit()
     try:
-        image = await asyncio.to_thread(_first_page, source_id, *record)
+        yield record
     except (OSError, ValidationError) as error:
         raise NotFoundError("PCD 原件不可用") from error
     if (await session.execute(query)).one_or_none() != record:
         raise ConflictError("PCD 已更新，请重新查询")
-    return image
+
+
+async def pcd_page(
+    session: AsyncSession, source_id: str, index_id: str, *, row_no: int | None = None, include_hidden: bool = False,
+) -> bytes:
+    async with _cited_publication(session, source_id, index_id, row_no, include_hidden=include_hidden) as record:
+        return await asyncio.to_thread(
+            _first_page, source_id, record.id, record.storage_path, record.sha256, record.bbox if row_no else None,
+        )
+
+
+def _cited_pdf(source_id: str, document_id: str, path: str, digest: str) -> bytes:
+    _, raw, _ = publication_file_paths(settings.upload_dir, source_id, document_id, path, None, None)
+    content = long_path(raw).read_bytes()
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise ConflictError("PCD 原件已变更，请重新建库")
+    return content
+
+
+async def pcd_document(
+    session: AsyncSession, source_id: str, index_id: str, row_no: int,
+    view: Literal["pdf", "markdown"], engine_manager: EngineManager,
+) -> bytes | str:
+    """Only the signed-in Web client can request a full file behind a row citation."""
+    async with _cited_publication(session, source_id, index_id, row_no, include_hidden=True) as record:
+        if view == "pdf":
+            return await asyncio.to_thread(_cited_pdf, source_id, record.id, record.storage_path, record.sha256)
+        source = await session.get(Source, source_id)
+        if source is None:
+            raise NotFoundError("PCD 信源不可用")
+        markdown = await engine_manager.get_document_markdown(record.config_id, record.input_id, source=source)
+        if not markdown:
+            return ""
+        return rewrite_api_image_links(markdown, source_id, record.input_id)

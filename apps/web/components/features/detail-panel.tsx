@@ -12,6 +12,7 @@ import {
   Download,
   Eye,
   FileText,
+  ScanLine,
   PackageOpen,
   X,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import { useApp } from "@/components/features/app-shell";
 import { DocumentProcessingBadge, DocumentProcessingProgress } from "@/components/features/document-processing-progress";
 import { useDocumentDetail } from "@/components/features/use-document-detail";
 import { ModelNames } from "@/components/features/model-names";
+import { PcdPageImage, type PcdPreviewTarget } from "@/components/features/pcd-original";
 import { Button } from "@/components/ui/button";
 import type { ImperativePanelHandle } from "react-resizable-panels";
 
@@ -64,10 +66,13 @@ export type DetailTarget =
     }
   | { kind: "document"; sourceId: string; documentId: string; title?: string };
 
+type PcdTarget = { kind: "pcd"; sourceId: string; pcd: NonNullable<Citation["pcd"]>; snippet: string };
+type PanelTarget = DetailTarget | PcdTarget;
+
 interface PanelCtx {
-  target: DetailTarget | null;
+  target: PanelTarget | null;
   maximized: boolean;
-  open: (target: DetailTarget) => void;
+  open: (target: PanelTarget) => void;
   close: () => void;
   toggleMaximize: () => void;
   /** 详情 ResizablePanel 的命令句柄（放大/还原经官方 resize API） */
@@ -93,8 +98,13 @@ function chunkKey(target: Extract<DetailTarget, { kind: "chunk" }>) {
   ]);
 }
 
-function sameTarget(a: DetailTarget, b: DetailTarget): boolean {
+function pcdKey({ sourceId, pcd }: PcdTarget) {
+  return JSON.stringify([sourceId, pcd.index_id, pcd.row_no]);
+}
+
+function sameTarget(a: PanelTarget, b: PanelTarget): boolean {
   if (a.kind !== b.kind) return false;
+  if (a.kind === "pcd" && b.kind === "pcd") return pcdKey(a) === pcdKey(b);
   if (a.kind === "document" && b.kind === "document") {
     return a.sourceId === b.sourceId && a.documentId === b.documentId;
   }
@@ -110,7 +120,7 @@ export function useDetailPanel() {
 
 export function DetailPanelProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const [target, setTarget] = React.useState<DetailTarget | null>(null);
+  const [target, setTarget] = React.useState<PanelTarget | null>(null);
   const [maximized, setMaximized] = React.useState(false);
 
   const panelRef = React.useRef<ImperativePanelHandle | null>(null);
@@ -119,7 +129,7 @@ export function DetailPanelProvider({ children }: { children: React.ReactNode })
   }, []);
   // 同一目标二次点击 = 关闭（toggle）。用户预期：点开某文档后再点同一个文档
   // 应该收起面板；否则会以为"点没反应"。不同目标点击 = 切换目标，就地更新。
-  const open = React.useCallback((t: DetailTarget) => {
+  const open = React.useCallback((t: PanelTarget) => {
     setTarget((prev) => {
       if (prev && sameTarget(prev, t)) {
         resetPanelSize();
@@ -204,14 +214,35 @@ function RenderModeToggle({
   );
 }
 
-function TextBody({ text, mode, imageUrl }: { text: string; mode: "md" | "raw"; imageUrl?: string }) {
+function TextBody({
+  text, mode, imageUrl, pcdRow,
+}: { text: string; mode: "md" | "raw"; imageUrl?: string; pcdRow?: string }) {
+  const body = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!pcdRow || mode !== "md" || !body.current) return;
+    // Row numbers can recur on later pages. Only mark a unique match of the complete indexed row.
+    const normalize = (value: string) => value.normalize("NFKC").replace(/\s+/g, " ").trim();
+    const expected = normalize(pcdRow);
+    const matches = Array.from(body.current.querySelectorAll<HTMLTableRowElement>("tbody tr")).filter((row) =>
+      normalize(Array.from(row.cells, (cell) => cell.textContent).join(" ")) === expected,
+    );
+    if (!expected || matches.length !== 1) return;
+    const row = matches[0];
+    row.dataset.pcdMatch = "";
+    row.scrollIntoView({ block: "center", inline: "nearest" });
+    return () => { delete row.dataset.pcdMatch; };
+  }, [text, mode, pcdRow]);
   // 纵向滚动由外层 DetailPanelOutlet/DetailPanelSheet 承担，避免"面板滚动条 + TextBody
   // 滚动条"双层套嵌导致的宽度抖动。但内部宽内容（大代码块/表格/长 URL）如果没有单独的
   // 横向出口，会顶穿容器；外层 overflow-x-hidden 会把它们裁掉表现为"右半边被截断"。
   // 这里仅开启 overflow-x-auto —— 只作用于宽元素的横向溢出，与外层纵向滚动互不干扰。
   // 外壳样式两种模式共用；md / raw 只换内层渲染器（ChunkedMarkdown / ChunkedRawText）。
   return (
-    <div className="w-full min-w-0 max-w-full overflow-x-auto rounded-md border bg-muted/30 p-4">
+    <div
+      ref={body}
+      className={cn("w-full min-w-0 max-w-full overflow-x-auto rounded-md border bg-muted/30",
+        pcdRow ? "pcd-markdown p-2" : "p-4")}
+    >
       {mode === "md" ? (
         <ChunkedMarkdown content={text} highlightImageUrl={imageUrl} />
       ) : (
@@ -398,12 +429,22 @@ export function ChunkView({
 }
 
 function OriginalDocumentPreview({
-  doc,
-  onShowParsed,
+  file, onShowParsed, locator,
 }: {
-  doc: Doc;
-  onShowParsed: () => void;
+  file: Doc | PcdPreviewTarget;
+  onShowParsed?: () => void;
+  locator?: React.ReactNode;
 }) {
+  const { filename } = file;
+  const isPcd = "index_id" in file;
+  const available = isPcd ? true : file.original_file_available;
+  const contentType = isPcd ? "application/pdf" : file.content_type;
+  const previewUrl = isPcd
+    ? api.pcdDocumentUrl(file.source_id, file.index_id, file.row_no, "pdf")
+    : api.documentPreviewUrl(file.source_id, file.id);
+  const fileUrl = isPcd ? previewUrl : api.documentFileUrl(file.source_id, file.id);
+  const pcd = useTranslations("Pcd");
+  const unavailable = isPcd ? pcd("unavailable") : undefined;
   const locale = useLocale();
   const t = useTranslations("DetailPanel");
   const tRef = React.useRef(t);
@@ -417,15 +458,14 @@ function OriginalDocumentPreview({
   >({ phase: "loading" });
 
   const [textMode, setTextMode] = React.useState<"md" | "raw">("md");
-  const fileUrl = api.documentFileUrl(doc.source_id, doc.id);
-  const previewUrl = api.documentPreviewUrl(doc.source_id, doc.id);
 
   React.useEffect(() => {
     const tr = tRef.current;
     let alive = true;
+    const controller = new AbortController();
     let objectUrl: string | null = null;
     setState({ phase: "loading" });
-    if (doc.original_file_available === false) {
+    if (available === false) {
       setState({ phase: "none" });
       return () => {
         alive = false;
@@ -434,19 +474,19 @@ function OriginalDocumentPreview({
     (async () => {
       try {
         const res = await editionFetch(previewUrl, {
+          signal: controller.signal,
           headers: {
             Authorization: `Bearer ${getToken() ?? ""}`,
             "Accept-Language": locale,
           },
         });
-        if (!res.ok) throw new Error(tr("original.unavailable", { status: res.status }));
-        const ct = (res.headers.get("content-type") || doc.content_type || "").toLowerCase();
-        if (ct.includes("pdf")) {
-          objectUrl = URL.createObjectURL(await res.blob());
-          if (alive) setState({ phase: "blob", url: objectUrl, kind: "pdf" });
-        } else if (ct.startsWith("image/")) {
-          objectUrl = URL.createObjectURL(await res.blob());
-          if (alive) setState({ phase: "blob", url: objectUrl, kind: "image" });
+        if (!res.ok) throw new Error(unavailable ?? tr("original.unavailable", { status: res.status }));
+        const ct = (res.headers.get("content-type") || contentType || "").toLowerCase();
+        if (ct.includes("pdf") || ct.startsWith("image/")) {
+          const blob = await res.blob();
+          if (!alive) return;
+          objectUrl = URL.createObjectURL(blob);
+          setState({ phase: "blob", url: objectUrl, kind: ct.includes("pdf") ? "pdf" : "image" });
         } else if (
           ct.startsWith("text/") ||
           ct.includes("markdown") ||
@@ -464,11 +504,12 @@ function OriginalDocumentPreview({
     })();
     return () => {
       alive = false;
+      controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [doc.content_type, doc.id, doc.original_file_available, doc.source_id, locale, previewUrl]);
+  }, [contentType, available, locale, previewUrl, unavailable]);
 
-  if (doc.original_file_available === false) {
+  if (available === false) {
     return (
       <div className="grid min-h-56 flex-1 place-items-center rounded-xl border border-dashed bg-muted/20 p-5">
         <div className="flex max-w-md flex-col items-center text-center">
@@ -501,7 +542,7 @@ function OriginalDocumentPreview({
       const url = URL.createObjectURL(await res.blob());
       const a = document.createElement("a");
       a.href = url;
-      a.download = doc.filename;
+      a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
     } catch {
@@ -512,7 +553,7 @@ function OriginalDocumentPreview({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-muted-foreground">{t("original.title")}</span>
+        {locator ?? <span className="text-xs font-medium text-muted-foreground">{t("original.title")}</span>}
         <span className="flex items-center gap-1.5">
           {state.phase === "text" && <RenderModeToggle mode={textMode} onChange={setTextMode} />}
           <Button variant="ghost" size="sm" className="h-7 gap-1.5 px-2 text-xs" onClick={download}>
@@ -542,12 +583,16 @@ function OriginalDocumentPreview({
         </div>
       )}
       {state.phase === "blob" && state.kind === "pdf" && (
-        <iframe title={doc.filename} src={state.url} className="min-h-0 flex-1 rounded-md border" />
+        <iframe
+          title={filename}
+          src={isPcd ? state.url + "#page=1&navpanes=0&toolbar=0&view=FitH" : state.url}
+          className="min-h-0 flex-1 rounded-md border"
+        />
       )}
       {state.phase === "blob" && state.kind === "image" && (
         <div className="min-h-0 flex-1 overflow-auto rounded-md border bg-muted/30 p-2">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={state.url} alt={doc.filename} className="mx-auto max-w-full" />
+          <img src={state.url} alt={filename} className="mx-auto max-w-full" />
         </div>
       )}
     </div>
@@ -560,18 +605,23 @@ type ParsedPreviewState =
   | { phase: "none"; message: string }
   | { phase: "error"; message: string };
 
-function ParsedDocumentPreview({ doc }: { doc: Doc }) {
+function ParsedDocumentPreview({ file }: { file: Doc | PcdPreviewTarget }) {
+  const doc = "index_id" in file ? undefined : file;
+  const parsedUrl = "index_id" in file
+    ? api.pcdDocumentUrl(file.source_id, file.index_id, file.row_no, "markdown")
+    : api.documentParsedUrl(file.source_id, file.id);
+  const pcd = useTranslations("Pcd");
+  const unavailable = doc ? undefined : pcd("unavailable");
   const locale = useLocale();
   const t = useTranslations("DetailPanel");
   const tRef = React.useRef(t);
   tRef.current = t;
   const [state, setState] = React.useState<ParsedPreviewState>({ phase: "loading" });
   const [textMode, setTextMode] = React.useState<"md" | "raw">("md");
-  const parsedUrl = api.documentParsedUrl(doc.source_id, doc.id);
 
   React.useEffect(() => {
     const tr = tRef.current;
-    if (!doc.has_publication) {
+    if (doc?.has_publication === false) {
       setState({
         phase: "none",
         message:
@@ -593,6 +643,7 @@ function ParsedDocumentPreview({ doc }: { doc: Doc }) {
       signal: controller.signal,
     })
       .then(async (res) => {
+        if (!res.ok && unavailable) throw new Error(unavailable);
         if (res.status === 404) {
           if (alive) {
             setState({ phase: "none", message: tr("parsed.notFound") });
@@ -624,7 +675,7 @@ function ParsedDocumentPreview({ doc }: { doc: Doc }) {
       alive = false;
       controller.abort();
     };
-  }, [doc.error, doc.has_publication, doc.status, doc.updated_at, locale, parsedUrl]);
+  }, [doc?.error, doc?.has_publication, doc?.status, doc?.updated_at, locale, parsedUrl, unavailable]);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
@@ -652,7 +703,7 @@ function ParsedDocumentPreview({ doc }: { doc: Doc }) {
           {state.truncated && (
             <p className="text-xs text-muted-foreground">{t("parsed.truncated")}</p>
           )}
-          <TextBody text={state.text} mode={textMode} />
+          <TextBody text={state.text} mode={textMode} pcdRow={"index_id" in file ? file.raw : undefined} />
         </div>
       )}
     </div>
@@ -684,14 +735,14 @@ export function DocumentPreview({ doc }: { doc: Doc }) {
         forceMount
         className="mt-2 min-h-0 min-w-0 flex-1 data-[state=active]:flex data-[state=active]:flex-col data-[state=inactive]:hidden"
       >
-        <ParsedDocumentPreview doc={doc} />
+        <ParsedDocumentPreview file={doc} />
       </TabsContent>
       <TabsContent
         value="original"
         forceMount
         className="mt-2 min-h-0 min-w-0 flex-1 data-[state=active]:flex data-[state=active]:flex-col data-[state=inactive]:hidden"
       >
-        <OriginalDocumentPreview doc={doc} onShowParsed={() => setPreviewMode("parsed")} />
+        <OriginalDocumentPreview file={doc} onShowParsed={() => setPreviewMode("parsed")} />
       </TabsContent>
     </Tabs>
   );
@@ -780,7 +831,61 @@ export function DocumentDetailContent({
 
 // ── 面板外壳 ─────────────────────────────────────────────────────────
 
-function PanelBody({ target }: { target: DetailTarget }) {
+function PcdDocumentPreview({ hit }: { hit: PcdPreviewTarget }) {
+  const t = useTranslations("Pcd");
+  const [fullPdf, setFullPdf] = React.useState(false);
+  const location = t("location", { page: hit.page, row: hit.row_no });
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+      <div className="flex shrink-0 flex-col gap-1.5">
+        <h3 className="break-all font-display text-base font-medium" title={hit.filename}>{hit.code}</h3>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          <span className="inline-flex shrink-0 items-center gap-1 font-medium text-primary">
+            <ScanLine className="size-3.5" />{location}
+          </span>
+          <span className="break-words text-muted-foreground">{hit.raw}</span>
+        </div>
+      </div>
+      <Tabs defaultValue="pdf" className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <TabsList className="grid w-full shrink-0 grid-cols-2">
+          <TabsTrigger value="pdf">{t("pdf")}</TabsTrigger>
+          <TabsTrigger value="markdown">Markdown</TabsTrigger>
+        </TabsList>
+        <TabsContent value="pdf" className="min-h-0 min-w-0 flex-1 data-[state=active]:flex data-[state=active]:flex-col">
+          {fullPdf ? (
+            <OriginalDocumentPreview
+              file={hit}
+              locator={
+                <Button variant="ghost" size="sm" className="h-7 gap-1.5 px-2 text-xs" onClick={() => setFullPdf(false)}>
+                  <ScanLine />{t("locateRow")}
+                </Button>
+              }
+            />
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col gap-2">
+              <div className="flex items-center justify-between gap-1">
+                <span className="truncate text-xs text-muted-foreground" title={hit.filename}>{hit.filename}</span>
+                <Button variant="ghost" size="sm" className="h-7 shrink-0 gap-1.5 px-2 text-xs" onClick={() => setFullPdf(true)}>
+                  <FileText />{t("fullPdf")}
+                </Button>
+              </div>
+              <PcdPageImage hit={hit} compact />
+            </div>
+          )}
+        </TabsContent>
+        <TabsContent value="markdown" className="min-h-0 min-w-0 flex-1 data-[state=active]:flex data-[state=active]:flex-col">
+          <ParsedDocumentPreview file={hit} />
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+function PanelBody({ target }: { target: PanelTarget }) {
+  if (target.kind === "pcd") {
+    const hit = { ...target.pcd, source_id: target.sourceId, raw: target.snippet };
+    return <PcdDocumentPreview key={pcdKey(target)} hit={hit} />;
+  }
   return target.kind === "chunk" ? (
     <ChunkView key={chunkKey(target)} target={target} />
   ) : (
