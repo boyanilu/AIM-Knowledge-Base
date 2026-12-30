@@ -70,7 +70,7 @@ from sag_api.upgrades.fresh_workspace import (
     FreshKnowledgeWorkspaceAdapter,
 )
 from sag_api.upgrades.state import BootstrapState, BootstrapStateStore
-from sag_api.upgrades.types import StorageLayout, StorageVersion
+from sag_api.upgrades.types import StorageLayout, StorageUpgradeError, StorageVersion
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "zleap_sag_071"
 
@@ -203,7 +203,9 @@ async def test_fresh_workspace_preserves_user_settings_and_legacy_engine_then_is
     (uploads / "retain.txt").write_text("retain", encoding="utf-8")
     before = _tree_stats(legacy_engine)
 
-    meta_engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'sag.db'}")
+    # The SQLite filename is the literal URL database component, not a decoded URI.
+    database = tmp_path / "知识库 #1 run%20archive.db"
+    meta_engine = create_async_engine(f"sqlite+aiosqlite:///{database}")
 
     @event.listens_for(meta_engine.sync_engine, "connect")
     def _enable_foreign_keys(dbapi_connection, _connection_record) -> None:
@@ -214,7 +216,7 @@ async def test_fresh_workspace_preserves_user_settings_and_legacy_engine_then_is
     session_factory = async_sessionmaker(meta_engine, expire_on_commit=False)
     settings = Settings(
         data_dir=str(legacy_engine),
-        database_url=f"sqlite+aiosqlite:///{tmp_path / 'sag.db'}",
+        database_url=f"sqlite+aiosqlite:///{database}",
         upload_dir=str(uploads),
         llm_api_key="fixture",
         embedding_api_key="fixture",
@@ -225,6 +227,7 @@ async def test_fresh_workspace_preserves_user_settings_and_legacy_engine_then_is
     pointer = tmp_path / ".storage-upgrades" / "active-engine.json"
     try:
         await _seed_all_domains(session_factory)
+        assert StorageLayout.from_settings(settings).sag_db == database
 
         first = await FreshKnowledgeWorkspaceAdapter().create(context)
 
@@ -250,6 +253,59 @@ async def test_fresh_workspace_preserves_user_settings_and_legacy_engine_then_is
             assert backup.execute("SELECT count(*) FROM documents").fetchone() == (1,)
     finally:
         await meta_engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preserve_in_place", [False, True])
+async def test_interrupted_reset_requires_the_original_metadata_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preserve_in_place: bool,
+) -> None:
+    legacy_engine = tmp_path / "engine"
+    with zipfile.ZipFile(FIXTURE_DIR / "fixture.zip") as archive:
+        archive.extractall(legacy_engine)
+    settings = Settings(
+        data_dir=str(legacy_engine), database_url=f"sqlite+aiosqlite:///{tmp_path / 'meta.db'}",
+        embedding_dimensions=12, _env_file=None,
+    )
+    engine = create_async_engine(settings.database_url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    context = StorageUpgradeContext(settings=settings, session_factory=sessions)
+
+    async def reset():
+        return await FreshKnowledgeWorkspaceAdapter().create(context, preserve_legacy_in_place=preserve_in_place)
+
+    async def interrupt(*args, **kwargs):
+        raise TimeoutError("simulated interruption")
+
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        await _seed_all_domains(sessions)
+        with monkeypatch.context() as patch:
+            patch.setattr("sag_api.upgrades.fresh_workspace.clear_knowledge_domain", interrupt)
+            with pytest.raises(TimeoutError, match="simulated interruption"):
+                await reset()
+        upgrades = tmp_path / ".storage-upgrades"
+        snapshot, = (p for p in upgrades.rglob("sag.db") if p.parent.name != "engine")
+        original = snapshot.read_bytes()
+        for damaged in (b"", b"damaged backup", original[:-1] + bytes([original[-1] ^ 1])):
+            snapshot.write_bytes(damaged)
+            with pytest.raises(StorageUpgradeError, match="backup|snapshot"):
+                await reset()
+            assert await _count(sessions, "documents") == 1
+            assert not (upgrades / "active-engine.json").exists()
+        snapshot.write_bytes(original)
+        async with engine.begin() as conn:
+            await conn.execute(text("UPDATE documents SET filename='edited.md'"))
+        with pytest.raises(StorageUpgradeError, match="metadata changed"):
+            await reset()
+        assert await _count(sessions, "documents") == 1
+        async with engine.begin() as conn:
+            await conn.execute(text("UPDATE documents SET filename='legacy.md'"))
+        await reset()
+        assert await _count(sessions, "documents") == 0
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

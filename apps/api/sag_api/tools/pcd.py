@@ -9,7 +9,7 @@ from collections import Counter
 from pydantic import ValidationError
 
 from sag_api.core.db import SessionLocal
-from sag_api.parsing.pcd import identifier, microns
+from sag_api.parsing.pcd import MATERIAL, MATERIAL_SUFFIX, PCD_CODE, identifier, microns
 from sag_api.schemas.pcd import PcdDocumentHit, PcdFile, PcdFilters, PcdSearchRequest
 from sag_api.services.pcd_service import search_pcd
 from sag_api.tools.base import Tool, ToolContext, ToolMeta, ToolResult
@@ -18,11 +18,14 @@ PCD_TOOL = "search_pcd_conditions"
 _PCD_KEYWORDS = ("PCD", "生产控制文件", "钻铆", "工况", "紧固件", "设备", "入刀", "出刀")
 _CPS = re.compile(r"(?<![A-Z0-9-])CPS(?:\s*\d+)?(?![A-Z0-9])")
 _FILE_FIELDS = {"device", "fastener", "revision", "drawing", "item", "ref"}
-# Keep the entire hyphenated key, including material suffixes such as (ML).
+# Numeric parentheses describe thickness. Lettered suffixes belong to the
+# grade, including forms such as 2524-T3(ML2) and 2024(包铝)-O-T42.
 _KEY = re.compile(
-    r"(?<![A-Z0-9-])(?:[A-Z0-9]+(?:\([A-Z\u4e00-\u9fff]+\))?(?:-[A-Z0-9]+)+|CPS ?\d{4,}"
-    r"|(?=[A-Z0-9]*[A-Z])[A-Z0-9]{5,})(?:\([A-Z]+\))?"
+    r"(?<![A-Z0-9-])(?:[A-Z0-9]+(?:-[A-Z0-9]+)+|CPS ?\d{4,}"
+    r"|(?=[A-Z0-9]*[A-Z])[A-Z0-9]{5,}|[A-Z0-9]+(?=\([A-Z\u4e00-\u9fff]))" + MATERIAL_SUFFIX
 )
+_HARDWARE = re.compile(r"(紧固件|设备)(?:牌号|编号|型号)?[为是:=\s]*([A-Z0-9]+(?:-[A-Z0-9]+)+)(?![A-Z0-9-])")
+_CONTROL = re.compile(r"控制项(?:名称)?[为是:=\s「“\"']*")
 _DATE = re.compile(r"\d{4}-(?:0?[1-9]|1[0-2])(?:-(?:0?[1-9]|[12]\d|3[01]))?")
 _MM = re.compile(r"(?<![A-Z0-9.])(\d+(?:\.\d+)?)\s*(?:MM|毫米)(?![A-Z])")
 _SIDE = re.compile(r"(入刀|中间|出刀|总厚)(?:侧|层|度)?(?:材料)?(?:牌号|编号)?[为是:=\s]*")
@@ -31,6 +34,7 @@ _LAYER_COUNT = re.compile(r"([双两二三]|(?<![A-Z0-9.-])[23])\s*层")
 _THICKNESS = re.compile(r"[\s,(]*(?:厚度?)?[为:=\s]*(\d+(?:\.\d+)?)\s*(?:MM|毫米|\)|(?=[,。]|$))")
 _FIELDS = ("fastener", "device", "drawing", "ref", "entry", "middle", "exit")
 _DIGITS = str.maketrans("〇零一二两三四五六七八九点", "001223456789.")
+_CHINESE_MM = re.compile(r"[〇零一二两三四五六七八九十百点]+(?=\s*(?:MM|毫米))")
 _ORDINAL = r"([0-9〇零一二两三四五六七八九十百]{1,5})"
 _ROW = re.compile(rf"第\s*{_ORDINAL}\s*(?:行|[个条]工况)|行号[为是:=\s]*{_ORDINAL}")
 _COUNTS_ONLY = re.compile(
@@ -43,6 +47,11 @@ _REVISION_HINT = {
     "current": r"当前版|现行|标记为当前|[仅只][看查]当前|CURRENT",
     "unknown": r"未知|未标|UNKNOWN",
 }
+_REVISION_LIMIT = re.compile(
+    r"(?:[仅只]\s*(?:限|看|查(?:询|看)?|要|显示|返回|检索)?|档案状态[为是:=])\s*(?:档案状态|(?:档案)?标记)?[为是:=\s]*"
+    r"(?:(?P<historical>旧版|历史版|已(?:被)?替代|HISTORICAL)"
+    r"|(?P<current>当前(?=版|记录|的?版次|[^\u4e00-\u9fff]|$)|现行|CURRENT)|(?P<unknown>未知|未标|UNKNOWN))"
+)
 
 
 def _row_number(value: str) -> int:
@@ -78,8 +87,25 @@ def is_pcd_lookup(query: str) -> bool:
 
 
 def _measurements_text(query: str) -> str:
-    text = identifier(query)
-    return re.sub(r"[〇零一二两三四五六七八九点]{1,9}(?=\s*(?:MM|毫米))", lambda m: m[0].translate(_DIGITS), text)
+    def decimal(match: re.Match) -> str:
+        whole, dot, fraction = match[0].translate(_DIGITS).partition(".")
+        if not re.fullmatch(r"\d{1,5}|[1-9]?十\d?|[1-9]?百(?:0?[1-9]|[1-9]十\d?)?", whole):
+            raise ValueError("Invalid whole millimetres")
+        if dot and not fraction.isdigit():
+            raise ValueError("Invalid fractional millimetres")
+        return f"{_row_number(whole)}{dot}{fraction}"
+
+    return _CHINESE_MM.sub(decimal, identifier(query))
+
+
+def _matches_control(text: str, item: str) -> bool:
+    # An ASCII word boundary cannot distinguish 径 from 窝径. Bind the
+    # complete name to its label or a standalone mention such as 的窝径.
+    name = re.compile(re.escape(item) + r"(?=$|[^A-Z0-9\u4e00-\u9fff-]|的|所|对应|引用|要求|是|为|有)")
+    labels = list(_CONTROL.finditer(text))
+    if labels:
+        return any(name.match(text, label.end()) for label in labels)
+    return bool(re.search(r"(?:^|[^A-Z0-9\u4e00-\u9fff-]|的|查|询|看|问)" + name.pattern, text))
 
 
 def _matches_input(text: str, filters: PcdFilters) -> bool:
@@ -90,12 +116,21 @@ def _matches_input(text: str, filters: PcdFilters) -> bool:
         return False  # A document number cannot double as a fastener, material, etc.
     if filters.identifier:
         requested.add(filters.identifier)
+    if filters.item:
+        if not _matches_control(text, filters.item):
+            return False
+        supplied.discard(filters.item)
     if not supplied <= requested or requested.intersection((filters.item, filters.revision)):
         return False
-    if filters.item and filters.item not in text:
-        return False
     if filters.revision:
-        requested.add(filters.revision)
+        if filters.identifier and PCD_CODE.fullmatch(filters.identifier):
+            if filters.revision != filters.identifier.rpartition("-")[2]:
+                return False
+        else:
+            requested.add(filters.revision)
+    for label, key in _HARDWARE.findall(text):
+        if key != (filters.fastener if label == "紧固件" else filters.device):
+            return False
     values = (filters.entry_mm, filters.middle_mm, filters.exit_mm, filters.total_mm)
     try:
         rows = {_row_number(ordinal or label) for ordinal, label in _ROW.findall(text)}
@@ -107,8 +142,8 @@ def _matches_input(text: str, filters: PcdFilters) -> bool:
         for label in _SIDE.finditer(text):
             field = _SIDE_FIELDS[label[1]]
             pos = label.end()
-            key = _KEY.match(text, pos)
-            if field != "total" and key and any(c.isdigit() for c in key[0]):
+            key = MATERIAL.match(text, pos) if field != "total" and not _MM.match(text, pos) else None
+            if key and any(c.isdigit() for c in key[0]) and not re.fullmatch(r"\d+\.\d+|\d{1,3}", key[0]):
                 if getattr(filters, field) != identifier(key[0]):
                     return False
                 pos = key.end()
@@ -142,7 +177,18 @@ class SearchPcdConditionsTool(Tool):
             return ToolResult(content="当前范围没有可用的 PCD 索引或范围过大，请指定一个已建库的信源。")
         # Bind only unambiguous user-supplied values. Never infer a total from
         # the layers, or replace a conflicting proposal from the model.
-        text = _measurements_text(ctx.original_query or "")
+        try:
+            text = _measurements_text(ctx.original_query or "")
+        except ValueError:
+            return ToolResult(content="未执行查询。厚度数值无效，请核对毫米数。")
+        modes = {match.lastgroup for match in _REVISION_LIMIT.finditer(text)}
+        if len(modes) > 1:
+            return ToolResult(content="未执行查询。一次只能限定一种档案状态。")
+        if modes:
+            mode = next(iter(modes))
+            if args.get("revision_mode") not in (None, mode):
+                return ToolResult(content=f"未执行查询。档案状态与用户输入不一致，请用 revision_mode={mode}。")
+            args = {**args, "revision_mode": mode}
         labels = re.sub(r"第\s*[二三23]\s*层", "", text)
         counts = {2 if label in ("双", "两", "二", "2") else 3 for label in _LAYER_COUNT.findall(labels)}
         if len(counts) == 1 and args.get("layer_count") is None:
@@ -155,7 +201,7 @@ class SearchPcdConditionsTool(Tool):
         except ValidationError:
             return ToolResult(content="未执行查询。工况参数无效，请核对层数、编号和各层厚度，不要省略已给条件。")
         hint = _REVISION_HINT.get(filters.revision_mode)
-        if text and hint and not re.search(hint, text):
+        if text and not modes and hint and not re.search(hint, text):
             return ToolResult(content="用户未指定此档案状态，请用 revision_mode=all 查询全部版次。")
         if ctx.original_query and (
             (filters.layer_count is not None and counts != {filters.layer_count})

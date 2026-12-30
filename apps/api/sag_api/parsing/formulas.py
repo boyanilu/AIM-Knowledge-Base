@@ -21,12 +21,40 @@ _TAG = re.compile(r"\\tag\*?\s*\{([^{}]{1,60})\}")
 _MAX_SIDECAR_BYTES = 32 * 1024 * 1024
 
 
+def _display_spans(text: str) -> Iterator[tuple[int, int, str]]:
+    if "$$" not in text:
+        return
+    # Keep offsets in the original text even when a preceding example contains math.
+    body = _IMAGE_EXAMPLE.sub(lambda m: " " * len(m[0]), text)
+    for match in _DISPLAY.finditer(body):
+        if value := match[1].strip():
+            yield match.start(), match.end(), value
+
+
 def display_formulas(text: str) -> list[str]:
     """Number only display math in the cited chunk, including joined $$...$$$$...$$."""
-    if "$$" not in text:
-        return []
-    body = _IMAGE_EXAMPLE.sub("", text)
-    return [value for match in _DISPLAY.finditer(body) if (value := match[1].strip())]
+    return [value for _, _, value in _display_spans(text)]
+
+
+def formula_excerpt(text: str, start: int, end: int) -> tuple[str, tuple[int | None, ...]]:
+    """Map each complete display in a window to its position in the published chunk."""
+    window = text[start:end]
+    if "$$" not in window:
+        return window, ()
+    indices = {}
+    for index, (left, right, _) in enumerate(_display_spans(text), 1):
+        # A clipped closing delimiter must not pair with the next equation's opener.
+        if left < start < right:
+            start = right
+        if left < end < right:
+            end = left
+        indices[left, right] = index
+    if start >= end:
+        return window, ()
+    excerpt = text[start:end]
+    # Clipping surrounding Markdown (e.g. an opening fence) may expose examples.
+    # Only an exact span in both views can authorize a read, even for repeated OCR.
+    return excerpt, tuple(indices.get((start + left, start + right)) for left, right, _ in _display_spans(excerpt))
 
 
 def formula_labels(text: str) -> list[str]:
@@ -93,11 +121,16 @@ def formula_image_path(directory: Path, formulas: list[str], index: int) -> str 
     """Return an image relative to this sidecar's images/ directory, never an absolute path."""
     if not 1 <= index <= len(formulas):
         return None
+    target = formulas[index - 1]
+    repeated = formulas.count(target) > 1
     for name in (STRUCTURED_CONTENT_FILE, CONTENT_LIST_FILE, MIDDLE_JSON_FILE):
         entries = _equations(directory / name)
         texts = [text for text, _ in entries]
-        hits = [i for i, text in enumerate(texts) if text == formulas[index - 1]]
-        if len(hits) > 1:
+        hits = [i for i, text in enumerate(texts) if text == target]
+        if not hits:
+            continue
+        repeated = repeated or len(hits) > 1
+        if repeated:
             # Only use the order of an exact, unique run. Never take the first
             # repeated formula or guess an image by its page/block number.
             hits = [
@@ -106,8 +139,7 @@ def formula_image_path(directory: Path, formulas: list[str], index: int) -> str 
             ]
             if len(hits) != 1:
                 return None  # An incomplete fallback file could hide the other occurrence.
-        if len(hits) == 1:
-            image = entries[hits[0]][1].removeprefix("./").removeprefix("images/")
-            if image.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
-                return image
+        image = entries[hits[0]][1].removeprefix("./").removeprefix("images/")
+        if image.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+            return image
     return None

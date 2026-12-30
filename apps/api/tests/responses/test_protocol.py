@@ -9,7 +9,7 @@ from sag_api.core import responses_stream
 from sag_api.core.config import Settings
 from sag_api.core.responses import Config
 from sag_api.generation.responses.codec import decode_response, messages_input, replay, request_body
-from sag_api.generation.responses.events import UnknownEventError
+from sag_api.generation.responses.events import StreamDecoder, UnknownEventError
 from sag_api.generation.responses.provider import ResponsesProvider
 
 
@@ -52,6 +52,25 @@ def kwargs(**extra):
         "optional_params": {},
         **extra,
     }
+
+
+@pytest.mark.parametrize("blank", ["", "  \n\t"])
+def test_empty_message_cannot_complete_without_a_function_call(blank):
+    payload = response()
+    payload["output"][0]["content"][0]["text"] = blank
+    with pytest.raises(APIError, match="no text or function calls"):
+        decode_response(payload)
+    decoder = StreamDecoder()
+    try:
+        decoder.line("data: " + json.dumps({"type": "response.completed", "response": payload}))
+        with pytest.raises(APIError, match="no text or function calls"):
+            decoder.line("")
+        assert not decoder.completed
+    finally:
+        decoder.close()
+    payload["output"].append(function())
+    assert decode_response(payload)[1][0]["id"] == "call_1"
+    assert decode_response(response("ok"))[0] == "ok"
 
 
 def test_request_maps_images_schema_tools_and_options():

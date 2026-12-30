@@ -7,16 +7,22 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import update
 
-from sag_api.api.v1 import search
+from sag_api.api.v1 import search, sources
 from sag_api.core import db
 from sag_api.core.config import Settings
+from sag_api.core.errors import NotFoundError
 from sag_api.db.models import Document, Source, User
 from sag_api.enums import DocumentStatus
 from sag_api.mcp import server
-from sag_api.sag import RetrievedSection, SearchOutcome, SourceGraphInfo
+from sag_api.sag import ChunkInfo, GraphEventInfo, RetrievedSection, SearchOutcome, SourceGraphInfo
 from sag_api.schemas.search import GlobalSearchRequest
 from sag_api.services import image_retrieval, insight_service, universe_service
-from sag_api.services.retrieval_service import get_published_chunk, publication_snapshot, published_document_inputs
+from sag_api.services.retrieval_service import (
+    get_published_chunk,
+    publication_snapshot,
+    published_document_inputs,
+    recall_event_scores,
+)
 from sag_api.services.source_service import list_mcp_scope_sources, search_source_candidates
 from sag_api.tools import builtin
 from sag_api.tools.base import ToolContext
@@ -128,6 +134,126 @@ async def test_scoped_read_survives_an_unrelated_publication(scope, sessions, lo
         manager.list_entities = AsyncMock(return_value=[entity])
         manager.entity_context = read
         assert await insight_service.find_entity_context(manager, source, "keyword") == (entity, ["evidence"])
+
+
+@pytest.mark.parametrize(("changed", "publication", "visible"), [
+    ("parked", "local", True), ("local", "local", False), ("parked", None, False),
+])
+@pytest.mark.parametrize("remove", [True, False])
+async def test_chunk_route_rechecks_only_the_known_owner(scope, sessions, changed, publication, visible, remove):
+    source, manager = scope
+    async with sessions.begin() as session:
+        await session.execute(update(Source).values(active_snapshot_id=None))
+        await session.execute(update(Document).values(is_active=True))
+
+    async def read(*args, source_ids, **kwargs):
+        assert source_ids == ("local", "parked")
+        async with sessions.begin() as session:
+            changes = {"status": DocumentStatus.DELETING} if remove else {"published_operation_id": "new"}
+            await session.execute(update(Document).where(Document.id == changed).values(**changes))
+        return ChunkInfo(chunk_id="chunk", publication_id=publication, content="A first")
+
+    manager.get_chunk = read
+    async with sessions() as session:
+        request = sources.get_chunk(source.id, "chunk", session=session, engine_manager=manager)
+        if visible:
+            assert (await request)["content"] == "A first"
+        else:
+            with pytest.raises(NotFoundError):
+                await request
+
+
+@pytest.fixture
+async def peer(sessions):
+    source = Source(id="other", name="Other", sag_source_config_id="other-config")
+    async with sessions.begin() as session:
+        session.add(source)
+        await session.flush()
+        session.add(Document(
+            id="other-doc", source_id=source.id, filename="b.md", storage_path="b.md",
+            status=DocumentStatus.READY, sag_source_id="b",
+        ))
+    return source
+
+
+@pytest.mark.parametrize("caller", ["web", "agent"])
+@pytest.mark.parametrize("change", ["append", "delete", "republish", "same-source-append", "own-revision"])
+async def test_event_evidence_survives_unrelated_publication_updates(scope, sessions, peer, caller, change):
+    source, manager = scope
+    config = source.sag_source_config_id
+    current = change != "own-revision"
+
+    async def events(_query, selected, **kwargs):
+        assert set(selected) == {config, peer.sag_source_config_id}
+        async with sessions.begin() as session:
+            if change == "append":
+                session.add(Document(
+                    id="other-extra", source_id=peer.id, filename="extra.md", storage_path="extra.md",
+                    status=DocumentStatus.READY, sag_source_id="extra",
+                ))
+            elif change == "same-source-append":
+                await session.execute(update(Document).where(Document.id == "parked").values(is_active=True))
+            else:
+                target = "other-doc" if current else "local"
+                changes = (
+                    {"status": DocumentStatus.DELETING} if change == "delete" else {"published_operation_id": "v2"}
+                )
+                await session.execute(update(Document).where(Document.id == target).values(**changes))
+        return {(config, "event-A"): 0.8}
+
+    manager.search_event_scores = AsyncMock(side_effect=events)
+    manager.graph_for_sections.return_value = SourceGraphInfo(events=[GraphEventInfo(
+        id="event-A", title="Evidence", source_id="local", source_config_id=config, chunk_id="chunk", score=0.8,
+    )])
+    if caller == "web":
+        async with sessions() as session:
+            result = await search.global_search(
+                SimpleNamespace(state=SimpleNamespace(auth_kind="jwt")),
+                GlobalSearchRequest(query="keyword", image_top_k=0, source_ids=[source.id, peer.id]),
+                SimpleNamespace(id="user"), session, manager, SimpleNamespace(configured=False),
+            )
+        assert bool(result.sections) == bool(result.events) == current
+        if current:
+            assert result.events[0].score == 0.8
+            assert "publication_id" not in result.events[0].model_dump()
+    else:
+        manager.settings.embedding_model = "text-embedding-3-small"
+        result = await builtin.SearchContextTool().invoke({"query": "keyword"}, ToolContext(manager, [source, peer]))
+        assert bool(result.citations) == bool(result.data["event_count"]) == current
+    manager.search_event_scores.assert_awaited_once()
+    if current:
+        assert manager.graph_for_sections.await_args.kwargs["event_scores"] == {(config, "event-A"): 0.8}
+
+
+@pytest.mark.parametrize("during_retry", ["none", "republish", "failure"])
+async def test_event_recall_rechecks_only_surviving_inputs_once(scope, sessions, peer, during_retry):
+    source, manager = scope
+    config = source.sag_source_config_id
+    other = peer.sag_source_config_id
+    async with sessions.begin() as session:
+        await session.execute(update(Document).where(Document.id == "parked").values(is_active=True))
+
+    async def events(_query, selected, *, source_ids_by_config, **kwargs):
+        if other in selected:
+            assert source_ids_by_config == {config: ("local", "parked"), other: ("b",)}
+            async with sessions.begin() as session:
+                (await session.get(Document, "parked")).published_operation_id = "v2"
+            return {(other, "peer"): 0.9, (config, "first"): 0.8, (config, "old"): 0.7}
+        assert source_ids_by_config == {config: ("local",)}
+        if during_retry == "failure":
+            raise RuntimeError("simulated retry failure")
+        if during_retry == "republish":
+            async with sessions.begin() as session:
+                (await session.get(Document, "local")).published_operation_id = "v3"
+        return {(config, "first"): 0.8}
+
+    manager.search_event_scores = AsyncMock(side_effect=events)
+    scores = await recall_event_scores(manager, "q", {config: source, other: peer})
+    expected = {(other, "peer"): 0.9}
+    if during_retry == "none":
+        expected[config, "first"] = 0.8
+    assert scores == expected
+    assert manager.search_event_scores.await_count == 2
 
 
 @pytest.mark.parametrize("tool", ["mcp", "agent"])

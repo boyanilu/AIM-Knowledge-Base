@@ -16,9 +16,9 @@ from sag_api.schemas.chunk import (
     ReadResponse,
 )
 from sag_api.services.document_service import get_public_document, read_document_lines
-from sag_api.services.insight_service import find_entity_context
+from sag_api.services.insight_service import entity_match_type, find_entity_context
 from sag_api.services.outline_service import build_outline, outline_rows
-from sag_api.services.retrieval_service import grep_published_chunks
+from sag_api.services.retrieval_service import grep_published_chunks, publication_snapshot
 from sag_api.services.source_service import get_source
 
 router = APIRouter(prefix="/sources/{source_id}", tags=["knowledge"])
@@ -49,6 +49,12 @@ async def outline(
         document.sag_source_id,
         source=source,
     )
+    current = await publication_snapshot([source], document_id=document.id)
+    revision = (
+        source.id, document.sag_source_id, source.sag_source_config_id, document.id, document.published_operation_id,
+    )
+    if revision not in current.revisions:
+        raise NotFoundError("文档发布版本已变更，请重新读取大纲")
     return OutlineOut(
         document_id=document.id,
         filename=document.filename,
@@ -73,6 +79,7 @@ async def grep(
             chunk_id=row["chunk_id"],
             heading=row["heading"],
             snippet=row["snippet"],
+            metadata=row.get("metadata", {}),
         )
         for row in rows
     ]
@@ -114,6 +121,7 @@ async def read(
 
 
 @router.get("/entities/{name}/context", response_model=EntityContextOut)
+@router.get("/entities/context", response_model=EntityContextOut, name="entity_context_by_name")
 async def entity_context(
     source_id: str,
     name: str,
@@ -133,6 +141,7 @@ async def entity_context(
     context = "\n\n".join(snippets) if snippets else (match.description or "")
     return EntityContextOut(
         entity_id=match.id,
+        match_type=entity_match_type(match, target),
         name=match.name,
         type=match.type,
         description=match.description,

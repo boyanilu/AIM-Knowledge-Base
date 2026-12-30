@@ -88,6 +88,24 @@ def test_build_outline_nests_chunks_and_matches_repeated_titles_in_order():
     assert nodes[6].path == ["Annual Report", "3 Appendix", "Notes"]
 
 
+def test_matching_uses_occurrences_for_identical_parent_child_and_repeated_siblings():
+    markdown = "# Details\n## Details\n## Details\n# Appendix\n## Details"
+    rows = [
+        {**_row(0, "Details"), "raw_content": "# Details\nparent"},
+        {**_row(1, "Details"), "level": 2, "section_id": "a"},
+        {**_row(2, "Details"), "section_id": "a"},
+        {**_row(3, "Details"), "level": 2, "section_id": "b"},
+        {**_row(4, "Details"), "content": "## Details\nunder appendix"},
+    ]
+    nodes = build_outline(markdown, rows)
+    assert [[chunk["rank"] for chunk in node.chunks] for node in nodes] == [[0], [1, 2], [3], [], [4]]
+    assert [item["path"] for item in outline_rows(nodes)] == [
+        ["Details"], ["Details", "Details"], ["Details", "Details"], ["Details", "Details"], ["Appendix", "Details"],
+    ]
+    legacy = build_outline("# Details\n## Details", [_row(0, "Details"), _row(1, "Details")])
+    assert [item["level"] for item in outline_rows(legacy)] == [1, 2]
+
+
 def test_render_outline_text_is_indented_by_hierarchy():
     rows = [_row(0, "Annual Report"), _row(1, "1.1 Background"), _row(2, "")]
 

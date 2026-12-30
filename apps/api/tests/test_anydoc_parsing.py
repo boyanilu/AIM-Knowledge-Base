@@ -392,6 +392,32 @@ def test_real_anydoc_csv_uses_decoded_utf8_and_keeps_original_bytes(tmp_path, na
     assert path.read_bytes() == original
 
 
+@pytest.mark.parametrize("encoding,rows", [
+    ("shift_jis", "氏名,住所,金額\n佐藤,東京,120\n"),
+    ("utf-8", "氏名,住所,金額\n佐藤,東京,120\n"),
+    ("cp932", "氏名,住所,備考\n佐藤,東京,こんにちは\n"),
+    ("big5", "標題,城市,金額\n陳先生,臺北,120\n"),
+    ("gb18030", "姓名,城市,金额\n张三,北京,120\n"),
+])
+@requires_anydoc
+async def test_csv_preview_and_cached_markdown_agree_across_legacy_encodings(tmp_path, encoding, rows):
+    from sag_api.parsing.text import read_text_file
+
+    csv = tmp_path / "input.csv"
+    csv.write_bytes(rows.encode(encoding))
+    stale = Path(f"{csv}.parsed.anydoc-0.2.4-v2.md")
+    stale.write_text("巵柤 | 廧強 | 嬥妟", encoding="utf-8")
+    assert read_text_file(str(csv)).text == rows
+    config = _settings(document_parser="anydoc")
+    prepared = await service.prepare_document(str(csv), config)
+    assert not prepared.cached and Path(prepared.path) != stale
+    cached = await service.prepare_document(str(csv), config)
+    assert cached.cached and cached.path == prepared.path
+    markdown = Path(cached.path).read_text(encoding="utf-8")
+    assert all(word in markdown for row in rows.splitlines() for word in row.split(","))
+    assert csv.read_bytes() == rows.encode(encoding)
+
+
 @requires_anydoc
 def test_real_anydoc_csv_encoding_failure_returns_domain_error(tmp_path, monkeypatch):
     """解码失败必须变成明确错误，绝不能把回退编码产生的乱码写进缓存。"""

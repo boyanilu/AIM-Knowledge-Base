@@ -7,6 +7,30 @@ import pytest
 from sqlalchemy import select
 
 
+@pytest.mark.asyncio
+async def test_universe_upgrade_preserves_unbound_legacy_partitions(tmp_path, monkeypatch):
+    from sqlalchemy import inspect
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from sag_api.core import db
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'old.db'}")
+    monkeypatch.setattr(db, "engine", engine)
+    try:
+        async with engine.begin() as connection:
+            await connection.exec_driver_sql("CREATE TABLE universe_partitions (id VARCHAR(32) PRIMARY KEY)")
+            await connection.exec_driver_sql("INSERT INTO universe_partitions (id) VALUES ('old')")
+        await db._ensure_columns()
+        await db._ensure_columns()
+        async with engine.begin() as connection:
+            columns = await connection.run_sync(lambda conn: inspect(conn).get_columns("universe_partitions"))
+            assert [column["name"] for column in columns] == ["id", "sag_source_config_id"]
+            rows = await connection.exec_driver_sql("SELECT id, sag_source_config_id FROM universe_partitions")
+            assert rows.all() == [("old", None)]
+    finally:
+        await engine.dispose()
+
+
 class RecordingQueue:
     def __init__(self) -> None:
         self.job_ids: list[str] = []

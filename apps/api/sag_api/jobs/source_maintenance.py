@@ -16,6 +16,7 @@
 * `leases`      —— 每个窗口实际取得的维护凭据，关闭时无需再从数据库解析分区
 * `dispatched`  —— 每个信源当前已派发出去的维护任务 id
 * `closing`     —— 正在关闭维护窗口的信源（关闭期间拒绝新派发）
+* `deferred`    —— 关闭期间才提交的阻塞任务，与扫描结果合并后唤醒
 * `stop_requested` —— 被请求尽快让路的信源（同步删除用）
 """
 
@@ -45,4 +46,5 @@ class SourceMaintenanceState:
     leases: dict[str, DocumentMaintenanceLease] = field(default_factory=dict)
     dispatched: dict[str, str] = field(default_factory=dict)
     closing: set[str] = field(default_factory=set)
+    deferred: dict[str, set[str]] = field(default_factory=dict)
     stop_requested: set[str] = field(default_factory=set)

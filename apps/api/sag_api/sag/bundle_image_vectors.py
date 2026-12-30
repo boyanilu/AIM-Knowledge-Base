@@ -19,6 +19,7 @@ from sag_api.core.paths import long_path
 from sag_api.octx.storage import FileSignature
 from sag_api.parsing.document_paths import original_name
 from sag_api.parsing.mineru_artifacts import assets_dir_for
+from sag_api.parsing.text import decode_markdown_bytes
 from sag_api.sag import image_index_store as store
 from sag_api.sag import image_vectors as images
 from sag_api.sag.image_candidates import ImageScan, scan_document_images
@@ -134,8 +135,8 @@ def _scan(root: Path, source_id: str, document: dict, stop: threading.Event | No
         return str(assets / "images" / path)
 
     try:
-        markdown = long_path(parsed).read_text(encoding="utf-8-sig")
-    except UnicodeError as error:
+        markdown = decode_markdown_bytes(long_path(parsed).read_bytes())
+    except ValidationError as error:
         raise _invalid() from error
     return scan_document_images(
         markdown, upload_dir=str(root), source_id=source_id,

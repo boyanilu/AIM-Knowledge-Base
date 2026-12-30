@@ -20,6 +20,8 @@ async def verify_published_vectors(config, source_id, document_ids):
     try:
         await vector_rebuild.verify_published_vectors(config, source_id, document_ids, adapters=build_adapters())
     except StorageError as exc:
+        if exc.retryable:
+            raise
         # Preserve the failure contract used by existing reset jobs.
         raise RuntimeError(exc.message) from exc
 

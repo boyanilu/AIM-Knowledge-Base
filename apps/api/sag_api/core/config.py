@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -145,10 +146,9 @@ class Settings(BaseSettings):
     document_chunk_max_tokens: int = Field(default=1_000, ge=100, le=100_000)
     document_chunk_mode: Literal["standard", "heading_strict"] = "standard"
     document_extraction_profile: Literal["standard", "concise"] = "standard"
-    document_event_entity_attempts: int = Field(default=2, ge=1, le=3)
-    # 上传文档已有独立的知识型过滤要求；默认关闭上游基于标题/摘要的严格过滤，
-    # 避免无摘要或标题缺失的书籍正文被误判为噪音。
-    document_strict_filtering: bool = False
+    # Retain old .env files without forwarding unsupported options into frozen job settings.
+    document_event_entity_attempts: int = Field(default=2, ge=1, le=3, exclude=True)
+    document_strict_filtering: bool = Field(default=False, exclude=True)
     job_max_attempts: int = 3  # 可重试失败的最大尝试次数（含首次）
     engine_cache_size: int = 16  # 引擎槽 LRU 上限（超限逐出最久未用）
     engine_warmup_count: int = 4  # 启动时预热最近使用的信源引擎数
@@ -301,6 +301,17 @@ class Settings(BaseSettings):
     chatbot_llm_responses_thinking_config: str | None = None
 
     @model_validator(mode="after")
+    def _warn_retired_extraction_settings(self):
+        for field in ("document_event_entity_attempts", "document_strict_filtering"):
+            if field in self.model_fields_set:
+                warnings.warn(
+                    f"SAG_{field.upper()} 已弃用，当前引擎不支持此抽取选项，配置不会生效。请移除该项。",
+                    UserWarning,
+                    stacklevel=2,
+                )
+        return self
+
+    @model_validator(mode="after")
     def validate_responses(self):
         if self.llm_provider == "responses":
             ResponsesConfig.from_settings(self)
@@ -439,6 +450,7 @@ class Settings(BaseSettings):
     @field_validator("sag_es_hosts")
     @classmethod
     def _validate_es_hosts(cls, hosts: list[str]) -> list[str]:
+        normalized = []
         for host in hosts:
             try:
                 parsed = urlsplit(host)
@@ -446,7 +458,7 @@ class Settings(BaseSettings):
             except ValueError:
                 raise ValueError("Elasticsearch 地址格式无效") from None
             if (
-                not host.startswith(("http://", "https://"))
+                not host.lower().startswith(("http://", "https://"))
                 or not parsed.hostname
                 or port == 0
                 or any(char.isspace() for char in host)
@@ -456,7 +468,8 @@ class Settings(BaseSettings):
                 or parsed.fragment
             ):
                 raise ValueError("Elasticsearch 地址必须是完整的 HTTP(S) URL，不能包含凭据、查询参数或片段")
-        return hosts
+            normalized.append(parsed.scheme + host[len(parsed.scheme):])
+        return normalized
 
     @field_validator("sag_es_username", "sag_es_password", "sag_es_ca_certs", "sag_es_client_cert", "sag_es_client_key")
     @classmethod

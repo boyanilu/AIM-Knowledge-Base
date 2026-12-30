@@ -164,6 +164,7 @@ async def decide_import(
         transfer_id,
         action=body.action,
         decision_token=body.decision_token,
+        target_source_ids=body.target_source_ids,
         reset_vectors=body.reset_vectors,
         resume=body.resume,
         requested_by_user_id=user.id,

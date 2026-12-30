@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Event
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aimlab.sag.multimodal import ImageIndex
@@ -365,6 +365,33 @@ def test_extract_document_images_collects_heading_and_caption_and_skips_equation
     assert candidates[0].heading == "1. 弹体坐标系"
     assert candidates[0].caption == "图1-1 弹体坐标系描述的姿态角"
     assert candidates[0].image_url == f"/api/v1/sources/src-1/assets/{assets_dir}/images/page_2_image_8.png"
+
+
+@pytest.mark.parametrize("delete", [delete_by_document, delete_by_source])
+@pytest.mark.parametrize("opening", [True, False], ids=["open", "delete"])
+def test_single_generation_cleanup_reports_storage_failures(tmp_path, monkeypatch, delete, opening):
+    from sqlite3 import DatabaseError
+
+    from sag_api.sag import image_vectors
+
+    failure = DatabaseError("unavailable")
+    index = Mock()
+    index.delete_documents.side_effect = index.delete_source.side_effect = failure
+    monkeypatch.setattr(store, "image_index", Mock(return_value=index, side_effect=failure if opening else None))
+    warning = Mock()
+    monkeypatch.setattr(image_vectors.log, "warning", warning)
+    delete(str(tmp_path), "id", strict=False)
+    warning.assert_called_once()
+    assert warning.call_args.kwargs["exc_info"]
+    with pytest.raises(DatabaseError, match="unavailable"):
+        delete(str(tmp_path), "id", strict=True)
+
+
+def test_cleanup_skips_uncreated_local_generations(tmp_path, monkeypatch):
+    index = Mock()
+    monkeypatch.setattr(store, "image_index", index)
+    delete_by_document(str(tmp_path), "doc", all_generations=True, strict=True)
+    index.assert_not_called()
 
 
 @pytest.mark.asyncio

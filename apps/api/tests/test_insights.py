@@ -9,6 +9,58 @@ import pytest
 from tests.test_dsh_integration import _draining_app_lifespan
 
 
+async def test_graph_entity_totals_follow_published_selection_across_budgets(document_engine_manager):
+    from aimlab.sag.db.models import Entity, EntityType, EventEntity, SourceEvent
+
+    from sag_api.core.db import SessionLocal, init_db
+    from sag_api.db.models import Document, Source
+    from sag_api.enums import DocumentStatus
+    from sag_api.services.insight_service import get_source_graph
+
+    await init_db()
+    manager = document_engine_manager
+    partition = next(iter(manager._slots))
+    factory = await manager.get_sag_session_factory(partition)
+    source = Source(name="Graph counts", sag_source_config_id=partition)
+    async with SessionLocal.begin() as db, factory.begin() as graph:
+        db.add(source)
+        await db.flush()
+        graph.add(EntityType(id="type", type="person", name="Person"))
+        await graph.flush()
+        documents = []
+        for i in range(102):
+            doc = Document(
+                source_id=source.id, filename=f"{i}.md", storage_path=f"{i}.md", status=DocumentStatus.READY,
+                sag_source_id=f"pub{i}", event_count=1, is_active=i < 101,
+            )
+            documents.append(doc)
+            db.add(doc)
+            graph.add(SourceEvent(
+                id=f"event{i}", data_source_id=partition, source_type="doc", source_id=doc.sag_source_id,
+                title=f"event{i}", summary="text", content="text", status="COMPLETED",
+            ))
+            graph.add(Entity(
+                id=f"person{i}", data_source_id=partition, entity_type_id="type", type="person",
+                name=f"person{i}", normalized_name=f"person{i}",
+            ))
+        await graph.flush()
+        graph.add_all([
+            EventEntity(id=f"link{i}", event_id=f"event{i}", entity_id=f"person{i}") for i in range(102)
+        ])
+    async with SessionLocal() as db:
+        for budget in (100, 300):
+            result = await get_source_graph(
+                db, manager, source, document_limit=budget, event_limit=budget, entity_limit=budget,
+            )
+            assert result.counts.documents == result.counts.events == result.counts.entities == 101
+            assert result.counts.shown_entities == min(budget, 101)
+            assert result.truncated == (budget == 100)
+        filtered = await get_source_graph(
+            db, manager, source, document_limit=1, document_ids=[documents[i].id for i in (0, 1, 101)],
+        )
+        assert filtered.counts.entities == 2 and filtered.counts.shown_entities == 1
+
+
 @pytest.mark.asyncio
 async def test_entity_read_path():
     from sag_api.core.db import SessionLocal

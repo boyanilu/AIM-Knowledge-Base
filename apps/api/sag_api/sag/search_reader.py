@@ -23,9 +23,10 @@ from aimlab.sag.pipeline import (
 
 from sag_api.core.chatbot_runtime import query_operation
 from sag_api.core.error_taxonomy import ErrorLayer, ErrorStage
-from sag_api.core.errors import ConfigurationError, ServiceUnavailableError
+from sag_api.core.errors import ApiError, ConfigurationError, ServiceUnavailableError
 from sag_api.core.logging import get_logger
-from sag_api.sag.dto import RetrievedSection, SearchOutcome
+from sag_api.enums import normalize_search_strategy
+from sag_api.sag.dto import RetrievedSection, SearchOutcome, table_location
 from sag_api.sag.errors import map_sag_errors
 
 if TYPE_CHECKING:
@@ -49,6 +50,20 @@ def _jev_sort_key(section: RetrievedSection) -> tuple[int, float]:
     channel = section.metadata.get("score_source")
     priority = {"jev": 0, "event_score": 1, "query_chunk_fallback": 2}.get(channel, 3)
     return priority, -section.score if priority < 3 else 0.0
+
+
+def _source_failure(error: Exception) -> dict[str, str]:
+    if isinstance(error, ApiError):
+        reason = error.code
+    else:
+        reason = "timeout" if isinstance(error, TimeoutError) else "search_error"
+    return {"status": "failed", "error_code": reason}
+
+
+def _execution(strategy: str, requested: str, reason: str | None = None) -> dict[str, Any]:
+    if reason is None and strategy != normalize_search_strategy(requested):
+        reason = "unsupported_strategy"
+    return {"effective_strategy": strategy, "fallback_used": bool(reason), "fallback_reason": reason}
 
 
 class SearchReader:
@@ -174,22 +189,31 @@ class SearchReader:
                     "ranking": ranking,
                 }})
             if outcome.sections or strategy == "vector" or not self._access.settings.search_fallback_vector:
+                stats = dict(outcome.stats)
+                ranking = stats.get("ranking") or {}
+                reason = None
+                if strategy == "multi" and ranking.get("fallback_reason"):
+                    # full_expand keeps its hits on a ranking failure. Forward the
+                    # category without passing model diagnostics to other sources.
+                    reason = ranking["fallback_reason"].partition(":")[0]
+                    stats["ranking"] = {**ranking, "fallback_reason": reason}
                 return SearchOutcome(
                     query=outcome.query,
                     sections=outcome.sections,
                     stats={
-                        **outcome.stats,
+                        **stats,
                         "requested_strategy": requested_strategy,
-                        "effective_strategy": strategy,
-                        "fallback_used": strategy == "vector" and requested_strategy != "vector",
+                        **_execution(strategy, requested_strategy, reason),
                     },
                 )
+            fallback_reason = "empty_results"
             log.info("精确检索空结果，回退快速检索 source_config_id=%s", source_config_id)
         except ConfigurationError:
             raise
         except TimeoutError:
             if strategy in {"vector", "multi_jev"} or not self._access.settings.search_fallback_vector:
                 raise
+            fallback_reason = "timeout"
             log.warning(
                 "检索超时(%.0fs) 回退 vector source_config_id=%s strategy=%s",
                 self._access.settings.search_source_timeout,
@@ -199,6 +223,7 @@ class SearchReader:
         except Exception as e:  # noqa: BLE001
             if strategy in {"vector", "multi_jev"} or not self._access.settings.search_fallback_vector:
                 raise
+            fallback_reason = "search_error"
             log.warning(
                 "检索失败回退 vector source_config_id=%s strategy=%s err=%s",
                 source_config_id,
@@ -217,8 +242,7 @@ class SearchReader:
             stats={
                 **outcome.stats,
                 "requested_strategy": requested_strategy,
-                "effective_strategy": "vector",
-                "fallback_used": True,
+                **_execution("vector", requested_strategy, fallback_reason),
             },
         )
 
@@ -252,17 +276,16 @@ class SearchReader:
                     requested_sources=requested_sources,
                     source_ids_by_config=source_ids_by_config,
                 )
-                if requested_strategy == strategy:
-                    return batch
+                execution = _execution(strategy, requested_strategy)
                 return batch.model_copy(update={"stats": {
                     **batch.stats,
                     "requested_strategy": requested_strategy,
-                    "effective_strategy": strategy,
-                    "fallback_used": True,
+                    **execution,
+                    "source_stats": {scid: {"status": "ok", **execution} for scid, _ in targets},
                 }})
             except (asyncio.CancelledError, ConfigurationError):
                 raise
-            except TimeoutError:
+            except TimeoutError as error:
                 log.warning("批量块向量召回超时，保留并行词法结果")
                 return SearchOutcome(
                     query=query,
@@ -273,6 +296,10 @@ class SearchReader:
                         "source_limit_applied": requested_sources > len(targets),
                         "candidates": 0,
                         "chunk_recall": "batch-vector-timeout",
+                        "requested_strategy": requested_strategy,
+                        **_execution(strategy, requested_strategy),
+                        "partial": True,
+                        "source_stats": {scid: _source_failure(error) for scid, _ in targets},
                     },
                 )
             except Exception as error:  # noqa: BLE001 - use the same scope in per-range fallback
@@ -280,7 +307,7 @@ class SearchReader:
 
         semaphore = asyncio.Semaphore(self._access.settings.search_source_concurrency)
 
-        async def _one(scid: str, source: Source | None):
+        async def _one(scid: str, source: Source | None) -> SearchOutcome | Exception:
             async with semaphore:
                 try:
                     options = {
@@ -291,15 +318,14 @@ class SearchReader:
                     }
                     if source_ids_by_config is not None:
                         options["source_ids"] = source_ids_by_config[scid]
-                    outcome = await self._access.search(scid, query, **options)
-                    return scid, outcome
+                    return await self._access.search(scid, query, **options)
                 except ConfigurationError:
                     raise
                 except Exception as e:  # noqa: BLE001
                     if strategy == "multi_jev":
                         raise
                     log.warning("fan-out 检索失败 %s：%s", scid, getattr(e, "message", None) or e)
-                    return None
+                    return e
 
         tasks = [asyncio.create_task(_one(scid, src)) for scid, src in targets]
         try:
@@ -311,12 +337,24 @@ class SearchReader:
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
 
+        failures: dict[str, Exception] = {}
+        outcomes: dict[str, SearchOutcome] = {}
+        for (scid, _), result in zip(targets, results, strict=True):
+            if isinstance(result, Exception):
+                failures[scid] = result
+            else:
+                outcomes[scid] = result
+        if failures and not outcomes:
+            error = failures[min(failures)]
+            if isinstance(error, ApiError):
+                raise error
+            raise ServiceUnavailableError(
+                "信源检索失败，请稍后重试", layer=ErrorLayer.ENGINE, stage=ErrorStage.RETRIEVE,
+            ) from error
+
         best: dict[tuple[str, str], RetrievedSection] = {}
         loose: list[RetrievedSection] = []
-        for result in results:
-            if result is None:
-                continue
-            scid, outcome = result
+        for scid, outcome in outcomes.items():
             for sec in outcome.sections:
                 # 部分向量后端不会回填来源；跨源聚合时补齐，供 MCP/UI 正确标注。
                 if not sec.source_config_id:
@@ -326,55 +364,71 @@ class SearchReader:
                     prev = best.get(key)
                     if prev is None or (
                         _jev_sort_key(sec) < _jev_sort_key(prev)
-                        if strategy == "multi_jev" else sec.score > prev.score
+                        if strategy == "multi_jev" else sec.relevance_score > prev.relevance_score
                     ):
                         best[key] = sec
                 else:
                     loose.append(sec)
-        merged = (
-            sorted([*best.values(), *loose], key=_jev_sort_key)
-            if strategy == "multi_jev"
-            else sorted([*best.values(), *loose], key=lambda x: x.score, reverse=True)
-        )[:top_k]
+        candidates = [*best.values(), *loose]
+        if strategy == "multi_jev":
+            merged = sorted(candidates, key=_jev_sort_key)[:top_k]
+        else:
+            # Preserve the engine's ranking within RRF. When vector hits join
+            # the pool, compare their similarities, using RRF only to break ties.
+            all_rrf = all(sec.metadata.get("score_source") == "rrf" for sec in candidates)
+            merged = sorted(candidates, key=lambda sec: (
+                -sec.score if all_rrf else -sec.relevance_score,
+                -sec.score if sec.metadata.get("score_source") == "rrf" else 0.0,
+                sec.source_config_id or "", sec.chunk_id or "",
+            ))[:top_k]
         ranked_candidates: list[dict[str, Any]] = []
         if include_ranked_candidates:
-            for result in results:
-                if result is None:
-                    continue
-                scid, outcome = result
+            for scid, outcome in outcomes.items():
                 for item in outcome.stats.get("ranked_candidates", []):
                     candidate = dict(item)
                     candidate.setdefault("source_config_id", scid)
                     ranked_candidates.append(candidate)
+        source_stats = {
+            scid: {
+                "status": "ok",
+                "effective_strategy": outcome.stats.get("effective_strategy", strategy),
+                "fallback_used": bool(outcome.stats.get("fallback_used")),
+                "fallback_reason": outcome.stats.get("fallback_reason"),
+            }
+            for scid, outcome in outcomes.items()
+        }
+        contributing = {sec.source_config_id for sec in merged}
+        modes = {
+            info["effective_strategy"] for scid, info in source_stats.items()
+            if not contributing or scid in contributing
+        }
         stats: dict[str, Any] = {
             "sources": len(targets),
             "sources_requested": requested_sources,
             "source_limit_applied": requested_sources > len(targets),
             "candidates": len(best) + len(loose),
             "requested_strategy": requested_strategy,
-            "effective_strategy": next(
-                (
-                    outcome.stats.get("effective_strategy", strategy)
-                    for result in results
-                    if result is not None
-                    for _, outcome in [result]
-                ),
-                strategy,
-            ),
-            "fallback_used": any(
-                bool(outcome.stats.get("fallback_used"))
-                for result in results
-                if result is not None
-                for _, outcome in [result]
-            ),
+            "effective_strategy": strategy if strategy in modes else min(modes, default=strategy),
+            "fallback_used": any(info["fallback_used"] for info in source_stats.values()),
+            "source_stats": source_stats,
         }
+        if failures:
+            stats["partial"] = True
+            source_stats.update({scid: _source_failure(error) for scid, error in failures.items()})
+        if strategy == "multi":
+            reasons = sorted({
+                reason for outcome in outcomes.values()
+                if (reason := (outcome.stats.get("ranking") or {}).get("fallback_reason"))
+            })
+            if reasons:
+                stats["ranking"] = {"method": "llm", "fallback_reason": "; ".join(reasons)}
         if strategy == "multi_jev":
-            source_stats = {scid: outcome.stats for scid, outcome in results if outcome is not None}
-            reasons = list(dict.fromkeys(
+            source_stats = {scid: outcome.stats for scid, outcome in outcomes.items()}
+            reasons = sorted({
                 reason
                 for value in source_stats.values()
                 if (reason := (value.get("ranking") or {}).get("fallback_reason"))
-            ))
+            })
             stats.update(
                 source_stats=source_stats,
                 ranking={"method": "jev", "fallback_reason": "; ".join(reasons) or None},
@@ -492,6 +546,7 @@ class SearchReader:
                 rank=int(payload.get("rank") or 0),
                 source_id=payload["source_id"],
                 source_config_id=source_config_id,
+                metadata=table_location(payload.get("extra_data")),
             )
             key = (source_config_id, hit.id)
             previous = sections.get(key)

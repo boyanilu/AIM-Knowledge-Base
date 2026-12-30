@@ -60,7 +60,8 @@ class ToolContext:
     image_links: dict[str, str] = field(default_factory=dict, repr=False)
     # Only search results from this run can authorize a formula read. Image
     # data is private to model requests and never part of a tool result.
-    formula_sources: dict[int, tuple[str, str, str, str]] = field(default_factory=dict, repr=False)
+    # (citation, visible ordinal) -> (source, partition, publication, chunk, original ordinal)
+    formula_sources: dict[tuple[int, int], tuple[str, str, str, str, int]] = field(default_factory=dict, repr=False)
     formula_images: dict[tuple[int, int], str] = field(default_factory=dict, repr=False)
     # Shared by the adapters of this run only. Include passages beyond the six
     # trace previews, even when no candidate image survives the display filter.

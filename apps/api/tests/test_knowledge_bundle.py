@@ -33,6 +33,9 @@ class Queue:
     async def enqueue(self, job_id: str) -> None:
         self.ids.append(job_id)
 
+    async def enqueue_durably(self, job_id: str) -> None:
+        self.ids.append(job_id)
+
 
 @pytest_asyncio.fixture
 async def bundle_sessions(tmp_path):
@@ -1059,6 +1062,32 @@ def test_vector_reuse_status_uses_inner_profile_policy_and_fingerprint(
     assert summary["vector_rebuild_roles"] == ([] if expected == "compatible" else ["entity.name"])
 
 
+@pytest.mark.parametrize("other", ["compatible", "mixed", "unknown", "unversioned", "budget", "formatter"])
+def test_bundle_vector_identity_requires_every_selected_document(other):
+    from sag_api.sag.octx_vector_protocol import embedding_identity
+    from sag_api.services.knowledge_bundle_export import _embedding_profile
+    from sag_api.services.knowledge_bundle_import import _document_vectors_compatible
+
+    first = embedding_identity(SimpleNamespace(model="model-a", dimensions=2, max_tokens=512))
+    second = {
+        "compatible": first,
+        "mixed": embedding_identity(SimpleNamespace(model="model-b", dimensions=2, max_tokens=512)),
+        "unknown": None,
+        "unversioned": {key: value for key, value in first.items() if not key.startswith("input_")},
+        "budget": {**first, "input_max_tokens": 32},
+        "formatter": {**first, "input_formatter": "older"},
+    }[other]
+    source = SimpleNamespace(config={"octx_vector_identity": first})
+    documents = [SimpleNamespace(vector_identity=item) for item in [first, second]]
+    for selected in (documents, documents[::-1]):
+        preview = {"documents": [{"vector_identity": doc.vector_identity} for doc in selected]}
+        assert _embedding_profile(source, selected) == (first if other == "compatible" else None)
+        assert _document_vectors_compatible(preview, first) is (other == "compatible")
+    assert _embedding_profile(source, documents[:1]) == first
+    if other in {"unversioned", "formatter"}:
+        assert not _document_vectors_compatible({"documents": [{"vector_identity": second}]}, first)
+
+
 def test_vector_reuse_summary_distinguishes_disabled_and_partial_reuse():
     from sag_api.services.knowledge_bundle_import import _vector_reuse_summary
 
@@ -1084,9 +1113,16 @@ def test_vector_reuse_summary_distinguishes_disabled_and_partial_reuse():
 
 
 @pytest.mark.asyncio
-async def test_import_validates_conflicts_and_restores_new_source(bundle_sessions, tmp_path, monkeypatch):
+@pytest.mark.parametrize("include_originals", [True, False])
+async def test_import_validates_conflicts_and_restores_new_source(
+    bundle_sessions, tmp_path, monkeypatch, include_originals,
+):
+    from sag_api.api.v1 import documents as routes
+    from sag_api.core.errors import NotFoundError
     from sag_api.db.models import Document, Job, Source
     from sag_api.enums import DocumentStatus, JobStatus, OctxTransferStatus
+    from sag_api.schemas.document import DocumentOut
+    from sag_api.services import citation_preview
     from sag_api.services import knowledge_bundle_export as export_service
     from sag_api.services import knowledge_bundle_import as import_service
 
@@ -1114,7 +1150,7 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
             session,
             source_ids=[source.id],
             all_sources=False,
-            include_originals=True,
+            include_originals=include_originals,
             include_vectors=True,
             job_queue=Queue(),
         )
@@ -1266,6 +1302,33 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
         assert restored.status is DocumentStatus.READY
         assert restored.filename == "manual.pdf"
         assert Path(restored.storage_path).is_file()
+        payload = DocumentOut.model_validate(restored).model_dump()
+        assert payload["original_file_available"] is include_originals
+        assert "storage_path" not in payload
+        assert "octx_document_id" not in payload
+        reexport = await export_service.create_export_transfer(
+            session, source_ids=[restored_source.id], all_sources=False, include_originals=True,
+            include_vectors=False, job_queue=queue,
+        )
+        await export_service.execute_export(
+            session, reexport, storage=storage, runner=runner, engine_manager=ExportEngine(),
+        )
+        for route in (routes.get_preview, routes.get_file):
+            if include_originals:
+                response = await route(restored_source.id, restored.id, session=session)
+                assert Path(response.path).read_bytes() == b"PDF!"
+            else:
+                with pytest.raises(NotFoundError, match="知识包未包含原始文件"):
+                    await route(restored_source.id, restored.id, session=session)
+        if not include_originals:
+            assert citation_preview._original(restored) is None
+            assert Path(restored.storage_path).read_text(encoding="utf-8") == "# Manual\n\nrestored"
+            assert {"document_id": restored.id, "code": "original_missing"} in reexport.warnings
+            with zipfile.ZipFile(storage.resolve_key(reexport.artifact_key)) as archive:
+                metadata = json.loads(archive.read("metadata.json"))["sources"][0]
+                assert not metadata["documents"][0].get("original")
+                assert not any("/raw/" in member for member in archive.namelist())
+            return
         assert Path(restored.storage_path).read_bytes() == b"PDF!"
         directory = tmp_path / "restored-uploads" / storage_id(restored_source.id) / storage_id(restored.id)
         assert Path(restored.storage_path) == directory / "original.pdf"
@@ -1284,13 +1347,6 @@ async def test_import_validates_conflicts_and_restores_new_source(bundle_session
         assert "never-export" not in json.dumps(restored_source.config)
         assert restored_source.config["engine"] == {"language": "en"}
 
-        reexport = await export_service.create_export_transfer(
-            session, source_ids=[restored_source.id], all_sources=False, include_originals=True,
-            include_vectors=False, job_queue=queue,
-        )
-        await export_service.execute_export(
-            session, reexport, storage=storage, runner=runner, engine_manager=ExportEngine(),
-        )
         with zipfile.ZipFile(storage.resolve_key(reexport.artifact_key)) as archive:
             metadata = json.loads(archive.read("metadata.json"))["sources"][0]
             root = f"sources/{metadata['slug']}"
@@ -2009,6 +2065,7 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
                         article_id=article_id,
                         title="Snapshot created",
                         summary="Snapshot created",
+                        keywords=["report", "cloud"],
                         content="A real structured snapshot.",
                         rank=0,
                         level=0,
@@ -2021,6 +2078,7 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
                         id=relation_id,
                         event_id=event_id,
                         entity_id=entity_id,
+                        description="mentions",
                         weight=Decimal("1.00"),
                     )
                 )
@@ -2055,6 +2113,7 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
             with open_octx(knowledge, validate=True) as package:
                 assert "data/chunks.jsonl" in package.available_paths
                 assert "data/events.jsonl" in package.available_paths
+                assert next(package.iter_events())["keywords"] == ["report", "cloud"]
                 assert "data/entities.jsonl" in package.available_paths
                 assert "relations/chunk-events.jsonl" in package.available_paths
                 assert "relations/event-entities.jsonl" in package.available_paths
@@ -2127,7 +2186,10 @@ async def test_real_octx_bundle_round_trip_preflight_matches_vector_execution(
                     else:
                         query = query.where(model.data_source_id == new_partition)
                     expected_rows = 2 if partial and model in (ArticleSection, SourceChunk) else 1
-                    assert len(list((await engine_session.scalars(query)).all())) == expected_rows
+                    restored_rows = list((await engine_session.scalars(query)).all())
+                    assert len(restored_rows) == expected_rows
+                    if model is SourceEvent:
+                        assert restored_rows[0].keywords == ["report", "cloud"]
             assert set(restored_vectors.records) == {
                 "source_chunks",
                 "event_vectors_wide",
@@ -2450,6 +2512,149 @@ async def test_conflict_analysis_matches_one_same_name_source(bundle_sessions):
 
 
 @pytest.mark.asyncio
+async def test_bundle_update_compares_resolved_local_directories(bundle_sessions, tmp_path, monkeypatch):
+    from sag_api.core.errors import ConflictError
+    from sag_api.db.models import Source
+    from sag_api.services.knowledge_bundle_import import _analyze_conflicts
+
+    monkeypatch.chdir(tmp_path)
+    directory = tmp_path / "engine"
+    directory.mkdir()
+    async with bundle_sessions() as session:
+        existing = Source(name="Local", sag_source_config_id="src")
+        session.add(existing)
+        await session.commit()
+        metadata = {"sources": [{"id": existing.id, "name": existing.name}]}
+        for local in (str(directory), f"{directory}/", "engine", "./engine/"):
+            existing.config = {"engine": {"data_dir": local}}
+            await session.commit()
+            _, targets, _ = await _analyze_conflicts(session, metadata, update_data_dir=str(directory))
+            assert targets == {existing.id: existing.id}
+        existing.config = {"engine": {"data_dir": "another-engine"}}
+        await session.commit()
+        with pytest.raises(ConflictError, match="独立存储"):
+            await _analyze_conflicts(session, metadata, update_data_dir=str(directory))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direct", [False, True])
+async def test_bundle_reserves_stable_matches_in_either_order(bundle_sessions, direct):
+    from sag_api.db.models import Source
+    from sag_api.services.knowledge_bundle_import import _analyze_conflicts
+
+    async with bundle_sessions() as session:
+        source = Source(
+            id="B" if direct else "local", name="Guide", sag_source_config_id="guide",
+            config={"knowledge_bundle": {"origin_source_id": "A" if direct else "B"}},
+        )
+        session.add(source)
+        await session.commit()
+        for order in ("AB", "BA"):
+            metadata = {"sources": [{"id": key, "name": "Guide"} for key in order]}
+            _, targets, _ = await _analyze_conflicts(session, metadata)
+            assert targets == {"B": source.id}
+
+
+@pytest.mark.asyncio
+async def test_retiring_bundle_source_cannot_redirect_an_update_to_a_namesake(bundle_sessions):
+    from sag_api.db.models import Source
+    from sag_api.enums import SourceStatus
+    from sag_api.services.knowledge_bundle_import import _analyze_conflicts
+
+    async with bundle_sessions() as session:
+        session.add_all([
+            Source(id="A", name="Guide", sag_source_config_id="a", status=SourceStatus.DELETING),
+            Source(
+                id="local", name="Guide", sag_source_config_id="b", status=SourceStatus.DELETE_FAILED,
+                config={"knowledge_bundle": {"origin_source_id": "B"}},
+            ),
+            Source(id="other", name="Guide", sag_source_config_id="other"),
+        ])
+        await session.commit()
+        for origin in "AB":
+            metadata = {"sources": [{"id": origin, "name": "Guide"}]}
+            assert await _analyze_conflicts(session, metadata) == ([], {}, {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_origin", [False, True])
+async def test_bundle_ambiguous_updates_require_unique_explicit_targets(bundle_sessions, by_origin):
+    from datetime import UTC, datetime, timedelta
+
+    from sag_api.core.errors import ConflictError, ValidationError
+    from sag_api.db.models import OctxTransfer, Source
+    from sag_api.enums import OctxTransferDirection, OctxTransferStatus
+    from sag_api.octx.decision_token import DecisionTokenClaims, issue_decision_token
+    from sag_api.services import knowledge_bundle_import as service
+
+    async with bundle_sessions() as session:
+        sources = [
+            Source(
+                name="Guide", sag_source_config_id=f"local{i}",
+                config={"knowledge_bundle": {"origin_source_id": "A"}} if by_origin else {},
+            ) for i in range(2 if by_origin else 1)
+        ]
+        session.add_all(sources)
+        await session.commit()
+        local_id = sources[-1].id
+        metadata = {"sources": [{"id": key, "name": "guide", "documents": []} for key in "AB"]}
+        conflicts, targets, revisions = await service._analyze_conflicts(session, metadata)
+        assert not targets
+        assert len(conflicts) == (1 if by_origin else 2)
+        assert {entry["id"] for entry in conflicts[0]["target_candidates"]} == {source.id for source in sources}
+        assert not any(conflict.get("target_source_id") for conflict in conflicts)
+        transfer = OctxTransfer(
+            direction=OctxTransferDirection.IMPORT, status=OctxTransferStatus.DECISION_REQUIRED,
+            upload_sha256="a" * 64, checkpoint={
+                "transfer_kind": "knowledge_bundle", "requested_by_user_id": "owner",
+                "bundle_metadata": metadata, "conflicts": conflicts, "conflict_targets": targets,
+            },
+        )
+        session.add(transfer)
+        await session.commit()
+        token = issue_decision_token(
+            DecisionTokenClaims(
+                transfer_id=transfer.id, asset_id=transfer.upload_sha256, source_revisions=revisions,
+                highest_version=service.BUNDLE_VERSION, expires_at=datetime.now(UTC) + timedelta(minutes=15),
+            ), secret=service.settings.secret_key,
+        )
+        queue = Queue()
+
+        async def decide(mapping):
+            return await service.submit_import_decision(
+                session, transfer.id, action="update", decision_token=token, job_queue=queue,
+                requested_by_user_id="owner", target_source_ids=mapping,
+            )
+
+        with pytest.raises(ConflictError):
+            await decide(None)
+        with pytest.raises(ConflictError):
+            await decide({"A": "unlisted"})
+        if not by_origin:
+            with pytest.raises(ValidationError, match="只能被覆盖一次"):
+                await decide({"A": local_id, "B": local_id})
+        assert queue.ids == []
+        confirmed = await decide({"A": local_id} if by_origin else {"A": local_id, "B": None})
+        assert confirmed.checkpoint["conflict_targets"] == {"A": local_id}
+        assert confirmed.checkpoint["restore_targets"][0]["target_source_id"] == local_id
+        assert confirmed.checkpoint["restore_targets"][1]["target_source_id"] not in revisions
+        # A failed update can be resumed only after an explicit, identical decision.
+        confirmed.status = OctxTransferStatus.FAILED
+        confirmed.checkpoint = {
+            **confirmed.checkpoint, "restore_state": {"0": {"restoring_structure": {"completed": 1}}},
+        }
+        await session.commit()
+        retry = OctxTransfer(
+            upload_sha256=confirmed.upload_sha256, checkpoint={"requested_by_user_id": "owner"},
+        )
+        profile = confirmed.checkpoint["restore_profile"]
+        assert await service.resume_candidate(session, retry, {}, revisions, profile, preview=True) is confirmed
+        assert service.resume_offer(confirmed)["target_source_ids"] == confirmed.checkpoint["target_source_ids"]
+        assert await service.resume_candidate(session, retry, {}, revisions, profile) is None
+        assert await service.resume_candidate(session, retry, {"A": local_id}, revisions, profile) is confirmed
+
+
+@pytest.mark.asyncio
 async def test_gc_expired_transfers_removes_knowledge_bundle_artifact(bundle_sessions, tmp_path):
     from datetime import UTC, datetime, timedelta
 
@@ -2570,6 +2775,68 @@ async def test_expired_export_artifact_cannot_be_downloaded(bundle_sessions, tmp
 
 
 @pytest.mark.asyncio
+async def test_universe_rechecks_both_name_and_binding_when_a_refresh_marker_is_absent(
+    bundle_sessions, monkeypatch,
+):
+    from sag_api.db.models import Source, User
+    from sag_api.services import universe_service as universe
+
+    class Overview:
+        async def universe_overview_stats(self, *_args, **_kwargs):
+            return {"event_count": 2}
+
+    monkeypatch.setattr("sag_api.core.db.SessionLocal", bundle_sessions)
+    async with bundle_sessions() as session:
+        source = Source(name="Guide", sag_source_config_id="before", event_count=2)
+        user = User(email="reader@test.local", password_hash="test-only")
+        session.add_all([source, user])
+        await session.commit()
+        await universe.rebuild_universe_overview(session, engine_manager=Overview(), user_id=user.id)
+        assert not (await universe.universe_manifest(session, user_id=user.id))["stale"]
+        for name, version in (("Guide v2", "before"), ("Guide", "after")):
+            source.name = name
+            source.sag_source_config_id = version
+            await session.commit()
+            pending = await universe.universe_manifest(session, user_id=user.id)
+            assert pending["stale"] and pending["version"] is None
+            assert pending["partitions"][0]["label"] == name
+
+
+@pytest.mark.asyncio
+async def test_bundle_rolls_back_all_universe_changes_on_publication_failure(bundle_sessions, monkeypatch):
+    from sag_api.db.models import Job, Source, UniverseDirtySource, User
+    from sag_api.services import universe_service as universe
+
+    async with bundle_sessions() as session:
+        source = Source(name="Guide", sag_source_config_id="before")
+        user = User(email="reader@test.local", password_hash="test-only")
+        session.add_all([source, user])
+        await session.commit()
+        source_id = source.id
+        new_id = "second"
+        mark = universe._mark_universe_dirty
+
+        async def fail_last_marker(session, user_id, target, reason):
+            await mark(session, user_id, target, reason)
+            if target == new_id:
+                raise RuntimeError("abort publication")
+
+        monkeypatch.setattr(universe, "_mark_universe_dirty", fail_last_marker)
+        with pytest.raises(RuntimeError, match="abort publication"):
+            async with universe.universe_refresh_transaction(
+                session, published_source_ids=(source_id, new_id), reason="knowledge_bundle_imported",
+            ):
+                source.name = "Guide v2"
+                source.sag_source_config_id = "after"
+                session.add(Source(id=new_id, name="Guide 2", sag_source_config_id="new"))
+        unchanged = await session.get(Source, source_id)
+        assert (unchanged.name, unchanged.sag_source_config_id) == ("Guide", "before")
+        assert await session.get(Source, new_id) is None
+        assert await session.scalar(select(UniverseDirtySource)) is None
+        assert await session.scalar(select(Job)) is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("recovery", ["immediate", "restart", "delete-source"])
 async def test_update_import_collects_replaced_partition_documents_and_files(
     bundle_sessions, tmp_path, monkeypatch, document_engine_manager, recovery,
@@ -2579,12 +2846,13 @@ async def test_update_import_collects_replaced_partition_documents_and_files(
     from aimlab.sag.storage import VectorRecord, partition_exists
     from lancedb.table import AsyncTable
 
-    from sag_api.db.models import Document, Job, SnapshotResource
-    from sag_api.enums import DocumentStatus, OctxTransferStatus
+    from sag_api.db.models import Document, Job, SnapshotResource, UniverseDirtySource, User
+    from sag_api.enums import DocumentStatus, JobType, OctxTransferStatus
     from sag_api.sag.octx_snapshot import SnapshotStats as SnapshotStatsForImport
     from sag_api.services import knowledge_bundle_export as export_service
     from sag_api.services import knowledge_bundle_import as import_service
     from sag_api.services import source_version_cleanup as cleanup
+    from sag_api.services import universe_service as universe
 
     manager = document_engine_manager
     # A prior app lifespan may have activated a different directory on the
@@ -2641,6 +2909,21 @@ async def test_update_import_collects_replaced_partition_documents_and_files(
             upload_dir=tmp_path / "uploads",
         )
         artifact_bytes = storage.resolve_key(export.artifact_key).read_bytes()
+
+        class Overview:
+            async def universe_overview_stats(self, *_args, **_kwargs):
+                return {"event_count": 1}
+
+        if recovery == "immediate":
+            monkeypatch.setattr("sag_api.core.db.SessionLocal", bundle_sessions)
+            source.name = "Previous Manual"
+            user = User(email="reader@test.local", password_hash="test-only")
+            session.add(user)
+            await session.commit()
+            await universe.rebuild_universe_overview(session, engine_manager=Overview(), user_id=user.id)
+            before = await universe.universe_manifest(session, user_id=user.id)
+            assert before["partitions"][0].label == "Previous Manual"
+            assert not before["stale"]
 
         queue = Queue()
         upload = UploadFile(filename="knowledge-bundle-test.zip", file=BytesIO(artifact_bytes))
@@ -2734,13 +3017,27 @@ async def test_update_import_collects_replaced_partition_documents_and_files(
         with monkeypatch.context() as patch:
             if recovery != "immediate":
                 patch.setattr(AsyncTable, "delete", interrupt)
-            await import_service.execute_import(session, transfer, storage=storage, engine_manager=manager)
+            await import_service.execute_import(
+                session, transfer, storage=storage, engine_manager=manager, job_queue=queue,
+            )
 
         assert transfer.status is OctxTransferStatus.READY
         await session.refresh(source)
         assert source.sag_source_config_id != old_source_config_id
         assert source.config["engine"] == {"language": "zh", "data_dir": local_dir}
         if recovery == "immediate":
+            refresh = await session.get(Job, queue.ids[-1])
+            assert refresh.type == JobType.INDEX_UNIVERSE
+            assert await session.scalar(select(UniverseDirtySource.source_id)) == source.id
+            pending_manifest = await universe.universe_manifest(session, user_id=user.id)
+            assert pending_manifest["status"] == "building"
+            assert pending_manifest["partitions"][0]["label"] == "Flight Manual"
+            await universe.rebuild_universe_overview(session, engine_manager=Overview(), user_id=user.id)
+            current = await universe.universe_manifest(session, user_id=user.id)
+            assert not current["stale"]
+            assert current["partitions"][0].label == "Flight Manual"
+            assert current["partitions"][0].sag_source_config_id == new_partition
+            assert await session.scalar(select(UniverseDirtySource)) is None
             # A newly uploaded document must use the same language before and after eviction.
             async with manager.use_concurrently(new_partition, source) as live:
                 assert live.resources.prompts.language == "zh"

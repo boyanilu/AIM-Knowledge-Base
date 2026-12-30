@@ -5,7 +5,7 @@ import pytest
 from sag_agent import AgentTool, ToolResult, ToolSpec
 from sag_api.generation.prompt import build_agent_messages, build_prompt_preview, estimate_tokens
 from sag_api.sag import RetrievedSection, SearchOutcome
-from sag_api.services.agent_domain import compress_history
+from sag_api.services.agent_domain import _history_tokens, compress_history
 from sag_api.services.agent_service import (
     _append_current_scene,
     _build_external_citations,
@@ -335,6 +335,7 @@ def test_answer_citations_are_canonical_and_traceable():
 
     answer, used = _finalize_answer_citations("结论 [1]，虚构 [9]，坏引用 [2]。", citations)
     assert answer == "结论 [1]，虚构，坏引用。"
+    assert _finalize_answer_citations("A : B [9] and C [8] [9].", citations)[0] == "A : B and C."
     assert [citation["n"] for citation in used] == [1]
     assert used[0]["kind"] == "internal"
     assert used[0]["mapped"] is True
@@ -427,7 +428,72 @@ async def test_compress_history_trims_without_llm():
     history = [{"role": "user", "content": "字" * 200} for _ in range(10)]
     out = await compress_history(history, llm=None, budget_tokens=500)
     assert out and out == history[-len(out) :]  # 尾部保留
-    assert sum(estimate_tokens(m["content"]) for m in out) <= 500 + 200
+    assert sum(estimate_tokens(m["content"]) for m in out) <= 500
     # 预算内不动
     same = await compress_history(history[:2], llm=None, budget_tokens=10_000)
     assert same == history[:2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("summary", [None, "摘要" * 5000, ""], ids=["offline", "oversized", "empty"])
+async def test_history_budget_caps_recent_messages_and_summary(summary):
+    class Summarizer:
+        configured = True
+
+        async def complete(self, messages):
+            assert estimate_tokens(messages[-1]["content"]) <= 1638
+            return summary
+
+    llm = Summarizer() if summary is not None else None
+    history = [{"role": "user", "content": str(i) + "问" * 1200} for i in range(10)]
+    for count in (1, 4, 10):
+        trimmed = await compress_history(history[-count:], llm=llm, budget_tokens=1638)
+        assert _history_tokens(trimmed) <= 1638
+        assert trimmed[-1] == history[-1]
+        if summary and count > 1:
+            assert trimmed[0]["content"].startswith("（此前对话摘要")
+
+    oversized = [{"role": "assistant", "content": "中abcd" * 5000 + "结论"}]
+    trimmed = await compress_history(oversized, llm=llm, budget_tokens=1638)
+    assert _history_tokens(trimmed) == 1638
+    assert trimmed[-1]["content"].endswith("结论")
+    assert await compress_history(oversized, llm=llm, budget_tokens=0) == []
+
+
+@pytest.mark.parametrize("formula", [
+    r"\sqrt[3]{8}", r"\(\sqrt[3]{8}=2\)", r"$a[3] + b$", "$$\nx[3]\n$$", "\\[\nx[3]\n\\]",
+    r"\[3]", "`[3]`", "[3](https://example.org/doc)",
+])
+def test_only_prose_markers_map_to_evidence(formula):
+    citations = [{"n": 3, "source_id": "s", "chunk_id": "c"}]
+    answer, bound = _finalize_answer_citations(formula, citations)
+    assert answer == formula and not bound[0]["mapped"]
+    answer, bound = _finalize_answer_citations(formula + " 结论 [3]。", citations)
+    assert answer == formula + " 结论 [3]。"
+    assert bound[0]["mapped"] and bound[0]["n"] == 3
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.org/wiki/Alpha",
+    "https://example.org/wiki/Alpha_(letter)",
+    "https://example.org/wiki/Alpha_((letter))",
+    "https://[2001:db8::1]:8443/doc",
+    "https://[2001:db8::1]",
+])
+def test_external_citation_balances_markdown_delimiters_and_ipv6(url):
+    from types import SimpleNamespace
+    from urllib.parse import urlsplit
+
+    from sag_api.tools.mcp import _external_references
+
+    for text in (f"[Alpha]({url})见下文。", f"详情 {url}。"):
+        references = _external_references(SimpleNamespace(
+            structuredContent={"url": url}, content=[SimpleNamespace(text=text)],
+        ))
+        assert [ref["url"] for ref in references] == [url]
+        citation, = _build_external_citations(text, references)
+        assert citation["mapped"] and citation["claim_level"] == "claim"
+        assert citation["url"] == url
+        assert citation["source"] == urlsplit(url).hostname
+        assert urlsplit(citation["url"]).port == urlsplit(url).port
+        assert _build_external_citations(text, [{"url": url}])[0]["source"] == urlsplit(url).hostname

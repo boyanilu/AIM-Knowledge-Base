@@ -12,14 +12,14 @@ import contextlib
 import contextvars
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Annotated, TypedDict
+from typing import TYPE_CHECKING, Annotated, TypedDict, TypeVar
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from sag_api.services.insight_service import find_entity_context
+from sag_api.services.insight_service import entity_match_type, find_entity_context
 from sag_api.services.outline_service import build_outline, render_outline_text
 from sag_api.services.retrieval_service import (
     filter_images_by_publication,
@@ -167,6 +167,32 @@ def _selected_sources(scope: MCPScope, source_id: str = "") -> tuple[Source, ...
 
 def _source_title(source: Source) -> str:
     return f"{source.name}（source_id={source.id}）"
+
+
+_Result = TypeVar("_Result")
+
+
+async def _query_sources(
+    sources: tuple[Source, ...], read: Callable[[Source], Awaitable[_Result]],
+) -> tuple[list[tuple[Source, _Result]], str]:
+    """Distinguish a successful miss from unavailable sources, without exposing backend exceptions."""
+    outcomes = await asyncio.gather(*(read(source) for source in sources), return_exceptions=True)
+    successes = []
+    failures = []
+    for source, result in zip(sources, outcomes, strict=True):
+        if isinstance(result, Exception):
+            reason = "查询超时" if isinstance(result, TimeoutError) else "查询失败"
+            failures.append(f"{_source_title(source)}{reason}")
+        elif isinstance(result, BaseException):
+            raise result
+        else:
+            successes.append((source, result))
+    if not failures:
+        return successes, ""
+    problem = "、".join(failures)
+    if not any(result for _, result in successes):
+        raise RuntimeError(f"{problem}，请重试。")
+    return successes, f"（结果不完整：{problem}，请重试。）\n\n"
 
 
 def _sections_to_text(sections: list, sources: tuple[Source, ...]) -> str:
@@ -323,22 +349,20 @@ def build_source_mcp(
             return "（未找到该实体）"
 
         async def _one(source: Source) -> str | None:
-            try:
-                found = await find_entity_context(
-                    scope.engine_manager, source, target, include_hidden=scope.include_hidden,
-                )
-                if found is None:
-                    return None
-                match, snippets = found
-                body = "\n\n".join(snippets) if snippets else (match.description or "")
-                prefix = f"来源：{_source_title(source)}\n" if len(selected) > 1 else ""
-                return f"{prefix}实体「{match.name}」（{match.type}）：\n{body}".strip()
-            except Exception:
+            found = await find_entity_context(
+                scope.engine_manager, source, target, include_hidden=scope.include_hidden,
+            )
+            if found is None:
                 return None
+            match, snippets = found
+            body = "\n\n".join(snippets) if snippets else (match.description or "")
+            prefix = f"来源：{_source_title(source)}\n" if len(selected) > 1 else ""
+            label = "（部分名称匹配）" if entity_match_type(match, target) == "substring" else ""
+            return f"{prefix}实体「{match.name}」（{match.type}）{label}：\n{body}".strip()
 
-        results = await asyncio.gather(*(_one(source) for source in selected))
-        matches = [result for result in results if result]
-        return "\n\n".join(matches) if matches else "（未找到该实体）"
+        results, warning = await _query_sources(selected, _one)
+        matches = [result for _, result in results if result]
+        return warning + "\n\n".join(matches) if matches else "（未找到该实体）"
 
     @mcp.tool(
         title=MCP_TOOL_LABELS["list_documents"],
@@ -441,16 +465,13 @@ def build_source_mcp(
         bounded_limit = max(1, min(limit, 100))
 
         async def _one(source: Source) -> list[dict]:
-            try:
-                return await grep_published_chunks(
-                    scope.engine_manager, source, needle, limit=bounded_limit, include_hidden=scope.include_hidden,
-                )
-            except Exception:
-                return []
+            return await grep_published_chunks(
+                scope.engine_manager, source, needle, limit=bounded_limit, include_hidden=scope.include_hidden,
+            )
 
-        results = await asyncio.gather(*(_one(source) for source in selected))
+        results, warning = await _query_sources(selected, _one)
         blocks = []
-        for source, rows in zip(selected, results, strict=True):
+        for source, rows in results:
             for row in rows:
                 source_line = f"来源：{_source_title(source)}\n" if len(selected) > 1 else ""
                 blocks.append(
@@ -462,7 +483,7 @@ def build_source_mcp(
                 break
         if not blocks:
             return "（未匹配到内容）"
-        return "\n\n".join(f"[{index}] {block}" for index, block in enumerate(blocks, 1))
+        return warning + "\n\n".join(f"[{index}] {block}" for index, block in enumerate(blocks, 1))
 
     @mcp.tool(
         title=MCP_TOOL_LABELS["read"],
@@ -518,22 +539,18 @@ def build_source_mcp(
             return "（缺少 chunk_id）"
 
         async def _one(source: Source):
-            try:
-                chunk = await get_published_chunk(
-                    scope.engine_manager, source, cid, include_hidden=scope.include_hidden,
-                )
-                return source, chunk
-            except Exception:
-                return source, None
+            return await get_published_chunk(
+                scope.engine_manager, source, cid, include_hidden=scope.include_hidden,
+            )
 
-        results = await asyncio.gather(*(_one(source) for source in selected))
+        results, warning = await _query_sources(selected, _one)
         found = next(((source, chunk) for source, chunk in results if chunk is not None), None)
         if found is None:
             return "（未找到该分块）"
         source, chunk = found
         heading = (chunk.heading or "").strip()
         body = f"{heading}\n\n{chunk.content}".strip() if heading else chunk.content
-        return f"来源：{_source_title(source)}\n\n{body}" if len(selected) > 1 else body
+        return warning + (f"来源：{_source_title(source)}\n\n{body}" if len(selected) > 1 else body)
 
     return mcp
 

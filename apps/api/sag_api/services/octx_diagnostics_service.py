@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import sag_api
 from sag_api.core.config import settings
 from sag_api.db.models import Job, OctxTransfer
 from sag_api.enums import JobType
@@ -183,7 +184,9 @@ async def build_octx_diagnostic_snapshot(
             for job in jobs
         ],
         "environment": {
+            "app_version": sag_api.__version__,
             "sag_version": _package_version("sag-api"),
+            "engine_version": _package_version("aimlab-sag"),
             "octx_version": _package_version("octx"),
             "python": platform.python_version(),
             "platform": sys.platform,

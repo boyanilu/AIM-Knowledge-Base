@@ -3,9 +3,21 @@
 from __future__ import annotations
 
 from datetime import datetime
+from math import isfinite
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+
+def table_location(metadata: object) -> dict[str, Any]:
+    """Keep only supplied coordinates. Zero is a valid table index."""
+    if not isinstance(metadata, dict) or metadata.get("chunk_type") not in (None, "TABLE"):
+        return {}
+    return {
+        key: metadata[key]
+        for key in ("sheet_name", "table_index", "cell_range", "record_group_id")
+        if metadata.get(key) is not None
+    }
 
 
 def extraction_display_percent(completed: int, total: int) -> int:
@@ -31,6 +43,16 @@ class RetrievedSection(BaseModel):
     source_id: str | None = None
     source_config_id: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # Display ordinals in an image excerpt may differ from the full chunk.
+    formula_indices: tuple[int | None, ...] | None = Field(default=None, exclude=True)
+
+    @property
+    def relevance_score(self) -> float:
+        """RRF ranks can order hits, but only the original vector score measures similarity."""
+        if self.metadata.get("score_source") != "rrf":
+            return self.score
+        score = self.metadata.get("vector_score")
+        return float(score) if isinstance(score, (float, int)) and isfinite(score) else 0.0
 
     @classmethod
     def from_section(cls, s: Any) -> RetrievedSection:
@@ -51,9 +73,9 @@ class RetrievedSection(BaseModel):
             source_config_id=s.get("source_config_id") or s.get("data_source_id"),
             metadata={
                 key: metadata[key]
-                for key in ("event_ids", "recall_channel", "score_source")
+                for key in ("event_ids", "recall_channel", "score_source", "vector_score")
                 if key in metadata
-            },
+            } | table_location(metadata),
         )
 
 
@@ -82,6 +104,8 @@ class ChunkInfo(BaseModel):
 
     chunk_id: str
     publication_id: str | None = Field(default=None, exclude=True)
+    # Only a verified restore can bind a former image URL to this publication.
+    archived_publication_id: str | None = Field(default=None, exclude=True)
     raw_content: str = Field(default="", exclude=True)
     # Split-table line lookup may replace raw_content with just the contiguous rows.
     original_raw_content: str | None = Field(default=None, exclude=True)

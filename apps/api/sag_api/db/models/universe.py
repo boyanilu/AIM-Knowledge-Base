@@ -65,6 +65,8 @@ class UniversePartition(IDMixin, TimestampMixin, Base):
     source_id: Mapped[str] = mapped_column(
         ForeignKey("sources.id", ondelete="CASCADE"), index=True
     )
+    # A package update keeps the public source ID and switches its engine partition.
+    sag_source_config_id: Mapped[str | None] = mapped_column(String(64))
     parent_id: Mapped[str | None] = mapped_column(
         ForeignKey("universe_partitions.id", ondelete="CASCADE"), nullable=True, index=True
     )

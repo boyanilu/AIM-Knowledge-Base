@@ -332,7 +332,10 @@ class EngineManager:
             if not missing:
                 enabled.append(strategy)
                 continue
-            if "lexical_search" in missing:
+            if "jev" in missing and (provider == "oceanbase" or "lexical_search" not in missing):
+                # A cold OceanBase connection cannot confirm lexical capability yet.
+                reason, message = "jev_not_configured", "尚未配置 JEV 精排服务，请先保存服务地址。"
+            elif "lexical_search" in missing:
                 reason = "vector_provider_lacks_lexical"
                 message = f"当前向量存储 ({provider}) 不支持 BM25 词法检索，无法启用该检索模式。"
                 if provider == "oceanbase":
@@ -343,8 +346,6 @@ class EngineManager:
                         getattr(vector, "lexical_unavailable_reason", None),
                         "尚未确认 OceanBase 全文索引可用，请稍后重试。",
                     )
-            elif "jev" in missing:
-                reason, message = "jev_not_configured", "尚未配置 JEV 精排服务，请先保存服务地址。"
             else:
                 reason, message = "missing_search_capability", f"检索缺少所需能力 {', '.join(missing)}。"
             disabled[strategy] = {"reason": reason, "message": message}
@@ -1068,10 +1069,11 @@ class EngineManager:
         source_ids: tuple[str, ...],
         source: Source | None = None,
         types: list[str] | None = None,
+        name: str | None = None,
         limit: int = 100,
     ) -> list[EntityInfo]:
         return await self._content.list_entities(
-            source_config_id, source_ids=source_ids, source=source, types=types, limit=limit
+            source_config_id, source_ids=source_ids, source=source, types=types, name=name, limit=limit
         )
 
     async def source_graph(
@@ -1083,6 +1085,7 @@ class EngineManager:
         event_limit: int = 1_000,
         entity_limit: int = 1_000,
         expected_event_count: int | None = None,
+        count_source_ids: list[str] | None = None,
     ) -> SourceGraphInfo:
         return await self._content.source_graph(
             source_config_id,
@@ -1091,6 +1094,7 @@ class EngineManager:
             event_limit=event_limit,
             entity_limit=entity_limit,
             expected_event_count=expected_event_count,
+            count_source_ids=count_source_ids,
         )
 
     async def entity_context(
@@ -1112,7 +1116,7 @@ class EngineManager:
         *,
         source: Source | None = None,
         doc_sag_id: str | None = None,
-        limit: int = 300,
+        limit: int | None = None,
     ) -> list[dict]:
         return await self._content.list_chunk_headings(
             source_config_id, source=source, doc_sag_id=doc_sag_id, limit=limit

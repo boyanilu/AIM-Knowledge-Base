@@ -110,6 +110,7 @@ _COLUMN_UPGRADES: dict[str, dict[str, str]] = {
         "error_json": "JSON",
     },
     "universe_dirty_sources": {"revision": "INTEGER NOT NULL DEFAULT 1"},
+    "universe_partitions": {"sag_source_config_id": "VARCHAR(64)"},
 }
 
 # Existing tables also need newly introduced hot-path indexes. Keep these

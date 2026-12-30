@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from sqlalchemy import JSON, ForeignKey, Index, String, Text, UniqueConstraint
+from datetime import datetime
+
+from sqlalchemy import JSON, ForeignKey, Index, String, Text, UniqueConstraint, func
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sag_api.db.base import Base, IDMixin, TimestampMixin
+from sag_api.db.base import Base, IDMixin, TimestampMixin, UTCDateTime
 from sag_api.enums import BindingTargetType, MessageRole, MessageStatus
 
 
@@ -37,6 +39,8 @@ class AgentBinding(IDMixin, TimestampMixin, Base):
 class Thread(IDMixin, TimestampMixin, Base):
     __tablename__ = "threads"
 
+    # Conversation activity is advanced by messages, never by title/archive edits.
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(300), default="新会话")
     archived: Mapped[bool] = mapped_column(default=False, index=True)

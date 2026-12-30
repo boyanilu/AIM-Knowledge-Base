@@ -42,13 +42,17 @@ class MemoryRunStore:
 
     async def append(self, event: AgentEvent) -> None:
         async with self._lock:
-            events = self._events.setdefault(event.run_id, [])
+            if event.run_id not in self._events or event.run_id in self._results:
+                raise ValueError(f"run not active: {event.run_id}")
+            events = self._events[event.run_id]
             if events and event.sequence <= events[-1].sequence:
                 raise ValueError("event sequence must increase monotonically")
             events.append(event)
 
     async def finish(self, result: RunResult) -> None:
         async with self._lock:
+            if result.run_id not in self._events or result.run_id in self._results:
+                raise ValueError(f"run not active: {result.run_id}")
             self._results[result.run_id] = result
             self._finished.append(result.run_id)
             if self.max_runs is not None:

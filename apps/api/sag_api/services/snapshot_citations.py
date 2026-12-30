@@ -23,7 +23,16 @@ def _restored_documents(source: Source):
             Source.sag_source_config_id == source.sag_source_config_id,
             Source.snapshot_revision == source.snapshot_revision,
             SourceSnapshot.source_id == source.id, SourceSnapshot.id == source.active_snapshot_id,
-            ~select(Job.id).where(Job.id == Source.snapshot_job_id, Job.status.in_(ACTIVE)).exists(),
+            # A create job takes a copy. Until its publication commits, the current snapshot
+            # and revision still authorize reads. A restore can be replacing live files.
+            ~select(Job.id).where(
+                Job.id == Source.snapshot_job_id, Job.status.in_(ACTIVE),
+                or_(
+                    Job.type != JobType.SOURCE_SNAPSHOT,
+                    Job.source_id.is_distinct_from(Source.id),
+                    Job.payload["kind"].as_string().is_distinct_from("create"),
+                ),
+            ).exists(),
             Document.has_publication,
         )
         .execution_options(populate_existing=True)
@@ -68,11 +77,16 @@ async def restored_citation(
         if doc_id == item["id"] or input_id == item["input"]:
             return None
         inventory, legacy = files.read_file_manifest(manifest)
+        if len(inventory) != len(items) or inventory.keys() != {entry["id"] for entry in items}:
+            return None
+        record = inventory[item["id"]]
+        if not isinstance(record, dict):
+            return None
         jobs = list(await session.scalars(select(Job).where(
             Job.document_id == doc_id, Job.type == JobType.PROCESS_DOCUMENT, Job.status == JobStatus.SUCCEEDED,
         )))
         await asyncio.to_thread(
-            files.verify_cached_files, source.id, {item["id"]: inventory[item["id"]]},
+            files.verify_cached_files, source.id, {item["id"]: record},
             {item["id"]: doc_id}, [document], jobs, legacy=legacy,
         )
         mapped = await source_version.restored_chunk_id(engine, source, input_id, saved)
@@ -100,4 +114,9 @@ async def restored_citation(
     if current.all() != [(doc_id, input_id, storage, item["origin"], item["publication"])]:
         return None
     # Preserve the requested ID so a follow-up preview performs the same publication checks.
-    return chunk.model_copy(update={"chunk_id": chunk_id})
+    # The verified sidecar digest covers all image paths and bytes. An archive
+    # without that proof can restore text only, never an old image reference.
+    return chunk.model_copy(update={
+        "chunk_id": chunk_id,
+        "archived_publication_id": item["input"] if record.get("assets_sha256") else None,
+    })

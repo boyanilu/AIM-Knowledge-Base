@@ -1,14 +1,13 @@
 """按 Markdown 标题层级组织文档大纲（PageIndex 式的章节树）。
 
-引擎只为每个分块记录“最近的标题”文本，没有层级；这里从入库时保存的整篇
-Markdown 中按阅读顺序读出 ``#``–``######`` 标题及其层级，再把分块挂到对应的
-标题节点上。标题文本的规范化与引擎分块时一致（去 ``#``、链接只留文字、合并空白），
-因此同名标题也能按出现顺序对上。
+从整篇 Markdown 提取标题树，用分块的章节标识和起始标题层级区分同名章节与
+同一章节的续块。历史数据缺少章节信息时按标题文本和阅读顺序匹配。
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -85,13 +84,37 @@ def build_outline(markdown: str | None, rows: list[dict[str, Any]]) -> list[Outl
         nodes.append(node)
         stack.append(node)
 
-    position = 0
+    position = -1
+    sections: dict[str, int] = {}
+    occurrences = Counter(node.title for node in nodes)
+    chunks = [
+        (row, normalize_heading(str(row.get("heading") or "")))
+        for row in sorted(rows, key=lambda item: int(item.get("rank") or 0))
+    ]
+    labels = Counter(heading for _, heading in chunks)
     orphans: dict[str, OutlineNode] = {}
     ordered = list(nodes)
-    for row in sorted(rows, key=lambda item: int(item.get("rank") or 0)):
-        heading = normalize_heading(str(row.get("heading") or ""))
-        target = _match(nodes, heading, position) if heading else None
+    for row, heading in chunks:
+        section_id = row.get("section_id")
+        target = sections.get(section_id) if section_id else None
+        if target is None and heading:
+            level = _opening_level(row, heading)
+            # A new heading occurrence may have the same title as its parent
+            # or previous sibling. Continuations stay on the current node.
+            # Older projections carried only rank/title/id. Assign one row per
+            # occurrence when the two totals agree, keeping continuations otherwise.
+            legacy = (
+                "section_id" not in row and "level" not in row
+                and not (row.get("raw_content") or row.get("content"))
+                and occurrences[heading] == labels[heading]
+            )
+            start = position + 1 if level or section_id or legacy else max(position, 0)
+            target = _match(nodes, heading, start, level)
+            if target is None and level:
+                target = _match(nodes, heading, start)
         if target is not None:
+            if section_id:
+                sections[section_id] = target
             position = target
             nodes[target].chunks.append(row)
             continue
@@ -105,13 +128,24 @@ def build_outline(markdown: str | None, rows: list[dict[str, Any]]) -> list[Outl
     return ordered
 
 
-def _match(nodes: list[OutlineNode], heading: str, position: int) -> int | None:
+def _opening_level(row: dict[str, Any], heading: str) -> int | None:
+    if row.get("level") in range(1, 7):
+        return int(row["level"])
+    raw = row.get("raw_content") or row.get("content")
+    if isinstance(raw, str):
+        match = _HEADING.match(raw.lstrip("\r\n").partition("\n")[0])
+        if match and normalize_heading(match.group(2)) == heading:
+            return len(match.group(1))
+    return None
+
+
+def _match(nodes: list[OutlineNode], heading: str, position: int, level: int | None = None) -> int | None:
     """优先从当前位置向后找（同名章节按出现顺序对应），找不到再回头找。"""
     for index in range(position, len(nodes)):
-        if nodes[index].title == heading:
+        if nodes[index].title == heading and (level is None or nodes[index].level == level):
             return index
     for index in range(0, min(position, len(nodes))):
-        if nodes[index].title == heading:
+        if nodes[index].title == heading and (level is None or nodes[index].level == level):
             return index
     return None
 

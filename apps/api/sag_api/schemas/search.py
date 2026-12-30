@@ -73,6 +73,7 @@ class SectionOut(BaseModel):
 class SearchEventOut(BaseModel):
     id: str
     document_id: str | None = None
+    publication_id: str | None = Field(default=None, exclude=True)
     source_id: str | None = None
     source_name: str | None = None
     title: str

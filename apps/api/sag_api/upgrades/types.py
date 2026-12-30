@@ -3,7 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from urllib.parse import unquote
+
+from sqlalchemy.engine import make_url
 
 from sag_api.core.config import Settings
 
@@ -34,12 +35,11 @@ class StorageUpgradeError(RuntimeError):
 
 
 def _sqlite_path(database_url: str) -> Path | None:
-    normalized = database_url.replace("sqlite+aiosqlite", "sqlite", 1)
-    prefix = "sqlite:///"
-    if not normalized.startswith(prefix):
+    url = make_url(database_url)
+    if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
         return None
-    raw_path = unquote(normalized[len(prefix) :].partition("?")[0])
-    return Path(raw_path).expanduser().resolve()
+    # SQLAlchemy treats the database component as a filename, including literal % sequences.
+    return Path(url.database).resolve()
 
 
 @dataclass(frozen=True)
@@ -73,3 +73,4 @@ class StorageProbe:
     relational_columns: dict[str, set[str]] = field(default_factory=dict)
     vector_tables: set[str] = field(default_factory=set)
     schema_version: str | None = None
+    vector_dimensions: frozenset[int] = frozenset()

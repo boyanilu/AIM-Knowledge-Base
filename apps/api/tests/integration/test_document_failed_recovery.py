@@ -35,10 +35,20 @@ async def test_manual_recovery_after_retry_exhaustion_reuses_successful_chunks(
     manager = EngineManager(stock.model_copy(deep=True, update={"document_extract_concurrency": 1}))
     original_process = manager.process_document
     inject_outage = True
+    resumed_stages = []
 
     async def process_with_outage_receipt(range_id, request_factory, **kwargs):
         cancel = False
         on_progress, should_pause = kwargs["on_progress"], kwargs["should_pause"]
+
+        async def report_stage(stage):
+            await kwargs["on_stage"](stage)
+            if not inject_outage and stage == "extracting":
+                # Before the new run's first progress event, the last known
+                # checkpoint is still the correct display if a user pauses.
+                async with SessionLocal() as reader:
+                    row = await reader.get(Document, document_id)
+                    resumed_stages.append((row.processed_chunks, row.total_chunks))
 
         async def checkpoint_saved(done, total):
             nonlocal cancel
@@ -50,7 +60,7 @@ async def test_manual_recovery_after_retry_exhaustion_reuses_successful_chunks(
             return cancel or await should_pause()
 
         result = await original_process(range_id, request_factory, **{
-            **kwargs, "on_progress": checkpoint_saved, "should_pause": stop_after_checkpoint,
+            **kwargs, "on_stage": report_stage, "on_progress": checkpoint_saved, "should_pause": stop_after_checkpoint,
         })
         if inject_outage:
             assert result.failure_code == "cancelled"
@@ -120,6 +130,7 @@ async def test_manual_recovery_after_retry_exhaustion_reuses_successful_chunks(
         async with manager.use(range_id) as engine:
             completed = await engine.get_operation_status(operation_id)
         assert completed.status == "succeeded" and completed.checkpoint == "ready"
+        assert resumed_stages == [(len(succeeded_chunks), total_chunks)]
         assert succeeded_chunks <= set(completed.extraction_progress["succeeded_chunk_ids"])
         assert len(models.calls) - len(saved_signatures) == total_chunks - len(succeeded_chunks)
         assert all(models.calls.count(signature) == 1 for signature in saved_signatures)

@@ -183,6 +183,35 @@ async def test_jev_business_path_preserves_engine_order_limit_and_publication(mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("available", "requested", "unpublished", "more"), [
+    (12, 12, False, False), (13, 12, False, True), (13, 24, False, False),
+    (13, 12, True, False), (51, 50, False, False),
+])
+async def test_jev_has_more_uses_an_extra_visible_hit(monkeypatch, available, requested, unpublished, more):
+    from sag_api.services import retrieval_service
+
+    async def published(_sources):
+        return {"cfg-1": ("document-1",)}
+
+    async def search(_targets, query, *, top_k, **kwargs):
+        assert top_k == min(requested + 1, 50)
+        sections = [
+            hit(str(i), 1 - 0.01 * i, document="hidden" if unpublished and i == available - 1 else "document-1")
+            for i in range(min(available, top_k))
+        ]
+        return SearchOutcome(query=query, sections=sections)
+
+    monkeypatch.setattr(retrieval_service, "published_document_inputs", published)
+    source = SimpleNamespace(sag_source_config_id="cfg-1")
+    result = await retrieval_service.retrieve_relevant_sections(
+        SimpleNamespace(search_many=search), [source], "q", strategy="multi_jev", top_k=requested,
+    )
+    assert result.stats["has_more"] is more
+    assert result.stats["candidate_top_k"] == min(requested + 1, 50)
+    assert [s.chunk_id for s in result.sections] == [str(i) for i in range(min(requested, available))]
+
+
+@pytest.mark.asyncio
 async def test_jev_publication_switch_during_recall_hides_previous_input(publication_source):
     from sqlalchemy import select
 

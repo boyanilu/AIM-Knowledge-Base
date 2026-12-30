@@ -176,11 +176,14 @@ class EngineAccess:
         # Only OceanBase requires a schema-dependent capability. On a cold
         # search, use the same initialized storage that will execute the plan.
         strategy = normalize_search_strategy(requested or self.settings.search_strategy)
+        if strategy == "multi_jev" and not self.settings.jev_endpoint:
+            # This configuration error is known before touching a cold store.
+            return self._manager._effective_search_strategy(requested)
         if strategy != "vector" and self.settings.sag_vector_provider == "oceanbase":
             if target is None:
                 # No publication will be queried. The offline provider preview
                 # cannot decide whether this deployment supports full-text search.
-                if strategy in SEARCH_STRATEGIES and (strategy != "multi_jev" or self.settings.jev_endpoint):
+                if strategy in SEARCH_STRATEGIES:
                     return strategy
                 return self._manager._effective_search_strategy(requested)
             try:

@@ -20,7 +20,7 @@ class VectorExportManifest:
                 role TEXT NOT NULL,
                 local_id TEXT NOT NULL,
                 record_id TEXT NOT NULL,
-                input_sha256 TEXT NOT NULL,
+                input_sha256 TEXT,
                 PRIMARY KEY (role, local_id),
                 UNIQUE (role, record_id)
             ) WITHOUT ROWID
@@ -37,7 +37,8 @@ class VectorExportManifest:
         self._connection.commit()
         self._connection.close()
 
-    def add(self, role: str, local_id: str, record_id: str, input_hash: str) -> None:
+    def add(self, role: str, local_id: str, record_id: str, input_hash: str | None) -> None:
+        # Count non-representable rows toward coverage without exporting their vectors.
         self._connection.execute(
             "INSERT INTO vector_records(role, local_id, record_id, input_sha256) VALUES (?, ?, ?, ?)",
             (role, local_id, record_id, input_hash),
@@ -57,14 +58,15 @@ class VectorExportManifest:
         placeholders = ",".join("?" for _ in ids)
         rows = self._connection.execute(
             f"SELECT local_id, record_id, input_sha256 FROM vector_records "
-            f"WHERE role = ? AND local_id IN ({placeholders})",
+            f"WHERE role = ? AND input_sha256 IS NOT NULL AND local_id IN ({placeholders})",
             (role, *ids),
         )
         return {str(local_id): (str(record_id), str(input_hash)) for local_id, record_id, input_hash in rows}
 
     def iter_batches(self, role: str, *, batch_size: int) -> Iterator[list[tuple[str, str, str]]]:
         cursor = self._connection.execute(
-            "SELECT local_id, record_id, input_sha256 FROM vector_records WHERE role = ? ORDER BY local_id",
+            "SELECT local_id, record_id, input_sha256 FROM vector_records "
+            "WHERE role = ? AND input_sha256 IS NOT NULL ORDER BY local_id",
             (role,),
         )
         while rows := cursor.fetchmany(batch_size):

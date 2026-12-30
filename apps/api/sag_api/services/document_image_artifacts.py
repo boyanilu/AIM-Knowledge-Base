@@ -22,7 +22,7 @@ from sag_api.parsing.mineru_artifacts import (
     legacy_asset_name,
     resolve_source_asset_image,
 )
-from sag_api.parsing.text import is_plain_text_path, normalize_newlines
+from sag_api.parsing.text import decode_markdown_bytes, is_plain_text_path
 from sag_api.services import source_version_files as files
 
 if TYPE_CHECKING:
@@ -69,9 +69,12 @@ def read_publication_markdown(path: Path, digest: str | None) -> str | None:
                 raise ValidationError("读取期间解析文件内容已变化")
         if digest and hashlib.sha256(data).hexdigest() != digest:
             return None
-        markdown = normalize_newlines(data.decode("utf-8-sig"))
+    except FileNotFoundError:
+        return None
+    try:
+        markdown = decode_markdown_bytes(data)
         return markdown if markdown.strip() else None
-    except (FileNotFoundError, UnicodeDecodeError):
+    except ValidationError:
         return None
 
 
@@ -252,7 +255,7 @@ async def _resolve(
             return DocumentImageArtifacts()
         assets = Path(assets_dir_for(str(parsed))).name
         if document is None:
-            return DocumentImageArtifacts("", parsed.parent, assets, True, "parsed")
+            return DocumentImageArtifacts("", parsed.parent, assets, True, "parsed", native)
         markdown = await asyncio.to_thread(read_publication_markdown, parsed, row.digest)
         if markdown is not None:
             return DocumentImageArtifacts(markdown, parsed.parent, assets, True, "parsed", native)

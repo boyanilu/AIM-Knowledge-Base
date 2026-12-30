@@ -221,6 +221,37 @@ async def test_restart_uses_durable_images_without_original_pdf(workspace, monke
     await _assert_ready(ws, count, reused=stored)
 
 
+async def test_pause_during_image_claim_releases_writer_before_lease_cleanup(workspace, monkeypatch):
+    from sqlalchemy import select
+
+    from sag_api.db.models.octx import OctxOperationLease
+    from sag_api.services import document_images
+    from sag_api.services.source_operation_service import acquire_source_processing_lease
+
+    ws = workspace
+    _figures(ws, count=1)
+    save = document_images._save
+
+    async def pause_before_claim(*args, **kwargs):
+        if kwargs.get("claim"):
+            async with ws.sessions() as control:
+                await documents.pause_document(control, await control.get(Source, "src"), ws.doc_id)
+        await save(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(document_images, "_save", pause_before_claim)
+        await _run(ws)
+    doc, job, _ = await _state(ws)
+    assert doc.status == DocumentStatus.PAUSED and job.status == JobStatus.PAUSED
+    async with ws.sessions() as reader:
+        assert not list(await reader.scalars(select(OctxOperationLease)))
+    async with acquire_source_processing_lease(ws.sessions, "src", ws.job_id, admission_timeout_seconds=0):
+        pass
+    ws.encode.assert_not_awaited()
+    await _resume(ws)
+    await _assert_ready(ws, 1)
+
+
 async def test_pause_during_request_keeps_returned_batch_and_requires_manual_resume(workspace):
     ws = workspace
     _figures(ws)

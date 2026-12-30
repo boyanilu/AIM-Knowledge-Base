@@ -74,11 +74,12 @@ async def test_chunk_image_navigation_preserves_text_and_checks_the_complete_res
 
         ordinary = (await client.get(f"{base}/chunks/raw")).json()
         assert ordinary["content"] == "清洗正文"
+        assert "image_url" not in ordinary
         assert (await read("clean")).json()["content"] == f"正文\n![示例]({url})"
         legacy_url = url.replace("%2520", "%20")
         assert (await read("clean", legacy_url)).json()["content"] == f"正文\n![示例]({legacy_url})"
         preview = (await read("raw")).json()
-        assert preview == {**ordinary, "content": f"![示例]({url})\n\n图 2-1 图片标题\n\n清洗正文"}
+        assert preview == {**ordinary, "content": f"![示例]({url})\n\n图 2-1 图片标题\n\n清洗正文", "image_url": url}
         assert (await client.get(url)).content == b"IMAGE"
         for key in ("table", "html"):
             payload = (await read(key, headers={"x-test-connector": "yes"})).json()

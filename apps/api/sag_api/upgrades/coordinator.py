@@ -40,11 +40,15 @@ class StorageBootstrapCoordinator:
         self.started_tasks = 0
         self._task: asyncio.Task | None = None
         self._status: StorageBootstrapStatus | None = None
+        self._index_widths: frozenset[int] = frozenset()
+        self._inspected_generation: str | None = None
 
     async def inspect(self) -> StorageBootstrapStatus:
         try:
             active = self.pointer.resolve(self.layout.engine)
             probe = detect_storage(self._layout_for(active), self.settings)
+            self._index_widths = probe.vector_dimensions
+            self._inspected_generation = self.settings.active_vector_generation
             state = self.store.load()
         except StorageUpgradeError as error:
             return self._publish_probe_failure(error)
@@ -254,6 +258,16 @@ class StorageBootstrapCoordinator:
 
     def runtime_ready(self) -> bool:
         return bool(self._status and self._status.runtime_ready)
+
+    @property
+    def vector_indexes_ready(self) -> bool:
+        # A width mismatch needs a running settings service for repair. The
+        # replacement generation is verified by the repair job before cutover.
+        return (
+            not self._index_widths
+            or self.settings.active_vector_generation != self._inspected_generation
+            or self._index_widths == {self.settings.effective_embedding_schema_dimensions}
+        )
 
     def _layout_for(self, engine: Path) -> StorageLayout:
         return StorageLayout(

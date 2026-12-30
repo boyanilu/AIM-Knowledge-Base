@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from charset_normalizer import from_bytes
 
+from sag_api.core.errors import ValidationError
 from sag_api.core.paths import long_path
 
 _PLAIN_TEXT_SUFFIXES = {
@@ -24,6 +25,8 @@ _PLAIN_TEXT_SUFFIXES = {
 _TEXT_PREVIEW_SUFFIXES = _PLAIN_TEXT_SUFFIXES | {
     ".csv",
     ".json",
+    ".md",
+    ".markdown",
     ".tsv",
     ".xml",
     ".yaml",
@@ -73,6 +76,15 @@ def read_text_file(path: str) -> DecodedText:
         return decode_text_bytes(source.read())
 
 
+def decode_markdown_bytes(data: bytes) -> str:
+    """Use preview decoding for original Markdown. Digests still cover the unmodified file."""
+    try:
+        decoded = decode_text_bytes(data)
+    except TextDecodingError as exc:
+        raise ValidationError(f"Markdown 编码识别失败，请转为 UTF-8 后重试：{exc}") from exc
+    return normalize_newlines(decoded.text)
+
+
 def decode_text_bytes(data: bytes) -> DecodedText:
     if not data:
         return DecodedText("", "utf-8")
@@ -92,16 +104,19 @@ def decode_text_bytes(data: bytes) -> DecodedText:
     # charset-normalizer is a useful general fallback, but it can classify short
     # GBK text as a lossless Western single-byte encoding (classic mojibake).
     # Keep its candidate while first checking for a strong East-Asian signal.
+    confidence: dict[str, float] = {}
     try:
-        match = from_bytes(data).best()
+        matches = from_bytes(data)
+        match = matches.best()
+        confidence = {item.encoding: item.coherence - item.chaos for item in matches}
     except (LookupError, UnicodeError):
         match = None
 
     # Tolerant East-Asian fallback. Choose the candidate with the fewest damaged
     # characters and strongest coherent CJK/Kana signal instead of accepting a
     # technically lossless Latin-1 mojibake decode.
-    candidates: list[tuple[float, DecodedText]] = []
-    for encoding in ("gb18030", "gbk", "big5", "shift_jis"):
+    candidates: list[tuple[float, float, bool, DecodedText]] = []
+    for encoding in ("gb18030", "gbk", "big5", "cp932"):
         try:
             decoded = _decode_candidate(data, encoding, strict=False)
         except TextDecodingError:
@@ -118,9 +133,15 @@ def decode_text_bytes(data: bytes) -> DecodedText:
         except TextDecodingError:
             continue
         score = replacement_ratio * 100 - east_asian_ratio
-        candidates.append((score, decoded))
+        # Short Shift-JIS CSV headers can also be perfectly valid GBK ideographs.
+        # Resolve equal scores with the detector's coherence and chaos, then kana.
+        # Retain the existing GB preference on a genuine tie (e.g. short GBK
+        # also decoded as Big5 with zero confidence in either language).
+        detector = confidence.get("gb18030" if encoding == "gbk" else encoding, -1.0)
+        kana = encoding == "cp932" and any("\u3040" <= char <= "\u30ff" for char in decoded.text)
+        candidates.append((score, -detector, not kana, decoded))
     if candidates:
-        return min(candidates, key=lambda item: item[0])[1]
+        return min(candidates, key=lambda item: item[:3])[3]
 
     if match is not None and match.encoding:
         text = str(match)

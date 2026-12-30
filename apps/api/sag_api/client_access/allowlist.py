@@ -17,6 +17,7 @@ _RULES = [
     ({"POST"}, rf"/sources/{_ID}/documents/{_ID}/(?:reprocess|pause|resume)"),
     ({"GET"}, rf"/sources/{_ID}/(?:outline|grep)"),
     ({"GET"}, rf"/sources/{_ID}/entities/{_SEGMENT}/context"),
+    ({"GET"}, rf"/sources/{_ID}/entities/context"),
     ({"POST"}, rf"/sources/{_ID}/search"),
     ({"POST"}, r"/search"),
     ({"GET"}, rf"/jobs/{_ID}"),

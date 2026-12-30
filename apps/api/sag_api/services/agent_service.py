@@ -236,6 +236,13 @@ async def generate_stream(
         preview = frozen_prompt_preview
         raw_error = payload.get("error")
         error = dict(raw_error) if isinstance(raw_error, Mapping) else None
+        if error and error.get("code") == "incomplete_response":
+            reason = (error.get("details") or {}).get("finish_reason")
+            error["message"] = {
+                "length": "回答达到模型输出上限，内容不完整。请缩短问题或分步提问。",
+                "content_filter": "模型过滤了部分内容，回答不完整。",
+                "empty_response": "模型未返回正文或工具调用，请重试。",
+            }.get(reason, "模型响应未正常结束，回答不完整，请重试。")
         invalid = False
         if plan.attachments or host_context.formula_images:
             try:
@@ -311,6 +318,8 @@ async def generate_stream(
                 has_sources=bool(sources),
                 knowledge_only=knowledge_only,
             )
+            if "web_search" in names and (not tool_registry.has("web_search") or not WebSearchTool.configured()):
+                names.remove("web_search")
             host_tools = [tool_registry.get(name) for name in names if tool_registry.has(name)]
             host_tools.extend(mcp_bundle.tools)
             tools = tuple(_adapt_tool(tool, host_context, citations) for tool in host_tools)
@@ -361,7 +370,7 @@ async def generate_stream(
                         "问题依赖外部或知识库资料时，应明确说明当前没有可用依据。"
                     )
                 scene_notes.append(offline_rule)
-            elif WebSearchTool.configured():
+            elif "web_search" in names:
                 scene_notes.append(
                     "本轮联网已开启。凡回答依赖实时、最新或外部事实，必须调用 web_search 获取网页证据，"
                     "并在结论附近保留可点击的 Markdown 来源链接；search_context 只用于用户的本地知识库，"

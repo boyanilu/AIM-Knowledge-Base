@@ -74,6 +74,7 @@ async def test_processing_identity_detects_effective_model_change_without_changi
         ("embedding_schema_dimensions", 4),
         ("embedding_request_dimensions", 4),
         ("document_chunk_max_tokens", 2_000),
+        ("document_chunk_mode", "heading_strict"),
         ("document_extraction_profile", "concise"),
         ("sag_language", "zh"),
         ("llm_extra_body", {"reasoning_effort": "high"}),
@@ -243,7 +244,6 @@ async def test_processing_identity_tracks_effective_responses_configuration(iden
         ("llm_timeout_ms", 45_000),
         ("llm_max_retries", 9),
         ("embedding_timeout", 90),
-        ("document_chunk_mode", "heading_strict"),
         ("mineru_version", "unselected-version"),
         ("llm_responses_endpoint", "https://unselected.example/v1/responses"),
     ],
@@ -255,6 +255,16 @@ async def test_processing_identity_ignores_execution_and_unselected_options(iden
     setattr(config, field, value)
     after = await manager.document_processing_identity(range_id, str(path))
     assert before == after
+
+
+@pytest.mark.parametrize("suffix", [".XLSX", ".xls"])
+async def test_spreadsheet_confirmation_uses_record_group_chunking(identity_target, suffix):
+    manager, config, range_id, path = identity_target
+    original = path.with_suffix(suffix)
+    original.write_bytes(b"same workbook")
+    before = await manager.document_processing_identity(range_id, str(original))
+    config.document_chunk_mode = "heading_strict"
+    assert before == await manager.document_processing_identity(range_id, str(original))
 
 
 @pytest.mark.asyncio

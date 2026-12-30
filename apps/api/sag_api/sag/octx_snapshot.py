@@ -12,12 +12,13 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from aimlab.sag.partitions import PublishedPartition
+from aimlab.sag.pipeline import chunk_embedding_inputs, event_embedding_inputs
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sag_api.sag.octx_ids import ProducerIdMap
 from sag_api.sag.octx_importer import extraction_model_metadata
 from sag_api.sag.octx_vector_manifest import VectorExportManifest
-from sag_api.sag.octx_vector_protocol import input_sha256, render_role_input
+from sag_api.sag.octx_vector_protocol import embedding_identity, exchange_input_hash
 
 logger = logging.getLogger(__name__)
 
@@ -118,8 +119,8 @@ async def export_snapshot(
 ) -> SnapshotStats:
     """Stream one explicit source_config partition into an OCTX workspace.
 
-    ``vector_identity`` is the historical embedding identity recorded on the
-    source partition; it controls whether exported vector profiles are declared
+    ``vector_identity`` is the historical embedding identity shared by the
+    selected publications. It controls whether exported vector profiles are declared
     ``compatible`` or ``rebuild_required``. It is never derived from the current
     runtime configuration, and export never calls the embedding provider.
 
@@ -146,6 +147,8 @@ async def export_snapshot(
         "event_entities": 0,
     }
     vector_manifest_path = root / ".octx-vector-export.sqlite3"
+    if vector_identity is None and embedding_client is not None:
+        vector_identity = embedding_identity(embedding_client)
     filenames = {
         str(document.sag_source_id): str(document.filename)
         for document in documents
@@ -242,12 +245,13 @@ async def export_snapshot(
                     if chunk["heading"]:
                         record["heading"] = str(chunk["heading"])
                     _write_jsonl(output, record)
-                    for role in ("chunk.heading", "chunk.content"):
+                    native = chunk_embedding_inputs(chunk["heading"], chunk["content"])
+                    for role, text in zip(("chunk.heading", "chunk.content"), native, strict=True):
                         vector_manifest.add(
                             role,
                             str(chunk["id"]),
                             chunk_exchange_id,
-                            input_sha256(render_role_input(role, record)),
+                            exchange_input_hash(role, record, identity=vector_identity, original_input=text),
                         )
                     counts["chunks"] += 1
                     if counts["chunks"] % 100 == 0 or counts["chunks"] == chunk_total:
@@ -282,7 +286,7 @@ async def export_snapshot(
                         "entity.name",
                         str(entity["id"]),
                         entity_exchange_id,
-                        input_sha256(render_role_input("entity.name", record)),
+                        exchange_input_hash("entity.name", record, identity=vector_identity),
                     )
                     counts["entities"] += 1
                     if counts["entities"] % 100 == 0 or counts["entities"] == entity_total:
@@ -301,6 +305,7 @@ async def export_snapshot(
                     }
                     optional = {
                         "summary": event["summary"],
+                        "keywords": event["keywords"],
                         "category": event["category"],
                         "start_time": event["start_time"],
                         "end_time": event["end_time"],
@@ -314,12 +319,13 @@ async def export_snapshot(
                         )
                         record["level"] = int(event["level"])
                     _write_jsonl(event_output, record)
-                    for role in ("event.title", "event.content"):
+                    native = event_embedding_inputs(event["title"], event["content"])
+                    for role, text in zip(("event.title", "event.content"), native, strict=True):
                         vector_manifest.add(
                             role,
                             str(event["id"]),
                             event_id,
-                            input_sha256(render_role_input(role, record)),
+                            exchange_input_hash(role, record, identity=vector_identity, original_input=text),
                         )
                     counts["events"] += 1
                     if counts["events"] % 100 == 0 or counts["events"] == event_total:
@@ -337,7 +343,7 @@ async def export_snapshot(
                     counts["chunk_events"] += 1
 
             with (relations / "event-entities.jsonl").open("x", encoding="utf-8") as output:
-                async for relation in view.rows("event_entities", peers=True):
+                async for relation in view.rows("event_entities"):
                     event_exchange_id = ids.exchange_id("event", relation["event_id"])
                     entity_exchange_id = ids.exchange_id("entity", relation["entity_id"])
                     record = {
@@ -349,16 +355,11 @@ async def export_snapshot(
                         record["description"] = str(relation["description"])
                     _write_jsonl(output, record)
                     relation_exchange_id = f"event_entity:{event_exchange_id}:{entity_exchange_id}"
-                    relation_vector_record = {
-                        **record,
-                        "event": {"title": _event_export_title(relation["event_title"], relation["event_extra_data"])},
-                        "entity": {"name": relation["entity_name"]},
-                    }
                     vector_manifest.add(
                         "event_entity.relation",
                         str(relation["id"]),
                         relation_exchange_id,
-                        input_sha256(render_role_input("event_entity.relation", relation_vector_record)),
+                        exchange_input_hash("event_entity.relation", record, identity=vector_identity),
                     )
                     counts["event_entities"] += 1
                     if counts["event_entities"] % 100 == 0 or counts["event_entities"] == relation_total:

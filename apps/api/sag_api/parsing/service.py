@@ -78,6 +78,9 @@ def document_parser_identity(path: str, settings: Settings) -> dict[str, Any]:
     else:
         provider = "markitdown"
     identity = {"provider": provider, "signature": _signature(provider, settings)}
+    if is_plain_text_path(path) or (provider == "anydoc" and anydoc_parser.requires_text_normalization(path)):
+        # A changed decoder must invalidate cached text and bound processing requests together.
+        identity["signature"] += "-text-v3"
     if provider == "mineru":
         identity.update(service=settings.mineru_provider, endpoint=settings.mineru_base_url)
     return identity
@@ -115,10 +118,7 @@ async def prepare_document(
             # 沿用现有回退流程，隔离探测失败的标记，以便服务恢复后重新解析。
             self_hosted = exc
             signature = f"mineru-unavailable-{settings.mineru_parse_method}"
-    # Rebuild plain-text caches from their originals: older Windows writers could
-    # insert extra blank lines, which are indistinguishable from intentional ones.
-    cache_name = f"{signature}-text-v2" if is_plain_text_path(path) else signature
-    cache_path = parser_cache_path(path, cache_name)
+    cache_path = parser_cache_path(path, signature)
     if _is_cached(cache_path):
         await _emit_cached_state(
             state, provider, signature, cache_path, settings, on_state

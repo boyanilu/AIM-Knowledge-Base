@@ -202,6 +202,7 @@ class LLMClient:
         self._ensure_configured()
         tool_parts: dict[int, dict[str, str]] = {}
         finish_reason: str | None = None
+        saw_content = False
         stream = None
         try:
             stream = await self._create_completion(
@@ -228,10 +229,13 @@ class LLMClient:
                 if not choices:
                     continue
                 choice = choices[0]
-                finish_reason = _attr(choice, "finish_reason") or finish_reason
+                reason = _attr(choice, "finish_reason")
+                if reason:
+                    finish_reason = reason if finish_reason in (None, reason) else "conflicting_finish"
                 delta = _attr(choice, "delta", {})
                 token = _attr(delta, "content")
                 if token:
+                    saw_content = True
                     yield ModelChunk(text_delta=token)
                 for fallback_index, tool_delta in enumerate(_attr(delta, "tool_calls") or []):
                     index = _attr(tool_delta, "index")
@@ -274,8 +278,10 @@ class LLMClient:
                         parse_error=parse_error,
                     )
                 )
-            if calls or finish_reason:
-                yield ModelChunk(tool_calls=tuple(calls), finish_reason=finish_reason)
+            if calls or finish_reason or saw_content:
+                # EOF alone is not a Chat Completions finish frame. The runtime
+                # retains streamed text, but must not execute unfinished calls.
+                yield ModelChunk(tool_calls=tuple(calls), finish_reason=finish_reason or "missing_finish")
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001

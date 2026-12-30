@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import math
 from typing import NotRequired, TypedDict
 
 from aimlab.sag.config import EmbeddingConfig
 from aimlab.sag.core.adapters import AdapterRegistry
 from aimlab.sag.exceptions import AIAuthError, AIError, AIInvalidRequestError, AITransientError
+from aimlab.sag.storage import valid_cosine_vector
 
 from sag_api.core.config import Settings
 from sag_api.sag.embedding_adapters import apply_embedding_policy
@@ -39,8 +39,8 @@ async def probe_embedding_connection(configuration: Settings) -> EmbeddingConnec
         adapter = apply_embedding_policy(original, config)
         try:
             vector = await adapter.generate("SAG embedding connection test")
-            if not all(math.isfinite(value) for value in vector):
-                raise ValueError("Non-finite embedding vector")
+            if not valid_cosine_vector(vector, config.schema_dimensions):
+                raise ValueError("Invalid cosine embedding vector")
         finally:
             await adapter.close()
     except AIAuthError:

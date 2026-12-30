@@ -102,8 +102,9 @@ def test_role_input_is_canonical_across_unicode_and_newlines() -> None:
 
     rendered = render_role_input("chunk.content", record)
 
-    assert rendered == "Café\nTitle\n\nBody\nLine"
-    assert input_sha256(rendered) == input_sha256("Café\nTitle\n\nBody\nLine")
+    assert render_role_input("chunk.heading", record) == "Café\nTitle"
+    assert rendered == "Body\nLine"
+    assert input_sha256(rendered) == input_sha256("Body\nLine")
 
 
 def test_configured_embedding_identity_uses_the_effective_dimension_and_vl_protocol() -> None:
@@ -139,6 +140,29 @@ def test_configured_embedding_identity_uses_the_effective_dimension_and_vl_proto
         )
     )
     assert explicit["dimensions"] == 3
+
+
+def test_exchange_role_hash_requires_identical_native_and_restored_inputs():
+    from aimlab.sag.pipeline import chunk_embedding_inputs
+
+    from sag_api.sag.octx_vector_protocol import RECIPE_IDS, exchange_input_hash, vector_profile_from_identity
+    from sag_api.sag.octx_vector_reuse import assess_vector_profiles
+
+    identity = _compatible_identity(3)
+    record = {"heading": "Intro", "text": "Body"}
+    assert RECIPE_IDS["chunk.content"].startswith(identity["input_version"])
+    for role, text in zip(("chunk.heading", "chunk.content"), chunk_embedding_inputs("Intro", "Body"), strict=True):
+        assert exchange_input_hash(role, record, identity=identity, original_input=text) == input_sha256(text)
+    assert exchange_input_hash("chunk.content", record, identity=identity, original_input="Intro\n\nBody") is None
+    old = vector_profile_from_identity("chunk.content", identity, 3)
+    old["recipe_id"] = "sag.chunk-content/1"
+    assert not assess_vector_profiles([old], local_identity=identity).compatible_roles
+    clipped = {**identity, "input_max_tokens": 2}
+    assert exchange_input_hash("chunk.content", {"text": "abcdefghijklmno"}, identity=clipped) is None
+    assert exchange_input_hash("event.content", {"title": "Title", "content": "a" * 501}, identity=identity) is None
+    assert exchange_input_hash("event.title", {"title": "t" * 256}, identity=identity) is None
+    assert exchange_input_hash("event_entity.relation", {}, identity=identity) is None
+    assert exchange_input_hash("chunk.heading", {"heading": "A\r\nB"}, identity=identity) is None
 
 
 def test_configured_embedding_identity_stays_conservative_without_any_dimension() -> None:
@@ -472,13 +496,13 @@ async def test_prepare_vector_reuse_skips_rebuild_required_profiles(tmp_path: Pa
     generated = await _vectors_for_role(
         "chunk.content",
         [SimpleNamespace(extra_data={"octx": {"record_id": "019c2222-2222-7222-8222-222222222222"}})],
-        ["Head\n\nBody"],
+        ["Body"],
         embedding,
         plan_path=plan_path,
     )
 
     assert generated == [[0.4, 0.5, 0.6]]
-    assert embedding.calls == [["Head\n\nBody"]]
+    assert embedding.calls == [["Body"]]
 
 
 def _compatible_reuse_package(
@@ -793,12 +817,12 @@ async def test_prepare_vector_reuse_rebuilds_role_when_dimensions_are_unknown_or
     regenerated = await _vectors_for_role(
         "chunk.content",
         [SimpleNamespace(extra_data={"octx": {"record_id": chunk_id}})],
-        ["Head\n\nBody"],
+        ["Body"],
         embedding,
         plan_path=plan_path,
     )
     assert regenerated == [generated_vector]
-    assert embedding.calls == [["Head\n\nBody"]]
+    assert embedding.calls == [["Body"]]
 
 
 async def test_prepare_vector_reuse_accepts_config_derived_identity(tmp_path: Path) -> None:
@@ -875,7 +899,7 @@ async def test_prepare_vector_reuse_works_for_the_default_configuration(tmp_path
         tmp_path,
         name="default-config",
         profiles=[profile],
-        arrow_rows={"chunk.content": [(chunk_id, [0.0] * dimensions)]},
+        arrow_rows={"chunk.content": [(chunk_id, [0.125] * dimensions)]},
         dimensions=dimensions,
     )
     plan_path = tmp_path / "default-config-plan.sqlite3"
@@ -890,6 +914,37 @@ async def test_prepare_vector_reuse_works_for_the_default_configuration(tmp_path
     assert prepare_vector_reuse(
         package, plan_path, RuntimeAdapter(), local_identity=identity
     ) == {"chunk.content"}
+
+
+async def test_zero_row_is_rebuilt_while_a_valid_peer_is_reused(tmp_path: Path) -> None:
+    from sag_api.sag.octx_importer import build_structured_plan
+    from sag_api.sag.octx_vector_protocol import vector_profile_from_identity
+    from sag_api.sag.octx_vector_rebuilder import _vectors_for_role
+    from sag_api.sag.octx_vector_reuse import inspect_vector_reuse_counts
+
+    keys = ["019c2222-2222-7222-8222-222222222222", "019c3333-3333-7333-8333-333333333333"]
+    identity = _compatible_identity(3)
+    role = "chunk.content"
+    package = _compatible_reuse_package(
+        tmp_path, name="zero-row", profiles=[vector_profile_from_identity(role, identity, 3)],
+        arrow_rows={role: [(keys[0], [1.0, 0.0, 0.0]), (keys[1], [0.0, 0.0, 0.0])]}, chunk_count=2,
+    )
+    assert inspect_vector_reuse_counts(package, local_identity=identity) == {role: 1}
+    plan = tmp_path / "plan.sqlite3"
+    build_structured_plan(package, plan, str(uuid.uuid4()))
+
+    class Embedding:
+        dimensions = 3
+
+        async def batch_generate(self, texts):
+            assert texts == ["Body1"]
+            return [[0.0, 1.0, 0.0]]
+
+    model = Embedding()
+    assert prepare_vector_reuse(package, plan, model, local_identity=identity) == {role}
+    records = [SimpleNamespace(extra_data={"octx": {"record_id": key}}) for key in keys]
+    result = await _vectors_for_role(role, records, ["Body", "Body1"], model, plan_path=plan)
+    assert result == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
 
 
 async def test_partial_coverage_role_reuses_available_rows_and_rebuilds_missing(tmp_path: Path) -> None:
@@ -944,7 +999,7 @@ async def test_partial_coverage_role_reuses_available_rows_and_rebuilds_missing(
     reused_heading = await _vectors_for_role(
         "chunk.heading",
         records,
-        ["Head", "Head2"],
+        ["Head", "Head1"],
         embedding,
         plan_path=plan_path,
     )
@@ -954,12 +1009,18 @@ async def test_partial_coverage_role_reuses_available_rows_and_rebuilds_missing(
     regenerated_content = await _vectors_for_role(
         "chunk.content",
         records,
-        ["Head\n\nBody", "Head2\n\nBody2"],
+        ["Body", "Body1"],
         embedding,
         plan_path=plan_path,
     )
     assert regenerated_content == [pytest.approx([0.1, 0.2, 0.3]), pytest.approx([0.4, 0.5, 0.6])]
-    assert embedding.calls == [["Head2\n\nBody2"]]
+    assert embedding.calls == [["Body1"]]
+    # The runtime payload must still match the hash recorded during preflight.
+    changed = await _vectors_for_role(
+        "chunk.heading", records, ["Custom", "Head1"], embedding, plan_path=plan_path,
+    )
+    assert changed == [[0.4, 0.5, 0.6], pytest.approx([0.2, 0.3, 0.4])]
+    assert embedding.calls[-1] == ["Custom"]
 
 
 async def test_import_reuses_declared_roles_and_rebuilds_undeclared_roles(tmp_path: Path) -> None:
@@ -1058,11 +1119,12 @@ async def test_import_reuses_declared_roles_and_rebuilds_undeclared_roles(tmp_pa
     assert chunk_vectors["heading_vector"] == pytest.approx([0.1, 0.2, 0.3])
     assert chunk_vectors["content_vector"] == pytest.approx([0.1, 0.2, 0.3])
     # Undeclared roles are rebuilt through the embedding provider.
+    relation = store.records["event_entity_vectors"][0].payload
     assert embedding.calls == [
         ["Event"],
         ["Event\n\nEvent body"],
         ["Entity"],
-        ["Event\n\nEntity"],
+        [f"{relation['event_id']}-{relation['entity_id']}"],
     ]
 
 
@@ -1160,7 +1222,7 @@ async def test_rebuild_vectors_falls_back_to_generation_when_reuse_preparation_f
     assert store.collections == ["source_chunks"]
     assert checkpoint["reusable_roles"] == []
     # The failure degraded to a full generation path instead of crashing.
-    assert embedding.calls == [["Head\n\nBody"], ["Head"]]
+    assert embedding.calls == [["Body"], ["Head"]]
 
 
 def test_vector_arrow_conversion_reuses_float_lists_without_flattening_them() -> None:
@@ -1351,10 +1413,11 @@ async def test_lancedb_arrow_stream_exports_large_role_without_python_vector_mat
     assert table.column("vector")[-1].as_py() == pytest.approx([5000.0, 5001.0])
 
 
-async def test_vector_export_skips_empty_rows_in_public_adapter(tmp_path: Path) -> None:
+@pytest.mark.parametrize("versioned", [True, False])
+async def test_vector_export_skips_empty_rows_in_public_adapter(tmp_path: Path, versioned: bool) -> None:
     import pyarrow.ipc as ipc
 
-    keys = ["absent", "null", "empty", "invalid", "valid"]
+    keys = ["absent", "null", "empty", "invalid", "zero", "nonfinite", "tiny", "wide", "valid"]
     _write_jsonl(tmp_path / "data/chunks.jsonl", [{"id": key, "text": key} for key in keys])
     for path in ("data/events", "data/entities", "relations/event-entities"):
         _write_jsonl(tmp_path / f"{path}.jsonl", [])
@@ -1363,20 +1426,26 @@ async def test_vector_export_skips_empty_rows_in_public_adapter(tmp_path: Path) 
         async def fetch_vector_fields(self, _index, _ids, fields):
             rows = {
                 "null": None, "empty": [], "invalid": [None, 1.0],
+                "zero": [0.0, 0.0], "nonfinite": [float("inf"), 0.5], "tiny": [1e-40, 0.0], "wide": [1.0] * 3,
                 "valid": [0.25, 0.5] if fields == ["content_vector"] else None,
             }
             return {key: {fields[0]: value} for key, value in rows.items()}
 
+    identity = _compatible_identity(2)
+    if not versioned:
+        identity.pop("input_formatter")
     roles = await write_existing_vector_payload(
-        tmp_path, Store(), None, vector_identity=_compatible_identity(2),
+        tmp_path, Store(), None, vector_identity=identity,
         source_ids={role: {key: key for key in keys} for role in ("chunk.heading", "chunk.content")},
         batch_size=2,
     )
     assert roles == {"chunk.content"}
+    profile, = json.loads((tmp_path / "vectors/profiles.json").read_text(encoding="utf-8"))["profiles"]
+    assert (profile.get("reuse_policy") == "rebuild_required") is not versioned
     assert not (tmp_path / "vectors/chunk_heading.arrow").exists()
     with ipc.open_file(str(tmp_path / "vectors/chunk_content.arrow")) as reader:
         assert reader.read_all().to_pylist() == [
-            {"record_id": "valid", "input_sha256": input_sha256("\n\nvalid"), "vector": [0.25, 0.5]}
+            {"record_id": "valid", "input_sha256": input_sha256("valid"), "vector": [0.25, 0.5]}
         ]
 
 
@@ -1407,7 +1476,7 @@ async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: 
     _write_jsonl(workspace / "relations/chunk-events.jsonl", [{"chunk_id": chunk_id, "event_id": event_id}])
     _write_jsonl(
         workspace / "relations/event-entities.jsonl",
-        [{"event_id": event_id, "entity_id": entity_id}],
+        [{"event_id": event_id, "entity_id": entity_id, "description": "mentions"}],
     )
 
     class Embedding:
@@ -1460,6 +1529,7 @@ async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: 
     assert report.capabilities["vectors"].valid
     with open_octx(package) as opened:
         relation = opened.read_vector_table("event_entity_relation").to_pylist()[0]
+        assert opened.read_vector_table("chunk_content").to_pylist()[0]["input_sha256"] == input_sha256("Body")
     assert relation["record_id"] == f"event_entity:{event_id}:{entity_id}"
 
     from sag_api.sag.octx_importer import build_structured_plan
@@ -1515,7 +1585,7 @@ async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: 
     reused = await _vectors_for_role(
         "chunk.content",
         [SimpleNamespace(extra_data={"octx": {"record_id": chunk_id}})],
-        ["Head\n\nBody"],
+        ["Body"],
         NoEmbedding(),
         reuse_reader=ArrowVectorReuseReader(plan_path),
     )
@@ -1525,7 +1595,8 @@ async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: 
     class BatchReader:
         calls: list[tuple[str, list[str]]] = []
 
-        def get_many(self, role: str, record_ids: list[str]):
+        def get_many(self, role: str, record_ids: list[str], *, texts):
+            assert texts == ["A", "B"]
             self.calls.append((role, list(record_ids)))
             return {
                 "chunk-a": vector_a,
@@ -1551,7 +1622,7 @@ async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: 
     ]
 
     class BrokenReader:
-        def get_many(self, _role: str, _record_ids: list[str]):
+        def get_many(self, _role: str, _record_ids: list[str], *, texts):
             raise OSError("temporary Arrow payload disappeared")
 
     class FallbackEmbedding:
@@ -1696,6 +1767,7 @@ async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: 
 
     class DifferentEmbedding(Embedding):
         model = "different/embedding-v2"
+        dimensions = 3
         calls: list[list[str]] = []
 
         async def batch_generate(self, texts):
@@ -1707,12 +1779,12 @@ async def test_write_vector_payload_creates_valid_vectors_v01_package(tmp_path: 
     regenerated = await _vectors_for_role(
         "chunk.content",
         [SimpleNamespace(extra_data={"octx": {"record_id": chunk_id}})],
-        ["Head\n\nBody"],
+        ["Body"],
         different,
         plan_path=mismatched_plan,
     )
     assert regenerated == [[0.4, 0.5, 0.6]]
-    assert different.calls == [["Head\n\nBody"]]
+    assert different.calls == [["Body"]]
 
     tampered_workspace = tmp_path / "tampered-workspace"
     shutil.copytree(workspace, tampered_workspace)

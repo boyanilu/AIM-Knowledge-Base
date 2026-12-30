@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,6 +37,10 @@ async def list_entities(
     return rows if published == await published_document_inputs([source]) else []
 
 
+def entity_match_type(entity: EntityInfo, name: str) -> Literal["exact", "substring"]:
+    return "exact" if entity.name.casefold() == name.strip().casefold() else "substring"
+
+
 async def find_entity_context(
     engine_manager: EngineManager,
     source: Source,
@@ -50,14 +56,14 @@ async def find_entity_context(
         source.sag_source_config_id,
         source_ids=input_ids,
         source=source,
-        limit=200,
+        name=name.strip(),
+        limit=1,
     )
-    lowered = name.strip().lower()
-    match = next((entity for entity in entities if (entity.name or "").lower() == lowered), None)
-    if match is None:
-        match = next((entity for entity in entities if lowered in (entity.name or "").lower()), None)
-    if match is None:
+    if not entities:
         return None
+    # The reader applies the publication and literal-name filters before
+    # ranking exact matches ahead of substrings and limiting the result.
+    match = entities[0]
     snippets = await engine_manager.entity_context(
         source.sag_source_config_id,
         match.id,
@@ -112,12 +118,20 @@ async def get_source_graph(
         .all()
     )
     source_id_to_document_id = {document.sag_source_id: document.id for document in documents if document.sag_source_id}
+    count_source_ids = None
+    if scoped_document_count > len(documents):
+        # Only the event sample is limited. Count distinct entities across the
+        # same published selection as the document and event totals.
+        count_source_ids = list(await session.scalars(
+            select(Document.sag_source_id).where(*document_scope).distinct()
+        ))
     graph = await engine_manager.source_graph(
         source.sag_source_config_id,
         list(source_id_to_document_id),
         source=source,
         event_limit=event_limit,
         entity_limit=entity_limit,
+        count_source_ids=count_source_ids,
     )
 
     document_nodes = [

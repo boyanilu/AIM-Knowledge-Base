@@ -14,6 +14,8 @@ from aimlab.sag.multimodal import IMAGE_MIME_TYPES
 
 from sag_api.core.paths import checked_image_stat, long_path
 from sag_api.parsing.mineru_artifacts import (
+    _IMAGE_EXAMPLE,
+    MARKDOWN_LINK_LABEL,
     iter_asset_image_references,
     legacy_asset_name,
     source_asset_image_path,
@@ -27,7 +29,7 @@ _MIN_AREA_PX = 12_000
 _MAX_ASPECT_RATIO = 8.0
 
 _HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*$")
-_IMAGE_OR_TABLE_RE = re.compile(r"!\[[^\]]*\]\(|</?(?:img|table|tbody|thead|tr|td|th)\b", re.IGNORECASE)
+_IMAGE_OR_TABLE_RE = re.compile(rf"!\[{MARKDOWN_LINK_LABEL}\]\(|</?(?:img|table|tbody|thead|tr|td|th)\b", re.IGNORECASE)
 _CAPTION_PREFIX_RE = re.compile(r"^(?:图|表|Figure|Fig\.?|Table)\s*[\d一二三四五六七八九十]", re.IGNORECASE)
 
 
@@ -182,13 +184,26 @@ def should_index_image(
     ))
 
 
-def _adjacent_caption(lines: list[str], index: int, alt: str) -> str:
+def _context_lines(markdown: str) -> list[str | None]:
+    """Preserve image line numbers, skipping entire code fences during context lookup."""
+    lines: list[str | None] = markdown.split("\n")
+    offset = line = 0
+    for example in _IMAGE_EXAMPLE.finditer(markdown):
+        if example["fence"]:
+            line += markdown.count("\n", offset, example.start())
+            offset = example.end()
+            end = line + markdown.count("\n", example.start(), offset)
+            lines[line:end + 1] = [None] * (end + 1 - line)
+            line = end
+    return lines
+
+
+def _adjacent_caption(lines: list[str | None], index: int, alt: str) -> str:
     """取图片紧邻下一行（或上一行）的图注；若无则退回 alt 文本。"""
-    for offset in (1, 2, -1):
-        cursor = index + offset
-        if cursor < 0 or cursor >= len(lines):
-            continue
-        candidate = lines[cursor].strip()
+    after = (lines[i] for i in range(index + 1, len(lines)) if lines[i] is not None)
+    before = (lines[i] for i in range(index - 1, -1, -1) if lines[i] is not None)
+    for offset, line in enumerate((next(after, ""), next(after, ""), next(before, "")), 1):
+        candidate = (line or "").strip()
         if not candidate or candidate.startswith("#") or _IMAGE_OR_TABLE_RE.search(candidate):
             continue
         if _CAPTION_PREFIX_RE.match(candidate) and len(candidate) <= 200:
@@ -212,7 +227,7 @@ def scan_document_images(
 ) -> ImageScan:
     """Scan a single publication. Only its committed sidecar can satisfy a legacy alias."""
     scan = ImageScan()
-    lines = markdown.split("\n")
+    lines = _context_lines(markdown)
     heading = ""
     next_line = 0
     allowed = {expected_assets_dir, legacy_asset_name(expected_assets_dir)} if expected_assets_dir is not None else None
@@ -270,7 +285,7 @@ def scan_document_images(
             scan.filtered += 1
             continue
         for line in lines[next_line:ref.line_index + 1]:
-            if match := _HEADING_RE.match(line):
+            if line and (match := _HEADING_RE.match(line)):
                 heading = match[1].strip()
         next_line = ref.line_index + 1
         scan.candidates.append(

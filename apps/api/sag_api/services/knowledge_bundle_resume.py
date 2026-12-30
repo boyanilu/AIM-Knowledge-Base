@@ -27,7 +27,7 @@ from sag_api.services.octx_transfer_common import _ensure_transfer_active
 def restore_profile(settings: Settings, sources: list[dict] | None = None) -> str:
     # Change the format version when the mapping or cursor semantics change.
     profile = [
-        2, configured_embedding_identity(settings), settings.sag_vector_provider,
+        3, configured_embedding_identity(settings), settings.sag_vector_provider,
         vector_target(settings), settings.octx_arrow_vector_reuse_enabled,
     ]
     # Older clients can read the same Arrow columns but make a different reuse decision.
@@ -59,6 +59,8 @@ async def resume_candidate(
     targets: dict[str, str],
     revisions: dict[str, int],
     profile: str,
+    *,
+    preview: bool = False,
 ) -> OctxTransfer | None:
     """Only the latest confirmed attempt for this owner and byte-identical ZIP may be continued."""
     owner = (transfer.checkpoint or {}).get("requested_by_user_id")
@@ -84,7 +86,12 @@ async def resume_candidate(
     if saved.get("restore_profile") != profile:
         return None
     if previous.selected_action is OctxImportAction.UPDATE:
-        if revisions != saved.get("confirmed_target_revisions") or targets != saved.get("conflict_targets"):
+        expected = saved.get("conflict_targets")
+        if preview and expected and (choices := saved.get("target_source_ids")):
+            # Preview knows only unique matches. Claiming still requires every
+            # ambiguous choice to be confirmed again against this exact ZIP.
+            expected = {key: value for key, value in expected.items() if key not in choices}
+        if revisions != saved.get("confirmed_target_revisions") or targets != expected:
             return None
     # A partition that has been published must never accept another write.
     if await session.scalar(select(Source.id).where(
@@ -96,8 +103,10 @@ async def resume_candidate(
 
 def resume_offer(previous: OctxTransfer) -> dict:
     detail = previous.checkpoint.get("progress_detail") or {}
+    choices = previous.checkpoint.get("target_source_ids")
     return {
         "action": previous.selected_action.value,
+        **({"target_source_ids": choices} if choices else {}),
         "reset_vectors": bool(previous.checkpoint.get("reset_vectors")),
         "progress": previous.progress,
         **{key: detail[key] for key in (

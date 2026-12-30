@@ -79,6 +79,27 @@ def _sidecar(path: Path):
     return markdown, assets.name, str(image)
 
 
+async def test_restored_native_markdown_reports_no_formula_images(publication, tmp_path, monkeypatch):
+    from sag_api.core.errors import NotFoundError
+    from sag_api.sag.dto import ChunkInfo
+    from sag_api.services import citation_preview
+
+    session, doc, raw, _, resolve, _ = publication
+    native = raw.parent / doc.id / "version" / "original.md"
+    native.parent.mkdir(parents=True)
+    native.write_text("$$x$$")
+    doc.filename, doc.storage_path = "guide.md", str(native)
+    session.add(_job(native))
+    await session.commit()
+    assert (await resolve()).native_markdown
+    source = await session.get(Source, doc.source_id)
+    chunk = ChunkInfo(chunk_id="part", publication_id=doc.sag_source_id, content="$$x$$")
+    monkeypatch.setattr(citation_preview, "get_published_chunk", AsyncMock(return_value=chunk))
+    monkeypatch.setattr(citation_preview.settings, "upload_dir", str(tmp_path))
+    with pytest.raises(NotFoundError, match="该文档没有公式原图"):
+        await citation_preview.read_formula_image(session, source, SimpleNamespace(), "part", 1)
+
+
 def _image_job(raw, parsed, markdown):
     job = _job(parsed, content=markdown)
     job.id = "owner"

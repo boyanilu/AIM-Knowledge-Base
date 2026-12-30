@@ -10,7 +10,8 @@ from aimlab.sag.db.schema import create_missing_relation_tables
 
 
 @pytest.mark.asyncio
-async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_path):
+@pytest.mark.parametrize("keywords", [["report", "cloud"], None], ids=["with-keywords", "legacy"])
+async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_path, keywords):
     from aimlab.sag.db.models import (
         Article,
         ArticleParseStatus,
@@ -23,8 +24,10 @@ async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_
         SourceEvent,
     )
     from octx import create_octx, open_octx
+    from sqlalchemy import select
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+    from sag_api.sag.octx_importer import build_structured_plan, import_structured_plan
     from sag_api.sag.octx_snapshot import export_snapshot
 
     source_config_id = "src_snapshot"
@@ -122,6 +125,8 @@ async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_
                 article_id=article_id,
                 title="Exported",
                 summary="Exported event",
+                keywords=keywords,
+                category="topic",
                 content="",
                 rank=0,
                 level=0,
@@ -210,7 +215,41 @@ async def test_export_snapshot_creates_fully_validated_structured_workspace(tmp_
         assert exported_events[0]["title"] == original_event_title
         assert not exported_events[0].get("parent_id")
         assert exported_events[0]["content"] == "Exported event"
+        assert exported_events[0].get("keywords") == keywords
         assert len(list(package.iter_entities())) == 1
+
+    # A second fully validated package can still lose optional event fields.
+    plan = tmp_path / "restore.sqlite3"
+    namespace = str(uuid.uuid4())
+    build_structured_plan(package_path, plan, namespace)
+    restored = create_async_engine("sqlite+aiosqlite://")
+    restored_sessions = async_sessionmaker(restored, expire_on_commit=False)
+    try:
+        await create_missing_relation_tables(restored, "normal")
+        await import_structured_plan(
+            plan, namespace, source_config_id="copy", source_name="Copy", session_factory=restored_sessions,
+        )
+        async with restored_sessions() as session:
+            article = await session.scalar(select(Article.id))
+            event = await session.scalar(select(SourceEvent))
+            assert event.keywords == keywords
+        await export_snapshot(
+            SimpleNamespace(name="Copy", sag_source_config_id="copy"),
+            [SimpleNamespace(sag_source_id=article, filename="copy.md")],
+            tmp_path / "reexport", producer_state_path=tmp_path / "copy-ids.json",
+            session_factory=restored_sessions,
+        )
+    finally:
+        await restored.dispose()
+    copy = create_octx(
+        tmp_path / "reexport", output=tmp_path / "copy.octx", name="Copy",
+        capabilities={"sag-structured": "0.1"},
+    )
+    assert copy.report.valid and copy.report.fully_validated
+    with open_octx(copy.output) as package:
+        event, = package.iter_events()
+        for field in ("title", "summary", "content", "category", "keywords"):
+            assert event.get(field) == exported_events[0].get(field)
 
 
 @pytest.mark.asyncio
@@ -914,7 +953,7 @@ async def test_vector_rebuilder_requires_all_four_partition_indexes(tmp_path):
         "entities",
         "event_entities",
     ]
-    assert embedding.calls[-1] == ["Event\n\nOCTX"]
+    assert embedding.calls[-1] == [f"{event_id}-{entity_id}"]
 
 
 def test_octx_extra_strips_sensitive_source_config_derived_fields():
