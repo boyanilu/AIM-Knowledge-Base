@@ -199,11 +199,11 @@ export const CitationBlock = React.memo(function CitationBlock({
   if (!referenceCount) return null;
 
   const openInternal = (citation: Citation) => {
-    if (!citation.chunk_id || !citation.source_id) return;
     if (onCitationClick) {
       onCitationClick(citation);
       return;
     }
+    if (!citation.chunk_id || !citation.source_id) return;
     panel.open({
       kind: "chunk",
       sourceId: citation.source_id,
@@ -269,7 +269,7 @@ export const CitationBlock = React.memo(function CitationBlock({
               </div>
               <div className="divide-y divide-border/50">
                 {internal.map((citation, index) => {
-                  const traceable = Boolean(citation.chunk_id && citation.source_id);
+                  const traceable = Boolean(citation.source_id && (citation.chunk_id || (citation.pcd && onCitationClick)));
                   return (
                     <CitationCard
                       key={`internal:${citation.n}:${citation.source_id ?? ""}:${citation.chunk_id ?? ""}`}

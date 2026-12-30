@@ -1,4 +1,5 @@
 import type { InferArgs, InferValue } from '@deepseek-ai/dsh-tools'
+import type { CitationTarget } from './citations.js'
 
 const text = { type: 'string' } as const
 const count = { type: 'integer', required: true } as const
@@ -55,7 +56,22 @@ export function checkedPcdResponse(value: unknown, request: PcdRequest): PcdResp
       || !Number.isInteger(hit.row_no) || typeof hit.filename !== 'string' || typeof hit.simulated !== 'boolean')) {
     throw new Error('dsh-kg: invalid scoped search response')
   }
-  // Avoid copying the full OCR text and image coordinates into the agent context.
-  const hits = data.hits.map(hit => Object.fromEntries(Object.entries(hit).filter(([key]) => !['raw', 'bbox', 'index_id'].includes(key))))
+  // Keep the index only until the host has issued its own session-bound links.
+  const hits = data.hits.map(hit => Object.fromEntries(Object.entries(hit).filter(([key]) => !['raw', 'bbox', 'citation_href'].includes(key))))
+  return { ...data, hits }
+}
+
+/** Neither the CLI nor the model gets a reusable index ID or a link supplied by a document. */
+export async function publicPcdResult(
+  data: PcdResponse, link?: (target: CitationTarget) => Promise<string | undefined>,
+): Promise<PcdResponse> {
+  const hits = await Promise.all(data.hits.map(async ({ index_id, ...hit }) => {
+    const { source_id, document_id, filename, page, row_no } = hit
+    if (!link || typeof source_id !== 'string' || typeof document_id !== 'string' || typeof filename !== 'string'
+      || typeof index_id !== 'string' || !/^[\w-]{1,64}$/u.test(index_id) || page !== 1
+      || typeof row_no !== 'number' || !Number.isSafeInteger(row_no) || row_no < 1 || row_no > 999) return hit
+    const href = await link({ sourceId: source_id, documentId: document_id, filename, revision: index_id, pcdRow: row_no })
+    return href ? { ...hit, citation_href: href } : hit
+  }))
   return { ...data, hits }
 }

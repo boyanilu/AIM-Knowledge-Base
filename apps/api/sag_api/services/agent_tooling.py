@@ -207,14 +207,18 @@ def _finalize_answer_citations(
     answer: str,
     citations: list[dict[str, Any]],
     *,
+    pcd_examples: list[dict[str, Any]] | None = None,
     image_sources: list[dict[str, Any]] | None = None,
     image_section_numbers: dict[tuple[str, str, str], list[int]] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Assign used image sources only after removing fabricated and image-only claim markers."""
+    """Bind valid markers and attach available evidence for an uncited summary."""
     issued = {
         item["n"]: item for item in citations if type(item.get("n")) is int and item["n"] > 0
     }
-    known = {n: item for n, item in issued.items() if item.get("source_id") and item.get("chunk_id")}
+    known = {
+        n: item for n, item in issued.items()
+        if item.get("source_id") and (item.get("chunk_id") or item.get("pcd"))
+    }
     urls = (item["image_url"] for item in image_sources) if image_sources is not None else None
     canonical, explicit, selected = normalize_answer(answer, urls, known)
     canonical = re.sub(r"[ \t]+([，。！？；：,.?;:]|!(?!\[))", r"\1", canonical.strip("\r\n").rstrip())
@@ -224,7 +228,16 @@ def _finalize_answer_citations(
             selected, image_sources or [], image_section_numbers or {}, known, used, max(issued, default=0) + 1,
         )
     elif image_sources is None and canonical and not used:
-        used = list(known)[:3]
+        if pcd_examples is None:
+            used = list(known)[:3]
+        elif pcd_examples:
+            # Explicit citations may span pages. For an unlinked summary only
+            # offer labeled examples from the last lookup, never infer a row.
+            used = [item["n"] for item in pcd_examples if item["n"] in known]
+            if used:
+                canonical += "\n\n**工况原页示例**\n\n" + "\n".join(
+                    f"- {known[n]['heading']} [{n}]" for n in used
+                )
     return canonical, [
         {
             **known[n], "kind": "internal", "mapped": n in explicit,
@@ -476,7 +489,7 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
                 )
                 if key != "score_source" or citation.get(key) == "image_reference"
             }
-            for citation in result.citations[:6]
+            for citation in result.citations[:6] if not citation.get("pcd")
         ]
         details: dict[str, Any] = {"count": count}
         if name == PCD_TOOL and "pcd_row_count" in result.data:

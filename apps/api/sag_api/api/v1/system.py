@@ -139,7 +139,7 @@ def _dsh_capability_descriptor(state: dsh_integration_service.DshIntegrationStat
     """Project persisted source selection without exposing the connector credential."""
     capabilities = list(DSH_CAPABILITIES)
     if settings.has_feature("pcd"):
-        capabilities.append("knowledge.search.pcd")
+        capabilities.extend(("knowledge.search.pcd", "knowledge.citation_preview.pcd"))
     if is_image_embedding_enabled(settings):
         capabilities.append("knowledge.search.image")
     return DshCapabilityDescriptor(

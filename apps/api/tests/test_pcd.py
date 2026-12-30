@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -20,6 +21,7 @@ from sag_api.db.models.pcd import PcdCondition, PcdReference
 from sag_api.enums import DocumentStatus, JobStatus, JobType, SourceStatus
 from sag_api.parsing.pcd import _ocr_sheet, _scan_boxes, _text_sheet, extract_sheet
 from sag_api.schemas.pcd import PcdIndexRequest, PcdSearchRequest
+from sag_api.services.agent_tooling import _finalize_answer_citations
 from sag_api.services.pcd_service import index_pcd_batch, pcd_page, prepare_pcd_index, replace_pcd_index, search_pcd
 from sag_api.tools.base import ToolContext
 from sag_api.tools.pcd import SearchPcdConditionsTool, is_pcd_lookup
@@ -258,6 +260,67 @@ async def test_agent_accepts_keyword_only_and_preserves_explicit_filters(publish
     ctx.original_query = "查设备 R-020-L01"
     assert "pcd_row_count" not in (await tool.invoke({}, ctx)).data
     assert (await tool.invoke({"device": "R-020-L01"}, ctx)).data["pcd_row_count"] == 6
+
+
+async def test_chat_cites_physical_rows_across_pages_without_guessing_from_rank(published):
+    _, source, _ = published
+    ctx = ToolContext(engine_manager=None, sources=[source], original_query="查设备 R-020-L01")
+    tool = SearchPcdConditionsTool()
+    first = await tool.invoke({"device": "R-020-L01", "page_size": 4}, ctx)
+    assert json.loads(first.content)["page_document_count"] == 1
+    ctx.citation_offset = len(first.citations)
+    page = await tool.invoke({"device": "R-020-L01", "offset": 4}, ctx)
+    hits = json.loads(page.content)["hits"]
+    assert [hit["citation"] for hit in hits] == ["[5]", "[6]"]
+    assert "index_id" not in page.content and "bbox" not in page.content
+    assert page.citations[1]["pcd"] == {
+        "index_id": first.citations[0]["pcd"]["index_id"], "filename": FILE, "code": CODE, "page": 1, "row_no": 6,
+    }
+    assert page.citations[1]["source_id"] == source.id and page.citations[1]["chunk_id"] is None
+
+    def finalize(text, examples):
+        return _finalize_answer_citations(text, first.citations + page.citations, pcd_examples=examples)
+
+    answer, refs = finalize("第六行 [6] [999]", page.citations)
+    assert "[999]" not in answer and "[6]" in answer and "工况原页示例" not in answer
+    assert [(r["n"], r["mapped"]) for r in refs] == [(6, True)]
+    answer, refs = finalize("共 6 行。", page.citations)
+    assert "工况 5 [5]" in answer and "工况 6 [6]" in answer
+    assert [(r["n"], r["mapped"]) for r in refs] == [(5, False), (6, False)]
+    assert finalize("未找到。", []) == ("未找到。", [])
+    assert not (await tool.invoke({"device": "R-020-L1"}, ctx)).citations
+
+
+async def test_cited_row_preview_rechecks_visibility_row_and_original(published):
+    session, source, doc = published
+    path = Path(doc.storage_path)
+    Image.new("RGB", (120, 180), "white").save(path)
+    sheet = _ocr_sheet(TABLE, FILE, hashlib.sha256(path.read_bytes()).hexdigest())
+    await replace_pcd_index(session, source, doc, sheet)
+    await session.commit()
+    index = (await search_pcd(session, PcdSearchRequest(source_ids=[source.id]))).hits[0].index_id
+    row = await session.get(PcdCondition, (index, 1))
+    row.bbox = [0.1, 0.2, 0.9, 0.3]
+    await session.commit()
+
+    async def preview(number):
+        return await pcd_page(session, source.id, index, row_no=number, include_hidden=False)
+
+    with Image.open(BytesIO(await preview(1))) as image:
+        assert image.getpixel((image.width // 2, image.height // 4)) != (255, 255, 255)
+    assert await preview(2) == await pcd_page(session, source.id, index)
+    with pytest.raises(NotFoundError):
+        await preview(7)
+    source.hidden = True
+    await session.commit()
+    with pytest.raises(NotFoundError):
+        await preview(1)
+    assert await pcd_page(session, source.id, index, row_no=1, include_hidden=True)
+    source.hidden = False
+    await session.commit()
+    path.write_bytes(path.read_bytes() + b"changed")
+    with pytest.raises(ConflictError):
+        await preview(1)
 
 
 async def test_agent_keeps_user_identifiers_and_cannot_override_scope(published):

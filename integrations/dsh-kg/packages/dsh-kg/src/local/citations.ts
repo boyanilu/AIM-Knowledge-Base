@@ -15,16 +15,19 @@ import type { KgGateway } from './gateway.js'
 import { materializePreview, PreviewFailure, prunePreviews } from './preview.js'
 
 const CAPABILITY = 'knowledge.citation_preview'
+const PCD_CAPABILITY = 'knowledge.citation_preview.pcd'
 const ROUTE = '/api/aim-kg/citation'
 
 export interface CitationTarget extends KgCitation {
   sourceId: string
   chunkId?: string
+  /** For an exact row the publication revision is its immutable index ID. */
+  pcdRow?: number
 }
 
 interface Hit extends FigureHit {
   chunkId?: string
-  citation?: KgCitation
+  citation?: KgCitation & { pcdRow?: number }
 }
 
 export interface CitationFields {
@@ -60,6 +63,7 @@ export class CitationPreviews {
 
   readonly link: LinkCitation = async (connection, sessionId, hit) => {
     if (!hit.citation || !hit.sourceId || !sessionId || !connection.capabilities.capabilities.includes(CAPABILITY)) return {}
+    if (hit.citation.pcdRow && !connection.capabilities.capabilities.includes(PCD_CAPABILITY)) return {}
     const target: CitationTarget = { ...hit.citation, sourceId: hit.sourceId, ...(hit.chunkId ? { chunkId: hit.chunkId } : {}) }
     const record = JSON.stringify(target)
     const ref = `c_${sign(connection.descriptor, sessionId, record)}`
@@ -90,6 +94,13 @@ export class CitationPreviews {
         return reply(403, { message: '此引用不属于当前会话或知识库连接。' })
       }
       const target = JSON.parse(record) as CitationTarget
+      if (target.pcdRow) {
+        const available = connection.capabilities.capabilities
+        if (!available.includes(PCD_CAPABILITY) || !available.includes('knowledge.search.pcd')) {
+          return reply(403, { message: '当前连接无法查看此工况。' })
+        }
+        if (view !== 'markdown') return reply(400, { message: '此引用仅提供工况原页。' })
+      }
       if (view === 'formula') {
         const index = Number(query.get('index'))
         if (!target.chunkId || !Number.isSafeInteger(index) || index < 1) return reply(400, { message: '公式序号无效。' })

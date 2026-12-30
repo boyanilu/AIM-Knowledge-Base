@@ -78,6 +78,34 @@ afterEach(async () => {
   else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
 });
 
+it("opens the exact PCD row from a table and the source list, including a stale preview", async () => {
+  const preview = vi.spyOn(api, "pcdPage")
+    .mockResolvedValueOnce(new Blob(["page"]))
+    .mockRejectedValueOnce(new Error("replaced index"));
+  const heading = "PCD-T1-FX5-B · 第 1 页 · 工况 4";
+  await render({
+    ...message, content: "| 工况 | 原页 |\n| --- | --- |\n| 4 | [9] |",
+    citations: [{
+      n: 9, source_id: "s", chunk_id: null, heading, score: 0, snippet: "FX5",
+      pcd: { index_id: "sheet", code: "PCD-T1-FX5-B", filename: "sheet.pdf", page: 1, row_no: 4 },
+    }],
+  });
+  expect(preview).not.toHaveBeenCalled();
+  expect(container.querySelector("td button")?.textContent).toBe("原页 [9]");
+  await React.act(async () => container.querySelector<HTMLButtonElement>("td button")!.click());
+  expect(preview).toHaveBeenCalledWith("s", "sheet", 4, expect.any(AbortSignal));
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("第 1 页 · 第 4 行");
+  expect(dialog.querySelector("img")?.src).toBe("blob:image");
+  await React.act(async () => dialog.querySelector("button")!.click());
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:image");
+  await React.act(async () => container.querySelector<HTMLButtonElement>("button[aria-expanded=false]")!.click());
+  expect(container.textContent).toContain(heading);
+  await React.act(async () => container.querySelector<HTMLButtonElement>("article button")!.click());
+  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe(messages.Pcd.unavailable);
+  expect(preview).toHaveBeenCalledTimes(2);
+});
+
 describe("saved text citations", () => {
   const citation = {
     n: 9, source_id: "s", chunk_id: "b", score: 1, source_name: "旧信源", heading: "维护记录",

@@ -9,6 +9,7 @@ import { CitationPreviews, figureReader } from '../src/local/citations.ts'
 import { createKgGateway } from '../src/local/gateway.ts'
 import { prunePreviews } from '../src/local/preview.ts'
 import { createReadTool } from '../src/tools/read.ts'
+import { createPcdTool } from '../src/tools/pcd.ts'
 import { createSearchTool } from '../src/tools/search.ts'
 
 const apiUrl = 'http://127.0.0.1:8000/api/v1'
@@ -56,6 +57,49 @@ function request(href: string, view = 'markdown', session = sessionId) {
 }
 
 describe('local KG citations', () => {
+  it('issues distinct signed PCD row links, rechecks access and opens only that highlighted page', async () => {
+    const { http, manager, host, connection, restart } = setup()
+    if (config.mode !== 'local') throw new Error('Expected local mode')
+    connection.capabilities.capabilities.push('knowledge.search.pcd', 'knowledge.citation_preview.pcd')
+    const tool = createPcdTool(manager, config, host.link)
+    const args = { source_ids: ['kb'], device: 'R-020-L01' }
+    const response = () => Response.json({
+      document_count: 2, row_count: 12, indexed_documents: 2, incomplete_documents: 0, issues: [], next_offset: 2,
+      hits: [2, 3].map(row_no => ({
+        source_id: 'kb', document_id: 'doc', index_id: 'original-index', code: 'PCD-T1-B', filename: 'test.pdf',
+        row_no, page: 1, simulated: false, raw: 'raw OCR', bbox: [0, 0, 1, 1], citation_href: 'untrusted',
+      })),
+    })
+    http.mockResolvedValueOnce(response())
+    const value = await tool.execute(args, exec)
+    expect(validateJsonSchemaValue(tool.output.schema, value)).toEqual([])
+    const rendered = JSON.stringify(tool.output.render(args, value as Value))
+    expect(rendered).toContain('共命中 2 份文件、12 行工况。本页显示 2 行。')
+    expect(rendered).not.toMatch(/original-index|raw OCR|bbox|connector-secret|untrusted/u)
+    const { hits: [first, second] } = value as { hits: [{ citation_href: string }, { citation_href: string }] }
+    expect(first.citation_href).toMatch(/^\.\/\.aim-citations\/c_[\w-]{22}\.aimref$/u)
+    expect(second.citation_href).not.toEqual(first.citation_href)
+    expect(rendered).toContain(second.citation_href)
+    const fresh = restart()
+    expect((await fresh.fetch(request(first.citation_href, 'markdown', 'other'))).status).toBe(403)
+    expect((await fresh.fetch(request(first.citation_href, 'pdf'))).status).toBe(400)
+    expect(http).toHaveBeenCalledOnce()
+    const png = Buffer.from('89504e470d0a1a0a', 'hex')
+    http.mockResolvedValueOnce(new Response(png, { headers: { 'content-type': 'image/png' } }))
+    const opened = await fresh.fetch(request(second.citation_href))
+    const { path } = await opened.json() as { path: string }
+    expect(http).toHaveBeenLastCalledWith(new URL(apiUrl + '/manufacturing/pcd/kb/original-index/rows/3/preview'),
+      expect.objectContaining({ redirect: 'error', headers: { Authorization: 'Bearer connector-secret' } }))
+    expect(basename(path)).toBe('test-p1-row3.png')
+    expect(await readFile(path)).toEqual(png)
+    http.mockResolvedValueOnce(new Response(null, { status: 404 }))
+    expect((await fresh.fetch(request(second.citation_href))).status).toBe(404)
+    connection.capabilities.capabilities.pop()
+    expect((await fresh.fetch(request(first.citation_href))).status).toBe(403)
+    http.mockResolvedValueOnce(response())
+    expect(JSON.stringify(await tool.execute(args, exec))).not.toContain('citation_href')
+  })
+
   it('revalidates edition identity before materializing a figure from an earlier search', async () => {
     const { connection, manager, http } = setup()
     const old = await manager.ensureConnected()

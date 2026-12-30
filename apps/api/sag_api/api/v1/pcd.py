@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Path, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.db import get_session
@@ -28,5 +28,19 @@ async def search(
 
 @router.get("/{source_id}/{index_id}/page", dependencies=[Depends(get_current_user)])
 async def page(source_id: str, index_id: str, session: AsyncSession = Depends(get_session)) -> Response:
-    content = await pcd_page(session, source_id, index_id)
+    content = await pcd_page(session, source_id, index_id, include_hidden=True)
     return Response(content, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/{source_id}/{index_id}/rows/{row_no}/preview", dependencies=[Depends(get_current_user_or_connector)])
+async def preview_row(
+    request: Request, source_id: str, index_id: str, row_no: int = Path(ge=1, le=999),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    """Resolve the cited row against its original index, including on repeat visits."""
+    content = await pcd_page(
+        session, source_id, index_id, row_no=row_no, include_hidden=request.state.auth_kind == "jwt",
+    )
+    return Response(content, media_type="image/png", headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    })

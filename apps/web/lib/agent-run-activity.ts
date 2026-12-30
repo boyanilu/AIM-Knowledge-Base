@@ -1,6 +1,7 @@
 import type { AgentEvent } from "./sse";
 import type { Citation, CitationEventRef, ImageCitationRef, MessageStep } from "./types";
 import { isPublishedAssetUrl } from "./image-source";
+import { PCD_ENABLED } from "./edition";
 import { clientErrorMessage, serverErrorMessage } from "../i18n/client-errors";
 
 export interface LiveStep extends MessageStep {
@@ -183,6 +184,16 @@ function normalizeCitation(value: unknown): Citation | null {
   };
   const sourceName = optionalText(citation.source_name);
   if (sourceName !== null) normalized.source_name = sourceName;
+  if (citation.pcd) {
+    if (!PCD_ENABLED || chunkId !== null || !sourceId || !/^[\w-]{1,64}$/.test(sourceId)) return null;
+    const { index_id, filename, code, page, row_no } = objectValue(citation.pcd);
+    if (typeof index_id !== "string" || !/^[\w-]{1,64}$/.test(index_id)
+      || typeof filename !== "string" || !filename || typeof code !== "string" || !code
+      || page !== 1 || typeof row_no !== "number" || !Number.isInteger(row_no) || row_no < 1 || row_no > 999) {
+      return null;
+    }
+    normalized.pcd = { index_id, filename, code, page, row_no };
+  }
   if (typeof citation.score_source === "string") normalized.score_source = citation.score_source;
   const eventRefs = normalizeEventRefs(citation.event_refs);
   if (eventRefs.length) normalized.event_refs = eventRefs;
