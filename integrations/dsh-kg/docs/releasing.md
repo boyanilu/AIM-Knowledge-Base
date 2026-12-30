@@ -14,11 +14,15 @@ Keep the same `DSH_HOME` and update any explicit package names in profile patche
 
 ## Compatibility
 
-`@aimlab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.5` uses [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) for development and CI. Embedded mode uses [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) (`aimlab-sag==0.1.1`). The application and plugins have independent versions.
+`@aimlab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.6` uses [DSH 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2) for development and CI. Embedded mode uses [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) (`aimlab-sag==0.1.1`). The application and plugins have independent versions.
 
-All three archives were tested together in clean Web profiles on DSH `0.3.0-rc.3` and [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4). On both hosts, the KG plugin upgraded from `0.0.4` to `0.0.5` and all 12 tools worked after installation.
+| Package | `engines.dsh` | Host requirements |
+| --- | --- | --- |
+| Knowledge base `0.0.6` | `>=0.3.0-rc.1 <1.0.0-0` | Shares Cordis 4.2 or 4.3 with the host. |
+| Branding `0.1.4` | `>=0.4.0-rc.1 <1.0.0-0` | Uses the standalone `conversation.hero.headline` slot. |
+| No-web-search preset `1.0.3` | `>=0.4.0-rc.1 <1.0.0-0` | Follows the 0.4 standard preset, including progress updates and the new subagent layout. |
 
-KG, Web branding and the no-web-search preset declare `engines.dsh` as `>=0.3.0-rc.1 <1.0.0-0`. [DSH includes prereleases in range checks](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/boot/app-boot/src/plugin-compatibility.ts#L51-L61), so the upper bound also excludes 1.0 prereleases. KG mirrors the range in its DSH peers. The exact development dependencies in the [manifest](../packages/dsh-kg/package.json) and lockfile keep builds reproducible. CI takes its test host version from `@deepseek-ai/dsh-app-boot` in `devDependencies`.
+[DSH includes prereleases in range checks](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.2/packages/boot/app-boot/src/plugin-compatibility.ts#L51-L61), so the upper bound also excludes 1.0 prereleases. KG mirrors its range in its DSH peers. The exact development dependencies in the [manifest](../packages/dsh-kg/package.json) and lockfile keep builds reproducible. CI takes its test host version from `@deepseek-ai/dsh-app-boot` in `devDependencies`.
 
 Keep the runtime range when refreshing the test host unless a required API changes. A new DSH minor, patch or RC alone does not require repackaging.
 
@@ -43,7 +47,7 @@ pnpm run check:pack
 
 For a standalone archive in `artifacts/` or to test the packaging command itself, run `pnpm run pack`. For routine package verification, `check:pack` is sufficient.
 
-To check all three Web integrations in the full repository, use the following commands in place of the single-plugin check. They verify the default preset and compare the installed plugins, allowing only the two Web tool switches and the extra persona instructions to differ.
+To check all three Web integrations in the full repository, use the following commands in place of the single-plugin check. They verify the default preset and compare the installed plugins, allowing only the two Web tool switches and the extra persona instructions to differ. They also install [two customer brands](../../dsh-brand/README.md) together, select each in turn and check that the profile retains both packages and the saved KG connection. Customer archives stay outside the public release directory.
 
 ```sh
 npm --prefix ../dsh-brand run pack

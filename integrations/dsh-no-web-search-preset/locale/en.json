@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "No web search preset",
+    "description": "Adds a session preset with the built-in web search and page fetch tools disabled."
+  }
+}

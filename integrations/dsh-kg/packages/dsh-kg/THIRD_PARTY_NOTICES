@@ -2,7 +2,7 @@
 
 Generated from the package manifests and license files used by the dsh-kg CLI and browser builds.
 
-## @deepseek-ai/cordis-plugin-group@1.2.0
+## @deepseek-ai/cordis-plugin-group@1.3.0
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: vendor/group)
 License: MIT
@@ -30,7 +30,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/cordis-plugin-loader@1.2.0
+## @deepseek-ai/cordis-plugin-loader@1.3.0
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: vendor/loader)
 License: MIT
@@ -58,7 +58,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/cordis@4.2.0
+## @deepseek-ai/cordis@4.3.0
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: vendor/cordis)
 License: MIT
@@ -86,7 +86,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/cosmokit@1.10.0
+## @deepseek-ai/cosmokit@1.11.0
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: vendor/cosmokit)
 License: MIT
@@ -114,7 +114,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/dsh-app-boot@0.3.0-rc.2
+## @deepseek-ai/dsh-app-boot@0.4.0-rc.2
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: packages/boot/app-boot)
 License: MIT
@@ -142,7 +142,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/dsh-atomic-write@0.3.0-rc.2
+## @deepseek-ai/dsh-atomic-write@0.4.0-rc.2
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: packages/util/atomic-write)
 License: MIT
@@ -170,7 +170,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/dsh-brand@0.3.0-rc.2
+## @deepseek-ai/dsh-brand@0.4.0-rc.2
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: packages/util/brand)
 License: MIT
@@ -198,7 +198,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/dsh-credentials-local@0.3.0-rc.2
+## @deepseek-ai/dsh-credentials-local@0.4.0-rc.2
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: packages/credentials/credentials-local)
 License: MIT
@@ -226,7 +226,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/dsh-credentials@0.3.0-rc.2
+## @deepseek-ai/dsh-credentials@0.4.0-rc.2
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: packages/credentials/credentials)
 License: MIT
@@ -254,7 +254,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/dsh-error@0.3.0-rc.2
+## @deepseek-ai/dsh-error@0.4.0-rc.2
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: packages/util/error)
 License: MIT
@@ -282,7 +282,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/dsh-home-paths@0.3.0-rc.2
+## @deepseek-ai/dsh-home-paths@0.4.0-rc.2
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: packages/util/home-paths)
 License: MIT
@@ -310,7 +310,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/dsh-launch-environment@0.3.0-rc.2
+## @deepseek-ai/dsh-launch-environment@0.4.0-rc.2
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: packages/util/launch-environment)
 License: MIT
@@ -338,7 +338,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/dsh-native-command@0.3.0-rc.2
+## @deepseek-ai/dsh-native-command@0.4.0-rc.2
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: packages/util/native-command)
 License: MIT
@@ -366,7 +366,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/dsh-official-bundles@0.3.0-rc.2
+## @deepseek-ai/dsh-official-bundles@0.4.0-rc.2
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: packages/util/official-bundles)
 License: MIT
@@ -394,7 +394,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/dsh-util-workspace-path@0.3.0-rc.2
+## @deepseek-ai/dsh-util-workspace-path@0.4.0-rc.2
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: packages/util/workspace-path)
 License: MIT
@@ -422,7 +422,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @deepseek-ai/schemastery@3.20.0
+## @deepseek-ai/schemastery@3.21.0
 
 Source: git+https://github.com/deepseek-ai/deepseek-harness.git (directory: vendor/schemastery)
 License: MIT

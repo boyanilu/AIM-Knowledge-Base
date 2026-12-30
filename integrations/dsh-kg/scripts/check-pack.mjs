@@ -163,8 +163,8 @@ if (dshVersion.status !== 0 || !actualDshVersion) {
 }
 assert.equal(actualDshVersion, host.version, 'DSH CLI and its installed package disagree')
 
-function installBundle(path) {
-  execFileSync(process.execPath, [dsh, 'plugin', '--profile', 'web', 'add', path], {
+function installBundle(...paths) {
+  execFileSync(process.execPath, [dsh, 'plugin', '--profile', 'web', 'add', ...paths], {
     cwd: installation,
     env: profileEnvironment,
     stdio: 'inherit',
@@ -353,7 +353,8 @@ if (withWebIntegrations) {
     const layer = loadedProfile.layers.find(entry => entry.packageName === name)
     assert.ok(layer, `Missing Web bundle ${name}`)
     const installed = JSON.parse(await readFile(join(layer.packageDir, 'package.json'), 'utf8'))
-    assert.equal(installed.engines.dsh, manifest.engines.dsh, `${name} must use the same DSH range as KG`)
+    // The headline slot and progress-updates plugin first ship in DSH 0.4.
+    assert.equal(installed.engines.dsh, '>=0.4.0-rc.1 <1.0.0-0', `${name} requires the DSH 0.4 Web host`)
   }
   const rows = composeEntries([...loadedProfile.layers.map(layer => layer.patches), loadedProfile.patches])
   const row = id => rows.find(entry => entry.id === id)
@@ -377,6 +378,29 @@ if (withWebIntegrations) {
 }
 
 await checkWebProfile(false)
+if (withWebIntegrations) {
+  // Keep customer archives out of the public release directory. Exercise an
+  // existing profile with the original unqualified brand and a saved KG link.
+  const { packEdition } = await import('../../dsh-brand/scripts/pack.mjs')
+  const { selectEditionPlugins } = await import('../../dsh-brand/scripts/edition.mjs')
+  const ids = ['a', 'b']
+  installBundle(...ids.map(id => packEdition(resolve('../../editions', id, 'profile.json'), id)))
+  const installed = JSON.parse(await readFile(join(profileDir, 'package.json'), 'utf8'))
+  for (const id of ids) assert.ok(installed.dependencies[`@aimlab/dsh-brand-${id}`])
+  for (const id of ids) {
+    await selectEditionPlugins(profileDir, id)
+    const selected = loadProfileDirectory('dsh-kg-pack', profileDir, host.anchor)
+    assert.deepEqual(selected.skippedBundles, [])
+    const rows = composeEntries([...selected.layers.map(layer => layer.patches), selected.patches])
+    const brands = rows.filter(row => row.name?.startsWith('@aimlab/dsh-brand') && !row.disabled)
+    assert.deepEqual(brands.map(row => [row.id, row.name]), [[`dsh-brand-${id}`, `@aimlab/dsh-brand-${id}`]])
+    assert.ok(rows.some(row => row.id === 'preset-no-web-search'))
+    assert.ok(rows.some(row => row.id === 'dsh-kg' && !row.disabled))
+    assert.equal(await readFile(join(profileDir, 'cordis.patch.yml'), 'utf8'), savedPatch)
+    assert.deepEqual(JSON.parse(await readFile(join(profileDir, 'package.json'), 'utf8')).dependencies, installed.dependencies)
+  }
+  process.stdout.write('verified co-installed edition brands and independent activation in the same Web profile\n')
+}
 await writeFile(join(profileDir, 'cordis.patch.yml'), '- id: dsh-kg\n  config:\n    mode: invalid\n')
 await checkWebProfile(true)
 process.stdout.write('verified invalid-mode plugin rejection\n')

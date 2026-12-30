@@ -189,6 +189,22 @@ describe('selected-profile connection persistence', () => {
     expect(result.stderr).not.toMatch(/profile containing dsh-kg|Cannot find|package version/)
   })
 
+  it('uses the bundled desktop host even when the profile has a different DSH version', async () => {
+    const { home, dir } = await profile()
+    const resourcesPath = join(home, 'resources')
+    const installed = join(resourcesPath, 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh')
+    await mkdir(installed, { recursive: true })
+    const anchor = join(installed, 'package.json')
+    const version = '0.4.0-rc.1'
+    await writeFile(anchor, JSON.stringify({ name: '@deepseek-ai/dsh', version }))
+    vi.stubGlobal('process', Object.create(process, { resourcesPath: { value: resourcesPath } }))
+    try {
+      expect(resolveCliHostInstallation(dir, { DSH_DESKTOP_NODE_EXECUTABLE: process.execPath }))
+        .toEqual({ anchor: await realpath(anchor), version })
+      expect(resolveCliHostInstallation(dir, {}).version).toBe(getDshRuntimeVersion())
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('resolves the actual PATH symlink when the selected profile carries no host modules', async () => {
     const { home, dir } = await profile()
     await rm(join(dir, 'node_modules', '@deepseek-ai', 'dsh'), { recursive: true })

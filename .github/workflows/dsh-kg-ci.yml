@@ -3,6 +3,8 @@ name: dsh-kg CI
 on:
   pull_request:
     paths:
+      - editions/**
+      - scripts/edition-profile.cjs
       - integrations/dsh-brand/**
       - integrations/dsh-kg/**
       - integrations/dsh-no-web-search-preset/**
@@ -12,6 +14,8 @@ on:
   push:
     branches: [main, dev]
     paths:
+      - editions/**
+      - scripts/edition-profile.cjs
       - integrations/dsh-brand/**
       - integrations/dsh-kg/**
       - integrations/dsh-no-web-search-preset/**

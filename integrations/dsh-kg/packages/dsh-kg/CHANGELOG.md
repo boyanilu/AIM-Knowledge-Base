@@ -1,5 +1,11 @@
 # Changelog
 
+## @aimlab/dsh-kg 0.0.6
+
+- Build and test with DeepSeek Harness [0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2), Cordis 4.3 and Schemastery 3.21. The KG plugin also accepts hosts with Cordis 4.2.
+- Resolve the bundled DSH version for `dsh-kg` commands launched by the desktop CLI, even when the standalone CLI is missing or has a different version.
+- Keep the same package name and profile to reuse the saved knowledge base connection. Install the customer interface separately.
+
 ## @aimlab/dsh-kg 0.0.5
 
 ### Bundled with AIM 0.0.8
