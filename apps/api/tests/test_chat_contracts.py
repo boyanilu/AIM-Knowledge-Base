@@ -20,6 +20,7 @@ from sag_api.core.errors import UpstreamError
 from sag_api.db.base import Base
 from sag_api.db.models import Agent, AgentBinding, Message, Thread
 from sag_api.enums import MessageRole, MessageStatus
+from sag_api.generation.chatbot import SafeLLM
 from sag_api.generation.llm import LLMClient
 from sag_api.services import agent_domain as domain
 from sag_api.services import agent_service
@@ -143,6 +144,57 @@ async def test_unfinished_provider_frame_retains_partial_and_never_reports_stop(
         with pytest.raises(UpstreamError) as exc:
             await compatible(chat, Wire("Part", reason))
         assert exc.value.to_envelope()["error"]["partial_output"] == "Part"
+
+
+@pytest.mark.parametrize(("reason", "tool", "done"), [
+    (None, False, False), (None, False, True), (None, True, True),
+    ("invalid", False, True), ("network_error", False, True), ("length", False, True),
+    ("end_turn", False, True), ("stop", False, True), ("stop", True, True), ("tool_calls", True, True),
+])
+async def test_openai_stream_requires_provider_finish_frame(chat, monkeypatch, reason, tool, done):
+    # Mock only HTTP. LiteLLM can synthesize a final stop or tool_calls at EOF.
+    requests = []
+
+    async def send(self, request, **kwargs):
+        body = json.loads(request.content)
+        requests.append(body)
+        assert body["stream"] and request.url.host == "chat.invalid"
+        follow_up = len(requests) > 1
+
+        def frame(delta, finish=None):
+            choice = {"index": 0, "delta": delta, "finish_reason": finish}
+            data = {"id": "chat", "object": "chat.completion.chunk", "created": 1,
+                    "model": "test", "choices": [choice]}
+            return f"data: {json.dumps(data)}\n\n"
+
+        wire = frame({"content": "Answer" if follow_up else "Part"})
+        if tool and not follow_up:
+            wire += frame({"tool_calls": [{
+                "index": 0, "id": "t", "type": "function", "function": {"name": "get_time", "arguments": "{}"},
+            }]})
+        if reason or follow_up:
+            wire += frame({}, "stop" if follow_up else reason)
+        if done:
+            wire += "data: [DONE]\n\n"
+        return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"}, text=wire)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    client = SafeLLM if tool else LLMClient
+    model = client(settings.model_copy(update={
+        "llm_provider": "openai", "llm_model": "test", "llm_api_key": "test",
+        "llm_base_url": "https://chat.invalid/v1", "llm_max_retries": 0,
+    }))
+    events, saved = await ask(chat, model)
+    started = [e for e in events if e.type == "tool.started"]
+    completed = reason in ("stop", "tool_calls", "end_turn")
+    assert len(started) == int(tool and completed)
+    assert len(requests) == 1 + len(started)
+    if completed:
+        assert saved.status == MessageStatus.OK and saved.content == ("Answer" if tool else "Part")
+    else:
+        assert saved.status == MessageStatus.FAILED and saved.content == "Part"
+        assert saved.error["code"] == "incomplete_response"
+        assert saved.error["details"]["finish_reason"] == (reason or "missing_finish")
 
 
 @pytest.mark.parametrize("tool_turns", [0, 1, 2])
