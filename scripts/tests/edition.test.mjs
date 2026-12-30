@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { childEnv, editionPlan, localModels } from "../edition.mjs";
+import { readEditionProfile } from "../edition-profile.cjs";
 
 const script = fileURLToPath(new URL("../edition.mjs", import.meta.url));
 const run = promisify(execFile);
@@ -39,12 +40,10 @@ test("one profile selects each origin, storage directory and local client", () =
   assert.deepEqual(editionPlan("a"), plans[1]);
 });
 
-test("desktop and plugins use the selected public configuration and the same edition root", () => {
+test("desktop and plugins use the selected public configuration and the same edition root", async () => {
   const plans = ["default", "a", "b"].map(id => editionPlan(id, { desktop: true, dsh: true }));
+  assert.deepEqual(plans.map(plan => plan.id), ["default", "a", "b"]);
   assert.deepEqual(plans.map(plan => plan.profile.features), [[], [], ["pcd"]]);
-  assert.deepEqual(plans.slice(1).map(p => [p.profile.web, p.profile.agent]), [
-    ["火箭结构设计知识库", "火箭设计智能体"], ["飞机制造工艺知识库", "钻铆工艺智能体"],
-  ]);
   assert.equal(new Set(plans.flatMap(p => [p.webPort, p.apiPort, p.dshPort])).size, 9);
   for (const plan of plans) {
     const ordinary = editionPlan(plan.id);
@@ -54,8 +53,27 @@ test("desktop and plugins use the selected public configuration and the same edi
     assert.equal(plan.webEnv.SAG_EDITION_FILE, plan.apiEnv.SAG_EDITION_FILE);
     assert.equal(plan.apiEnv.SAG_EDITION_FILE, plan.clientEnv.SAG_EDITION_FILE);
     assert.equal(plan.apiEnv.SAG_EDITION_FILE, path.resolve(path.dirname(script), "../editions", plan.id, "profile.json"));
+    const expected = JSON.parse(await readFile(plan.apiEnv.SAG_EDITION_FILE, "utf8"));
+    assert.equal(plan.profile.id, plan.id);
+    for (const key of ["web", "agent", "slogan"]) {
+      assert.equal(plan.profile[key], expected[key].replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""));
+    }
   }
   assert.throws(() => editionPlan("a", { dsh: true, "dsh-port": "8963" }), /different ports/);
+});
+
+test("edition labels follow the API's Unicode whitespace and 100 code point limits", async t => {
+  const home = await temporary(t);
+  const file = path.join(home, "a", "profile.json");
+  await mkdir(path.dirname(file));
+  const limit = "🚀".repeat(100);
+  const profile = { id: "a", web: " \u0085" + limit + "\u3000", agent: "\ufeffNew", slogan: "Demo", features: [] };
+  await writeFile(file, JSON.stringify(profile));
+  assert.deepEqual(readEditionProfile(file, "a"), { ...profile, web: limit });
+  for (const web of ["\ufeff" + limit, "\u0085"]) {
+    await writeFile(file, JSON.stringify({ ...profile, web }));
+    assert.throws(() => readEditionProfile(file, "a"), /Invalid profile/);
+  }
 });
 
 test("switching editions does not inherit a backend, port, credential or CLI profile", () => {
@@ -79,7 +97,7 @@ test("switching editions does not inherit a backend, port, credential or CLI pro
 test("only the selected library may opt into local model servers without forwarding .env", async t => {
   const home = await temporary(t);
   const plan = editionPlan("b", { "data-home": home });
-  const models = path.join(home, "local models");
+  let models = path.join(home, "local models");
   await mkdir(path.join(models, "manifests"), { recursive: true });
   await mkdir(plan.root);
   const file = path.join(plan.root, ".env");
@@ -98,7 +116,12 @@ test("only the selected library may opt into local model servers without forward
   assert.equal(servers.length, 1);
   assert.equal(servers[0].env.OLLAMA_HOST, "127.0.0.1:16540");
   assert.equal(servers[0].env.OLLAMA_MODELS, models);
-  assert.ok(!JSON.stringify(servers).includes("private"));
+  assert.ok(Object.keys(servers[0].env).every(key => key.startsWith("OLLAMA_")));
+  assert.equal(servers[0].env.SAG_LLM_API_KEY, undefined);
+  models = path.join(home, "private", "local models");
+  await mkdir(path.join(models, "manifests"), { recursive: true });
+  await configure("http://127.0.0.1:16540/v1");
+  assert.deepEqual(localModels(plan), [{ ...servers[0], env: { ...servers[0].env, OLLAMA_MODELS: models } }]);
   await configure(plan.apiUrl + "/v1");
   assert.throws(() => localModels(plan), /dedicated ports/);
   await configure("https://example.com/v1");
@@ -109,6 +132,9 @@ test("env is read-only, including in an empty custom home", async t => {
   const home = await temporary(t);
   const { stdout } = await run(process.execPath, [script, "env", "a", "--data-home", home]);
   const env = JSON.parse(stdout);
+  assert.equal(env.AIM_EDITION_ID, "a");
+  await assert.rejects(run(process.execPath, [script, "build", "unknown", "--desktop"]),
+    error => error.code === 1 && error.stderr.includes("Unknown edition"));
   assert.equal(env.SAG_DSH_CONNECTION_FILE, path.join(home, "a", "connection.json"));
   assert.equal(env.SAG_CLI_CONFIG, path.join(home, "a", "aimkb", "config.yaml"));
   assert.deepEqual(await readdir(home), []);
@@ -133,12 +159,18 @@ test("new profiles work without a branch, invalid profiles and ports fail before
   const client = JSON.parse(stdout);
   assert.equal(client.AIM_EDITION_ID, base.id);
   assert.equal(client.SAG_DSH_CONNECTION_FILE, path.join(repo, ".data/editions/site-3/connection.json"));
+  const lock = path.join(repo, "output", "editions", ".build.lock");
+  await mkdir(path.dirname(lock), { recursive: true });
+  await writeFile(lock, "12345");
+  await assert.rejects(run(process.execPath, [copy, "build", base.id]),
+    error => error.code === 1 && /PID 12345.*child processes/.test(error.stderr));
+  assert.equal(await readFile(lock, "utf8"), "12345");
   for (const change of [{ id: "b" }, { features: ["unknown"] }, { features: ["pcd", "pcd"] }, { agent: "" },
     { token: "not-a-public-property" }]) {
     await writeFile(profile, JSON.stringify({ ...base, ...change }));
     await assert.rejects(run(process.execPath, [copy, "dev", base.id]), /Invalid profile/);
   }
-  assert.deepEqual((await readdir(repo)).sort(), ["editions", "scripts"]);
+  assert.deepEqual((await readdir(repo)).sort(), ["editions", "output", "scripts"]);
 });
 
 test("an occupied port cannot cause a launcher to adopt an existing server or create files", async t => {
@@ -152,3 +184,68 @@ test("an occupied port cannot cause a launcher to adopt an existing server or cr
   assert.ok(server.listening);
   assert.deepEqual(await readdir(home), []);
 });
+
+test("single and repeated POSIX interrupts release both launcher ports during API drain",
+  { skip: process.platform === "win32", timeout: 30000 }, async t => {
+    const repo = await temporary(t);
+    const put = async (name, body) => {
+      const file = path.join(repo, name);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, body, { mode: 0o755 });
+    };
+    for (const name of ["scripts/edition.mjs", "scripts/edition-profile.cjs", "editions/a/profile.json"]) {
+      await put(name, await readFile(path.resolve(path.dirname(script), "..", name)));
+    }
+    for (const name of ["app", "components", "hooks", "i18n", "lib", "messages", "public"]) {
+      await mkdir(path.join(repo, "apps/web", name), { recursive: true });
+    }
+    for (const name of ["package.json", "middleware.ts", "next.config.mjs", "postcss.config.mjs", "tailwind.config.ts", "tsconfig.json"]) {
+      await put("apps/web/" + name, "{}");
+    }
+    await put("apps/api/.venv/bin/python", `#!/usr/bin/env node
+      setTimeout(() => process.exit(1), 8000);
+      require("node:fs").writeFileSync("connection.json", '{"instanceId":"test"}');
+      process.on("SIGTERM", () => { console.log("API terminated"); process.exit(); });
+      require("node:http").createServer((req, res) => {
+        if (req.url === "/_desktop/shutdown") {
+          console.log("API draining");
+          res.end();
+          setTimeout(() => { console.log("API drained"); process.exit(); }, 500);
+        } else res.end(JSON.stringify({ status:"ok", edition:"a", features:[], instanceId:"test" }));
+      }).listen(+process.env.SAG_DESKTOP_API_PORT, "127.0.0.1");
+    `);
+    await put("apps/web/node_modules/next/dist/bin/next", `
+      setTimeout(() => process.exit(1), 8000);
+      process.on("SIGTERM", () => { console.log("Web terminated"); process.exit(); });
+      require("node:net").createServer().listen(+process.argv.at(-1), "127.0.0.1", () => console.log("Web listening"));
+    `);
+    const bind = async (port = 0) => {
+      const server = createServer().listen(port, "127.0.0.1");
+      await once(server, "listening");
+      return server;
+    };
+    const unrelated = await bind();
+    t.after(() => unrelated.close());
+    for (const repeat of [false, true]) {
+      const held = await Promise.all([bind(), bind()]);
+      const ports = held.map(server => server.address().port);
+      await Promise.all(held.map(server => new Promise(resolve => server.close(resolve))));
+      const task = run(process.execPath, ["scripts/edition.mjs", "dev", "a",
+        "--api-port", String(ports[0]), "--web-port", String(ports[1])], {
+        cwd: repo, timeout: 10000, env: { ...process.env, PATH: path.dirname(process.execPath) + ":" + process.env.PATH },
+      });
+      let log = "", interrupts = 0;
+      task.child.stdout.on("data", data => {
+        log += data;
+        if ((!interrupts && log.includes("Web listening")) || (repeat && interrupts === 1 && log.includes("API draining"))) {
+          interrupts++;
+          task.child.kill("SIGINT");
+        }
+      });
+      const { stdout } = await task;
+      assert.match(stdout, repeat ? /API terminated/ : /API drained/);
+      assert.match(stdout, /Web terminated/);
+      for (const port of ports) (await bind(port)).close();
+      assert.ok(unrelated.listening);
+    }
+  });

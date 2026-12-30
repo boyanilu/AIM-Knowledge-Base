@@ -137,3 +137,24 @@ test("editing a target while local shutdown waits cannot open its superseded end
   assert.equal(controller.active, undefined);
   assert.equal(store.read().profiles.find(profile => profile.id === nas.id)?.partition, updated.partition);
 });
+
+test("removing the active remote during local startup discards and stops the late local session", async t => {
+  const store = new WorkspaceProfiles(fixture(t));
+  const remote = store.save({ name: "NAS", webUrl: "https://nas.example", deployment: "standard" });
+  const starting = Promise.withResolvers<string>();
+  let stops = 0;
+  const controller = new WorkspaceController(store, {
+    startLocal: () => starting.promise,
+    stopLocal: async () => { stops++; },
+    inspectLocal: async () => false, confirmSwitch: async () => true,
+  });
+  await controller.open(remote.id);
+  const pending = controller.open("local");
+  await controller.close();
+  store.remove(remote.id);
+  starting.resolve("http://127.0.0.1:3000");
+  assert.equal(await pending, null);
+  assert.equal(controller.active, undefined);
+  assert.equal(store.read().activeId, null);
+  assert.equal(stops, 1);
+});

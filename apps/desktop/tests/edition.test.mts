@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 import { createEditionDirectory, desktopEdition, developmentRoot, runtimeEnvironment, verifyEdition } from "../src/edition.ts";
 import { editionProfileEnvironment, editionStorage } from "../src/runtime-policy.ts";
@@ -27,6 +28,24 @@ function builder(id?: string, more = {}) {
     cwd: desktop, encoding: "utf8", env: { ...runtimeEnvironment(desktopEdition(false, "", undefined, selection)), ...selection, ...more },
   });
 }
+
+test("local pages use drive and UNC icons, with the packaged default when absent", () => {
+  const script = readFileSync(path.join(desktop, "assets", "brand.js"), "utf8");
+  const source = (image: string, localOnly = true) => {
+    const icon = { src: "" };
+    runInNewContext(script, {
+      URL, URLSearchParams, location: { search: new URLSearchParams({ icon: image, localOnly: localOnly ? "1" : "0" }).toString() },
+      document: { body: { classList: { toggle() {} } }, getElementById: () => icon },
+    });
+    return icon.src;
+  };
+  for (const image of ["file:///C:/AIM%20app/icon.png", "file://server/share/AIM%20app/icon.png"]) {
+    assert.equal(source(image), image);
+  }
+  assert.equal(source(""), "./wordmark.png");
+  assert.equal(source("https://example.invalid/icon.png"), "./wordmark.png");
+  assert.equal(source("", false), "./aim.png");
+});
 
 test("the public desktop uses the default brand without changing the original installation", () => {
   const result = builder(undefined, { SAG_UPDATE_GITHUB_REPOSITORY: "boyanilu/AIM-Knowledge-Base" });
@@ -149,6 +168,51 @@ test("development requires the matching owner, loopback API and Web, and a local
   assert.throws(() => local.activate(remote.id));
   assert.throws(() => local.save({ name: "Remote", webUrl: "https://other.invalid", deployment: "standard" }));
   assert.equal(saved.read().activeId, remote.id);
+});
+
+test("a file occupying the edition directory or an ancestor is identified and preserved", t => {
+  const occupied = path.join(fixture(t), "data");
+  writeFileSync(occupied, "preserve");
+  for (const target of [occupied, path.join(occupied, "b", "engine")]) {
+    assert.throws(() => createEditionDirectory(target), (error: Error) =>
+      error.message.includes("被文件占用") && error.message.includes(occupied));
+  }
+  assert.equal(readFileSync(occupied, "utf8"), "preserve");
+});
+
+test("edition probes retry a dropped connection, but not a bad response or a cancellation", async t => {
+  const edition = desktopEdition(false, "", undefined, env("b"))!;
+  const file = path.join(fixture(t), "connection.json");
+  const url = "http://127.0.0.1:8000";
+  writeFileSync(file, JSON.stringify({ apiUrl: url + "/api/v1", instanceId: "selected" }));
+  const abort = new AbortController();
+  const check = () => verifyEdition(url, edition, file, abort.signal);
+  const unavailable = new Response("unavailable", { status: 503 });
+  const health = { status: "ok", edition: "b", features: ["pcd"], instanceId: "selected" };
+  const replies = [Response.json(health), unavailable, new Response("<html>"), Response.json({ ...health, edition: "a" })];
+  let attempts = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (++attempts === 1) throw new TypeError("connection reset");
+    if (replies.length) return replies.shift()!;
+    abort.abort(new Error("cancelled"));
+    throw abort.signal.reason;
+  });
+  await check();
+  assert.equal(attempts, 2);
+  await assert.rejects(check(), /HTTP 503/);
+  assert.equal(unavailable.bodyUsed, true);
+  await assert.rejects(check(), /响应格式异常/);
+  await assert.rejects(check(), /版本或功能.*不匹配/);
+  await assert.rejects(check(), /cancelled/);
+  assert.equal(attempts, 6);
+});
+
+test("a persistently unreachable edition fails with a bounded, localized diagnostic", async t => {
+  const edition = desktopEdition(false, "", undefined, env("b"))!;
+  const probe = t.mock.method(globalThis, "fetch", async () => { throw new TypeError("fetch failed"); });
+  await assert.rejects(verifyEdition("http://127.0.0.1:8000", edition, undefined, new AbortController().signal),
+    /无法连接本机服务核验版本/);
+  assert.equal(probe.mock.callCount(), 3);
 });
 
 test("desktop verifies edition and features before opening a local session", async t => {

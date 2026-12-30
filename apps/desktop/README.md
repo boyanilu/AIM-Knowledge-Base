@@ -56,7 +56,7 @@ Windows 上按顺序构建客户版。每次构建会刷新 Web 构建缓存，�
 node scripts/edition.mjs build a --desktop
 node scripts/edition.mjs build b --desktop
 cd apps/desktop
-npm run test:windows-backend -- release/b/win-unpacked
+npm run test:windows-backend -- release/b/win-unpacked --edition b
 npm run test:packaged-web -- release/b/win-unpacked
 ```
 

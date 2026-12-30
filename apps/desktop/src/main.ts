@@ -92,7 +92,6 @@ let quitAllowed = false;
 let updateQuitRequested = false;
 let booting: Promise<void> | undefined;
 let failureDialog: Promise<void> | undefined;
-let workspaceGeneration = 0;
 
 const runtime = new RuntimeController<ManagedRuntime>(
   (signal) => app.isPackaged
@@ -117,7 +116,7 @@ const exitController = new ExitController(
   },
   async () => {
     quitting = true;
-    workspaceGeneration++;
+    workspaces.invalidate();
     fnosHost.close();
     try { await runtime.stop(); } catch (error) { quitting = false; throw error; }
   },
@@ -176,11 +175,10 @@ async function checkRemoteWorkspace(profile: WorkspaceProfile, signal: AbortSign
 }
 
 async function openWorkspace(id: string, destination: WorkspaceDestination = "knowledge"): Promise<boolean> {
-  const generation = ++workspaceGeneration;
   const previousId = workspaces.active?.id;
-  if (id !== workspaces.active?.id) fnosHost.close();
   const opened = await workspaces.open(id, destination);
-  if (!opened || quitting || generation !== workspaceGeneration) return false;
+  if (!opened || quitting || opened.generation !== workspaces.generation) return false;
+  if (previousId !== opened.profile.id) fnosHost.close();
   // After switching is accepted, no old renderer may refill a partition being cleared
   // while a different host is still bootstrapping.
   if (destination !== "host-login" || previousId !== opened.profile.id) {
@@ -195,7 +193,7 @@ async function openWorkspace(id: string, destination: WorkspaceDestination = "kn
       return true;
     }
     const ready = await fnosHost.ready(opened.profile);
-    if (quitting || generation !== workspaceGeneration) return false;
+    if (quitting || opened.generation !== workspaces.generation) return false;
     if (!ready) {
       workspaceMessage = "请先在 NAS 窗口完成登录，再打开连接。";
       showWorkspaceManager(); splashWindow?.close(); splashWindow = null;
@@ -256,13 +254,18 @@ function registerWorkspaceIpc(): void {
   });
   ipcMain.handle("workspace:save", async (event, input: RemoteProfileInput) => {
     trust(event);
-    if (input?.id && input.id === workspaces.active?.id) {
-      workspaceGeneration++; fnosHost.closeProfile(input.id);
-      await workspaces.close(); switching = true;
-      try { mainWindow?.destroy(); mainWindow = null; } finally { switching = false; }
-    }
     const old = input?.id ? profiles.read().profiles.find(profile => profile.id === input.id) : undefined;
     const saved = profiles.save(input);
+    if (saved.id === workspaces.active?.id) {
+      if (saved.partition === workspaces.active.partition && saved.deployment === workspaces.active.deployment) {
+        workspaces.active = saved;
+        mainWindow?.setTitle(`${product} · ${saved.name} · ${saved.webOrigin}`);
+      } else {
+        fnosHost.closeProfile(saved.id);
+        await workspaces.close(); switching = true;
+        try { mainWindow?.destroy(); mainWindow = null; } finally { switching = false; }
+      }
+    }
     if (old && old.partition !== saved.partition) await electronSession.fromPartition(old.partition).clearStorageData();
     workspaceMessage = ""; return saved;
   });
@@ -277,7 +280,6 @@ function registerWorkspaceIpc(): void {
   });
   ipcMain.handle("workspace:remove", async (event, id: string) => {
     trust(event); fnosHost.closeProfile(id); if (workspaces.active?.id === id) {
-      workspaceGeneration++;
       await workspaces.close(); switching = true;
       try { mainWindow?.destroy(); mainWindow = null; } finally { switching = false; }
     }
@@ -286,17 +288,17 @@ function registerWorkspaceIpc(): void {
   ipcMain.handle("workspace:logout", async (event, id: string) => {
     trust(event); const profile = profiles.read().profiles.find(item => item.id === id && item.kind === "remote-web");
     if (!profile) throw new Error("连接不存在");
-    const generation = ++workspaceGeneration;
+    const generation = workspaces.invalidate();
     fnosHost.closeProfile(id);
     if (profile.deployment === "fnos" && workspaces.active?.id === id) {
       switching = true;
       try { mainWindow?.destroy(); mainWindow = null; } finally { switching = false; }
     }
     await electronSession.fromPartition(profile.partition).clearStorageData();
-    if (quitting || generation !== workspaceGeneration) return { cleared: true, opened: false };
+    if (quitting || generation !== workspaces.generation) return { cleared: true, opened: false };
     if (profile.deployment === "fnos") {
       await electronSession.fromPartition(profile.partition).clearAuthCache();
-      if (quitting || generation !== workspaceGeneration) return { cleared: true, opened: false };
+      if (quitting || generation !== workspaces.generation) return { cleared: true, opened: false };
       const opened = await openWorkspace(id, "host-login");
       workspaceMessage = opened
         ? "已清除登录状态并打开 NAS 登录页。完成登录后，再打开连接。"
@@ -426,8 +428,8 @@ function registerIpc(): void {
   });
   ipcMain.handle(DESKTOP_CHANNELS.installUpdate, (event, version: unknown) => {
     if (!isTrustedSender(event)) throw new Error("Untrusted IPC sender");
-    if (typeof version !== "string" || !version) return { started: false };
-    return updater?.install(version) ?? { started: false };
+    if (typeof version !== "string" || !version || !updater) return { started: false, reason: "unavailable" };
+    return updater.install(version);
   });
   ipcMain.handle(DESKTOP_CHANNELS.diagnosticsInfo, (event) => {
     if (!isTrustedSender(event)) throw new Error("Untrusted IPC sender");

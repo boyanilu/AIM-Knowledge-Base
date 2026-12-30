@@ -94,6 +94,7 @@ export async function resolveStableWebPort(
   isAvailable: PortAvailability,
   options: ResolveWebPortOptions = {},
 ): Promise<number> {
+  if (!isValidPort(preferredPort)) throw new Error("Preferred desktop web port must be between 1 and 65535");
   const {
     reuseAttempts = DEFAULT_REUSE_ATTEMPTS,
     reusePollMs = DEFAULT_REUSE_POLL_MS,
@@ -125,11 +126,7 @@ export async function resolveStableWebPort(
     );
   }
 
-  for (
-    let port = preferredPort;
-    port < Math.min(65535, preferredPort + 100);
-    port += 1
-  ) {
+  for (let port = preferredPort; port <= Math.min(65535, preferredPort + 99); port += 1) {
     if (!(await isAvailable(port))) continue;
     const secretKey = existing?.secretKey ?? loadOrCreateRuntimeSecret(userDataDir);
     writeRuntimeState(userDataDir, { secretKey, webPort: port });
