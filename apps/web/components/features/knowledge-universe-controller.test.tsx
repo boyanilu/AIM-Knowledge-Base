@@ -166,7 +166,10 @@ it.each(["page", "conflict"])("ignores late %s after returning to the origin and
   const next = () => scene.onTimelineIntent("next");
   let result: ReturnType<typeof next> | undefined;
   await React.act(async () => { result = next(); });
+  const loading = messages.KnowledgeUniverse.timeline.loading;
+  expect(document.body.textContent).toContain(loading);
   await React.act(async () => scene.onBackRequest?.());
+  expect(document.body.textContent).not.toContain(loading);
   const [request, signal] = timeline.mock.calls[1];
   expect(signal?.aborted).toBe(true);
   await React.act(async () => {
@@ -175,11 +178,30 @@ it.each(["page", "conflict"])("ignores late %s after returning to the origin and
   });
   await tick(20);
   expect(await result).toBe("blocked");
+  expect(document.body.textContent).not.toContain(loading);
   expect(timeline).toHaveBeenCalledTimes(2);
   expect(node("e0")).toBeDefined();
   await React.act(async () => { expect(await next()).toBe("advanced"); });
   expect(node("e20")).toBeDefined();
   expect(timeline.mock.calls.map(([request]) => request.cursor)).toEqual([null, "C20", "C20"]);
+});
+
+it("keeps a newer expansion notice when cancelling a pending timeline page", async () => {
+  const timeline = vi.mocked(api.universeTimeline);
+  timeline.mockImplementation(async (request) => page(request, 40));
+  await React.act(async () => wheel());
+  const late = Promise.withResolvers<UniverseTimelineSlice>();
+  timeline.mockReturnValueOnce(late.promise);
+  await React.act(async () => { void scene.onTimelineIntent("next"); });
+  const notice = "Expansion temporarily unavailable";
+  vi.spyOn(api, "universeExpand").mockRejectedValueOnce(new ApiError(503, "unavailable", notice));
+  await React.act(async () => scene.onExploreMore?.(node("e0")));
+  expect(document.body.textContent).toContain(notice);
+  await React.act(async () => scene.onBackRequest?.());
+  const [request, signal] = timeline.mock.calls[1];
+  expect(signal?.aborted).toBe(true);
+  await React.act(async () => late.resolve(page(request, 40)));
+  expect(document.body.textContent).toContain(notice);
 });
 
 it.each([true, false])("follows the original expansion only on success (%s)", async (succeeds) => {

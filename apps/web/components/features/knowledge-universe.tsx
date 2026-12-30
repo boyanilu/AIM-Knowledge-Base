@@ -342,7 +342,7 @@ export function KnowledgeUniverse({
   >([]);
   const [summary, setSummary] = React.useState<ActivationSummary | null>(null);
   const [expandingKey, setExpandingKey] = React.useState<string | null>(null);
-  const [moreHint, setMoreHint] = React.useState("");
+  const [moreHint, setMoreHint] = React.useState<string | { loading: string }>("");
   const [evidenceOrigin, setEvidenceOrigin] =
     React.useState<UniverseActivationOrigin>("browse");
   const sceneStrategy: UniverseSceneStrategy =
@@ -1159,7 +1159,7 @@ export function KnowledgeUniverse({
       lockedKey,
       sourceHits: [...sourceHits],
       summary: summary ? { ...summary } : null,
-      moreHint,
+      moreHint: typeof moreHint === "string" ? moreHint : "",
       view: graphRef.current?.captureExplorationView() ?? null,
       expansionSnapshots: new Map(expansionSnapshotsRef.current),
       completedSources: new Set(completedSourcesRef.current),
@@ -2473,7 +2473,12 @@ export function KnowledgeUniverse({
           ...state.window,
           phase: "loading",
         });
-        setMoreHint(t("timeline.loading"));
+        // The loading notice belongs to this request, even if another one uses the same text.
+        const loadingHint = { loading: t("timeline.loading") };
+        setMoreHint(loadingHint);
+        controller.signal.addEventListener("abort", () => {
+          setMoreHint((current) => current === loadingHint ? "" : current);
+        }, { once: true });
       }
       refreshLoadProgress();
 
@@ -3918,7 +3923,7 @@ export function KnowledgeUniverse({
           "pointer-events-none absolute left-1/2 z-10 max-w-md -translate-x-1/2 rounded-md border border-border/60 bg-background/72 px-3 py-2 text-[11px] text-muted-foreground shadow-soft backdrop-blur-md",
           contextualWorkspaceActive || timelineControlsVisible ? "bottom-20" : "bottom-5",
         )} role="status" aria-live="polite">
-          {error || moreHint}
+          {error || (typeof moreHint === "string" ? moreHint : moreHint.loading)}
         </div>
       )}
 
