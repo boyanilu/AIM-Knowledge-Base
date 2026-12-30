@@ -20,10 +20,13 @@ from sag_api.db.models import Document, Job, Source
 from sag_api.db.models.pcd import PcdCondition, PcdReference
 from sag_api.enums import DocumentStatus, JobStatus, JobType, SourceStatus
 from sag_api.parsing.pcd import _ocr_sheet, _scan_boxes, _text_sheet, extract_sheet
+from sag_api.sag import RetrievedSection
 from sag_api.schemas.pcd import PcdIndexRequest, PcdSearchRequest
 from sag_api.services.agent_tooling import _finalize_answer_citations
 from sag_api.services.pcd_service import index_pcd_batch, pcd_page, prepare_pcd_index, replace_pcd_index, search_pcd
+from sag_api.services.retrieval_service import publication_snapshot
 from sag_api.tools.base import ToolContext
+from sag_api.tools.builtin import _format_sections
 from sag_api.tools.pcd import SearchPcdConditionsTool, is_pcd_lookup
 
 CODE = "PCD-T1-FX5-RI-07-001-B"
@@ -117,8 +120,9 @@ async def test_old_conflicting_index_never_displays_a_different_control_referenc
     old = (await search_pcd(session, query)).hits[0]
     session.add(PcdReference(index_id=old.index_id, item="窝径", identifier="CPS2010"))
     await session.commit()
-    with pytest.raises(ConflictError, match="补建"):
-        await search_pcd(session, query)
+    for group in ("document", "item", "ref"):
+        with pytest.raises(ConflictError, match="补建"):
+            await search_pcd(session, query.model_copy(update={"group_by": group}))
 
 
 def test_any_single_pcd_keyword_triggers_lookup_without_an_identifier():
@@ -126,6 +130,10 @@ def test_any_single_pcd_keyword_triggers_lookup_without_an_identifier():
         assert is_pcd_lookup(keyword), keyword
     assert is_pcd_lookup("说明 ｐｃｄ 的含义")
     assert is_pcd_lookup("查设备 R-020-L01")
+    assert is_pcd_lookup("哪些 PCD 的紧固件要求引用 CPS 2003？")
+    assert not is_pcd_lookup("CPS 2003 中对设备和紧固件有什么要求？")
+    assert not is_pcd_lookup("在 CPS 2003 中查 PCD 对应的窝径要求")
+    assert is_pcd_lookup("查设备 RCPS-002")
     assert not is_pcd_lookup("查 R-020-L01")
     assert not is_pcd_lookup("如何避免 2024-T3 层板腐蚀")
 
@@ -220,11 +228,31 @@ async def published(tmp_path, monkeypatch):
             await session.commit()
 
 
+async def test_standard_evidence_names_its_own_file_even_when_the_text_lists_other_references(published):
+    session, source, doc = published
+    doc.filename = "CPS1234-standard.pdf"
+    await session.commit()
+    scope = await publication_snapshot([source])
+    section = RetrievedSection(
+        source_config_id=source.sag_source_config_id, source_id=doc.sag_source_id,
+        chunk_id="section", heading="9.3 检验", content="引用 CPS5678",
+    )
+    names = await scope.evidence_filenames([section])
+    event = SimpleNamespace(source_config_id=source.sag_source_config_id, chunk_id="section", title="抽取摘要")
+    block = _format_sections([section], events=[event], source_refs={}, filenames=names)
+    assert block == "[1] 所属文件《CPS1234-standard.pdf》 · 9.3 检验\n引用 CPS5678"
+    assert "抽取摘要" in _format_sections([section], events=[event], source_refs={})
+    assert not await scope.evidence_filenames([section.model_copy(update={"source_config_id": "other"})])
+    doc.published_operation_id = uuid4().hex
+    await session.commit()
+    assert not await scope.evidence_filenames([section])
+
+
 async def test_exact_filters_never_join_conditions_or_control_items(published):
     session, source, _ = published
 
     async def rows(**fields):
-        result = await search_pcd(session, PcdSearchRequest(source_ids=[source.id], **fields))
+        result = await search_pcd(session, PcdSearchRequest(source_ids=[source.id], group_by="row", **fields))
         return [hit.row_no for hit in result.hits]
 
     exact = dict(fastener="Ｆｘ５－５", device="R-020-L01", layer_count=2, entry="2060‑t8e30", exit="2099-T83")
@@ -247,15 +275,70 @@ async def test_exact_filters_never_join_conditions_or_control_items(published):
     assert await rows(identifier=CODE, row_no=6) == [6]
 
 
+async def test_documents_page_by_publication_and_only_include_matching_rows(published):
+    session, source, doc = published
+    other = Document(
+        id=uuid4().hex, source_id=source.id, filename="other.pdf", storage_path=doc.storage_path,
+        status=DocumentStatus.READY, sag_source_id=uuid4().hex, published_operation_id=uuid4().hex,
+    )
+    session.add(other)
+    await session.flush()
+    await replace_pcd_index(session, source, other, _ocr_sheet(TABLE.replace("FX5-5", "FX5-6"), FILE, "abc"))
+    await session.commit()
+    query = PcdSearchRequest(source_ids=[source.id], total_mm="3.4", page_size=1)
+    first = await search_pcd(session, query)
+    assert (first.group_by, first.result_count, first.document_count, first.row_count) == ("document", 2, 2, 4)
+    assert first.next_offset == 1
+    second = await search_pcd(session, query.model_copy(update={"offset": first.next_offset}))
+    assert second.next_offset is None
+    assert [page.hits[0].document_id for page in (first, second)] == sorted([doc.id, other.id])
+    for page in (first, second):
+        assert len(page.hits) == 1 and page.hits[0].code == CODE
+        assert [r.row_no for r in page.hits[0].rows] == [1, 6]
+    values = await search_pcd(session, query.model_copy(update={"group_by": "device"}))
+    assert values.result_count == 1 and values.next_offset is None
+    hit = values.hits[0]
+    assert (hit.value, hit.document_count, hit.row_count, hit.row_no) == ("R-020-L01", 2, 4, 1)
+
+
+async def test_distinct_values_page_across_all_matches_with_exact_examples(published):
+    session, source, _ = published
+
+    async def values(group_by, **filters):
+        return await search_pcd(session, PcdSearchRequest(source_ids=[source.id], group_by=group_by, **filters))
+
+    result = await values("total_mm", page_size=2, offset=2)
+    assert (result.result_count, result.row_count, result.next_offset) == (5, 6, 4)
+    assert [(h.value, h.row_count, h.row_no) for h in result.hits] == [("3.4", 2, 1), ("3.8", 1, 2)]
+    assert (await values("total_mm", offset=5)).hits == []
+    assert [h.value for h in (await values("material", total_mm="3.4")).hits] == ["2060-T8E30", "2099-T83"]
+    assert [h.value for h in (await values("thickness_mm", row_no=5)).hits] == ["1.27", "2"]
+    assert [h.value for h in (await values("layer_count")).hits] == ["2", "3"]
+    assert [h.row_no for h in (await values("middle")).hits] == [4]
+    missing = await values("middle_mm", layer_count=2)
+    assert (missing.document_count, missing.row_count, missing.result_count, missing.hits) == (1, 5, 0, [])
+    assert [h.value for h in (await values("ref", item="窝径")).hits] == ["CPS2003"]
+    assert [h.value for h in (await values("item", ref="CPS2010")).hits] == ["同轴度"]
+    assert [h.value for h in (await values("item", identifier="CPS2010")).hits] == ["同轴度"]
+    assert (await values("item", identifier=CODE)).result_count == 2
+    assert (await values("drawing", identifier=CODE)).result_count == 2
+    assert (await values("device", entry_mm="2.2", exit_mm="1.2")).result_count == 0
+
+
 async def test_agent_accepts_keyword_only_and_preserves_explicit_filters(published):
     _, source, _ = published
     tool = SearchPcdConditionsTool()
     ctx = ToolContext(engine_manager=None, sources=[source], original_query="有哪些设备？")
-    assert (await tool.invoke({}, ctx)).data["pcd_row_count"] == 6
+    result = await tool.invoke({"group_by": "device"}, ctx)
+    by_device = json.loads(result.content)
+    assert by_device["result_count"] == 1 and by_device["hits"][0]["value"] == "R-020-L01"
+    assert "row_no" not in by_device["hits"][0] and result.citations[0]["pcd"]["row_no"] == 1
 
     ctx.original_query = "查 PCD 总厚 3.4 mm"
     result = await tool.invoke({}, ctx)
-    assert [hit["row_no"] for hit in json.loads(result.content)["hits"]] == [1, 6]
+    document, = json.loads(result.content)["hits"]
+    assert document["row_numbers"] == [1, 6] and "layers" not in document
+    assert len(result.citations) == 1 and result.citations[0]["pcd"]["row_no"] == 1
 
     ctx.original_query = "查设备 R-020-L01"
     assert "pcd_row_count" not in (await tool.invoke({}, ctx)).data
@@ -264,12 +347,12 @@ async def test_agent_accepts_keyword_only_and_preserves_explicit_filters(publish
 
 async def test_chat_cites_physical_rows_across_pages_without_guessing_from_rank(published):
     _, source, _ = published
-    ctx = ToolContext(engine_manager=None, sources=[source], original_query="查设备 R-020-L01")
+    ctx = ToolContext(engine_manager=None, sources=[source], original_query="查设备 R-020-L01 的工况明细")
     tool = SearchPcdConditionsTool()
-    first = await tool.invoke({"device": "R-020-L01", "page_size": 4}, ctx)
+    first = await tool.invoke({"device": "R-020-L01", "group_by": "row", "page_size": 4}, ctx)
     assert json.loads(first.content)["page_document_count"] == 1
     ctx.citation_offset = len(first.citations)
-    page = await tool.invoke({"device": "R-020-L01", "offset": 4}, ctx)
+    page = await tool.invoke({"device": "R-020-L01", "group_by": "row", "offset": 4}, ctx)
     hits = json.loads(page.content)["hits"]
     assert [hit["citation"] for hit in hits] == ["[5]", "[6]"]
     assert "index_id" not in page.content and "bbox" not in page.content
@@ -339,7 +422,7 @@ async def test_agent_keeps_user_identifiers_and_cannot_override_scope(published)
     assert "不一致" in (await tool.invoke({**fields, "entry_mm": "1.6", "exit_mm": "1.8"}, ctx)).content
     assert "无效" in (await tool.invoke({**fields, "source_ids": ["other"]}, ctx)).content
     result = await tool.invoke(fields, ctx)
-    assert [hit["row_no"] for hit in json.loads(result.content)["hits"]] == [1, 6]
+    assert json.loads(result.content)["hits"][0]["row_numbers"] == [1, 6]
     assert "pcd_notice" not in result.data
     ctx.original_query = query + "只给统计数字。"
     totals = await tool.invoke({**fields, "page_size": 1}, ctx)
@@ -490,6 +573,7 @@ async def test_missing_markdown_only_invalidates_a_known_publication(published):
         {"exit_mm": "0"},
         {"total_mm": "1in"},
         {"unknown_filter": "value"},
+        {"group_by": "unknown_field"},
         {"layer_count": 2, "entry_mm": "1.8", "exit_mm": "1.6", "total_mm": "3.6"},
     ],
 )
@@ -502,7 +586,7 @@ async def test_publication_scope_replacement_deletion_and_preview(published):
     session, source, doc = published
     request = PcdSearchRequest(source_ids=[source.id], page_size=2)
     result = await search_pcd(session, request)
-    assert (result.document_count, result.row_count, result.next_offset) == (1, 6, 2)
+    assert (result.document_count, result.row_count, result.next_offset) == (1, 6, None)
     old = result.hits[0].index_id
     doc.status = DocumentStatus.FAILED  # failed reprocessing retains the previous publication
     source.hidden = True

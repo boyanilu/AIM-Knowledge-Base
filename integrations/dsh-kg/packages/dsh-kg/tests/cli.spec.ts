@@ -102,8 +102,10 @@ describe('dsh-kg CLI', () => {
       })
       const capture = output()
       const result = (source_id: string) => Response.json({
-        document_count: 1, row_count: 1, indexed_documents: 1, incomplete_documents: 0, issues: [],
-        hits: [{ source_id, filename: 'x.pdf', row_no: 1, simulated: true, raw: 'raw OCR', index_id: 'internal' }], next_offset: null,
+        document_count: 1, row_count: 2, indexed_documents: 1, incomplete_documents: 0, issues: [],
+        group_by: 'document', result_count: 1, next_offset: null,
+        hits: [{ source_id, filename: 'x.pdf', simulated: true, index_id: 'internal',
+          rows: [{ row_no: 2, outside_range: false, raw: 'raw OCR' }, { row_no: 5, outside_range: true, citation_href: 'untrusted' }] }],
       })
       const transport = vi.fn().mockResolvedValueOnce(result('S1')).mockResolvedValueOnce(result('other'))
       vi.stubGlobal('fetch', transport)
@@ -125,9 +127,12 @@ describe('dsh-kg CLI', () => {
       expect(address).toBe(descriptor.apiUrl + '/manufacturing/pcd/search')
       expect(init).toMatchObject({ method: 'POST', redirect: 'error', headers: { Authorization: 'Bearer ' + descriptor.accessToken } })
       expect(JSON.parse(init.body)).toEqual({ source_ids: ['S1', 'S2'], device: '002', entry_mm: '1.20', layer_count: 2, page_size: 10 })
-      expect(JSON.parse(capture.stdout[0]!)).toMatchObject({ hits: [{ source_id: 'S1', row_no: 1, simulated: true }] })
+      expect(JSON.parse(capture.stdout[0]!)).toMatchObject({
+        hits: [{ source_id: 'S1', row_no: 2, row_numbers: [2, 5], outside_range_rows: [5], simulated: true }],
+      })
+      expect(await runCli([...search, '--group-by', 'unknown'], capture.io, deps)).toBe(1)
       expect(await runCli(search, capture.io, deps)).toBe(1)
-      expect([...capture.stdout, ...capture.stderr].join('')).not.toMatch(/raw OCR|internal|other|never-print-this-token/u)
+      expect([...capture.stdout, ...capture.stderr].join('')).not.toMatch(/raw OCR|untrusted|internal|other|never-print-this-token/u)
       expect(runtime.store.save).not.toHaveBeenCalled()
     })
   })

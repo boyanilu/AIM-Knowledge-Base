@@ -62,6 +62,21 @@ class PublicationSnapshot:
         expected = frozenset(row for row in self.revisions if (row[2], row[1]) in keys)
         return expected if {(r[2], r[1]) for r in expected} == keys else None
 
+    async def evidence_filenames(self, sections: list[RetrievedSection]) -> dict[tuple[str, str], str]:
+        """Resolve names only for the exact publications behind the returned evidence."""
+        from sag_api.core.db import SessionLocal
+        from sag_api.db.models import Document
+
+        expected = self._evidence_revisions(sections)
+        if not expected:
+            return {}
+        statement = _publication_query(revisions=True, include_hidden=True).add_columns(Document.filename).where(
+            Document.id.in_([row[3] for row in expected]), Document.has_publication,
+        )
+        async with SessionLocal() as session:
+            rows = await session.execute(statement)
+            return {(row[2], row[1]): row.filename for row in rows if tuple(row[:-1]) in expected}
+
     async def lock_evidence(
         self, session: AsyncSession, sections: list[RetrievedSection], *, include_hidden: bool,
     ) -> bool:

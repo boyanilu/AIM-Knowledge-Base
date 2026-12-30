@@ -109,6 +109,7 @@ def _format_sections(
     events: list | None = None,
     *,
     source_refs: dict[str, dict[str, str]],
+    filenames: dict[tuple[str, str], str] | None = None,
 ) -> str:
     if not sections:
         return "（无相关资料）"
@@ -123,9 +124,12 @@ def _format_sections(
             str(getattr(s, "chunk_id", "") or "").strip(),
         )
         source_id = source_refs.get(source_config_id, {}).get("id", "")
+        filename = (filenames or {}).get((source_config_id, s.source_id or ""))
         content = rewrite_api_image_links(s.content, source_id, s.source_id)
         related_events = event_refs.get(key, [])
-        if related_events:
+        # A generated event title cannot establish a standard's clause number.
+        # For a named standard keep the original heading and the text together.
+        if related_events and not filename:
             event = related_events[0]
             title = " ".join(str(getattr(event, "title", "") or "").split())
             summary = " ".join(str(getattr(event, "summary", "") or "").split())
@@ -137,6 +141,8 @@ def _format_sections(
             blocks.append("\n".join(lines))
             continue
         heading = getattr(s, "heading", None) or "片段"
+        if filename:
+            heading = f"所属文件《{' '.join(filename.split())}》 · {heading}"
         blocks.append(f"[{i}] {heading}\n{content}")
     return "\n\n".join(blocks)
 
@@ -469,6 +475,12 @@ class SearchContextTool(Tool):
             except Exception:  # noqa: BLE001 - 旁路图片召回失败不阻断文本检索
                 log.warning("Agent 旁路图片检索失败，已忽略", exc_info=True)
 
+        filenames = None
+        if scope and ctx.original_query and settings.has_feature("pcd"):
+            from sag_api.tools.pcd import is_cps_lookup
+
+            if is_cps_lookup(ctx.original_query):
+                filenames = await scope.evidence_filenames(sections)
         # The sidecar can finish well after text retrieval. Check both before numbering any evidence.
         changed = not await _sources_current(ctx, ctx.sources)
         if not changed:
@@ -497,6 +509,7 @@ class SearchContextTool(Tool):
             offset,
             list(graph.events) if graph is not None else None,
             source_refs=source_refs,
+            filenames=filenames,
         )
         image_details = {}
         stats = outcome.stats
@@ -528,6 +541,14 @@ class SearchContextTool(Tool):
             content = f"{content}\n\n" + "\n".join(image_lines)
         if strategy == "multi_jev" and outcome.stats.get("fallback_used"):
             content = "（JEV 精排未完成，本次返回粗排结果）\n" + content
+        if filenames:
+            content += (
+                "\n\n【标准核对】只摘取所问控制项，给出适用条件、条款和引用。"
+                "需要计算尺寸范围时，分别列出公称值加下偏差、加上偏差两条算式，由小到大报告结果。"
+                "若仅有转引，说明本文件未给出该数值及转引去向即可。"
+                "同条中英文数值不一致且无裁决依据时，首句标明冲突，分别列值并止于待核实。"
+                "不要将其中一个数值单列为验收上限，也不要补充原因推测或无关工序。"
+            )
         return ToolResult(
             content=content,
             citations=citations,
