@@ -119,17 +119,13 @@ async def test_old_conflicting_index_never_displays_a_different_control_referenc
         await search_pcd(session, query)
 
 
-def test_drilling_topics_only_force_exact_lookup_for_specific_manufacturing_conditions():
-    assert not is_pcd_lookup("根据知识库解释钻铆时如何避免 2024-T3 材料腐蚀")
-    assert not is_pcd_lookup("说明 2024-T3 的钻铆材料特性")
-    assert not is_pcd_lookup("钻铆设备上如何避免 2024-T3 材料腐蚀")
-    assert not is_pcd_lookup("如何避免钻铆时 2024-T3 层板腐蚀")
-    assert not is_pcd_lookup("查截至 2025-10-28 的历史 PCD")
-    assert is_pcd_lookup("查询材料 2024-T3 的钻铆工况")
-    assert is_pcd_lookup("查询设备 R-020-L01 的适用工况")
-    assert is_pcd_lookup("查钻铆设备 R-020-L01")
-    assert is_pcd_lookup("找入刀 2060-T8E30、出刀 2099-T83 的记录")
-    assert is_pcd_lookup("查 2024-T3 的双层工况")
+def test_any_single_pcd_keyword_triggers_lookup_without_an_identifier():
+    for keyword in ("PCD", "生产控制文件", "钻铆", "工况", "紧固件", "设备", "入刀", "出刀"):
+        assert is_pcd_lookup(keyword), keyword
+    assert is_pcd_lookup("说明 ｐｃｄ 的含义")
+    assert is_pcd_lookup("查设备 R-020-L01")
+    assert not is_pcd_lookup("查 R-020-L01")
+    assert not is_pcd_lookup("如何避免 2024-T3 层板腐蚀")
 
 
 def test_scanned_grid_requires_matching_header_and_specimen_boundaries():
@@ -249,12 +245,25 @@ async def test_exact_filters_never_join_conditions_or_control_items(published):
     assert await rows(identifier=CODE, row_no=6) == [6]
 
 
+async def test_agent_accepts_keyword_only_and_preserves_explicit_filters(published):
+    _, source, _ = published
+    tool = SearchPcdConditionsTool()
+    ctx = ToolContext(engine_manager=None, sources=[source], original_query="有哪些设备？")
+    assert (await tool.invoke({}, ctx)).data["pcd_row_count"] == 6
+
+    ctx.original_query = "查 PCD 总厚 3.4 mm"
+    result = await tool.invoke({}, ctx)
+    assert [hit["row_no"] for hit in json.loads(result.content)["hits"]] == [1, 6]
+
+    ctx.original_query = "查设备 R-020-L01"
+    assert "pcd_row_count" not in (await tool.invoke({}, ctx)).data
+    assert (await tool.invoke({"device": "R-020-L01"}, ctx)).data["pcd_row_count"] == 6
+
+
 async def test_agent_keeps_user_identifiers_and_cannot_override_scope(published):
     _, source, _ = published
     query = "PCD 双层，紧固件 FX5-5 设备 R-020-L01，入刀侧 2060-T8E30 1.80 mm，出刀侧 2099-T83 1.6 mm。"
     assert is_pcd_lookup(query) and is_pcd_lookup(CODE)
-    assert not is_pcd_lookup("说明 PCD 的含义")
-    assert not is_pcd_lookup("查 A-12 工况的压降")
     ctx = ToolContext(engine_manager=None, sources=[source], original_query=query)
     tool = SearchPcdConditionsTool()
     assert "source_ids" not in tool.meta.parameters["properties"]
