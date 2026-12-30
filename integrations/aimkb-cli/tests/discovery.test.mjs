@@ -40,7 +40,7 @@ async function conflict(env) {
 
 test("edition discovery needs the selected file, matching address and unauthenticated health", async t => {
   const { env } = await fixture(t);
-  const origin = "http://127.0.0.1:8123";
+  let origin = "http://127.0.0.1:8123";
   const profile = join(env.HOME, "a", "profile.json");
   const file = join(env.HOME, "data", "a", "connection.json");
   await mkdir(dirname(profile));
@@ -88,6 +88,19 @@ test("edition discovery needs the selected file, matching address and unauthenti
   await conflict(env);
   edition = undefined;
   await conflict(env);
+  edition = "a";
+  origin = "http://127.0.0.1";
+  Object.assign(env, {
+    SAG_DESKTOP_PORT: "80", SAG_DESKTOP_API_PORT: "80",
+    SAG_CLIENT_PUBLIC_URL: origin, SAG_DSH_PUBLIC_URL: origin + ":80",
+  });
+  await publish(file, origin + "/api/v1", instanceId);
+  assert.equal(await discover(env), origin);
+  await publish(file, origin + ":80/api/v1", instanceId);
+  assert.equal(await discover({ ...env, SAG_CLIENT_PUBLIC_URL: origin + ":80", SAG_DSH_PUBLIC_URL: origin }), origin);
+  await conflict({ ...env, SAG_DESKTOP_PORT: "81" });
+  await conflict({ ...env, SAG_DESKTOP_PORT: "080", SAG_DESKTOP_API_PORT: "080" });
+  await conflict({ ...env, SAG_CLIENT_PUBLIC_URL: origin + ":8080" });
 });
 
 test("discovery prefers the actual desktop port, then configured port, public URL and exported API", async t => {

@@ -42,6 +42,21 @@ for (const [strategy, topK] of [
   });
 }
 
+test("query limit counts code points and sends the complete text for SDK and extended strategies", async t => {
+  const { requests, run } = await mockSag(t, request => ({
+    body: request.method === "GET" ? capabilities : empty,
+  }));
+  const query = "x".repeat(3999) + "🔧";
+  for (const strategy of ["vector", "multi_jev"]) {
+    output(await run("search", query, "--strategy", strategy, "--json"));
+    assert.deepEqual(requests.at(-1), search({ query, strategy }));
+    const count = requests.length;
+    const error = output(await run("search", query + "a", "--strategy", strategy, "--json"), 2);
+    assert.equal(error.code, "INVALID_ARGUMENT");
+    assert.equal(requests.length, count);
+  }
+});
+
 for (const [name, query, args] of [
   ["blank query", " \t", ["--strategy", "multi_jev"]],
   ["overlong query", "x".repeat(4001), ["--strategy", "multi_jev"]],

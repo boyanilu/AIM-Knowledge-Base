@@ -1,6 +1,8 @@
 import { SagSdkError } from "@zleap-ai/sag-sdk";
 import {
   SagClient as SdkSagClient,
+  normalizeApiBasePath,
+  normalizeSagOrigin,
   summarizeDocuments,
   type SagClientOptions,
   type SagDocument,
@@ -42,13 +44,19 @@ function searchable(doc: SagDocument) {
   return doc.has_publication === undefined ? doc.status === "ready" : doc.has_publication === true;
 }
 
-function allPublished(docs: SagDocument[]) {
-  return docs.length > 0 && docs.every(searchable);
+function allPublished(docs: CountedDocument[]) {
+  return docs.length > 0 && docs.every(doc => doc.status !== "unknown" && searchable(doc));
 }
 
-function sourceDocumentCounts(docs: SagDocument[]) {
-  const { total, statuses: { ready, pending, loading, extracting, paused, failed } } = summarizeDocuments(docs);
-  return { total, ready, pending, loading, extracting, paused, failed };
+const documentCounts = {
+  pending: 0, loading: 0, extracting: 0, pausing: 0, paused: 0, ready: 0, failed: 0, deleting: 0, delete_failed: 0,
+} satisfies Record<SagDocument["status"], number>;
+type CountedDocument = SagDocument | { status: "unknown" };
+
+function sourceDocumentCounts(docs: CountedDocument[]) {
+  const counts = { ...documentCounts, unknown: 0 };
+  for (const { status } of docs) counts[Object.hasOwn(documentCounts, status) ? status : "unknown"]++;
+  return { total: docs.length, ...counts };
 }
 
 /** CLI compatibility adapter for the independently published SDK. */
@@ -89,8 +97,10 @@ export class SagClient {
     return this.#call(() => this.#sdk.getSource(sourceId));
   }
 
-  listDocuments(sourceId: string): Promise<SagDocument[]> {
-    return this.#call(() => this.#sdk.listDocuments(sourceId));
+  listDocuments(sourceId: string): Promise<SagDocument[]>;
+  listDocuments(sourceId: string, mode: "counts"): Promise<CountedDocument[]>;
+  listDocuments(sourceId: string, mode?: "counts"): Promise<CountedDocument[]> {
+    return mode === "counts" ? this.#documentsForCounts(sourceId) : this.#call(() => this.#sdk.listDocuments(sourceId));
   }
 
   getDocument(sourceId: string, documentId: string): Promise<SagDocument> {
@@ -148,7 +158,21 @@ export class SagClient {
   }
 
   getEntityContext(sourceId: string, name: string): Promise<SagEntityContext> {
-    return this.#call(() => this.#sdk.getEntityContext(sourceId, name));
+    if (!name.includes("/")) return this.#call(() => this.#sdk.getEntityContext(sourceId, name));
+    // ASGI decodes %2F before route matching. Keep the SDK's session, timeout
+    // and schema validation while sending the entity name as a query field.
+    const base = normalizeSagOrigin(this.#options.origin) + normalizeApiBasePath(this.#options.apiBasePath);
+    const entities = base + "/sources/" + encodeURIComponent(sourceId.trim()) + "/entities/";
+    const expected = entities + encodeURIComponent(name.trim()) + "/context";
+    const send = this.#options.fetchImplementation ?? fetch;
+    const sdk = new SdkSagClient({
+      ...this.#options,
+      fetchImplementation(url, init) {
+        if (String(url) !== expected || init?.method !== "GET") throw new Error("Unexpected SDK entity request");
+        return send(entities + "context?" + new URLSearchParams({ name: name.trim() }), init);
+      },
+    });
+    return this.#call(() => sdk.getEntityContext(sourceId, name));
   }
 
   async documentStatus(sourceId: string, documentId?: string): Promise<DocumentStatus> {
@@ -159,9 +183,35 @@ export class SagClient {
     const docs = await this.listDocuments(sourceId);
     return { mode: "source", sourceId: sourceId.trim(), ...summarizeDocuments(docs), searchable: allPublished(docs) };
   }
+  // The SDK has a closed status enum. For counts only, set aside documents
+  // in new states, retaining SDK validation for all other response fields.
+  async #documentsForCounts(sourceId: string): Promise<CountedDocument[]> {
+    const unknown = new Set<number>();
+    const send = this.#options.fetchImplementation ?? fetch;
+    const sdk = new SdkSagClient({
+      ...this.#options,
+      async fetchImplementation(url, init) {
+        const response = await send(url, init);
+        if (!response.ok) return response;
+        const docs: unknown = await response.clone().json().catch(() => null);
+        if (!Array.isArray(docs)) return response;
+        docs.forEach((doc, index) => {
+          if (isRecord(doc) && typeof doc.status === "string" && doc.status.trim() &&
+              !Object.hasOwn(documentCounts, doc.status)) {
+            unknown.add(index);
+            doc.status = "failed"; // Validation only. Never exposed as a failed document.
+          }
+        });
+        return unknown.size ? Response.json(docs, { headers: response.headers }) : response;
+      },
+    });
+    const docs = await this.#call(() => sdk.listDocuments(sourceId));
+    return docs.map((doc, index) => unknown.has(index) ? { status: "unknown" } : doc);
+  }
+
   async sourceStatus(sourceId?: string): Promise<SourceStatus> {
     if (sourceId !== undefined) {
-      const [source, docs] = await Promise.all([this.getSource(sourceId), this.listDocuments(sourceId)]);
+      const [source, docs] = await Promise.all([this.getSource(sourceId), this.listDocuments(sourceId, "counts")]);
       return { source, documents: {
         ...sourceDocumentCounts(docs), searchable: isAvailableSource(source) && allPublished(docs),
       } };
@@ -169,7 +219,7 @@ export class SagClient {
     const sources = await this.listSources();
     const statuses: Extract<SourceStatus, { total: number }>["statuses"] = { active: 0, paused: 0, error: 0 };
     for (const { status } of sources) statuses[status] = (statuses[status] ?? 0) + 1;
-    const groups = await Promise.all(sources.map(source => this.listDocuments(source.id)));
+    const groups = await Promise.all(sources.map(source => this.listDocuments(source.id, "counts")));
     return {
       total: sources.length, statuses, documents: sourceDocumentCounts(groups.flat()),
       searchableSources: groups.filter((docs, i) => isAvailableSource(sources[i]!) && allPublished(docs)).length,

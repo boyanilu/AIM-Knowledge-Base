@@ -55,7 +55,11 @@ node scripts/edition.mjs aimkb b -- --json pcd search PCD-T1-FX5-RI-07-001 --sou
 node scripts/edition.mjs aimkb b -- pcd search --device R-020-L01 --layer-count 2 --entry M1-T8 --entry-mm 1.80 --exit M2-T3 --exit-mm 1.6 --source ID
 ```
 
-The last two commands use fictional examples for edition B. Replace `ID` with a visible source ID. Device sessions require `--source`. A local username session can omit it to search all visible sources. Pages contain files by default. Add `--group-by row` for individual conditions or `--group-by total_mm` for distinct total thicknesses. Keep the grouping and filters when passing the previous `next_offset` to `--offset`. Check the document, page, row and simulation flag. Run `pcd search --help` for all filters.
+The last two commands use fictional examples for edition B. Replace `ID` with a visible source ID. Device sessions require a source. A local username session can omit it to search all visible sources.
+
+`--source ID1 ID2` treats each following value as a source ID until the next option. Use `--identifier PCD-X-07`, `--device R-020-L01` or `--ref CPS2003` for filters. You can also put the document number before `--source` or use `--source ID -- PCD-X-07`. The CLI stops before sending a request if a number like these follows a source ID without a flag. If the number is a source ID, use `--source-id ID1 --source-id CPS2003`. Multiple values for `--source` without an identifier trigger a reminder on stderr. JSON stays on stdout.
+
+Pages contain files by default. Add `--group-by row` for individual conditions or `--group-by total_mm` for distinct total thicknesses. Keep the grouping and filters when passing the previous `next_offset` to `--offset`. Check the document, page, row and simulation flag. Run `pcd search --help` for all filters.
 
 If you started with `--data-home`, `--api-port` or `--web-port`, put the same options before the double dash. The CLI checks the selected server and features and rejects alternate URLs, profiles and token overrides.
 
