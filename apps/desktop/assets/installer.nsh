@@ -161,17 +161,53 @@
   FunctionEnd
 !macroend
 
+; An automatic update renames existing links without changing the old tooltip.
+; Only replace our previous default description. Preserve user arguments, custom
+; descriptions and the choice to remove either shortcut.
+!include Win\COM.nsh
+!macro aimRefreshLink link
+  ${If} ${FileExists} "${link}"
+    !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+    ${If} $0 P<> 0
+      ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
+      ${If} $1 P<> 0
+        ${IPersistFile::Load} $1 '("${link}",0).r2'
+        ${If} $2 = 0
+          ${IShellLink::GetPath} $0 '(.r3,${NSIS_MAX_STRLEN},0,4).r5'
+          ${IShellLink::GetDescription} $0 '(.r4,${NSIS_MAX_STRLEN}).r6'
+          ${If} $5 = 0
+          ${AndIf} $6 = 0
+          ${AndIf} $3 == "$appExe"
+          ${AndIf} $4 == "$oldShortcutName"
+            ${IShellLink::SetDescription} $0 '("${APP_DESCRIPTION}").r2'
+            ${If} $2 = 0
+              ${IPersistFile::Save} $1 '("${link}",1)'
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+        ${IUnknown::Release} $1 ""
+      ${EndIf}
+      ${IUnknown::Release} $0 ""
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro customInstall
   ${GetParent} "$INSTDIR" $R0
   WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" "AIMRoot" "$R0"
   CreateDirectory "$R0\data"
   CreateDirectory "$R0\config"
   CreateDirectory "$R0\logs"
+  ${If} $keepShortcuts == "true"
+  ${AndIf} $oldShortcutName != "${SHORTCUT_NAME}"
+    !insertmacro aimRefreshLink "$newDesktopLink"
+    !insertmacro aimRefreshLink "$newStartMenuLink"
+  ${EndIf}
 !macroend
 
 !macro customUnInit
   ${If} $LANGUAGE == 2052
-    StrCpy $aimRemoveHint "将卸载 AIM Knowledge Base 程序并移除快捷方式。$\r$\n$\r$\n本机知识库、配置和日志都会保留。重新安装时请选择原安装目录，即可继续使用。"
+    StrCpy $aimRemoveHint "将卸载 ${PRODUCT_NAME} 程序并移除快捷方式。$\r$\n$\r$\n本机知识库、配置和日志都会保留。重新安装时请选择原安装目录，即可继续使用。"
   ${Else}
     StrCpy $aimRemoveHint "Setup will remove the program and its shortcuts. Your library, settings and logs will stay on this computer. Select the same folder to use them again when reinstalling."
   ${EndIf}

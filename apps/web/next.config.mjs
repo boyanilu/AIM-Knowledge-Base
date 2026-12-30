@@ -20,6 +20,11 @@ function readEdition(file, id) {
 }
 
 const edition = readEdition(process.env.SAG_EDITION_FILE, process.env.NEXT_PUBLIC_AIM_EDITION);
+// Leave the ordinary Web deployment and explicit customer builds independent
+// of the public desktop's appearance and installation identity.
+const brand = edition ?? (desktop
+  ? createRequire(import.meta.url)("../../scripts/edition-profile.cjs").readDesktopBrand()
+  : undefined);
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
@@ -30,13 +35,13 @@ const nextConfig = {
     NEXT_PUBLIC_AIM_DESKTOP: windowsDesktop ? "1" : "0",
     NEXT_PUBLIC_AIM_DESKTOP_BUILD: desktop ? "1" : "0",
     NEXT_PUBLIC_AIM_EDITION: edition?.id ?? "",
-    NEXT_PUBLIC_AIM_PRODUCT: edition?.web ?? "",
-    NEXT_PUBLIC_AIM_SLOGAN: edition?.slogan ?? "",
-    NEXT_PUBLIC_AIM_CUSTOM_ICON: edition?.icon ? "1" : "0",
+    NEXT_PUBLIC_AIM_PRODUCT: brand?.web ?? "火箭结构设计知识库",
+    NEXT_PUBLIC_AIM_SLOGAN: brand?.slogan ?? "",
+    NEXT_PUBLIC_AIM_CUSTOM_ICON: brand?.icon ? "1" : "0",
     NEXT_PUBLIC_AIM_PCD: edition?.features.includes("pcd") ? "1" : "0",
   },
   webpack(config) {
-    config.resolve.alias["edition-icon.png$"] = edition?.icon
+    config.resolve.alias["edition-icon.png$"] = brand?.icon
       ?? fileURLToPath(new URL("./public/shanghuo-emblem.png", import.meta.url));
     return config;
   },

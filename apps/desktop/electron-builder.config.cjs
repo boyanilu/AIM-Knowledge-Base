@@ -1,8 +1,7 @@
 // Native releases are built on the target OS. Preserve the published Windows upgrade identity.
 const { author } = require("./package.json");
-const { profile, fingerprint, icon: editionIcon, productName, release, resources } = require("./scripts/edition.cjs");
+const { profile, fingerprint, icon: editionIcon, portalName, productName, release, resources } = require("./scripts/edition.cjs");
 const windows = process.platform === "win32";
-const portalName = profile?.web ?? require("../web/messages/zh-CN.json").Metadata.productName;
 const defaultId = windows ? "io.github.boyanilu.aimkb" : "ai.aimlab.sag";
 const suffix = profile ? "-" + profile.id : "";
 // electron-builder converts this PNG for the app and the NSIS installer/uninstaller.
@@ -39,16 +38,18 @@ const publish = githubPublishConfig(updateGitHubRepository)
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
   appId: profile ? defaultId + "." + profile.id : (process.env.SAG_DESKTOP_APP_ID || defaultId),
-  productName,
-  ...((windows || profile) && {
-    extraMetadata: {
+  // The installer shows the portal name. Keep the original executable, NSIS
+  // directory and Electron userData name so existing installs upgrade in place.
+  productName: windows && !profile ? portalName : productName,
+  extraMetadata: {
+    description: portalName,
+    ...((windows || profile) && {
       name: "aim-knowledge-base-desktop" + suffix,
       productName,
       ...(profile && { aimEdition: { id: profile.id, fingerprint } }),
-      description: portalName,
       author: { name: author },
-    },
-  }),
+    }),
+  },
   copyright: `Copyright © ${author}`,
   asar: true,
   compression: "normal",
@@ -65,7 +66,7 @@ module.exports = {
     "assets/workspaces.html",
     "assets/workspaces.js",
     icon,
-    ...(!editionIcon ? ["assets/shanghuo.png"] : []),
+    ...(profile && !editionIcon ? ["assets/wordmark.png", "assets/wordmark-background.svg"] : []),
     "package.json"
   ],
   extraResources: [
@@ -105,6 +106,7 @@ module.exports = {
     sign: false
   },
   win: {
+    executableName: productName,
     icon,
     target: [
       {

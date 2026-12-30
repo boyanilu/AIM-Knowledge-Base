@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>火箭结构设计知识库 · 工作区连接</title>
+  <title>AIM 知识库 · 工作区连接</title>
   <script src="./brand.js" defer></script>
   <style>
     /* Match the neutral tokens and control sizing used by the settings UI. */
@@ -34,7 +34,7 @@
     body { max-width: 768px; margin: 0 auto; padding: 28px; }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; margin-bottom: 26px; }
     .brand img { border-radius: 50%; }
-    .custom-icon .brand img { width: 48px; object-fit: contain; border-radius: 4px; background: white; }
+    .custom-icon .brand img { width: auto; max-width: 48px; object-fit: contain; border-radius: 4px; background: white; }
     header { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
     h1 { font-size: 24px; line-height: 32px; font-weight: 600; margin: 0; letter-spacing: -.02em; }
     #form-title { font-size: 20px; line-height: 28px; }
@@ -109,7 +109,7 @@
   </style>
 </head>
 <body>
-  <div class="brand"><img id="brand-icon" width="32" height="32" alt=""><span id="product">火箭结构设计知识库</span></div>
+  <div class="brand"><img id="brand-icon" width="32" height="32" alt=""><span id="product">AIM 知识库</span></div>
   <header id="list-header">
     <div><h1>工作区连接</h1><p>连接远程知识库，或继续使用本机知识库。</p></div>
     <button id="add" class="primary" type="button">

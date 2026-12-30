@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
 
-const defaultTitle = "火箭结构设计知识库";
+const defaultTitle = JSON.parse(fs.readFileSync(new URL("../../../editions/default/profile.json", import.meta.url), "utf8")).web;
 
 test("local startup pages use one knowledge-base title before a profile is selected", () => {
   const splash = fs.readFileSync(new URL("../assets/splash.html", import.meta.url), "utf8");
@@ -18,6 +18,7 @@ test("local startup pages use one knowledge-base title before a profile is selec
   for (const page of [splash, manager]) {
     assert.ok(page.includes(`<title>${defaultTitle}`));
     assert.ok(page.includes(`id="product">${defaultTitle}<`));
+    assert.doesNotMatch(page, /商火|火箭|飞机制造|北航|shanghuo|beihang/i);
   }
   assert.doesNotMatch(splash, /knowledge base|智能体/i);
 });
@@ -59,14 +60,14 @@ for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${sc
   let menu: Array<{ label?: string; submenu?: Array<{ label?: string; click?: () => void }> }> = [];
   class Window extends EventEmitter {
     file = "";
-    pageIcon?: string;
+    pageBrand?: { product: string; icon: string; localOnly: string };
     url = "";
     webContents = { on() {}, setWindowOpenHandler() {}, send() {} };
     readonly options: { title?: string; icon?: string; webPreferences?: { additionalArguments?: string[]; preload?: string } };
     constructor(options: typeof this.options = {}) { super(); this.options = options; windows.push(this); }
-    async loadFile(file: string, options?: { query: { icon: string } }) {
+    async loadFile(file: string, options?: { query: Window["pageBrand"] }) {
       this.file = file;
-      this.pageIcon = options?.query.icon;
+      this.pageBrand = options?.query;
     }
     async loadURL(url: string) { this.url = url; }
     isDestroyed() { return false; }
@@ -99,7 +100,7 @@ for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${sc
   runInNewContext(fs.readFileSync(path.join(output, "main.js"), "utf8"), {
     exports: {}, process: { resourcesPath, platform: process.platform }, __dirname: output, URL,
     require: (id: string) => id === "electron" ? electron : id === "electron-log/main" ? logger
-      : id === "../package.json" ? { aimEdition, productName } : id === "./updater" ? updaterExports : id === "./runtime" ? {
+      : id === "../package.json" ? { aimEdition, productName, description: defaultTitle } : id === "./updater" ? updaterExports : id === "./runtime" ? {
         startPackagedRuntime() { localStarts++; return Promise.resolve({ webUrl: "http://127.0.0.1:3000",
           apiUrl: "http://127.0.0.1:49152", failure: new Promise(() => {}), stop: async () => {}, inspectActivity: async () => false }); },
       } : id === "./fnos-host-context" ? { FnOsHostContext: class {
@@ -135,6 +136,10 @@ for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${sc
   assert.ok(windows.some(window => window.file.endsWith("workspaces.html")), "connection settings remain an optional menu action");
   for (const window of windows) {
     assert.equal(window.options.icon, path.join(directory, "assets", "aim.png"));
-    if (aimEdition && window.file) assert.equal(window.pageIcon, pathToFileURL(brandIcon).href);
+    if (window.file) {
+      assert.equal(window.pageBrand?.product, aimEdition ? "飞机制造工艺知识库" : defaultTitle);
+      assert.equal(window.pageBrand?.localOnly, aimEdition ? "1" : "0");
+      assert.equal(window.pageBrand?.icon, aimEdition ? pathToFileURL(brandIcon).href : "");
+    }
   }
 });
