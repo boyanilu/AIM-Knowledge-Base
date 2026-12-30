@@ -245,7 +245,9 @@ curl -s http://localhost:8000/api/v1/openai/<AGENT_ID>/chat/completions \
   -d '{"messages":[{"role":"user","content":"What is this material about?"}]}'
 ```
 
-The response is a standard `chat.completion` with an additional `sag.citations` field; standard clients ignore unknown fields. Set `"stream": true` to receive SSE chunks.
+The response is a standard `chat.completion` with an additional `sag.citations` field. Web access is off by default. Set `"web_enabled": true` to allow configured web and external tools for this request. This setting takes precedence over the legacy `knowledge_only` flag.
+
+Set `"stream": true` to receive SSE chunks. The stream sends the assistant role first and waits for the final answer before sending text, so intermediate tool messages stay out of the answer. A truncated answer retains its text with `finish_reason: "length"`. A cancelled or interrupted run returns an error with any available partial text.
 
 ### Use SAG as a Dify external knowledge base
 

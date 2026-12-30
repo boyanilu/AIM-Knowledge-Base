@@ -245,7 +245,9 @@ curl -s http://localhost:8000/api/v1/openai/<AGENT_ID>/chat/completions \
   -d '{"messages":[{"role":"user","content":"这份资料讲了什么？"}]}'
 ```
 
-返回标准 `chat.completion`，并额外提供 `sag.citations` 引用字段；标准客户端会忽略未知字段。设置 `"stream": true` 后以 SSE 分块返回。
+返回标准 `chat.completion` 和额外的 `sag.citations` 引用字段。默认关闭联网。设置 `"web_enabled": true` 后，本轮可用已配置的联网和外部工具。与旧版 `knowledge_only` 同时传入时，以 `web_enabled` 为准。
+
+设置 `"stream": true` 后，SSE 先返回助手角色，待回答定稿后再发送正文，省去中间调用工具时的前言。达到输出上限时保留已生成的文字，并返回 `finish_reason: "length"`。取消或异常中断时返回错误，保留可用的片段。
 
 ### 作为 Dify 外部知识库
 
