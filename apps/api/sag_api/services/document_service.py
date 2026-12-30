@@ -333,9 +333,9 @@ async def _restart_confirmation_error(
     *, restart_from_original: bool = False,
 ) -> DocumentRestartRequiredError:
     """An explicit restart prompt leaves the failed job available for checkpoint retry."""
-    if not restart_from_original and document.status == DocumentStatus.FAILED and job.status == JobStatus.FAILED:
-        if not await hold_document_for_restart(session, job, DocumentRestartRequiredError(reason)):
-            raise ConflictError("文档或任务状态已变化，请刷新后重试")
+    needs_hold = (
+        not restart_from_original and document.status == DocumentStatus.FAILED and job.status == JobStatus.FAILED
+    )
     expected_job = JobStatus.FAILED if restart_from_original else JobStatus.PAUSED
     expected_document = DocumentStatus.FAILED if restart_from_original else DocumentStatus.PAUSED
     for _ in range(4):
@@ -360,12 +360,20 @@ async def _restart_confirmation_error(
         now = datetime.now(UTC).timestamp()
         confirmation = payload.get("restart_confirmation") or {}
         if (
-            confirmation.get("restart_from_original", False) == restart_from_original
+            not needs_hold
+            and confirmation.get("restart_from_original", False) == restart_from_original
             and all(confirmation.get(key) == value for key, value in binding.items())
             and confirmation.get("expires_at", 0) > now
         ):
             return DocumentRestartRequiredError(reason, confirmation_token=confirmation["token"])
         confirmation = {**binding, "token": secrets.token_urlsafe(32), "expires_at": now + 15 * 60}
+        if needs_hold:
+            # An unreadable target must leave the original failure intact. Persist
+            # the prompt and its binding in the same transaction as the pause.
+            prompt = DocumentRestartRequiredError(reason, confirmation_token=confirmation["token"])
+            if not await hold_document_for_restart(session, job, prompt, confirmation=confirmation):
+                raise ConflictError("文档或任务状态已变化，请刷新后重试")
+            return prompt
         changed = await session.execute(
             update(Job)
             .where(
@@ -1104,7 +1112,9 @@ async def _commit_document_job_transition(
     return True
 
 
-async def hold_document_for_restart(session: AsyncSession, job: Job, error: DocumentRestartRequiredError) -> bool:
+async def hold_document_for_restart(
+    session: AsyncSession, job: Job, error: DocumentRestartRequiredError, *, confirmation: dict | None = None,
+) -> bool:
     """Persist a confirmation gate without replacing the request or publication."""
     document = await session.get(Document, job.document_id, populate_existing=True) if job.document_id else None
     if (
@@ -1117,6 +1127,11 @@ async def hold_document_for_restart(session: AsyncSession, job: Job, error: Docu
         }
     ):
         return False
+    payload = {**(job.payload or {}), "restart_required": error.reason}
+    if confirmation is not None:
+        if document.status != DocumentStatus.FAILED or document.control_revision != confirmation["control_revision"]:
+            return False
+        payload["restart_confirmation"] = confirmation
     return await _commit_document_job_transition(
         session,
         document,
@@ -1135,10 +1150,7 @@ async def hold_document_for_restart(session: AsyncSession, job: Job, error: Docu
             "status": JobStatus.PAUSED,
             "finished_at": None,
             "error": error.message,
-            "payload": set_scheduler(
-                {**(job.payload or {}), "restart_required": error.reason},
-                blocked_reason=MANUAL_RECOVERY,
-            ),
+            "payload": set_scheduler(payload, blocked_reason=MANUAL_RECOVERY),
         },
     )
 
