@@ -2,36 +2,12 @@
 
 ## 快速启动
 
-在**仓库根目录**打开 PowerShell。首次运行请先[安装依赖](#首次安装依赖)。
+在仓库根目录打开 PowerShell，首次运行先[安装依赖](#首次安装依赖)。以飞机制造工艺版 `b` 为例，任选一条命令，再打开[知识库网页](http://localhost:4007)。
 
-### Node 统一启动
+- 启动 API 和 Web 用 `node scripts/edition.mjs dev b`。
+- 同时启动 [DSH 智能体](#dsh-插件)用 `node scripts/edition.mjs dev b --dsh`。
 
-以飞机制造工艺版 `b` 为例，在一个终端中任选一条命令。
-
-| 启动内容 | 命令 |
-| --- | --- |
-| API 和 Web | `node scripts/edition.mjs dev b` |
-| API、Web 和 [DSH 智能体](#dsh-插件) | `node scripts/edition.mjs dev b --dsh` |
-| API、Web 和[桌面窗口](#桌面窗口) | `node scripts/edition.mjs dev b --desktop` |
-| API、Web、桌面窗口和 DSH | `node scripts/edition.mjs dev b --desktop --dsh` |
-
-打开[知识库页面](http://localhost:4007)。使用 DSH 时，另行打开终端打印的登录链接。
-
-### 旧版前后端分开启动
-
-继续使用原有开发库时，在两个终端分别执行以下命令。首次运行请先[准备后端配置](#终端-1-启动-api-后端)。
-
-```powershell
-# 终端 1 启动后端
-uv --directory apps/api run --no-sync uvicorn sag_api.main:app --reload --host 127.0.0.1 --port 8000
-```
-
-```powershell
-# 终端 2 启动前端
-npm --prefix apps/web run dev
-```
-
-打开 [http://localhost:3000](http://localhost:3000)。在对应终端按 `Ctrl+C` 停止服务。
+[快速启动与排查](docs/quickstart.md)列出了桌面窗口、DSH 的常用组合和[旧版前后端分开启动的命令](docs/quickstart.md#方式二-旧版前后端分开启动)。
 
 ## 选择启动方式
 
@@ -96,7 +72,7 @@ npm --prefix apps/web run dev
 
 如果只允许本机访问前端，或想更换前端端口，可用 `npm --prefix apps/web run dev -- --hostname 127.0.0.1 --port 3200`。`--` 把后面的参数传给 Next.js，`--hostname` 指定监听地址，`--port` 指定 Web 端口。
 
-在各自终端按 `Ctrl+C` 可单独停止服务。其他端口配置、启动 MinerU 和查看日志的步骤见[本地启动命令速查](docs/startup.md)。
+在各自终端按 `Ctrl+C` 可单独停止服务。另见[更换端口](docs/quickstart.md#端口被占用时)、[启动本地 MinerU](docs/quickstart.md#启动本地-mineru)和[查看错误日志](docs/quickstart.md#查看错误日志)。
 
 ## Node 启动器命令和选项
 

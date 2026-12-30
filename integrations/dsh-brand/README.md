@@ -4,7 +4,7 @@
 
 ## 在开发环境中按版本启动
 
-按[项目启动说明](../../docs/startup.md)准备 API、Web 和 [DSH 知识插件](../dsh-kg/README.md)依赖，确认已安装 DSH CLI、pnpm 和 tar。在仓库根目录运行以下命令。
+按[快速启动指南](../../docs/quickstart.md#首次安装依赖)准备 API 和 Web 依赖，再安装 [DSH 知识插件](../dsh-kg/README.md)的依赖，确认已安装 DSH CLI、pnpm 和 tar。在仓库根目录运行以下命令。
 
 ```sh
 pnpm --dir integrations/dsh-kg run pack

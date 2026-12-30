@@ -269,7 +269,7 @@ curl -fsS http://localhost:8000/api/v1/system/ready
 curl -fsS http://localhost:8000/
 ```
 
-Adjust the API port if needed. Wait for `ready`, verify the version at the root URL, open an existing document and run a known search. Review failures under **Settings → Diagnostics → Recent errors**. The account that asked a question can select **Export diagnostics for this turn** below the answer. [Check the file before sharing it](docs/startup.md#查看错误日志) because it contains the question, answer and prompt preview.
+Adjust the API port if needed. Wait for `ready`, verify the version at the root URL, open an existing document and run a known search. Review failures under **Settings → Diagnostics → Recent errors**. The account that asked a question can select **Export diagnostics for this turn** below the answer. [Check the file before sharing it](docs/quickstart.md#查看错误日志) because it contains the question, answer and prompt preview.
 
 Default persistence:
 
@@ -341,9 +341,9 @@ The central dependency rule is simple: application code reaches the engine throu
 
 ### Local development
 
-Run the [rocket and aircraft manufacturing editions (Chinese)](setup.md) from the same checkout. Each process has its own databases, uploads, indexes and login state.
+On Windows, use the [PowerShell quick start (Chinese)](docs/quickstart.md) to launch an edition with Node or run the legacy API and Web app in separate terminals. The guide also covers local MinerU, port changes and troubleshooting.
 
-On Windows, see the [PowerShell startup commands (in Chinese)](docs/startup.md) for the API, Web app and optional MinerU service.
+The rocket design, aircraft manufacturing and general editions can run side by side with separate databases, uploads, indexes and sign-ins. See the [setup guide (Chinese)](setup.md) for launcher options, desktop, DSH and CLI configuration.
 
 In Bash, start the backend and frontend in separate terminals from the repository root.
 

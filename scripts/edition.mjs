@@ -260,7 +260,7 @@ async function dev(plan) {
   const python = path.join(api, ".venv", windows ? "Scripts/python.exe" : "bin/python");
   const next = path.join(web, "node_modules/next/dist/bin/next");
   for (const number of [plan.apiPort, plan.webPort, plan.dshPort].filter(Boolean)) await checkPort(number);
-  if (!existsSync(python) || !existsSync(next)) throw new Error("Install API and Web dependencies first (docs/startup.md)");
+  if (!existsSync(python) || !existsSync(next)) throw new Error("Install API and Web dependencies first (docs/quickstart.md)");
   let electron;
   if (plan.desktop) {
     electron = createRequire(path.join(desktop, "package.json"))("electron");
@@ -372,7 +372,7 @@ const clients = {
 
 function runClient(plan, command, args) {
   const entry = path.join(repo, clients[command]);
-  if (!existsSync(entry)) throw new Error(`Build ${command} first (docs/startup.md)`);
+  if (!existsSync(entry)) throw new Error(`Build ${command} first (docs/quickstart.md)`);
   if (!existsSync(plan.clientEnv.SAG_DSH_CONNECTION_FILE)) throw new Error(`Start edition ${plan.id} first`);
   const result = spawnSync(process.execPath, [entry, ...args], {
     env: childEnv(plan.clientEnv), stdio: "inherit", windowsHide: true,
