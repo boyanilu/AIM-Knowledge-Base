@@ -47,9 +47,13 @@ class RetrievedSection(BaseModel):
     formula_indices: tuple[int | None, ...] | None = Field(default=None, exclude=True)
 
     @property
+    def llm_selected(self) -> bool:
+        return self.metadata.get("score_source") == "llm"
+
+    @property
     def relevance_score(self) -> float:
-        """RRF ranks can order hits, but only the original vector score measures similarity."""
-        if self.metadata.get("score_source") != "rrf":
+        """Rank-only LLM selections and RRF hits carry their original similarity separately."""
+        if self.metadata.get("score_source") not in ("rrf", "llm"):
             return self.score
         score = self.metadata.get("vector_score")
         return float(score) if isinstance(score, (float, int)) and isfinite(score) else 0.0

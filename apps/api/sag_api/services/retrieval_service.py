@@ -17,6 +17,7 @@ from sag_api.core.logging import get_logger
 from sag_api.enums import normalize_search_strategy
 from sag_api.sag import RetrievedSection, SearchOutcome
 from sag_api.sag.dto import table_location
+from sag_api.sag.search_reader import merge_llm_selections, minimum_similarity
 from sag_api.services.answer_images import valid_citation_numbers
 from sag_api.services.query_analysis import (
     QueryAnalysis,
@@ -347,11 +348,14 @@ def rerank_sections(
             continue
         previous_section, previous_index, previous_score = previous
         chosen = section if len(section.content.strip()) > len(previous_section.content.strip()) else previous_section
-        # A longer lexical snippet may replace the vector hit's text, but the
-        # coordinates still describe this exact published chunk.
+        # A longer lexical snippet can replace the text. Keep the model's
+        # selection and coordinates only for the same published chunk.
         other = previous_section if chosen is section else section
-        if chosen.source_id and chosen.source_id == other.source_id and (location := table_location(other.metadata)):
-            chosen = chosen.model_copy(update={"metadata": {**location, **chosen.metadata}})
+        if chosen.source_id and chosen.source_id == other.source_id:
+            if other.llm_selected:
+                chosen = chosen.model_copy(update={"metadata": {**chosen.metadata, **other.metadata}})
+            elif location := table_location(other.metadata):
+                chosen = chosen.model_copy(update={"metadata": {**location, **chosen.metadata}})
         merged[key] = (chosen, previous_index, max(previous_score, section.relevance_score))
 
     candidates = list(merged.items())
@@ -359,7 +363,7 @@ def rerank_sections(
         return RerankResult([], 0, 0, 0, len(lexical))
 
     top_raw = max(score for _, _, score in merged.values())
-    semantic_floor = max(0.35, top_raw * 0.68)
+    semantic_floor = minimum_similarity(top_raw)
     denominator = max(1, len(candidates) - 1)
     lexical_scores = {
         key: _lexical_relevance(query, section, analysis=effective) for key, (section, _, _) in candidates
@@ -391,10 +395,17 @@ def rerank_sections(
             continue
         ranked.append((combined, raw, original_index, section))
 
-    ranked.sort(key=lambda item: (-item[0], -item[1], item[2], _section_key(item[3])))
+    if any(section.llm_selected for _, _, _, section in ranked):
+        # The relevance gate above has already removed unqualified selections.
+        ordered = merge_llm_selections(
+            [(score, section) for score, _, _, section in ranked], limit=max(1, limit), floor=0.0,
+        )
+    else:
+        ranked.sort(key=lambda item: (-item[0], -item[1], item[2], _section_key(item[3])))
+        ordered = [(score, section) for score, _, _, section in ranked[: max(1, limit)]]
     selected = [
         section.model_copy(update={"score": round(score, 6), "rank": index})
-        for index, (score, _raw, _original, section) in enumerate(ranked[: max(1, limit)])
+        for index, (score, section) in enumerate(ordered)
     ]
     return RerankResult(
         sections=selected,

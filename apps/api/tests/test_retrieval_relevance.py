@@ -78,6 +78,55 @@ def test_rrf_rank_alone_does_not_qualify_as_semantic_evidence():
     assert [s.chunk_id for s in rerank_sections("establishment year", hits, limit=4).sections] == ["3"]
 
 
+def _llm_selection(chunk_id, similarity):
+    return RetrievedSection.from_section({
+        "id": chunk_id, "source_id": "doc", "data_source_id": "a", "score": None,
+        "content": "Annual records.",
+        "metadata": {"score_source": "llm", "vector_score": similarity, "event_ids": ["event"]},
+    })
+
+
+def test_llm_rank_by_itself_is_not_a_similarity_score():
+    hits = [_llm_selection(str(i), score) for i, score in enumerate([None, 0.1, float("nan"), 0.5, 1.0])]
+    assert not rerank_sections("formation", hits[:3], limit=5).sections
+    assert [hit.chunk_id for hit in rerank_sections("formation", hits, limit=5).sections] == ["4"]
+
+
+async def test_multi_keeps_selected_order_before_vector_supplements_and_across_sources(monkeypatch):
+    from sag_api.sag import EngineManager
+
+    manager = EngineManager(Settings(_env_file=None))
+
+    async def search(scid, query, **kwargs):
+        if scid == "b":
+            return SearchOutcome(query=query, sections=[RetrievedSection(chunk_id="other", score=0.86)])
+        return SearchOutcome(query=query, sections=[
+            _llm_selection("weak", 0.1), _llm_selection("selected", 0.75), _llm_selection("next", 0.99),
+            RetrievedSection(chunk_id="extra", score=0.96, metadata={"recall_channel": "query_chunk_fallback"}),
+        ])
+
+    monkeypatch.setattr(manager, "search", search)
+    one = await manager.search_many([("a", None)], "formation", strategy="multi", top_k=1)
+    assert [hit.chunk_id for hit in one.sections] == ["selected"]
+    assert one.sections[0].score == 0 and one.sections[0].relevance_score == 0.75
+
+    targets = [("a", None), ("b", None)]
+    for order in (targets, targets[::-1]):
+        merged = await manager.search_many(order, "formation", strategy="multi", top_k=5)
+        final = rerank_sections("formation", merged.sections, limit=5)
+        assert [hit.chunk_id for hit in final.sections] == ["other", "selected", "next", "extra"]
+        assert final.filtered_count == 1
+
+
+def test_llm_selection_survives_a_longer_lexical_excerpt_of_the_same_publication():
+    selected = _llm_selection("selected", 0.75)
+    longer = RetrievedSection(chunk_id="selected", source_id="doc", source_config_id="a",
+                              content="Annual records. Formation was complete in 1998.")
+    result = rerank_sections("formation", [selected], lexical=[longer], limit=1)
+    assert result.sections[0].content == longer.content
+    assert result.sections[0].metadata == selected.metadata
+
+
 def test_rerank_accepts_split_evidence_for_contiguous_chinese_query():
     result = rerank_sections(
         "肉类清汤",

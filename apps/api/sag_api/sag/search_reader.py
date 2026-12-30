@@ -52,6 +52,37 @@ def _jev_sort_key(section: RetrievedSection) -> tuple[int, float]:
     return priority, -section.score if priority < 3 else 0.0
 
 
+def minimum_similarity(strongest: float) -> float:
+    return max(0.35, strongest * 0.68)
+
+
+def merge_llm_selections(
+    candidates: list[tuple[float, RetrievedSection]], *, limit: int, floor: float,
+) -> list[tuple[float, RetrievedSection]]:
+    """Respect each model's local order. Compare only the next eligible hit from each source."""
+    groups: dict[str, list[tuple[float, RetrievedSection]]] = {}
+    for score, hit in candidates:
+        groups.setdefault(hit.source_config_id or "", []).append((score, hit))
+
+    def local_key(item: tuple[float, RetrievedSection]) -> tuple[int, float]:
+        score, hit = item
+        # A weak selection must not displace stronger evidence before the final
+        # relevance check. Keep it available for a possible lexical match.
+        if hit.llm_selected and hit.relevance_score >= floor:
+            return (0, 0.0)
+        return (1, -score)
+
+    for group in groups.values():
+        group.sort(key=local_key)
+    merged = []
+    while groups and len(merged) < limit:
+        source = min(groups, key=lambda key: (-groups[key][0][0], key))
+        merged.append(groups[source].pop(0))
+        if not groups[source]:
+            del groups[source]
+    return merged
+
+
 def _source_failure(error: Exception) -> dict[str, str]:
     if isinstance(error, ApiError):
         reason = error.code
@@ -372,6 +403,10 @@ class SearchReader:
         candidates = [*best.values(), *loose]
         if strategy == "multi_jev":
             merged = sorted(candidates, key=_jev_sort_key)[:top_k]
+        elif strategy == "multi" and any(sec.llm_selected for sec in candidates):
+            scored = [(sec.relevance_score, sec) for sec in candidates]
+            floor = minimum_similarity(max(score for score, _ in scored))
+            merged = [sec for _, sec in merge_llm_selections(scored, limit=top_k, floor=floor)]
         else:
             # Preserve the engine's ranking within RRF. When vector hits join
             # the pool, compare their similarities, using RRF only to break ties.
