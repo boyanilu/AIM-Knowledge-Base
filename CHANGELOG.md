@@ -8,6 +8,26 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+## [0.0.11] - 2026-12-30
+
+### Upgrade notes
+
+- Back up your library and configuration, then update the API and Web app together. For source installs, run `npm ci` in `apps/web` with npm 10 or 11 before rebuilding. This refreshes the SWC helpers used by Next.js (#117). The engine stays on `aimlab-sag` 0.1.1. Existing PCD indexes and vectors can be reused.
+- **PCD search now returns one result per file by default.** Clients that expect one result per condition must send `"group_by": "row"` or use `--group-by row` in the CLI. Keep the same filters and grouping when following `next_offset`. The CLI archive still uses the name `aimlab-aimkb-cli-0.11.0.tgz`. Download it to an empty directory and reinstall it to get the new options (#125).
+- Keep your existing DSH profile and [update the packages you use](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.11/integrations/dsh-kg/docs/releasing.md). The brand plugin 0.1.4 and no-web-search preset 1.0.3 require DSH `>=0.4.0-rc.1 <1.0.0-0`. The KG plugin 0.0.6 also supports DSH 0.3 hosts from `0.3.0-rc.1` with Cordis 4.2 or 4.3 (#124).
+
+### Changed
+
+- In the aircraft edition, [PCD search](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.11/docs/pcd-search.md) keeps all matching rows from a file on the same page. Filters still have to match a single row. Web, chat, the CLI and local DSH can also list individual conditions or distinct parameter values with counts and an example source (#125).
+- In the aircraft edition, opening a PCD citation in Web chat shows the cited row in the document sidebar. Use **Full PDF** to browse or download the original, **Locate row** to return to the citation, or **Markdown** to read the parsed document. Markdown highlights a row only when its full contents match exactly once. PCD search still opens the original page in a dialog (#127).
+- DSH can keep several [edition-specific brand plugins](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.11/integrations/dsh-brand/README.md) installed together. Enable one and start a new conversation to use its rocket design, aircraft manufacturing or general Q&A skill. Switching brands keeps the current knowledge base connection and permissions (#124, #125).
+- The [local startup guide](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.11/docs/quickstart.md) covers the edition launcher, separate API and Web startup, data locations and troubleshooting (#120, #123).
+- Public Windows builds now use the default AIM name and icon while retaining the existing application ID and data directory. This patch ships source, the CLI and three DSH packages. The Windows installer and desktop update channel stay unchanged (#122).
+
+### Fixed
+
+- A single PCD keyword can trigger exact search in aircraft chat. Questions about a CPS standard alone search the standard text. Chat and local DSH link PCD results to the original page and highlight the matching row when coordinates are available (#118, #121, #125).
+
 ## [0.0.10] - 2026-12-29
 
 ### Upgrade notes
