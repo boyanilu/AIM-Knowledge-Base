@@ -737,22 +737,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, [loadThreadLimit, recordDiag]);
 
-  // 快捷键直接进入探索模式，并打开对应的紧凑工作区。
-  React.useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        enterExploreMode("search");
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") {
-        e.preventDefault();
-        enterExploreMode("answer");
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [enterExploreMode]);
-
   const logout = React.useCallback(() => {
     clearToken();
     router.replace("/login");

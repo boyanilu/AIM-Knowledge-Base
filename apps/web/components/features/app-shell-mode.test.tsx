@@ -23,6 +23,12 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/components/features/knowledge-universe", () => ({ KnowledgeUniverse: () => null }));
 vi.mock("@/components/features/space-backdrop", () => ({ SpaceBackdrop: () => null }));
 vi.mock("@/components/features/pet", () => ({ PetWithPreference: () => null }));
+vi.mock("@/components/features/pet-mini-workspace", () => ({
+  PetMiniWorkspace: function Panel({ panelView }: { panelView: string }) {
+    const { workspaceSection } = useApp();
+    return <output data-mini-panel={panelView === "workspace" ? workspaceSection : panelView} />;
+  },
+}));
 
 let root: Root;
 let container: HTMLDivElement;
@@ -128,6 +134,34 @@ it.each(["missing", "rejected"])("loads a fresh login document after a %s sessio
   const login = new URL(location.replace.mock.lastCall?.[0], location.origin);
   expect(login.pathname).toBe("/login");
   expect(login.searchParams.get("next")).toBe(destination);
+});
+
+it("keeps the requested assistant panel open across mode changes and enters a plain canvas from the header", async () => {
+  const { PetWithPreference } = await vi.importActual<typeof import("./pet")>("./pet");
+  const panel = () => container.querySelector("[data-mini-panel]")?.getAttribute("data-mini-panel");
+  await visit("/chat", <PetWithPreference />);
+  const settings = container.querySelector<HTMLButtonElement>('[data-pet-toolbar] [data-slot="appearance"]');
+  await act(async () => settings!.click());
+  expect(panel()).toBe("assistant-settings");
+  await act(async () => button(messages.AppShell.exitExplore)!.click());
+  await act(async () => button(messages.SiteHeader.enterExploreAria)!.click());
+  expect(panel()).toBeUndefined();
+  await act(async () => button(messages.AppShell.exitExplore)!.click());
+});
+
+it.each(["explore-only", "hidden"])("respects %s assistant visibility for workspace shortcuts", async (presence) => {
+  localStorage.setItem(APP_INITIALIZATION_STORAGE_KEYS.petPresence, presence);
+  const { PetWithPreference } = await vi.importActual<typeof import("./pet")>("./pet");
+  await visit("/chat", <PetWithPreference />);
+  for (const [key, section] of [["k", "search"], ["j", "answer"]]) {
+    const event = new KeyboardEvent("keydown", { key, ctrlKey: true, cancelable: true });
+    await act(async () => {
+      window.dispatchEvent(event);
+    });
+    const panel = container.querySelector("[data-mini-panel]");
+    expect(event.defaultPrevented).toBe(presence !== "hidden");
+    expect(panel?.getAttribute("data-mini-panel")).toBe(presence === "hidden" ? undefined : section);
+  }
 });
 
 it("opens a settings deep link normally but lets the user enter and exit explore there", async () => {
