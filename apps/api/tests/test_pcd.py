@@ -31,6 +31,7 @@ from sag_api.enums import DocumentStatus, JobStatus, JobType, SourceStatus
 from sag_api.parsing.pcd import _ocr_sheet, _scan_boxes, _text_sheet, extract_sheet
 from sag_api.sag import RetrievedSection
 from sag_api.schemas.pcd import PcdIndexRequest, PcdSearchRequest
+from sag_api.services import pcd_service
 from sag_api.services.agent_tooling import _finalize_answer_citations
 from sag_api.services.pcd_service import (
     index_pcd_batch,
@@ -382,6 +383,34 @@ async def test_documents_page_by_publication_and_only_include_matching_rows(publ
     assert (hit.value, hit.document_count, hit.row_count, hit.row_no) == ("R-020-L01", 2, 4, 1)
 
 
+@pytest.mark.parametrize(("group", "offset"), [("document", 0), ("row", 3), ("device", 0)])
+async def test_pcd_page_cannot_mix_counts_with_a_new_publication(published, monkeypatch, group, offset):
+    session, source, doc = published
+    query = PcdSearchRequest(source_ids=[source.id], group_by=group, offset=offset)
+    assert (await search_pcd(session, query)).row_count == 6
+    page = pcd_service._parameter_page if group == "device" else pcd_service._file_page
+
+    async def republish_before_page(*args, **kwargs):
+        async with SessionLocal() as writer:
+            current = await writer.get(Document, doc.id)
+            current.published_operation_id = uuid4().hex
+            replacement = _ocr_sheet(TABLE, FILE, "def")
+            replacement.rows = replacement.rows[:2]
+            await replace_pcd_index(writer, source, current, replacement)
+            await writer.commit()
+        return await page(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pcd_service, page.__name__, republish_before_page)
+        with pytest.raises(ConflictError) as changed:
+            await search_pcd(session, query)
+        assert changed.value.code == ErrorCode.PCD_PUBLICATION_CHANGED and changed.value.retryable
+
+    retry = await search_pcd(session, query)
+    assert retry.row_count == 2 and retry.next_offset is None
+    assert len(retry.hits) == (0 if offset else 1)
+
+
 async def test_distinct_values_page_across_all_matches_with_exact_examples(published):
     session, source, _ = published
 
@@ -645,6 +674,68 @@ async def test_agent_enforces_explicit_revision_state_and_equipment_roles(publis
         assert result.data["pcd_row_count"] == count
         assert json.loads(result.content)["filters"]["revision_mode"] == mode
         assert "不一致" in (await tool.invoke({**fields, "revision_mode": "all"}, ctx)).content
+
+
+async def test_agent_limits_a_shared_hardware_number_to_the_requested_roles(published):
+    session, source, doc = published
+    # Three six-row documents match the fastener only, both roles, or the device only.
+    for fastener in ("FX5-5", "R-020-L01"):
+        other = Document(
+            id=uuid4().hex, source_id=source.id, filename=FILE, storage_path=doc.storage_path,
+            status=DocumentStatus.READY, sag_source_id=uuid4().hex, published_operation_id=uuid4().hex,
+        )
+        session.add(other)
+        await session.flush()
+        table = TABLE.replace("R-020-L01", "FX5-5").replace("FX5-5", fastener, 1)
+        await replace_pcd_index(session, source, other, _ocr_sheet(table, FILE, "abc"))
+    await session.commit()
+    ctx = ToolContext(engine_manager=None, sources=[source], original_query="查历史 PCD，紧固件 FX5-5、设备 FX5-5")
+    tool = SearchPcdConditionsTool()
+    both = {"fastener": "FX5-5", "device": "FX5-5"}
+    assert (await tool.invoke(both, ctx)).data["pcd_row_count"] == 6
+    for field in ("fastener", "device", "identifier"):
+        assert "不一致" in (await tool.invoke({field: "FX5-5"}, ctx)).content
+    ctx.original_query = "查历史 PCD，紧固件和设备均为 FX5-5"
+    assert (await tool.invoke(both, ctx)).data["pcd_row_count"] == 6
+    ctx.original_query = "查历史 PCD，FX5-5"
+    assert (await tool.invoke({"identifier": "FX5-5"}, ctx)).data["pcd_row_count"] == 18
+    assert "不一致" in (await tool.invoke(both, ctx)).content
+    for label, field in (("紧固件", "fastener"), ("设备", "device")):
+        ctx.original_query = f"查历史 PCD，{label} FX5-5"
+        assert (await tool.invoke({field: "FX5-5"}, ctx)).data["pcd_row_count"] == 12
+        assert "不一致" in (await tool.invoke(both, ctx)).content
+
+
+async def test_agent_binds_short_hardware_numbers_to_their_labels(published):
+    _, source, _ = published
+    ctx = ToolContext(engine_manager=None, sources=[source], original_query="查 PCD，设备编号 FX55")
+    tool = SearchPcdConditionsTool()
+    assert (await tool.invoke({"device": "FX55"}, ctx)).data["pcd_row_count"] == 0
+    for fields in ({}, {"fastener": "FX55"}, {"device": "FX55", "fastener": "FX55"}):
+        assert "不一致" in (await tool.invoke(fields, ctx)).content
+    ctx.original_query = "查 PCD，列出各设备 3mm 总厚度的工况"
+    assert (await tool.invoke({"total_mm": "3"}, ctx)).data["pcd_row_count"] == 1
+
+
+async def test_agent_limits_a_shared_material_to_the_requested_layers(published):
+    session, source, doc = published
+    table = TABLE.replace("2099-T83", "2060-T8E30", 1)
+    await replace_pcd_index(session, source, doc, _ocr_sheet(table, FILE, "abc"))
+    await session.commit()
+    ctx = ToolContext(engine_manager=None, sources=[source], original_query="查 PCD，入刀侧 2060-T8E30")
+    tool = SearchPcdConditionsTool()
+    entry = {"entry": "2060-T8E30"}
+    both = {**entry, "exit": "2060-T8E30"}
+    assert (await tool.invoke(entry, ctx)).data["pcd_row_count"] == 5
+    assert "不一致" in (await tool.invoke(both, ctx)).content
+    for query in ("入刀侧 2060-T8E30，出刀侧 2060-T8E30", "入刀侧和出刀侧均为 2060-T8E30"):
+        ctx.original_query = "查 PCD，" + query
+        assert (await tool.invoke(both, ctx)).data["pcd_row_count"] == 1
+        assert "不一致" in (await tool.invoke(entry, ctx)).content
+    ctx.original_query = "查 PCD，入刀侧和出刀侧均为 2060-T8E30（1.8 mm）"
+    assert "不一致" in (await tool.invoke({**both, "entry_mm": "1.8"}, ctx)).content
+    complete = await tool.invoke({**both, "entry_mm": "1.8", "exit_mm": "1.8"}, ctx)
+    assert complete.data["pcd_row_count"] == 0
 
 
 async def test_agent_accepts_redundant_matching_revision_and_requires_complete_control_name(published):

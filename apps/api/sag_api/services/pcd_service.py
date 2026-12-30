@@ -480,7 +480,7 @@ async def _parameter_page(session: AsyncSession, match, query: PcdSearchRequest)
     return total, hits
 
 
-async def _file_page(session: AsyncSession, match, query: PcdSearchRequest, scope):
+async def _file_page(session: AsyncSession, match, query: PcdSearchRequest):
     order = (PcdIndex.code, PcdIndex.document_id)
     if query.group_by == "document":
         # Page unique publications before loading their rows. Equal codes in
@@ -500,12 +500,6 @@ async def _file_page(session: AsyncSession, match, query: PcdSearchRequest, scop
         select(PcdReference).where(PcdReference.index_id.in_(list(refs))).order_by(PcdReference.item)
     ):
         refs[ref.index_id].append(ref)
-    # A publication can change while the references are loaded.
-    valid = await session.scalars(
-        _published(PcdIndex.id, scope=scope).where(PcdIndex.id.in_(list(refs)), PcdIndex.method != "unreadable")
-    )
-    if set(valid) != refs.keys():
-        raise ConflictError("PCD 已更新，请重新查询", code=ErrorCode.PCD_PUBLICATION_CHANGED, retryable=True)
     hits = []
     for index, row, filename, source in results:
         if query.group_by == "document" and hits and hits[-1].index_id == index.id:
@@ -537,7 +531,33 @@ async def search_pcd(
         available = await session.scalar(select(func.count()).select_from(Source).where(scope))
         if available != len(set(query.source_ids)):
             raise NotFoundError("所选信息源已不可用，请重新选择")
-    # Unlike top-k search, count the entire qualified scope before pagination.
+    if session.get_bind().dialect.name == "sqlite":
+        # Legacy sqlite3 does not BEGIN for SELECT. A savepoint pins one read
+        # snapshot across counts and pages without committing the caller's work.
+        async with session.begin_nested():
+            result = await _read_search(session, query, scope)
+    else:
+        # Under READ COMMITTED even a savepoint can see a new publication.
+        # Replacements get new IDs. A failed validation can hide one in place.
+        indexes = _published(PcdIndex.id, PcdIndex.method, scope=scope).order_by(PcdIndex.id).subquery().c
+        inventory = select(func.aggregate_strings(indexes.id + ":" + indexes.method, ","))
+        before = await session.scalar(inventory)
+        result = await _read_search(session, query, scope)
+        if await session.scalar(inventory) != before:
+            raise ConflictError("PCD 已更新，请重新查询", code=ErrorCode.PCD_PUBLICATION_CHANGED, retryable=True)
+
+    # Recheck the actual page after reading references and leaving the snapshot.
+    page_ids = {hit.index_id for hit in result.hits}
+    if page_ids:
+        valid = await session.scalars(
+            _published(PcdIndex.id, scope=scope).where(PcdIndex.id.in_(page_ids), PcdIndex.method != "unreadable")
+        )
+        if set(valid) != page_ids:
+            raise ConflictError("PCD 已更新，请重新查询", code=ErrorCode.PCD_PUBLICATION_CHANGED, retryable=True)
+    return result
+
+
+async def _read_search(session: AsyncSession, query: PcdSearchRequest, scope) -> PcdSearchResponse:
     indexed, incomplete = (
         await session.execute(
             _published(
@@ -574,7 +594,7 @@ async def search_pcd(
     ).one()
     if query.group_by in ("document", "row"):
         total = documents if query.group_by == "document" else count
-        hits = await _file_page(session, match, query, scope)
+        hits = await _file_page(session, match, query)
     else:
         total, hits = await _parameter_page(session, match, query)
     end = query.offset + len(hits)

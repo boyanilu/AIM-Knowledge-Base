@@ -24,11 +24,19 @@ _KEY = re.compile(
     r"(?<![A-Z0-9-])(?:[A-Z0-9]+(?:-[A-Z0-9]+)+|CPS ?\d{4,}"
     r"|(?=[A-Z0-9]*[A-Z])[A-Z0-9]{5,}|[A-Z0-9]+(?=\([A-Z\u4e00-\u9fff]))" + MATERIAL_SUFFIX
 )
-_HARDWARE = re.compile(r"(紧固件|设备)(?:牌号|编号|型号)?[为是:=\s]*([A-Z0-9]+(?:-[A-Z0-9]+)+)(?![A-Z0-9-])")
+# A shared value can bind up to three layers, e.g. 入刀侧和出刀侧均为 7075.
+_LABELS = (
+    r"{0}(?:\s*[和与及、]\s*{0}(?:\s*[和与及、]\s*{0})?"
+    r"\s*(?:均|都|同)?(?:使用|用|(?=[为是:=])))?[为是:=\s]*"
+)
+_HARDWARE = re.compile(
+    _LABELS.format(r"(紧固件|设备)(?:牌号|编号|型号)?")
+    + r"([A-Z0-9]+(?:-[A-Z0-9]+)+|(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]+)(?![A-Z0-9-])"
+)
 _CONTROL = re.compile(r"控制项(?:名称)?[为是:=\s「“\"']*")
 _DATE = re.compile(r"\d{4}-(?:0?[1-9]|1[0-2])(?:-(?:0?[1-9]|[12]\d|3[01]))?")
 _MM = re.compile(r"(?<![A-Z0-9.])(\d+(?:\.\d+)?)\s*(?:MM|毫米)(?![A-Z])")
-_SIDE = re.compile(r"(入刀|中间|出刀|总厚)(?:侧|层|度)?(?:材料)?(?:牌号|编号)?[为是:=\s]*")
+_SIDE = re.compile(_LABELS.format(r"(入刀|中间|出刀|总厚)(?:侧|层|度)?(?:材料)?(?:牌号|编号)?"))
 _SIDE_FIELDS = {"入刀": "entry", "中间": "middle", "出刀": "exit", "总厚": "total"}
 _LAYER_COUNT = re.compile(r"([双两二三]|(?<![A-Z0-9.-])[23])\s*层")
 _THICKNESS = re.compile(r"[\s,(]*(?:厚度?)?[为:=\s]*(\d+(?:\.\d+)?)\s*(?:MM|毫米|\)|(?=[,。]|$))")
@@ -111,7 +119,8 @@ def _matches_control(text: str, item: str) -> bool:
 def _matches_input(text: str, filters: PcdFilters) -> bool:
     """Match the model's restrictions in both directions, including duplicate thicknesses."""
     supplied = _query_keys(text)
-    requested = {key for field in _FIELDS if (key := getattr(filters, field))}
+    assigned = {(field, key) for field in _FIELDS if (key := getattr(filters, field))}
+    requested = {key for _, key in assigned}
     if any(key.startswith("PCD-") for key in requested):
         return False  # A document number cannot double as a fastener, material, etc.
     if filters.identifier:
@@ -128,9 +137,11 @@ def _matches_input(text: str, filters: PcdFilters) -> bool:
                 return False
         else:
             requested.add(filters.revision)
-    for label, key in _HARDWARE.findall(text):
-        if key != (filters.fastener if label == "紧固件" else filters.device):
-            return False
+    labelled = {
+        ("fastener" if label == "紧固件" else "device", key)
+        for *labels, key in _HARDWARE.findall(text) if not _MM.fullmatch(key)
+        for label in labels if label
+    }
     values = (filters.entry_mm, filters.middle_mm, filters.exit_mm, filters.total_mm)
     try:
         rows = {_row_number(ordinal or label) for ordinal, label in _ROW.findall(text)}
@@ -138,25 +149,38 @@ def _matches_input(text: str, filters: PcdFilters) -> bool:
             return False
         # An inline value like M1-T8 (1.8) may lack a unit. Deduplicate values
         # found by both patterns by text position, never by numeric equality.
-        measurements = {m.start(1): microns(m[1]) for m in _MM.finditer(text)}
+        measurements = {m.start(1): (microns(m[1]),) for m in _MM.finditer(text)}
         for label in _SIDE.finditer(text):
-            field = _SIDE_FIELDS[label[1]]
+            fields = {_SIDE_FIELDS[side] for side in label.groups() if side}
+            if "total" in fields and len(fields) > 1:
+                return False
             pos = label.end()
-            key = MATERIAL.match(text, pos) if field != "total" and not _MM.match(text, pos) else None
+            key = MATERIAL.match(text, pos) if "total" not in fields and not _MM.match(text, pos) else None
             if key and any(c.isdigit() for c in key[0]) and not re.fullmatch(r"\d+\.\d+|\d{1,3}", key[0]):
-                if getattr(filters, field) != identifier(key[0]):
-                    return False
+                labelled.update((field, identifier(key[0])) for field in fields)
                 pos = key.end()
             if thickness := _THICKNESS.match(text, pos):
-                amount = measurements[thickness.start(1)] = microns(thickness[1])
-                if amount != microns(getattr(filters, f"{field}_mm") or ""):
+                amount = microns(thickness[1])
+                if any(amount != microns(getattr(filters, f"{field}_mm") or "") for field in fields):
                     return False
-        if Counter(measurements.values()) != Counter(microns(v) for v in values if v):
+                measurements[thickness.start(1)] = (amount,) * len(fields)
+        if Counter(v for group in measurements.values() for v in group) != Counter(microns(v) for v in values if v):
             return False
     except ValueError:
         return False
+    # Reusing a labelled number in another field silently adds an AND condition.
+    # Compare roles only for those numbers, leaving unrelated identifiers alone.
+    labelled_keys = {key for _, key in labelled}
+    if labelled != {(field, key) for field, key in assigned if key in labelled_keys}:
+        return False
     text = re.sub(r"CPS +(?=\d)", "CPS", text)
-    return all(re.search(r"(?<![A-Z0-9-])" + re.escape(key) + r"(?![A-Z0-9-])", text) for key in requested)
+    # Without labels, each extra restriction needs its own mention.
+    unlabelled = Counter(key for _, key in assigned if key not in labelled_keys)
+    for key in requested:
+        mentions = re.findall(r"(?<![A-Z0-9-])" + re.escape(key) + r"(?![A-Z0-9-])", text)
+        if len(mentions) < max(1, unlabelled[key]):
+            return False
+    return True
 
 
 class SearchPcdConditionsTool(Tool):
