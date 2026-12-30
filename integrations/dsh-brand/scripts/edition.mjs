@@ -2,9 +2,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { parseArgs } from "node:util";
-import { packEdition } from "./pack.mjs";
+import { brandName, packEdition } from "./pack.mjs";
+
+const kgRoot = join(import.meta.dirname, "../../dsh-kg");
 
 function readJson(file) {
   return JSON.parse(readFileSync(file, "utf8"));
@@ -47,40 +50,61 @@ function dsh(home, args) {
     { cwd: home, stdio: "inherit", windowsHide: true, env });
 }
 
-function install(home, brand, kg) {
+// Keep the legacy package and other editions installed. DSH uses the ordered
+// bundle list for activation and locks package.json during profile changes.
+export async function selectEditionPlugins(profile, id) {
+  const manifest = join(profile, "package.json");
+  const selected = brandName(id);
+  const require = createRequire(join(kgRoot, "packages/dsh-kg/package.json"));
+  const { withFileLock, writeFileAtomic } = require("@deepseek-ai/dsh-atomic-write");
+  await withFileLock(manifest, async () => {
+    const installed = readJson(manifest);
+    const { bundles } = installed.dsh.profile;
+    const next = bundles.filter(name => name === selected ||
+      (name !== "@aim-lab/dsh-brand" && !/^@aimlab\/dsh-brand(?:-[a-z][a-z0-9-]{0,31})?$/.test(name)));
+    for (const name of [selected, "@aimlab/dsh-kg"]) {
+      if (!installed.dependencies?.[name]) throw new Error("Missing DSH package: " + name);
+      if (!next.includes(name)) next.push(name);
+    }
+    if (JSON.stringify(next) === JSON.stringify(bundles)) return;
+    installed.dsh.profile.bundles = next;
+    await writeFileAtomic(manifest, JSON.stringify(installed, null, 2) + "\n", { mode: 0o600 });
+  });
+}
+
+async function install(home, brand, kg, id) {
   const profile = join(home, "profiles", "web");
   const manifest = join(profile, "package.json");
   const current = existsSync(manifest) ? readJson(manifest) : {};
   mkdirSync(join(home, "local-packages"), { recursive: true });
   const updates = [];
-  for (const [name, archive] of [["dsh-brand", brand], ["dsh-kg", kg]]) {
+  for (const [key, archive] of [[brandName(id), brand], ["@aimlab/dsh-kg", kg]]) {
     // A stable path matters for pnpm's file: dependencies. Include a digest
     // so changing an icon or code without bumping the version refreshes it.
     const bytes = readFileSync(archive);
     const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 20);
-    const filename = name + "-" + hash + ".tgz";
+    const filename = basename(key) + "-" + hash + ".tgz";
     const path = join(home, "local-packages", filename);
     if (!existsSync(path)) writeFileSync(path, bytes, { flag: "wx" });
     else if (!readFileSync(path).equals(bytes)) throw new Error("Modified DSH archive: " + filename);
-    const key = "@aimlab/" + name;
     if (!current.dependencies?.[key]?.endsWith("/" + filename) ||
-        !current.dsh?.profile?.bundles?.includes(key) ||
         !existsSync(join(profile, "node_modules", key, "package.json"))) {
       updates.push("./local-packages/" + filename);
     }
   }
   if (updates.length) dsh(home, ["plugin", "--profile", "web", "add", "--ignore-scripts", ...updates]);
+
+  await selectEditionPlugins(profile, id);
 }
 
 if (import.meta.main) {
   const { values: { port } } = parseArgs({ options: { port: { type: "string" } } });
   if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) throw new Error("Invalid DSH port");
   const home = editionHome(process.env);
-  const kgRoot = join(import.meta.dirname, "../../dsh-kg");
   const { version } = readJson(join(kgRoot, "packages/dsh-kg/package.json"));
   const kg = join(kgRoot, "artifacts", "aimlab-dsh-kg-" + version + ".tgz");
   checkKnowledgeArchive(kg);
   const brand = packEdition(process.env.SAG_EDITION_FILE, process.env.AIM_EDITION_ID);
-  install(home, brand, kg);
+  await install(home, brand, kg, process.env.AIM_EDITION_ID);
   dsh(home, ["--profile", "web", "--host", "127.0.0.1", "--port", port, "--no-open"]);
 }

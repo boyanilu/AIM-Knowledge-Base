@@ -129,7 +129,7 @@ node scripts/edition.mjs build b --desktop
 
 ## DSH 插件
 
-准备兼容的独立 DSH 命令行工具（已验证 `0.3.0-rc.5`）、pnpm 11.7.0 和 tar。首次使用或更新知识插件时，在仓库根目录执行以下两行。`--dir` 指定插件目录，`--frozen-lockfile` 要求按现有锁文件安装依赖，`run pack` 编译并打包知识插件。
+准备独立 DSH 命令行工具（已验证 `0.4.0-rc.2`）、pnpm 11.7.0 和 tar。用 `dsh --version` 检查命令行版本，必要时用 `npm install --global @deepseek-ai/dsh@0.4.0-rc.2` 升级。首次使用或更新知识插件时，在仓库根目录执行以下两行。`--dir` 指定插件目录，`--frozen-lockfile` 要求按现有锁文件安装依赖，`run pack` 编译并打包知识插件。
 
 ```powershell
 pnpm --dir integrations/dsh-kg install --frozen-lockfile
@@ -148,7 +148,7 @@ pnpm --dir integrations/dsh-kg run pack
 
 `a`、`b` 和 `default` 的智能体分别为火箭设计智能体、钻铆工艺智能体和 AIDesigner。
 
-各版 DSH 的配置、聊天和插件保存在该版数据目录下的 `dsh/`。启动器会清除从终端继承的常见模型凭据，可在该版 DSH 中单独设置。若只需[构建品牌插件](integrations/dsh-brand/README.md)，运行 `node scripts/edition.mjs build b --dsh`。
+各版 DSH 的配置、聊天和插件保存在该版数据目录下的 `dsh/`。启动器会清除从终端继承的常见模型凭据，可在该版 DSH 中单独设置。若只需[在同一个 DSH 中切换界面](integrations/dsh-brand/README.md#同时安装多个甲方的界面)，分别运行 `node scripts/edition.mjs build a --dsh` 和 `node scripts/edition.mjs build b --dsh`。两个品牌包可以同时安装。切换品牌不会改变知识库连接。
 
 ## 命令行
 

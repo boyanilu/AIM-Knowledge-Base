@@ -6,7 +6,7 @@
  * README: "replacing the brand means composing another package that occupies
  * the same slots").
  *
- * DSH renders the headline beside the hero brand slot in HeroShell.
+ * The standalone home has a separate headline slot in DSH 0.4.
  */
 window.__ModuleLoader__.load({
   id: '@aimlab/dsh-brand',
@@ -20,9 +20,6 @@ window.__ModuleLoader__.load({
     const SLOGAN = '开始本次结构设计任务';
     const AGENT = '火箭总体结构辅助设计智能体';
     const MARK_LABEL = '结构设计助手标识';
-
-    /** 官方首页标语（中文 / 英文），命中即替换。 */
-    const ORIGINAL_HEADLINES = ['探索未至之境', 'Into the Unknown'];
 
     function Emblem({ size = 24 }) {
       return h('img', {
@@ -58,64 +55,23 @@ window.__ModuleLoader__.load({
       );
     }
 
-    // React 19 calls the ref's disposer when this particular hero unmounts.
-    function installSlogan(anchor) {
-      const slot = anchor?.closest('[data-slot="conversation.hero.brand.mark"]');
-      if (!slot?.closest('[data-conversation-variant="main"]')) return;
-      // HeroShell keeps the title and preview badge in the group after the mark.
-      const group = slot.parentElement?.nextElementSibling;
-      if (!group) return;
-      let changed = null;
-
-      const restore = () => {
-        if (changed?.node.childElementCount === 0 && changed.node.textContent === SLOGAN) {
-          changed.node.textContent = changed.original;
-        }
-        changed = null;
-      };
-
-      const swap = () => {
-        const node = group.firstElementChild;
-        if (changed && changed.node !== node) restore();
-        if (!node || node.childElementCount !== 0) return;
-
-        const original = node.textContent;
-        if (!ORIGINAL_HEADLINES.includes(original.trim())) return;
-        changed = { node, original };
-        node.textContent = SLOGAN;
-      };
-
-      const observer = new MutationObserver(swap);
-      observer.observe(group, { childList: true, characterData: true, subtree: true });
-      swap();
-
-      return () => {
-        observer.disconnect();
-        restore();
-      };
-    }
-
-    /** 首页大标题旁不展示标识：占住槽位但渲染空，避免回落到官方鲸鱼标。 */
-    function HeroSlogan() {
-      return h('span', { hidden: true, ref: installSlogan });
-    }
-
     return {
       inject: ['slots'],
-      apply(ctx) {
-        ctx.slots.inject('sidebar.brand.mark', () =>
-          ctx.slots.register({ name: 'sidebar.brand.mark', id: 'aimlab-brand-mark' }, Emblem),
-        );
-        ctx.slots.inject('sidebar.brand.name', () =>
-          ctx.slots.register({ name: 'sidebar.brand.name', id: 'aimlab-brand-name' }, BrandName),
-        );
-        // 首页大标题旁不再展示标识；仍占住槽位，避免回落到官方鲸鱼标。
-        ctx.slots.inject('conversation.hero.brand.mark', () =>
-          ctx.slots.register(
-            { name: 'conversation.hero.brand.mark', id: 'aimlab-brand-hero' },
-            HeroSlogan,
-          ),
-        );
+      apply({ slots }) {
+        // CLI installs can enable several bundles together. DSH renders the
+        // lowest priority and restores the previous occupant on disposal.
+        function register(name, component, options) {
+          slots.inject(name, () => {
+            const priority = Math.min(0, ...slots.entries(name).map(entry => entry.options.priority ?? 0)) - 1;
+            return slots.register({ name, priority, ...options }, component);
+          });
+        }
+        register('sidebar.brand.mark', Emblem);
+        register('sidebar.brand.name', BrandName);
+        register('conversation.hero.brand.mark', () => null);
+        register('conversation.hero.headline', () => h('span', null, SLOGAN), {
+          id: 'aimlab-brand-headline', order: -1,
+        });
       },
     };
   },

@@ -1,5 +1,5 @@
-cordis.patch.yml is adapted from @deepseek-ai/dsh-web-app 0.3.0-rc.2.
-Source: https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/bundle/web-app/presets/standard.patch.yml
+cordis.patch.yml is adapted from @deepseek-ai/dsh-web-app 0.4.0-rc.2.
+Source: https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.2/packages/bundle/web-app/presets/standard.patch.yml
 
 MIT License
 
