@@ -219,6 +219,7 @@ export function ConversationPanel({
     setInput,
     images,
     setImages,
+    uploadImage,
     historyImage,
     setHistoryImage,
     scoped,
@@ -652,13 +653,13 @@ export function ConversationPanel({
     uploadingRef.current = true;
     setUploading(true);
     try {
-      const uploaded = pendingImages.length
-        ? await Promise.all(pendingImages.map((item) => api.uploadAttachment(item.file)))
+      const uploadedIds = pendingImages.length
+        ? await Promise.all(pendingImages.map(uploadImage))
         : [];
       runtime.activate(sessionId);
       const request = runtime.send(sessionId, {
         query,
-        attachmentIds: selectedImage ? [selectedImage.attachmentId] : uploaded.map((item) => item.id),
+        attachmentIds: selectedImage ? [selectedImage.attachmentId] : uploadedIds,
         ...(selectedImage ? { historyMessageId: selectedImage.messageId } : {}),
         sourceScope: selectedScope,
         webEnabled,

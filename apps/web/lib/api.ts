@@ -1373,6 +1373,19 @@ export const api = {
     );
   },
   attachmentUrl: (id: string) => `${API_BASE}/api/v1/attachments/${id}`,
+  async attachmentExists(id: string): Promise<boolean> {
+    try {
+      await request<Blob>(`/api/v1/attachments/${id}`, {
+        headers: { Range: "bytes=0-0" },
+        cache: "no-store",
+        responseType: "blob",
+      });
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return false;
+      throw error;
+    }
+  },
 
   // 信源即 MCP：外部宿主（Claude Desktop / Cursor）挂载信息
   sourceMcp: (sourceId: string) =>

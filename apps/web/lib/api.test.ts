@@ -114,6 +114,24 @@ describe("unauthorized request ownership", () => {
   });
 });
 
+it("checks a draft attachment with a fresh authenticated byte range and distinguishes missing files from outages", async () => {
+  setToken("test-token");
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(new Response("x", { status: 206, headers: { "Content-Type": "image/png" } }))
+    .mockResolvedValueOnce(new Response(null, { status: 404, headers: { "X-Request-Id": "missing" } }))
+    .mockResolvedValueOnce(new Response(null, { status: 503, headers: { "X-Request-Id": "unavailable" } }));
+  vi.stubGlobal("fetch", fetch);
+  await expect(api.attachmentExists("draft.png")).resolves.toBe(true);
+  const [url, options] = fetch.mock.calls[0];
+  expect(url).toMatch(/\/api\/v1\/attachments\/draft\.png$/);
+  expect(options.cache).toBe("no-store");
+  const headers = new Headers(options.headers);
+  expect(headers.get("authorization")).toBe("Bearer test-token");
+  expect(headers.get("range")).toBe("bytes=0-0");
+  await expect(api.attachmentExists("missing.png")).resolves.toBe(false);
+  await expect(api.attachmentExists("draft.png")).rejects.toMatchObject({ status: 503 });
+});
+
 describe("document restart confirmation", () => {
   it("retains the server reason and opaque confirmation token", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({

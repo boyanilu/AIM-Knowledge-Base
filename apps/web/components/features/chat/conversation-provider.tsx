@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { api } from "@/lib/api";
 import {
   ConversationRuntime,
   type ConversationIndexSnapshot,
@@ -28,6 +29,12 @@ export interface ConversationComposerImage {
   url: string;
 }
 
+interface DraftUpload {
+  sessionId: string;
+  id?: string;
+  pending?: Promise<string>;
+}
+
 export interface ConversationComposerSnapshot {
   input: string;
   scoped: ConversationComposerScope[];
@@ -46,6 +53,7 @@ const EMPTY_COMPOSER: ConversationComposerSnapshot = {
 class ConversationComposerStore {
   private drafts = new Map<string, ConversationComposerSnapshot>();
   private listeners = new Map<string, Set<() => void>>();
+  private uploads = new WeakMap<ConversationComposerImage, DraftUpload>();
 
   constructor(readonly agentId: string) {}
 
@@ -68,8 +76,32 @@ class ConversationComposerStore {
     const current = this.getSnapshot(sessionId);
     const next = updater(current);
     if (next === current) return;
+    if (current.images !== next.images) {
+      for (const image of current.images) {
+        if (!next.images.includes(image)) this.uploads.delete(image);
+      }
+    }
     this.drafts.set(sessionId, next);
     this.listeners.get(sessionId)?.forEach((listener) => listener());
+  }
+
+  // Keep successful uploads through a rejected send or a partial batch failure.
+  // A new image object, conversation or provider starts a separate upload.
+  uploadImage(sessionId: string, image: ConversationComposerImage): Promise<string> {
+    const previous = this.uploads.get(image);
+    const upload: DraftUpload = previous?.sessionId === sessionId ? previous : { sessionId };
+    if (upload.pending) return upload.pending;
+    this.uploads.set(image, upload);
+    const resolveId = async () => {
+      if (upload.id) {
+        if (await api.attachmentExists(upload.id)) return upload.id;
+        upload.id = undefined;
+      }
+      upload.id = (await api.uploadAttachment(image.file)).id;
+      return upload.id;
+    };
+    upload.pending = resolveId().finally(() => { upload.pending = undefined; });
+    return upload.pending;
   }
 
   dispose() {
@@ -77,6 +109,7 @@ class ConversationComposerStore {
       draft.images.forEach((image) => URL.revokeObjectURL(image.url));
     });
     this.drafts.clear();
+    this.uploads = new WeakMap();
     this.listeners.clear();
   }
 }
@@ -278,6 +311,10 @@ export function useConversationComposer(sessionId: string) {
     },
     [sessionId, store],
   );
+  const uploadImage = React.useCallback(
+    (image: ConversationComposerImage) => store.uploadImage(sessionId, image),
+    [sessionId, store],
+  );
   const setWebEnabled = React.useCallback<React.Dispatch<React.SetStateAction<boolean>>>(
     (next) => {
       store.update(sessionId, (current) => ({
@@ -305,5 +342,5 @@ export function useConversationComposer(sessionId: string) {
     });
   }, [draft.historyImage, draft.images, sessionId, store]);
 
-  return { ...draft, setInput, setScoped, setImages, setHistoryImage, setWebEnabled, acceptDraft };
+  return { ...draft, setInput, setScoped, setImages, uploadImage, setHistoryImage, setWebEnabled, acceptDraft };
 }
