@@ -161,10 +161,20 @@ class SearchPcdConditionsTool(Tool):
             result = await search_pcd(session, request, include_hidden=ctx.explicit_source_scope)
 
         rows = []
-        for hit in result.hits:
+        citations = []
+        for n, hit in enumerate(result.hits, ctx.citation_offset + 1):
             row = hit.model_dump(
                 exclude={"raw", "bbox", "document_id", "source_id", "index_id", "drawings", "references"}
             )
+            # The model gets a short marker only. A PCD row belongs to a particular
+            # published index, not to a semantic chunk or its result rank.
+            row["citation"] = f"[{n}]"
+            citations.append({
+                "n": n, "chunk_id": None, "source_id": hit.source_id, "source_name": hit.source_name,
+                "heading": f"{hit.code} · 第 {hit.page} 页 · 工况 {hit.row_no}",
+                "snippet": hit.raw, "score": 0,
+                "pcd": hit.model_dump(include={"index_id", "filename", "code", "page", "row_no"}),
+            })
             if filters.drawing or filters.identifier in hit.drawings:
                 row["drawings"] = hit.drawings
             if filters.item or filters.ref or filters.identifier in hit.references.values():
@@ -172,6 +182,7 @@ class SearchPcdConditionsTool(Tool):
             rows.append(row)
         # The activity preview is bounded. Keep the effective filters ahead of potentially long hits.
         data = {"filters": filters.model_dump(exclude_none=True), **result.model_dump(exclude={"hits", "issues"})}
+        data["page_document_count"] = len({hit.document_id for hit in result.hits})
         data["hits"] = rows
         details: dict[str, int | str] = {"section_count": len(rows), "pcd_row_count": result.row_count}
         # Totals are computed over the full result, not the current page. Preserve
@@ -187,4 +198,4 @@ class SearchPcdConditionsTool(Tool):
             if result.incomplete_documents:
                 notice += f"仍有 {result.incomplete_documents} 份文件需要复核，未通过校验的行未计入结果。"
             details["pcd_notice"] = notice
-        return ToolResult(content=json.dumps(data, ensure_ascii=False), data=details)
+        return ToolResult(content=json.dumps(data, ensure_ascii=False), citations=citations, data=details)

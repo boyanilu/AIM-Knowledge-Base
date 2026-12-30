@@ -17,11 +17,13 @@ function sourceEnd(text: string, start: number, end: number, nodeEnd: number): n
 function completeLinks(text: string, available: ReadonlySet<string>) {
   const tree = fromMarkdown(text)
   const targets = new Map<string, string | null>()
+  let hasCitation = false
   const markers: { number: string; start: number; end: number }[] = []
   type Node = typeof tree | typeof tree.children[number]
 
   function visit(node: Node): void {
     if (node.type === 'link') {
+      if (available.has(node.url)) hasCitation = true
       const first = node.children[0]
       const label = first?.type === 'text' ? first.value.trim() : ''
       const number = /^\[([1-9]\d*)\](?!\[)/u.exec(label)?.[1] ?? /^([1-9]\d*)$/u.exec(label)?.[1]
@@ -61,21 +63,48 @@ function completeLinks(text: string, available: ReadonlySet<string>) {
     result += text.slice(cursor, marker.start) + '[' + text.slice(marker.start, marker.end) + '](' + href + ')'
     cursor = marker.end
   }
-  return { text: result + text.slice(cursor), targets }
+  return { text: result + text.slice(cursor), targets, hasCitation }
+}
+
+// PCD results are structured JSON. Never infer a file or a row from a model's
+// numbering, or treat Markdown inside untrusted cells as a citation.
+function pcdLinks(text: string, rows: Map<string, string>) {
+  const hits = (JSON.parse(text) as { hits?: Record<string, unknown>[] }).hits
+  if (!Array.isArray(hits)) return
+  for (const { citation_href, code, row_no, page } of hits) {
+    if (typeof citation_href !== 'string' || !/^\.\/\.aim-citations\/c_[\w-]{22}\.aimref$/u.test(citation_href)
+      || typeof code !== 'string' || !/^PCD-[A-Z0-9-]{1,124}$/u.test(code)
+      || page !== 1 || typeof row_no !== 'number' || !Number.isSafeInteger(row_no) || row_no < 1 || row_no > 999) continue
+    rows.set(citation_href, `${code} · 第 ${page} 页 · 工况 ${row_no}`)
+  }
 }
 
 function toolLinks(messages: GenerateOptions['messages']) {
   const calls = new Set<string>()
+  const pcdCalls = new Set<string>()
+  const rows = new Map<string, string>()
   const links = new Set<string>()
   const current = new Map<string, string[]>()
   for (const message of messages) {
     if (message.role === 'user' && (!message.source || message.source.kind === 'user')) {
       current.clear()
       calls.clear()
+      pcdCalls.clear()
+      rows.clear()
     } else if (message.role === 'assistant') {
       for (const block of message.content) {
         if (block.type === 'tool-call' && (block.name === 'kg_search' || block.name === 'kg_read')) calls.add(block.id)
+        if (block.type === 'tool-call' && block.name === 'kg_search_pcd') pcdCalls.add(block.id)
       }
+    } else if (message.role === 'tool' && pcdCalls.delete(message.toolCallId)) {
+      // An empty, failed or newer page supersedes earlier fallback examples.
+      rows.clear()
+      if (message.isError) continue
+      for (const block of message.content) {
+        if (block.type !== 'text') continue
+        try { pcdLinks(block.text, rows) } catch { /* Partial or truncated output. */ }
+      }
+      for (const href of rows.keys()) links.add(href)
     } else if (message.role === 'tool' && calls.delete(message.toolCallId) && !message.isError) {
       for (const block of message.content) {
         if (block.type !== 'text') continue
@@ -89,7 +118,7 @@ function toolLinks(messages: GenerateOptions['messages']) {
       }
     }
   }
-  return { links, current }
+  return { links, current, rows }
 }
 
 // DSH streams deltas live, then commits the assembled block from block-end.
@@ -98,23 +127,51 @@ export async function* linkCitations(
   options: GenerateOptions, next: () => AsyncIterable<StreamChunk>, figures?: AnswerFigures,
 ): AsyncIterable<StreamChunk> {
   let available: ReturnType<typeof toolLinks> | undefined
+  let pending: { original: StreamChunk; fallback: StreamChunk; usage: StreamChunk[] } | undefined
   for await (const chunk of next()) {
+    // A text block may announce another tool call. Only add examples when
+    // the turn finishes normally. Deltas have already been streamed live.
+    if (pending) {
+      if (chunk.type === 'usage') {
+        pending.usage.push(chunk)
+        continue
+      }
+      yield chunk.type === 'finish' && chunk.reason.kind === 'stop' ? pending.fallback : pending.original
+      yield* pending.usage
+      pending = undefined
+    }
     if (!options.sessionId || options.purpose || chunk.type !== 'block-end'
-      || chunk.block.type !== 'text' || !/(?:\.aim-citations\/|aim-figure:|\/assets\/)/u.test(chunk.block.text)) {
+      || chunk.block.type !== 'text' || !chunk.block.text.trim()) {
       yield chunk
       continue
     }
     let text = chunk.block.text
     try {
       available ??= toolLinks(options.messages)
+      if (!available.rows.size && !/(?:\.aim-citations\/|aim-figure:|\/assets\/)/u.test(text)) {
+        yield chunk
+        continue
+      }
       const answer = completeLinks(text, available.links)
       text = answer.text
       if (figures && text.includes('![') && (text.includes('aim-figure:') || text.includes('/assets/'))) {
         text = await figures.render(text, options, answer.targets, available.current)
       }
+      if (available.rows.size && !answer.hasCitation) {
+        const examples = [...available.rows].map(([href, label]) => `- [${label}](${href})`).join('\n')
+        pending = {
+          original: chunk, usage: [],
+          fallback: { ...chunk, block: { ...chunk.block, text: text + '\n\n**工况原页示例**\n\n' + examples } },
+        }
+        continue
+      }
     } catch {
       // A Markdown parsing failure must never interrupt a completed answer.
     }
     yield text === chunk.block.text ? chunk : { ...chunk, block: { ...chunk.block, text } }
+  }
+  if (pending) {
+    yield pending.original
+    yield* pending.usage
   }
 }

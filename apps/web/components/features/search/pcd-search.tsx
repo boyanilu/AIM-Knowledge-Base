@@ -5,7 +5,7 @@ import { ArrowLeft, ArrowRight, ChevronDown, FileSearch, Loader2, Search } from 
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { PcdOriginal } from "@/components/features/pcd-original";
 import { Input } from "@/components/ui/input";
 import { api, ApiError } from "@/lib/api";
 import type { PcdHit, PcdSearchRequest, PcdSearchResponse, Source } from "@/lib/types";
@@ -16,53 +16,6 @@ const selectClass = "h-9 w-full min-w-0 rounded-md border border-input bg-card p
 const labelClass = "flex min-w-0 flex-col gap-1.5 text-xs text-muted-foreground";
 const sides = ["entry", "middle", "exit"] as const;
 const pageSize = 20;
-
-function Original({ hit }: { hit: PcdHit }) {
-  const t = useTranslations("Pcd");
-  const [url, setUrl] = React.useState("");
-  const [failed, setFailed] = React.useState(false);
-  React.useEffect(() => {
-    const controller = new AbortController();
-    let objectUrl = "";
-    api.pcdPage(hit.source_id, hit.index_id, controller.signal).then((image) => {
-      if (controller.signal.aborted) return;
-      objectUrl = URL.createObjectURL(image);
-      setUrl(objectUrl);
-    }).catch(() => {
-      if (!controller.signal.aborted) setFailed(true);
-    });
-    return () => {
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [hit.source_id, hit.index_id]);
-  const [left, top, right, bottom] = hit.bbox ?? [0, 0, 0, 0];
-  return (
-    <DialogContent className="max-h-[92dvh] max-w-3xl grid-rows-[auto_auto_minmax(0,1fr)] gap-2 p-4">
-      <DialogTitle className="break-all pr-7 text-sm">{hit.code}</DialogTitle>
-      <DialogDescription>
-        {t("location", { page: hit.page, row: hit.row_no })} · {hit.raw}
-      </DialogDescription>
-      <div className="overflow-auto rounded border bg-muted">
-        {failed ? <p role="alert" className="p-5 text-sm">{t("unavailable")}</p> : url ? (
-          <div className="relative min-w-[560px]">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={url} alt={hit.filename} className="block w-full" />
-            {hit.bbox && (
-              <span
-                className="pointer-events-none absolute rounded-sm bg-amber-300/30 ring-2 ring-amber-500"
-                style={{
-                  left: `${left * 100}%`, top: `${top * 100}%`,
-                  width: `${(right - left) * 100}%`, height: `${(bottom - top) * 100}%`,
-                }}
-              />
-            )}
-          </div>
-        ) : <p role="status" className="p-5 text-sm">{t("loading")}</p>}
-      </div>
-    </DialogContent>
-  );
-}
 
 function DocumentRows({ rows, preview }: { rows: PcdHit[]; preview: (hit: PcdHit) => void }) {
   const t = useTranslations("Pcd");
@@ -396,9 +349,7 @@ export function PcdSearch({ initialIdentifier, scope, sources, onBack }: Props) 
           </>
         )}
       </div>
-      <Dialog open={!!preview} onOpenChange={(open) => { if (!open) setPreview(null); }}>
-        {preview && <Original hit={preview} />}
-      </Dialog>
+      {preview && <PcdOriginal hit={preview} onClose={() => setPreview(null)} />}
     </div>
   );
 }

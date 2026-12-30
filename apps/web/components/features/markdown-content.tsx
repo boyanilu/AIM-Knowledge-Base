@@ -686,13 +686,18 @@ function MdLink({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnc
           if (citation) onCitationClick?.(citation);
         }}
         className={cn(
-          "relative -top-px mx-0.5 inline-flex size-[18px] items-center justify-center rounded-full bg-muted font-mono text-[10px] font-semibold leading-none text-muted-foreground no-underline outline-none transition-colors align-baseline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
-          citation ? "cursor-pointer hover:bg-muted-foreground/20 hover:text-foreground" : "cursor-default opacity-60",
+          "relative -top-px mx-0.5 inline-flex items-center justify-center font-semibold leading-none no-underline outline-none transition-colors align-baseline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
+          citation?.pcd
+            ? "h-6 cursor-pointer whitespace-nowrap rounded-md bg-blue-50 px-1.5 text-xs text-blue-700 hover:bg-blue-100 hover:underline dark:bg-blue-400/15 dark:text-blue-200 dark:hover:bg-blue-400/25"
+            : "size-[18px] rounded-full bg-muted font-mono text-[10px] text-muted-foreground",
+          !citation && "cursor-default opacity-60",
+          citation && !citation.pcd && "cursor-pointer hover:bg-muted-foreground/20 hover:text-foreground",
         )}
-        aria-label={citation ? t("openSource", { number: n }) : t("source", { number: n })}
+        aria-label={citation?.pcd ? `${t("pcdSource", { number: n })} · ${citation.heading}`
+          : citation ? t("openSource", { number: n }) : t("source", { number: n })}
         title={citation?.heading || t("source", { number: n })}
       >
-        {children}
+        {citation?.pcd ? t("pcdSource", { number: n }) : children}
       </button>
     );
   }
@@ -736,7 +741,7 @@ export const MarkdownContent = React.memo(function MarkdownContent({
           (citation) => citation.kind !== "external"
             && Number.isInteger(citation.n)
             && citation.n > 0
-            && Boolean(citation.chunk_id && citation.source_id),
+            && Boolean(citation.source_id && (citation.chunk_id || citation.pcd)),
         )
         .map((citation) => [String(citation.n), citation]),
     );

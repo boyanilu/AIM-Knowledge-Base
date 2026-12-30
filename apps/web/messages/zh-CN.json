@@ -323,6 +323,7 @@
     "imageSourceUnavailable": "图源暂不可用",
     "imageUnavailable": "🖼 图片{alt, select, other {：{alt}}}（见原文件）",
     "openSource": "打开来源 {number}",
+    "pcdSource": "原页 [{number}]",
     "source": "来源 {number}"
   },
   "SourceForm": {

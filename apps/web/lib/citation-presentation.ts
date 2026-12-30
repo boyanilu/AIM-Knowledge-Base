@@ -96,6 +96,15 @@ export function citationCopy(citation: Citation, fallbackIndex: number): Citatio
     };
   }
 
+  if (citation.pcd) {
+    return {
+      mode: "source_only",
+      title: citation.heading,
+      body: [citation.source_name, citation.snippet].filter(Boolean).join(" · "),
+      meta: "",
+    };
+  }
+
   const event = citation.event_refs?.[0];
   const eventTitle = cleanCitationText(event?.title);
   if (eventTitle) {

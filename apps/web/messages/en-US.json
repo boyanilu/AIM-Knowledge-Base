@@ -323,6 +323,7 @@
     "imageSourceUnavailable": "Image source unavailable",
     "imageUnavailable": "🖼 Image{alt, select, other {: {alt}}} (see original file)",
     "openSource": "Open source {number}",
+    "pcdSource": "Original [{number}]",
     "source": "Source {number}"
   },
   "SourceForm": {

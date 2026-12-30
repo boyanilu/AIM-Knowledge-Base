@@ -369,8 +369,11 @@ async def search_pcd(
     )
 
 
-def _first_page(source_id: str, document_id: str, path: str, digest: str) -> bytes:
+def _first_page(
+    source_id: str, document_id: str, path: str, digest: str, bbox: list[float] | None = None,
+) -> bytes:
     import pdfplumber
+    from PIL import ImageDraw
 
     _, raw, _ = publication_file_paths(settings.upload_dir, source_id, document_id, path, None, None)
     with long_path(raw).open("rb") as stream:
@@ -379,16 +382,31 @@ def _first_page(source_id: str, document_id: str, path: str, digest: str) -> byt
         stream.seek(0)
         with pdfplumber.open(stream, pages=[1]) as pdf:
             image = page_image(pdf.pages[0])
+            if bbox:
+                left, top, right, bottom = bbox
+                image = image.convert("RGB")
+                ImageDraw.Draw(image, "RGBA").rectangle(
+                    (left * image.width, top * image.height, right * image.width, bottom * image.height),
+                    fill=(252, 211, 77, 72), outline=(245, 158, 11, 220), width=3,
+                )
             buffer = BytesIO()
             image.save(buffer, format="PNG")
             return buffer.getvalue()
 
 
-async def pcd_page(session: AsyncSession, source_id: str, index_id: str) -> bytes:
-    scope = _source_scope([source_id], include_hidden=True)
+async def pcd_page(
+    session: AsyncSession, source_id: str, index_id: str, *, row_no: int | None = None, include_hidden: bool = False,
+) -> bytes:
+    scope = _source_scope([source_id], include_hidden=include_hidden)
     query = _published(Document.id, Document.storage_path, PcdIndex.sha256, scope=scope).where(
         PcdIndex.id == index_id, PcdIndex.method != "unreadable"
     )
+    if row_no is not None:
+        query = (
+            query.join(PcdCondition, PcdCondition.index_id == PcdIndex.id)
+            .where(PcdCondition.row_no == row_no)
+            .add_columns(PcdCondition.bbox)
+        )
     record = (await session.execute(query)).one_or_none()
     if not record:
         raise NotFoundError("PCD 原件不可用")

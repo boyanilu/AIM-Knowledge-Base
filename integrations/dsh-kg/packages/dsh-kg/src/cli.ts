@@ -15,6 +15,7 @@ import type { DiscoveryResult } from './connection/discovery.js'
 import type { KgConnectionDescriptor } from './connection/types.js'
 import { createCliRuntime, type CliRuntime } from './cli/runtime.js'
 import { parsePcdArgs, PCD_USAGE } from './cli/pcd.js'
+import { publicPcdResult } from './local/pcd.js'
 
 export type { CliRuntime } from './cli/runtime.js'
 
@@ -248,7 +249,7 @@ async function editionCommand(argv: readonly string[], runtime: CliRuntime, io: 
     return usage(io, '当前连接未提供此操作。')
   }
   const response = await report.gateway.searchPcd(request, signal)
-  io.stdout(JSON.stringify(response) + '\n')
+  io.stdout(JSON.stringify(await publicPcdResult(response)) + '\n')
   return 0
 }
 

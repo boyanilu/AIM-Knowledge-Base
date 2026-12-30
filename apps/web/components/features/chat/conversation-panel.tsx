@@ -37,6 +37,7 @@ import {
 } from "@/components/features/chat/conversation-transcript";
 import { PromptPreview } from "@/components/features/chat/prompt-preview";
 import { AuthImage } from "@/components/features/auth-image";
+import { PcdOriginal, type PcdPreviewTarget } from "@/components/features/pcd-original";
 import { TurnDiagnosticsButton } from "@/components/features/turn-diagnostics-button";
 import { Button } from "@/components/ui/button";
 import {
@@ -366,8 +367,13 @@ export function ConversationPanel({
     return () => window.removeEventListener(PET_DRAFT_EVENT, onPetDraft);
   }, [active, sessionId, setInput]);
 
+  const [pcdPreview, setPcdPreview] = React.useState<PcdPreviewTarget | null>(null);
   const handleTranscriptCitation = React.useCallback(
     (citation: Citation, message: ConversationMessage, imageUrl?: string) => {
+      if (citation.pcd && citation.source_id) {
+        setPcdPreview({ ...citation.pcd, source_id: citation.source_id, raw: citation.snippet });
+        return;
+      }
       if (onCitationClick) {
         onCitationClick(citation, message, imageUrl);
         return;
@@ -767,6 +773,7 @@ export function ConversationPanel({
 
   return (
     <TooltipProvider delayDuration={300}>
+      {pcdPreview && <PcdOriginal hit={pcdPreview} onClose={() => setPcdPreview(null)} />}
       <div className="flex h-full min-h-0 flex-col">
       <div
         ref={scrollRef}

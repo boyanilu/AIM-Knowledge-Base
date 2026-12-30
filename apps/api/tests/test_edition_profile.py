@@ -26,6 +26,7 @@ def test_pcd_is_read_only_on_the_client_interface_and_only_enabled_for_the_aircr
         assert not client_allowed("GET", endpoint + "/search")
         assert not client_allowed("POST", endpoint + "/index")
         assert not client_allowed("GET", endpoint + "/source/index/page")
+        assert not client_allowed("GET", endpoint + "/source/index/rows/1/preview")
         assert client_allowed("POST", "/client/v1/api/search")
     assert not is_write("POST", "/manufacturing/pcd/search")
 

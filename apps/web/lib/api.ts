@@ -1196,9 +1196,9 @@ export const api = {
     pcdRequest<PcdSearchResponse>("search", {
       method: "POST", body: JSON.stringify(body), signal,
     }),
-  pcdPage: (sourceId: string, indexId: string, signal?: AbortSignal) =>
+  pcdPage: (sourceId: string, indexId: string, rowNo: number, signal?: AbortSignal) =>
     pcdRequest<Blob>(
-      `${encodeURIComponent(sourceId)}/${encodeURIComponent(indexId)}/page`,
+      `${encodeURIComponent(sourceId)}/${encodeURIComponent(indexId)}/rows/${rowNo}/preview`,
       { responseType: "blob", signal, cache: "no-store", redirect: "error" },
     ),
   globalSearch: (b: GlobalSearchBody, signal?: AbortSignal) =>

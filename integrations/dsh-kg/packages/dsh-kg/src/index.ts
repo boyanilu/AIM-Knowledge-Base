@@ -105,10 +105,10 @@ async function applyLocal(ctx: Context, config: ResolvedLocalConfig, connection:
     // Each call still verifies the edition and authenticated capability.
     const selected = edition && await edition(AbortSignal.timeout(config.requestTimeoutMs)).catch(() => undefined)
     if (selected?.editionFeatures?.includes('pcd')) {
-      ctx.tools.register(createPcdTool(manager, config))
+      ctx.tools.register(createPcdTool(manager, config, cite))
       ctx.systemPrompt.section({
         name: 'tool:dsh-kg:pcd', order: 113,
-        text: 'For PCD identifiers and drilling/riveting conditions use kg_search_pcd. Cite file, revision, page and row number. Distinguish simulations from original files and flag incomplete indexes.',
+        text: 'Use kg_search_pcd for PCD and drilling/riveting conditions. Report document_count and row_count for all matches, then a compact sample from one page. Do not fetch other pages unless explicitly requested. For more, keep filters and use next_offset. Include the document code with revision, page and row. Link each row in place as [第 3 行](citation_href) using its exact returned path. Never invent links. Distinguish simulations from originals and flag incomplete indexes.',
       })
     }
     yield () => undefined

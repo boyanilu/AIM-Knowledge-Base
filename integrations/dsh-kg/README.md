@@ -49,6 +49,8 @@ node scripts/edition.mjs dsh-kg b -- pcd --source-id SOURCE_ID --device R-020-L0
 
 多次传入 `--source-id` 可限定多个信源。每次查询的全部条件须匹配同一工况行，默认每页 10 行。继续翻页时保留条件并使用结果的 `next_offset` 作为 `--offset`。请区分模拟资料、原件和待复核行，引用编号不能代替标准条款原文。常规问答仍使用 `kg_search`。
 
+在支持 PCD 工况预览的本地 AIM 中，DSH 对话里的 `kg_search_pcd` 为命中行提供当前会话的 `citation_href`。点击引用可打开对应版本的原页，有坐标时会标出该行。命中较多时可展示部分工况和链接。若文档已重新发布或信源不可见，请重新查询。独立 CLI 输出保留文号、页码和行号，不生成会话链接。
+
 ## 安装问答 skill
 
 `skills/kg-knowledge-qa/` 是配套的问答 skill，约定检索范围、证据取舍、引用编号和图片处理方式，减少会话中的试探性检索。dsh 会扫描项目根目录的 `.dsh/skills/`、`~/.dsh/skills/`（或 `$DSH_HOME/skills/`）以及 `~/.agents/skills/`，每个 skill 使用 `<name>/SKILL.md` 形式。

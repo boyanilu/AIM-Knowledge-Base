@@ -128,7 +128,9 @@ async def _check_pcd(client, root: Path, source_id: str):
         {"pcd_indexes", "pcd_conditions", "pcd_references"} if enabled else set()
     )
     paths = {p for p in app.openapi()["paths"] if p.startswith(f"/api/v1/{prefix}/")}
-    expected = {"index", "search", "{source_id}/{index_id}/page"} if enabled else set()
+    expected = {
+        "index", "search", "{source_id}/{index_id}/page", "{source_id}/{index_id}/rows/{row_no}/preview",
+    } if enabled else set()
     assert paths == {f"/api/v1/{prefix}/{suffix}" for suffix in expected}
     connection = json.loads((root / "connection.json").read_text(encoding="utf-8"))
     headers = {"authorization": "Bearer " + connection["accessToken"]}
@@ -140,6 +142,10 @@ async def _check_pcd(client, root: Path, source_id: str):
     index = await client.post(f"{prefix}/index", json={"source_id": source_id}, headers=headers)
     page = await client.get(f"{prefix}/{source_id}/missing/page", headers=headers)
     assert index.status_code == page.status_code == (401 if enabled else 404)
+    preview = f"{prefix}/{source_id}/missing/rows/1/preview"
+    assert (await client.get(preview, headers=headers)).status_code == 404
+    denied = await client.get(preview, headers={"authorization": "Bearer invalid"})
+    assert denied.status_code == (401 if enabled else 404)
     if enabled:
         assert (await client.post(f"{prefix}/search", headers=headers, json={})).status_code == 422
         assert (await client.post(f"{prefix}/search", json={})).status_code == 200

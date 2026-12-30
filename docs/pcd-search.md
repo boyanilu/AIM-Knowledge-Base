@@ -41,6 +41,8 @@
 
 明确写出总厚度和单位，例如“总厚 3.4 mm”。若模型省略这项条件，工具会补入问题中唯一明确的总厚度。条件冲突时不执行查询。只问文件数和工况行数时，统计覆盖全部匹配页。没有可用索引、未能执行查询和确认没有命中会分别提示。
 
+命中较多时，回答可以只展示部分工况。点击工况旁的引用编号或回答末尾的原页链接，可以查看对应文号、页码和工况行。有可靠坐标时，原页会标出该行。引用编号只在本条回答内有效，与工况行号相互独立。文件重新发布或原件不可用时，请重新查询。
+
 ## 接口
 
 使用已登录的 AIM 用户身份访问。精确查找直接查询业务数据库，不经过向量召回或重排。
@@ -64,7 +66,8 @@
 
 - 单个编号用 `identifier`。其他可选条件有 `middle`、`middle_mm`、`drawing`、`item`、`ref`、`revision` 和 `row_no`。厚度字段均为字符串。
 - 使用 Web 登录令牌时，省略 `source_ids` 会查全部可见信源，明确指定 ID 时可查隐藏信源。显式数组应含 1 到 256 个 ID，选定的信源不可用时查询失败。`revision_mode` 可取 `all`、`current`、`historical` 或 `unknown`。
-- DSH 连接令牌及设备授权的 CLI 只能查询，且必须指定可见信源。设备授权入口是 `POST /client/v1/api/manufacturing/pcd/search`。建索引和原页预览要求应用登录令牌。参见[插件和 CLI 示例](../setup.md)。
+- DSH 连接令牌及设备授权的 CLI 查询时必须指定可见信源。设备授权入口是 `POST /client/v1/api/manufacturing/pcd/search`，只提供查询。建索引和未标记的整页预览要求应用登录令牌。参见[插件和 CLI 示例](../setup.md)。
 - `document_count` 和 `row_count` 统计全部匹配，`indexed_documents` 和 `incomplete_documents` 统计本次范围内已索引和需要复核的文件。每次最多返回 100 行。用响应中的 `next_offset` 作为下一次请求的 `offset`，直到返回 `null`。查询期间若有发布变化，应重新查询。
 - `GET /api/v1/manufacturing/pcd/{source_id}/{index_id}/page` 返回匹配版本的首页 PNG。文本行的 `bbox` 按页面宽高归一化，顺序为左、上、右、下。缺少可靠坐标时只显示原页和行号。发布切换后旧索引无法打开新文件。
+- `GET /api/v1/manufacturing/pcd/{source_id}/{index_id}/rows/{row_no}/preview` 按指定工况行返回原页 PNG。应用登录用户和 DSH 连接可使用，DSH 仅可查看可见信源。打开时会重新核对发布版本、工况行和原件摘要。
 - `POST /api/v1/manufacturing/pcd/index` 接受单个 `source_id`，每批最多检查 10 份已发布 PDF。将返回的 `next_id` 作为下一批的 `after_id`，直到返回 `null`。
