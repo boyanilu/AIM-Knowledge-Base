@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from sag_api.core.db import SessionLocal
 from sag_api.parsing.pcd import MATERIAL, MATERIAL_SUFFIX, PCD_CODE, identifier, microns
-from sag_api.schemas.pcd import PcdDocumentHit, PcdFile, PcdFilters, PcdSearchRequest
+from sag_api.schemas.pcd import PcdDocumentHit, PcdFile, PcdFilters, PcdOrigin, PcdSearchRequest
 from sag_api.services.pcd_service import search_pcd
 from sag_api.tools.base import Tool, ToolContext, ToolMeta, ToolResult
 
@@ -183,6 +183,23 @@ def _matches_input(text: str, filters: PcdFilters) -> bool:
     return True
 
 
+def _review_notes(hit: PcdOrigin, outside: list[int]) -> str:
+    """Give chat the review labels in prose, separate from the [n] citation."""
+    notes = {
+        "current": "档案标记为当前",
+        "historical": "档案标记为已替代",
+        "unknown": "档案状态未知",
+    }
+    labels = [notes[hit.revision_state]]
+    if hit.simulated:
+        labels.append("模拟数据")
+    if hit.method == "ocr":
+        labels.append("OCR 识别结果待复核")
+    if outside:
+        labels.append(f"第 {'、'.join(map(str, outside))} 行超出表头范围，需复核")
+    return "。".join(labels) + "。"
+
+
 class SearchPcdConditionsTool(Tool):
     meta = ToolMeta(
         name=PCD_TOOL,
@@ -249,22 +266,27 @@ class SearchPcdConditionsTool(Tool):
         citations = []
         for n, hit in enumerate(result.hits, ctx.citation_offset + 1):
             item = hit.model_dump(
-                exclude={"raw", "bbox", "document_id", "source_id", "index_id", "drawings", "references", "rows"}
+                exclude={
+                    "raw", "bbox", "document_id", "source_id", "index_id", "drawings", "references", "rows",
+                    "revision_state", "simulated", "method", "outside_range",
+                }
             )
             # One original-page link per displayed unit. Keep every matched row
             # number without expanding a file into a page of repeated citations.
             if isinstance(hit, PcdDocumentHit):
                 location = hit.rows[0]
                 item["row_numbers"] = [row.row_no for row in hit.rows]
-                item["outside_range_rows"] = [row.row_no for row in hit.rows if row.outside_range]
+                outside = [row.row_no for row in hit.rows if row.outside_range]
                 item["row_no"] = location.row_no
             else:
                 location = hit
+                outside = [hit.row_no] if hit.outside_range else []
                 if filters.group_by in _FILE_FIELDS:
                     # The physical row is only a preview anchor. It does not
                     # own the document's equipment or control references.
                     item.pop("row_no")
-                    item.pop("outside_range")
+                    outside = []
+            item["notes"] = _review_notes(hit, outside)
             item["citation"] = f"[{n}]"
             origin = hit.model_dump(include={"index_id", "filename", "code", "page"})
             heading = f"{hit.code} · 第 {hit.page} 页 · 工况 {location.row_no}"

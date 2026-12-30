@@ -443,6 +443,14 @@ async def test_agent_accepts_keyword_only_and_preserves_explicit_filters(publish
     by_device = json.loads(result.content)
     assert by_device["result_count"] == 1 and by_device["hits"][0]["value"] == "R-020-L01"
     assert "row_no" not in by_device["hits"][0] and result.citations[0]["pcd"]["row_no"] == 1
+    # A file-level result can anchor to an out-of-range row. That row's
+    # thickness warning applies to the row detail, not to the device.
+    ctx.original_query = "查 PCD 总厚 4.4 mm 的设备"
+    device = await tool.invoke({"group_by": "device"}, ctx)
+    assert device.citations[0]["pcd"]["row_no"] == 4
+    assert "超出表头范围" not in json.loads(device.content)["hits"][0]["notes"]
+    detail = await tool.invoke({"group_by": "row"}, ctx)
+    assert "第 4 行超出表头范围" in json.loads(detail.content)["hits"][0]["notes"]
 
     ctx.original_query = "查 PCD 总厚 3.4 mm"
     result = await tool.invoke({}, ctx)
@@ -483,18 +491,32 @@ async def test_chat_cites_physical_rows_across_pages_without_guessing_from_rank(
     assert finalize("未找到。", []) == ("未找到。", [])
     assert not (await tool.invoke({"device": "R-020-L1"}, ctx)).citations
 
+    # A one-element array may look like a valid citation, or an invalid one.
+    # Neither kind of row number should affect which file gets linked.
+    text = "行号 row_numbers=[2]，需复核（outside_range_rows=[9]） [6] [999]"
+    answer, refs = finalize(text, page.citations)
+    assert "row_numbers=`[2]`" in answer and "outside_range_rows=`[9]`" in answer
+    assert "[999]" not in answer and [ref["n"] for ref in refs] == [6]
+    literal = "`row_numbers=[2]` [6]"
+    assert finalize(literal, page.citations)[0] == literal
+
 
 async def test_chat_retains_simulated_origin_only_for_cited_pcd_files(published):
     session, source, doc = published
     ctx = ToolContext(engine_manager=None, sources=[source], original_query="查历史 PCD")
     tool = SearchPcdConditionsTool()
     regular = await tool.invoke({}, ctx)
+    assert "模拟数据" not in json.loads(regular.content)["hits"][0]["notes"]
     table = TABLE.replace("生产控制文件", "模拟数据 生产控制文件")
     await replace_pcd_index(session, source, doc, _ocr_sheet(table, FILE, "simulated"))
     await session.commit()
     ctx.citation_offset = len(regular.citations)
     simulated = await tool.invoke({}, ctx)
-    assert json.loads(simulated.content)["hits"][0]["simulated"] is True
+    item = json.loads(simulated.content)["hits"][0]
+    assert "模拟数据" in item["notes"] and "第 4 行超出表头范围" in item["notes"]
+    assert "档案状态未知" in item["notes"] and "OCR" in item["notes"]
+    assert "outside_range_rows" not in item and "simulated" not in item
+    assert simulated.citations[0]["pcd"]["simulated"] is True
     assert "模拟数据" in simulated.citations[0]["heading"]
     citations = regular.citations + simulated.citations
 

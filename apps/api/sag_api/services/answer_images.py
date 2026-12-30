@@ -30,6 +30,7 @@ log = get_logger("answer_images")
 # The tools emit inline links with encoded paths. Quoted examples and incomplete
 # Markdown must never be counted as a choice of evidence, including on cancellation.
 _FENCE = re.compile(r"^ {0,3}(~{3,}|`{3,})")
+_PCD_ROW_LIST = re.compile(r"""\b(?:row_numbers|outside_range_rows)["']?[ \t]*[=:：][ \t]*$""")
 _MATH_END = {r"\(": r"\)", r"\[": r"\]", "$$": "$$"}
 _TOKEN = re.compile(
     r"\\(?:sqrt[ \t]*)?\[\d+\]|(?P<math>\\[()\[\]]|\$\$)|\$(?!\s)(?:\\.|[^\\$\n])+\$|\\.|(?P<ticks>`+)"
@@ -110,6 +111,7 @@ def normalize_answer(
     index = _url_lookup(urls) if urls is not None else None
     selected: dict[str, None] = {}
     explicit: dict[int, None] = {}
+    pcd = known is not None and any(item.get("pcd") for item in known.values())
     output = []
     for line, tokens in _lines(answer):
         if not tokens:
@@ -166,7 +168,11 @@ def normalize_answer(
             marker = token["number"] or (token["wide"] if index is not None else None)
             if marker and known is not None:
                 number = int(marker) if len(marker) <= 12 else None
-                if only_images or number not in known:
+                if pcd and _PCD_ROW_LIST.search(line, previous, token.start()):
+                    # A copied singleton row list is data, even when its number
+                    # coincides with a source. Render it literally in Markdown.
+                    replacements[token] = f"`{token[0]}`"
+                elif only_images or number not in known:
                     replacements[token] = ""
                 else:
                     explicit[number] = None
