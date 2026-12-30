@@ -222,7 +222,7 @@ async def test_reprocessing_keeps_committed_candidate_after_lost_reply(intake, m
         assert long_path(candidate.payload["input_artifact"]["path"]).read_bytes() == raw.read_bytes()
 
 
-@pytest.mark.parametrize("encoding", ["utf-16", "shift_jis"])
+@pytest.mark.parametrize("encoding", ["utf-16", "shift_jis", "gb18030"])
 async def test_upload_and_reprocess_publish_decoded_input_with_effective_chunks(admitted_document_task, encoding):
     session, manager, config, _, source, _, _, _ = admitted_document_task
     config.document_chunk_mode = "heading_strict"
@@ -231,6 +231,10 @@ async def test_upload_and_reprocess_publish_decoded_input_with_effective_chunks(
         config.document_parser = "anydoc"
         name, body = "A.csv", "氏名,住所,金額\n佐藤,東京,120\n"
         expected = ("氏名", "住所", "金額", "佐藤", "東京")
+    elif encoding == "gb18030":
+        config.document_parser = "markitdown"
+        name, body = "A.csv", "姓名,城市,金额\n张三,北京,120\n"
+        expected = ("姓名", "城市", "金额", "张三", "北京")
     else:
         name, body = "A.md", "# Alpha\nFirst.\n\n# Beta\nSecond.\n\n# Gamma\nThird.\n"
         expected = ("Alpha", "Beta", "Gamma")
@@ -252,7 +256,7 @@ async def test_upload_and_reprocess_publish_decoded_input_with_effective_chunks(
                 await worker._run_job(job_id)
                 doc = await control.get(Document, result.id, populate_existing=True)
                 assert doc.status == DocumentStatus.READY, doc.error
-                assert doc.chunk_count == (1 if encoding == "shift_jis" else 3)
+                assert doc.chunk_count == (1 if name.endswith(".csv") else 3)
                 assert long_path(doc.storage_path).read_bytes() == raw
                 job = await control.get(Job, job_id, populate_existing=True)
                 assert job.payload["process_request"]["chunk_options"]["strategy"] == "heading_strict"

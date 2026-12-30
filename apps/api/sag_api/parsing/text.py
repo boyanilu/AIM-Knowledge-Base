@@ -76,6 +76,20 @@ def read_text_file(path: str) -> DecodedText:
         return decode_text_bytes(source.read())
 
 
+def read_csv_utf8(path: str) -> bytes:
+    """Normalize once for both CSV parsers without stripping field whitespace."""
+    try:
+        decoded = read_text_file(path)
+    except TextDecodingError as exc:
+        raise ValidationError(f"CSV 文本编码识别失败：{exc}") from exc
+    if decoded.replacement_count:
+        raise ValidationError(
+            f"CSV 文本编码识别不可靠（{decoded.encoding} 解码出现 "
+            f"{decoded.replacement_count} 个替换字符），请用 UTF-8 重新导出后再上传"
+        )
+    return decoded.text.encode("utf-8")
+
+
 def decode_markdown_bytes(data: bytes) -> str:
     """Use preview decoding for original Markdown. Digests still cover the unmodified file."""
     try:
