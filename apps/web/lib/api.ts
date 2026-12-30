@@ -1197,6 +1197,10 @@ export const api = {
     pcdRequest<PcdSearchResponse>("search", {
       method: "POST", body: JSON.stringify(body), signal,
     }),
+  pcdDocumentUrl: (sourceId: string, indexId: string, rowNo: number, view: "pdf" | "markdown") => {
+    if (process.env.NEXT_PUBLIC_AIM_PCD !== "1") throw new Error("Search feature unavailable in this edition");
+    return `${API_BASE}/api/v1/manufacturing/pcd/${encodeURIComponent(sourceId)}/${encodeURIComponent(indexId)}/rows/${rowNo}/document/${view}`;
+  },
   pcdPage: (sourceId: string, indexId: string, rowNo: number, signal?: AbortSignal) =>
     pcdRequest<Blob>(
       `${encodeURIComponent(sourceId)}/${encodeURIComponent(indexId)}/rows/${rowNo}/preview`,

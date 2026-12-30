@@ -9,7 +9,7 @@ from io import BytesIO
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal, init_db
+from sag_api.core.error_taxonomy import ErrorCode
 from sag_api.core.errors import ConflictError, NotFoundError
 from sag_api.core.errors import ValidationError as ArtifactValidationError
 from sag_api.core.paths import storage_id
@@ -31,7 +32,14 @@ from sag_api.parsing.pcd import _ocr_sheet, _scan_boxes, _text_sheet, extract_sh
 from sag_api.sag import RetrievedSection
 from sag_api.schemas.pcd import PcdIndexRequest, PcdSearchRequest
 from sag_api.services.agent_tooling import _finalize_answer_citations
-from sag_api.services.pcd_service import index_pcd_batch, pcd_page, prepare_pcd_index, replace_pcd_index, search_pcd
+from sag_api.services.pcd_service import (
+    index_pcd_batch,
+    pcd_document,
+    pcd_page,
+    prepare_pcd_index,
+    replace_pcd_index,
+    search_pcd,
+)
 from sag_api.services.retrieval_service import publication_snapshot
 from sag_api.tools.base import ToolContext
 from sag_api.tools.builtin import _format_sections
@@ -479,6 +487,47 @@ async def test_cited_row_preview_rechecks_visibility_row_and_original(published)
         await preview(1)
 
 
+async def test_chat_sidebar_resolves_both_views_against_the_cited_row_and_publication(published):
+    session, source, doc = published
+    path = Path(doc.storage_path)
+    Image.new("RGB", (120, 180), "white").save(path)
+    original = path.read_bytes()
+    sheet = _ocr_sheet(TABLE, FILE, hashlib.sha256(original).hexdigest())
+    await replace_pcd_index(session, source, doc, sheet)
+    await session.commit()
+    index = (await search_pcd(session, PcdSearchRequest(source_ids=[source.id]))).hits[0].index_id
+    engine = SimpleNamespace(get_document_markdown=AsyncMock(return_value=TABLE))
+
+    async def read(view, row=1):
+        return await pcd_document(session, source.id, index, row, view, engine)
+
+    assert await read("pdf") == original
+    assert await read("markdown", 2) == TABLE
+    engine.get_document_markdown.assert_awaited_once_with(source.sag_source_config_id, doc.sag_source_id, source=source)
+    with pytest.raises(NotFoundError):
+        await read("markdown", 7)
+    engine.get_document_markdown.return_value = None
+    assert await read("markdown") == ""
+    path.write_bytes(original + b"changed")
+    with pytest.raises(ConflictError):
+        await read("pdf")
+    path.write_bytes(original)
+
+    async def republish(*args, **kwargs):
+        await replace_pcd_index(session, source, doc, sheet)
+        await session.commit()
+        return "replacement"
+
+    engine.get_document_markdown.side_effect = republish
+    with pytest.raises(ConflictError) as changed:
+        await read("markdown")
+    assert changed.value.code == ErrorCode.PCD_PUBLICATION_CHANGED
+    assert changed.value.retryable
+    for view in ("pdf", "markdown"):
+        with pytest.raises(NotFoundError):
+            await read(view)
+
+
 async def test_agent_keeps_user_identifiers_and_cannot_override_scope(published):
     _, source, _ = published
     query = "PCD 双层，紧固件 FX5-5 设备 R-020-L01，入刀侧 2060-T8E30 1.80 mm，出刀侧 2099-T83 1.6 mm。"
@@ -726,6 +775,11 @@ async def test_unverified_markdown_hides_all_old_results_and_retries_without_los
         assert not found.hits
     with pytest.raises(NotFoundError):
         await pcd_page(session, source.id, index, row_no=1)
+    engine = SimpleNamespace(get_document_markdown=AsyncMock())
+    for view in ("pdf", "markdown"):
+        with pytest.raises(NotFoundError):
+            await pcd_document(session, source.id, index, 1, view, engine)
+    engine.get_document_markdown.assert_not_awaited()
     retained = select(func.count()).select_from(PcdCondition).where(PcdCondition.index_id == index)
     assert await session.scalar(retained) == 6
     read.side_effect = [OSError("once"), TABLE]

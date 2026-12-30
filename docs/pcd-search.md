@@ -57,6 +57,8 @@
 
 默认回答第一页，要求翻页或列全时再继续查。每项附一个原页链接，文件定位到首个匹配行，参数值定位到一个示例行。有可靠坐标时，原页会标出该行。引用编号只在本条回答内有效，与工况行号相互独立。文件重新发布或原件不可用时，请重新查询。
 
+网页问答中，点击回答里的**原页**或引用列表里的**原文**，右侧文档详情会显示对应工况。点击**完整 PDF**可翻阅、下载原件，点击**定位工况**可回到标注页。切换到 **Markdown** 可查看同一发布版本的解析稿。只有整行内容在解析表格中唯一匹配时才会高亮。再次点击同一条引用可收起侧栏。PCD 精确检索页保留原页弹窗。
+
 ## 接口
 
 使用已登录的 AIM 用户身份访问。精确查找直接查询业务数据库，不经过向量召回或重排。
@@ -87,4 +89,5 @@
 - 顶层 `document_count` 和 `row_count` 统计全部匹配的文件和工况，`result_count` 统计按返回单位计算的结果总数。`indexed_documents` 和 `incomplete_documents` 统计本次范围内已索引和需要复核的文件。每页默认 10 项，接口最多 100 项。保持筛选条件、`group_by` 和 `page_size`，用响应中的 `next_offset` 作为下一次请求的 `offset`，直到返回 `null`。查询期间若有发布变化，应重新查询。
 - `GET /api/v1/manufacturing/pcd/{source_id}/{index_id}/page` 返回匹配版本的首页 PNG。文本行的 `bbox` 按页面宽高归一化，顺序为左、上、右、下。缺少可靠坐标时只显示原页和行号。发布切换后旧索引无法打开新文件。
 - `GET /api/v1/manufacturing/pcd/{source_id}/{index_id}/rows/{row_no}/preview` 按指定工况行返回原页 PNG。应用登录用户和 DSH 连接可使用，DSH 仅可查看可见信源。打开时会重新核对发布版本、工况行和原件摘要。
+- `GET /api/v1/manufacturing/pcd/{source_id}/{index_id}/rows/{row_no}/document/{view}` 供已登录的网页用户读取引用对应的完整文件。`view` 可取 `pdf` 或 `markdown`。两者均按该索引和行号核对发布版本，读取 PDF 时还会核对原件摘要。
 - `POST /api/v1/manufacturing/pcd/index` 接受单个 `source_id`，每批最多检查 10 份已发布 PDF。将返回的 `next_id` 作为下一批的 `after_id`，直到返回 `null`。可选的 `build_id` 用于识别一次补建。各批和重试沿用同一标识。中断后用空游标和原标识重新核对整个范围，已提交且仍有效的结果会计入本批统计，无需再次读取 PDF。主动重建时请生成新的标识。

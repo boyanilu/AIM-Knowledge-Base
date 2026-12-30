@@ -75,36 +75,96 @@ afterEach(async () => {
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   if (originalScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScroll);
   else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
 });
 
-it("opens the exact PCD row from a table and the source list, including a stale preview", async () => {
+const pcdAnswer: ConversationMessage = {
+  ...message,
+  content: "| 工况 | 原页 |\n| --- | --- |\n| 4 | [9] |\n| 5 | [10] |",
+  citations: [4, 5].map((row) => ({
+    n: row + 5, source_id: "s", chunk_id: null, heading: `PCD-T1-FX5-B · 第 1 页 · 工况 ${row}`, score: 0,
+    snippet: `(${row}) FX5 3.4`,
+    pcd: { index_id: "sheet", code: "PCD-T1-FX5-B", filename: "sheet.pdf", page: 1, row_no: row },
+  })),
+};
+
+async function pcdTab(label: string) {
+  const tab = Array.from(container.querySelectorAll<HTMLButtonElement>("aside [role=tab]"))
+    .find((button) => button.textContent === label)!;
+  await React.act(async () => tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
+}
+
+it("opens a saved PCD link in the detail panel and reads the same row's PDF and Markdown", async () => {
+  vi.stubEnv("NEXT_PUBLIC_AIM_PCD", "1");
+  const preview = vi.spyOn(api, "pcdPage").mockResolvedValue(new Blob(["page"]));
+  const fetchFile = vi.fn().mockResolvedValueOnce(new Response("%PDF-", { headers: { "Content-Type": "application/pdf" } }))
+    .mockResolvedValueOnce(new Response("## 已发布的解析稿\n\n| 行 | 型号 | 实测值 |\n|---|---|---|\n| (4) | FX5 | 3.8 |\n| （4） | FX5 | 3.4 |"));
+  vi.stubGlobal("fetch", fetchFile);
+  await render(pcdAnswer);
+  expect(preview).not.toHaveBeenCalled();
+  const link = container.querySelector<HTMLButtonElement>("td button")!;
+  expect(link.textContent).toBe("原页 [9]");
+  await React.act(async () => link.click());
+  expect(preview).toHaveBeenCalledWith("s", "sheet", 4, expect.any(AbortSignal));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  const panel = container.querySelector("aside")!;
+  expect(panel.textContent).toContain("第 1 页 · 第 4 行");
+  expect(panel.querySelector("img")?.src).toBe("blob:image");
+  expect(fetchFile).not.toHaveBeenCalled();
+  await React.act(async () => Array.from(panel.querySelectorAll("button"))
+    .find((button) => button.textContent === messages.Pcd.fullPdf)!.click());
+  expect(fetchFile.mock.calls[0][0]).toMatch(/\/s\/sheet\/rows\/4\/document\/pdf$/);
+  expect(panel.querySelector("iframe")?.title).toBe("sheet.pdf");
+  await pcdTab("Markdown");
+  expect(fetchFile.mock.calls[1][0]).toMatch(/\/s\/sheet\/rows\/4\/document\/markdown$/);
+  expect(panel.querySelectorAll("tr[data-pcd-match]")).toHaveLength(1);
+  expect(panel.querySelector("tr[data-pcd-match] td:last-child")?.textContent).toBe("3.4");
+  await React.act(async () => link.click());
+  expect(container.querySelector("aside")).toBeNull();
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+});
+
+it("switches rows in place and never shows the old page for a stale PCD source-list link", async () => {
+  vi.stubEnv("NEXT_PUBLIC_AIM_PCD", "1");
   const preview = vi.spyOn(api, "pcdPage")
     .mockResolvedValueOnce(new Blob(["page"]))
     .mockRejectedValueOnce(new Error("replaced index"));
-  const heading = "PCD-T1-FX5-B · 第 1 页 · 工况 4";
-  await render({
-    ...message, content: "| 工况 | 原页 |\n| --- | --- |\n| 4 | [9] |",
-    citations: [{
-      n: 9, source_id: "s", chunk_id: null, heading, score: 0, snippet: "FX5",
-      pcd: { index_id: "sheet", code: "PCD-T1-FX5-B", filename: "sheet.pdf", page: 1, row_no: 4 },
-    }],
-  });
-  expect(preview).not.toHaveBeenCalled();
-  expect(container.querySelector("td button")?.textContent).toBe("原页 [9]");
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("new publication", { status: 409 })));
+  await render(pcdAnswer);
   await React.act(async () => container.querySelector<HTMLButtonElement>("td button")!.click());
-  expect(preview).toHaveBeenCalledWith("s", "sheet", 4, expect.any(AbortSignal));
-  const dialog = document.querySelector('[role="dialog"]')!;
-  expect(dialog.textContent).toContain("第 1 页 · 第 4 行");
-  expect(dialog.querySelector("img")?.src).toBe("blob:image");
-  await React.act(async () => dialog.querySelector("button")!.click());
-  expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:image");
   await React.act(async () => container.querySelector<HTMLButtonElement>("button[aria-expanded=false]")!.click());
-  expect(container.textContent).toContain(heading);
-  await React.act(async () => container.querySelector<HTMLButtonElement>("article button")!.click());
-  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe(messages.Pcd.unavailable);
-  expect(preview).toHaveBeenCalledTimes(2);
+  const links = container.querySelectorAll<HTMLButtonElement>("article button");
+  await React.act(async () => links[1].click());
+  expect(preview).toHaveBeenLastCalledWith("s", "sheet", 5, expect.any(AbortSignal));
+  const panel = container.querySelector("aside")!;
+  expect(panel.textContent).toContain("第 1 页 · 第 5 行");
+  expect(panel.querySelector("img")).toBeNull();
+  expect(panel.querySelector('[role="alert"]')?.textContent).toBe(messages.Pcd.unavailable);
+  await pcdTab("Markdown");
+  expect(panel.textContent).toContain(messages.Pcd.unavailable);
+  expect(panel.textContent).not.toContain("new publication");
+});
+
+it("does not mark ambiguous rows or substitute the saved excerpt for missing Markdown", async () => {
+  vi.stubEnv("NEXT_PUBLIC_AIM_PCD", "1");
+  vi.spyOn(api, "pcdPage").mockResolvedValue(new Blob(["page"]));
+  const table = "| 行 | 型号 | 实测值 |\n|---|---|---|\n| (4) | FX5 | 3.4 |";
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(new Response(table + "\n\n" + table))
+    .mockResolvedValueOnce(new Response("")));
+  await render(pcdAnswer);
+  const links = container.querySelectorAll<HTMLButtonElement>("td button");
+  await React.act(async () => links[0].click());
+  await pcdTab("Markdown");
+  expect(container.querySelectorAll("aside tbody tr")).toHaveLength(2);
+  expect(container.querySelector("aside [data-pcd-match]")).toBeNull();
+  await React.act(async () => links[1].click());
+  await pcdTab("Markdown");
+  const active = container.querySelector("aside [role=tabpanel][data-state=active]");
+  expect(active?.textContent).toContain(messages.DetailPanel.parsed.empty);
+  expect(active?.textContent).not.toContain("FX5");
 });
 
 describe("saved text citations", () => {
