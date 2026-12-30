@@ -15,6 +15,7 @@ from sag_api.services.pcd_service import search_pcd
 from sag_api.tools.base import Tool, ToolContext, ToolMeta, ToolResult
 
 PCD_TOOL = "search_pcd_conditions"
+_PCD_KEYWORDS = ("PCD", "生产控制文件", "钻铆", "工况", "紧固件", "设备", "入刀", "出刀")
 # Keep the entire hyphenated key, including material suffixes such as (ML).
 _KEY = re.compile(
     r"(?<![A-Z0-9-])(?:[A-Z0-9]+(?:\([A-Z\u4e00-\u9fff]+\))?(?:-[A-Z0-9]+)+|CPS ?\d{4,}"
@@ -60,22 +61,7 @@ def _query_keys(text: str) -> set[str]:
 
 def is_pcd_lookup(query: str) -> bool:
     text = identifier(query)
-    if re.search(r"(?<![A-Z0-9])PCD-[A-Z0-9]+-[A-Z0-9]+", text):
-        return True
-    # A drilling question about an alloy alone still needs ordinary semantic retrieval.
-    if not _query_keys(text):
-        return False
-    specific = bool(_SIDE.search(text) or _LAYER_COUNT.search(text)) or any(
-        _KEY.match(text, label.end()) for label in re.finditer(r"(?:设备|紧固件)(?:编号|牌号|号)?[为是:=\s]*", text)
-    )
-    return (
-        "PCD" in text
-        or "生产控制文件" in text
-        or ("钻铆" in text and ("工况" in text or specific))
-        or ("工况" in text and specific)
-        or ("紧固件" in text and "设备" in text)
-        or ("入刀" in text and "出刀" in text)
-    )
+    return any(keyword in text for keyword in _PCD_KEYWORDS)
 
 
 def _measurements_text(query: str) -> str:
@@ -91,7 +77,7 @@ def _matches_input(text: str, filters: PcdFilters) -> bool:
         return False  # A document number cannot double as a fastener, material, etc.
     if filters.identifier:
         requested.add(filters.identifier)
-    if not requested or not supplied <= requested or requested.intersection((filters.item, filters.revision)):
+    if not supplied <= requested or requested.intersection((filters.item, filters.revision)):
         return False
     if filters.item and filters.item not in text:
         return False
@@ -129,7 +115,8 @@ class SearchPcdConditionsTool(Tool):
     meta = ToolMeta(
         name=PCD_TOOL,
         description=(
-            "按完整编号查 PCD 产品工况。逐字保留所有编号及前导零，未提供的条件省略。"
+            "按用户给出的条件查 PCD 产品工况。逐字保留所有编号及前导零，未提供的条件省略。"
+            "没有编号时仍可按工况查询。用户未给出任何筛选条件时传空对象 {}，查询当前信源范围内的全部工况。"
             "PCD 文号或不限层位的材料编号用 identifier，不可分别查三个层位再合计。"
             "fastener 是紧固件，device 是设备，entry/middle/exit 是入刀侧/中间层/出刀侧。"
             "厚度用十进制毫米字符串，用户指定总厚度时用 total_mm。所有条件须同时匹配同一工况行。默认查全部版次。"

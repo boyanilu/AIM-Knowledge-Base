@@ -149,14 +149,14 @@ async def _check_pcd(client, root: Path, source_id: str):
         assert (await client.post(f"{prefix}/search", json=scope)).status_code == 200
         assert (await client.patch(f"sources/{source_id}", json={"hidden": False})).is_success
 
-    # A manufacturing number enables only local exact lookup on B. Neither edition
-    # should send that tool or its instructions on ordinary questions.
+    # A single keyword forces local exact lookup only on B, even without a code.
     app.state.llm = llm = ToolSchemaLLM()
     agent = (await client.get("agents/default")).json()
     assert agent["name"] == settings.edition.web
     for query, exact in (
-        ("根据知识库解释钻铆时如何避免 2024-T3 材料腐蚀", False),
-        ("查 PCD 设备 R-020-L01", enabled),
+        ("根据知识库解释如何避免 2024-T3 材料腐蚀", False),
+        ("查设备 R-020-L01", enabled),
+        ("有哪些工况？", enabled),
     ):
         base = f"agents/{agent['id']}/threads"
         thread = (await client.post(base, json={})).json()
@@ -191,7 +191,7 @@ async def _check_pcd(client, root: Path, source_id: str):
         app.state.llm = SpeculativeLLM()
         thread = (await client.post(base, json={})).json()
         route = f"{base}/{thread['id']}"
-        reply = await client.post(f"{route}/ask", json={"query": "查 PCD 设备 R-020-L01", "source_ids": [source_id]})
+        reply = await client.post(f"{route}/ask", json={"query": "查设备 R-020-L01", "source_ids": [source_id]})
         assert reply.status_code == 200 and "请尝试第零行" not in reply.text
         messages = (await client.get(f"{route}/messages")).json()["items"]
         saved = next(row["content"] for row in messages if row["role"] == "assistant")
