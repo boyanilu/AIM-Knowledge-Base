@@ -11,11 +11,11 @@ requires-python = ">=3.11"
 dependencies = [
   "pydantic>=2.5,<3",
   "dashscope==2.1.2",
-  "aimlab-sag==0.1.1",
+  "aimlab-sag==0.1.2",
 ]
 
 [project.optional-dependencies]
-postgres = ["aimlab-sag[postgres]==0.1.1"]
+postgres = ["aimlab-sag[postgres]==0.1.2"]
 
 [project.scripts]
 dsh-kg-runtime = "dsh_kg_runtime.__main__:main"
