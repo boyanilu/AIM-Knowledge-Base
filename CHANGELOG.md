@@ -8,6 +8,19 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-30
+
+### Windows upgrade
+
+- The Windows x64 installer on GitHub updates the original AIM Knowledge Base desktop app through the public update channel. The window title changes from **火箭设计知识库** to **火箭结构设计知识库**. Your existing library stays in place.
+- Back up your library and settings, then upgrade directly from 0.0.8 using the in-app update or install over the existing copy. Keep the same data paths and embedding settings to reuse your documents, conversations and vectors. The engine stays on `aimlab-sag` 0.1.1.
+- For an [edition-specific installation](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.1.0/apps/desktop/README.md), use an installer with the same edition ID. These installations keep separate libraries and update independently of the public Windows channel.
+
+### Fixed
+
+- In the aircraft manufacturing edition, any one of the [PCD keywords](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.1.0/docs/pcd-search.md) now triggers exact search in text chat. For example, `查设备 R-020-L01` looks up the equipment ID alone. Existing PCD indexes work without rebuilding (#118).
+- Web installations using npm 10 or 11 now resolve the SWC helpers required by Next.js and the Web app. When upgrading from source, run `npm ci` in `apps/web` before rebuilding and update the API and Web app together (#117).
+
 ## [0.0.10] - 2026-12-29
 
 ### Upgrade notes
