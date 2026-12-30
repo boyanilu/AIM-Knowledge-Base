@@ -16,6 +16,7 @@ from sag_api.core.config import Settings
 from sag_api.core.db import SessionLocal
 from sag_api.parsing import anydoc as anydoc_parser
 from sag_api.parsing import prepare_document
+from sag_api.parsing.document_paths import parser_cache_path
 from sag_api.sag import SearchOutcome
 from sag_api.sag.incremental_processor import IncrementalDocumentProcessor
 from sag_api.schemas.search import SectionOut
@@ -64,6 +65,45 @@ async def test_lexical_only_table_match_preserves_coordinates_outside_vector_top
             response = await grep(source.id, text, limit=1, session=session, engine_manager=manager)
             [hit] = response.matches
             assert hit.model_dump().get("metadata") == location
+
+
+async def test_excel_markdown_preserves_empty_cells_literal_missing_values_and_codes(tmp_path):
+    original = tmp_path / "records.XLSX"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(("编号", None, "备注", "金额", "编号"))
+    sheet.append(("001", "Done", None, 3100, "00072"))
+    sheet.append(("002", "Done", "NaN", 2200, "00000"))
+    sheet.append(("003", "NA", "N/A", 0, "NULL"))
+    workbook.create_sheet("说明").append(("单个标题",))
+    workbook.save(original)
+    settings = Settings(_env_file=None)
+    prepared = await prepare_document(str(original), settings)
+    content = Path(prepared.path).read_text(encoding="utf-8")
+    assert "| 编号 |  | 备注 | 金额 | 编号 |" in content
+    assert "| 001 | Done |  | 3100 | 00072 |" in content
+    assert "| 002 | Done | NaN | 2200 | 00000 |" in content
+    assert "| 003 | NA | N/A | 0 | NULL |" in content
+    assert "## 说明\n| 单个标题 |" in content
+    assert (await prepare_document(str(original), settings)).cached
+
+
+@pytest.mark.parametrize("extension", ["xls", "xlsx"])
+async def test_excel_does_not_reuse_inferred_cell_cache(tmp_path, extension):
+    original = tmp_path / f"records.{extension}"
+    if extension == "xls":
+        original.write_bytes((Path(__file__).parent / "fixtures" / "costs-general.xls").read_bytes())
+    else:
+        workbook = Workbook()
+        workbook.active.append(("金额", "备注"))
+        workbook.active.append((3100, None))
+        workbook.save(original)
+    old = Path(parser_cache_path(str(original), "markitdown"))
+    old.write_text("旧版推断的 NaN", encoding="utf-8")
+    prepared = await prepare_document(str(original), Settings(_env_file=None))
+    assert not prepared.cached and prepared.provider == "markitdown"
+    assert Path(prepared.path) != old
+    assert "NaN" not in Path(prepared.path).read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio

@@ -28,6 +28,7 @@ dependencies = [
     "alembic>=1.13",
     "trafilatura>=1.8",
     "markitdown[docx,pdf,pptx,xls,xlsx]>=0.1.6,<0.2",
+    "pandas>=2",
     "pdfplumber>=0.11,<0.12",
     "lxml>=5",
     "numpy>=1.26",

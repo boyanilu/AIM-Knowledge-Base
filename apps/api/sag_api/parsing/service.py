@@ -47,6 +47,7 @@ FallbackSource = Literal["mineru", "anydoc"]
 _PARSE_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 _DOCX_EXTENSION = ".docx"
+_EXCEL_READERS = {".xls": "xlrd", ".xlsx": "openpyxl"}
 _IMAGE_RELATIONSHIP_TYPE = (
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
 )
@@ -638,9 +639,12 @@ def _signature(provider: str, settings: Settings, path: str = "") -> str:
             )
         return f"mineru-{settings.mineru_version}-{settings.mineru_parse_method}"
     signature = anydoc_parser.signature() if provider == anydoc_parser.PROVIDER else "markitdown"
-    # Invalidate text caches, fallback caches and bound processing requests together.
-    if is_plain_text_path(path) or os.path.splitext(path)[1].lower() == ".csv":
+    # Invalidate converted caches and bound processing requests together.
+    suffix = os.path.splitext(path)[1].lower()
+    if is_plain_text_path(path) or suffix == ".csv":
         signature += "-text-v3"
+    elif suffix in _EXCEL_READERS:
+        signature += "-excel-v2"
     return signature
 
 
@@ -724,7 +728,10 @@ def _is_meaningful_markdown(markdown: str) -> bool:
 def _markitdown_sync(path: str) -> str:
     from markitdown import MarkItDown, StreamInfo
 
-    if path.lower().endswith(".csv"):
+    suffix = os.path.splitext(path)[1].lower()
+    if suffix in _EXCEL_READERS:
+        return _excel_markdown(path, _EXCEL_READERS[suffix])
+    if suffix == ".csv":
         result = MarkItDown().convert_stream(
             io.BytesIO(read_csv_utf8(path)),
             stream_info=StreamInfo(
@@ -750,6 +757,27 @@ def _markitdown_sync(path: str) -> str:
     if not isinstance(markdown, str):
         raise TypeError("MarkItDown 返回了未知结果格式")
     return markdown
+
+
+def _excel_markdown(path: str, reader: str) -> str:
+    """Keep MarkItDown's HTML conversion without guessing types or missing values."""
+    import pandas as pd
+    from markitdown.converters import HtmlConverter
+
+    with long_path(path).open("rb") as source:
+        sheets = pd.read_excel(
+            source, engine=reader, sheet_name=None, header=None, dtype=object, na_filter=False,
+        )
+    converter = HtmlConverter()
+    sections = []
+    for name, rows in sheets.items():
+        if rows.empty:
+            continue
+        # Read row 1 as data so blank or duplicate headings keep their original labels.
+        table = rows.iloc[1:].set_axis(rows.iloc[0].tolist(), axis="columns")
+        rendered = converter.convert_string(table.to_html(index=False, na_rep="")).markdown.strip()
+        sections.append(f"## {name}\n{rendered}")
+    return "\n\n".join(sections)
 
 
 def _without_dangling_docx_image_relationships(content: bytes) -> bytes:
