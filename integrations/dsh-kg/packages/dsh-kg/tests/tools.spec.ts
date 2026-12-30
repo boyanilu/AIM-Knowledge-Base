@@ -56,6 +56,27 @@ describe('model tools', () => {
     })
   })
 
+  it('checks embedded engine limits before sending a request and supports smaller explicit scopes', async () => {
+    const client = new FakeClient()
+    const namespaces = Array.from({ length: 101 }, (_, i) => 'n' + i)
+    const tool = createSearchTool(client as any, resolveConfig({
+      mode: 'embedded', pythonCommand: 'python3', envFile: '/config/kg.env',
+      namespaces: namespaces.map(id => ({ id, label: id })),
+    }))
+    const exec = { signal: new AbortController().signal } as any
+    const query = 'x'.repeat(3999) + '🔧'
+    await expect(tool.execute({ query }, exec)).rejects.toThrow(/100 namespaces/)
+    await expect(tool.execute({ query: query + 'x', namespaces: ['n0'] }, exec)).rejects.toThrow(/4000 characters/)
+    expect(client.calls).toHaveLength(0)
+    await tool.execute({ query, namespaces: namespaces.slice(0, 100) }, exec)
+    await tool.execute({ query, namespaces: ['n100'] }, exec)
+    expect(client.calls[0]!.params).toMatchObject({ query, namespaces: namespaces.slice(0, 100) })
+    expect(client.calls[1]!.params.namespaces).toEqual(['n100'])
+    const limited = createSearchTool(Object.assign(client, { searchLimits: { queryChars: 10, namespaces: 25 } }) as any, config)
+    await expect(limited.execute({ query: 'x'.repeat(11) }, exec)).rejects.toThrow(/10 characters/)
+    expect(client.calls).toHaveLength(2)
+  })
+
   it('kg_search rejects a namespace outside the configured allowlist', async () => {
     const tool = createSearchTool(new FakeClient() as any, config)
     await expect(tool.execute({ query: 'q', namespaces: ['private'] }, { signal: new AbortController().signal } as any))

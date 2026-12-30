@@ -144,6 +144,7 @@ async def test_aimlab_sidecar_starts_searches_reads_cancels_and_restarts(tmp_pat
                 "engineDistribution": "aimlab-sag",
                 "protocolVersion": "1.0", "engineVersion": "0.1.1", "health": "available",
                 "evidenceRead": True, "namespaces": ["product-docs"],
+                "searchLimits": {"queryChars": 4000, "namespaces": 100},
             }
             for mode in ("fast", "precise"):
                 found = await send(process, 2, "search", {"query": "DW-2412P30 上传限制", "namespaces": ["product-docs"], "mode": mode, "limit": 5})

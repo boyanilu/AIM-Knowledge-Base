@@ -136,11 +136,11 @@ The Web agent can select a strategy through a persona or global JEV settings. As
 
 | `kg_search` argument | Selection |
 | --- | --- |
-| `query` | Required and nonblank for text search. The local API accepts up to 4,000 characters. Include the subject, conditions, proper names and exact identifiers. Distinctive wording from a hit can guide follow-up searches. |
+| `query` | Required and nonblank for text search. Local and embedded modes accept up to 4,000 Unicode code points. Include the subject, conditions, proper names and exact identifiers. Distinctive wording from a hit can guide follow-up searches. |
 | `image_index` (local) | One-based image number in the current user message. The plugin uses the original user text and ignores `query`. Use a separate text search for rewritten terms. |
 | `source_ids` (local) | Pass a nonempty array of KB IDs. Resolve names with `kg_list_sources`. Put book titles in `query`. If omitted, the server selects visible sources within the same cap. |
 | `strategy` (local) | Prefer `vector` for semantic Q&A. Use `multi_es_fast` for lexical entity matching and multi-hop events without LLM reranking, `multi` for relationship expansion with LLM reranking, or `multi_jev` for configured JEV scoring. Both `multi_es_fast` and `multi_jev` require lexical search support. |
-| `namespaces` (embedded) | Array of configured namespace IDs. Omit to search all configured namespaces. |
+| `namespaces` (embedded) | Array of up to 100 configured namespace IDs. Omit to search all configured namespaces. If you have more than 100, specify a smaller set per search. |
 | `mode` (embedded) | Omit to use `defaultMode`, normally `fast` for vector search. `precise` uses full expansion on backends with BM25, such as LanceDB. On plain pgvector both modes use vector search. Keep the original storage mode. Vector search uses chunks in `normal` and returns source chunks linked to matching events in `lite`. |
 | `limit` | Maximum evidence items per request. Local accepts integers 1 through 50 and defaults to the server's `top_k`. Embedded accepts positive integers, capped at `maxResults` (default 20). Omitting it uses that cap. |
 

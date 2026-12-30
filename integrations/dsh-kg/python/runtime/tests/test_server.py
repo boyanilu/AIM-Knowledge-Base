@@ -59,6 +59,7 @@ async def test_server_requires_initialize_and_rejects_duplicate_initialize() -> 
         "engineDistribution": "aimlab-sag",
         "protocolVersion": "1.0", "engineVersion": "0.1.1", "health": "available",
         "evidenceRead": True, "namespaces": ["product-docs"],
+        "searchLimits": {"queryChars": 4000, "namespaces": 100},
     }
     assert duplicate.error.data.code == "DSH_KG_ALREADY_INITIALIZED"
     assert pool.started == 1

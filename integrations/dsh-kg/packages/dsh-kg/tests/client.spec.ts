@@ -21,6 +21,21 @@ function requests(stream: PassThrough): Promise<string[]> {
 }
 
 describe('KgRuntimeClient', () => {
+  it('retains only validated engine search limits from initialize', async () => {
+    const { client, stdout } = fixture()
+    const initialize = (id: number, queryChars: number) => {
+      const pending = client.request('initialize', { protocolVersion: '1.0' })
+      stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: {
+        protocolVersion: '1.0', engineVersion: 'test', health: 'available', evidenceRead: true, namespaces: ['a'],
+        searchLimits: { queryChars, namespaces: 25 },
+      } }) + '\n')
+      return pending
+    }
+    await initialize(1, 500)
+    expect(client.searchLimits).toEqual({ queryChars: 500, namespaces: 25 })
+    await expect(initialize(2, 0)).rejects.toThrow(/search limits/)
+  })
+
   it('correlates split and out-of-order response frames', async () => {
     const { client, stdout } = fixture()
     const first = client.request('shutdown', {})

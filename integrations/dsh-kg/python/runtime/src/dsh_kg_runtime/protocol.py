@@ -13,6 +13,17 @@ REQUIRED_ENGINE_VERSION = "0.1.1"
 MAX_FRAME_BYTES = 8 * 1024 * 1024
 
 
+def search_limits() -> dict[str, int]:
+    """Defer the engine import until the sidecar has verified its version."""
+    from aimlab.sag.pipeline import SearchRequest as EngineSearchRequest
+    from aimlab.sag.pipeline import SearchScope
+
+    return {
+        "queryChars": EngineSearchRequest.MAX_QUERY_CHARACTERS,
+        "namespaces": SearchScope.MAX_DATA_SOURCES,
+    }
+
+
 class WireModel(BaseModel):
     """Immutable strict wire model with camel-case serialization aliases."""
 
@@ -24,14 +35,28 @@ class InitializeParams(WireModel):
 
 
 class SearchParams(WireModel):
-    query: str = Field(min_length=1, max_length=32_000)
+    query: str = Field(min_length=1)
     namespaces: tuple[str, ...] = Field(min_length=1)
     mode: Literal["fast", "precise"]
     limit: int = Field(ge=1, le=50)
 
+    @field_validator("query", mode="before")
+    @classmethod
+    def validate_query(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        value = value.strip()
+        maximum = search_limits()["queryChars"]
+        if len(value) > maximum:
+            raise ValueError(f"query must contain at most {maximum} characters")
+        return value
+
     @field_validator("namespaces")
     @classmethod
     def validate_namespaces(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        maximum = search_limits()["namespaces"]
+        if len(values) > maximum:
+            raise ValueError(f"select at most {maximum} namespaces per search")
         if any(not value or len(value) > 36 for value in values):
             raise ValueError("namespace ids must contain 1 to 36 characters")
         return values

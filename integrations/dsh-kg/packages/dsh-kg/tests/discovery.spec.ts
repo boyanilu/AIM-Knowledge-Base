@@ -66,6 +66,57 @@ describe('editionDiscovery', () => {
     }
   })
 
+  it('compares default HTTP ports after normalizing the edition origin and export', async () => {
+    const origin = 'http://127.0.0.1'
+    const request = vi.fn().mockResolvedValue(await response({ status: 'ok', edition: 'a', instanceId }))
+    vi.stubGlobal('fetch', request)
+    const fs = memoryFs({ [file]: JSON.stringify({ ...exported, apiUrl: origin + '/api/v1', mcpUrl: origin + ':80/mcp/' }) })
+    const discover = editionDiscovery({ ...env, SAG_DSH_PUBLIC_URL: origin + ':80' }, fs)!
+    expect((await discover(signal)).descriptor?.apiUrl).toBe(origin + '/api/v1')
+    expect(request).toHaveBeenCalledOnce()
+  })
+
+  it('reports the health stage and edition without parsing an HTTP error as JSON', async () => {
+    const json = vi.fn()
+    const request = vi.fn().mockResolvedValueOnce({ ok: false, status: 503, json })
+      .mockResolvedValueOnce(new Response(''))
+      .mockRejectedValueOnce(new Error('fetch failed'))
+    vi.stubGlobal('fetch', request)
+    const discover = editionDiscovery(env, memoryFs({ [file]: JSON.stringify(exported) }))!
+    await expect(discover(signal)).rejects.toThrow(/edition a health check.*HTTP 503/)
+    expect(json).not.toHaveBeenCalled()
+    await expect(discover(signal)).rejects.toThrow(/edition a health check.*JSON/)
+    await expect(discover(signal)).rejects.toThrow(/edition a health check.*connection/)
+  })
+
+  it.each(['headers', 'body'])('propagates caller cancellation and deadline while waiting for %s', async phase => {
+    vi.useFakeTimers()
+    try {
+      const pending = () => new Promise(() => undefined)
+      const json = vi.fn(pending)
+      const request = vi.fn<DiscoveryFetch>(() => phase === 'headers'
+        ? new Promise(() => undefined)
+        : Promise.resolve({ ok: true, status: 200, json }))
+      vi.stubGlobal('fetch', request)
+      const discover = editionDiscovery(env, memoryFs({ [file]: JSON.stringify(exported) }))!
+      const caller = new AbortController()
+      const reason = new Error('cancelled')
+      const cancelled = expect(discover(caller.signal)).rejects.toBe(reason)
+      await vi.advanceTimersByTimeAsync(1)
+      caller.abort(reason)
+      await cancelled
+      expect(request.mock.calls[0]![1].signal.reason).toBe(reason)
+      const expired = expect(discover(signal)).rejects.toThrow(/edition a health check.*timed out/)
+      await vi.advanceTimersByTimeAsync(1500)
+      await expired
+      expect(request.mock.calls[1]![1].signal.aborted).toBe(true)
+      expect(json).toHaveBeenCalledTimes(phase === 'headers' ? 0 : 2)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('never tries the network or another connection for a missing or mismatched export', async () => {
     const request = vi.fn()
     vi.stubGlobal('fetch', request)

@@ -58,7 +58,7 @@ async function client() {
       content: { kind: 'text', pages: [{ offset: 1, lines: text.split('\n').length }], eof, text },
     }).children[2].children.map((part: any) => part?.children?.[0].props)
   }
-  return { definition, renderer, slots, effects, fetch, tab, props, read }
+  return { definition, renderer, slots, effects, fetch, tab, props, read, react }
 }
 
 describe('KG citation preview', () => {
@@ -77,6 +77,70 @@ describe('KG citation preview', () => {
     expect(tab.actions.openResource).toHaveBeenCalledWith(AIMPreview.fileAddressFor('demo', undefined, data.path), {
       replaceTab: true, params: { line: 13, aimCitation: { ref, filename, location, hasPdf: true, hasOriginalMarkdown: false } },
     })
+  })
+
+  it('loads one expanded formula, shows recovery advice, retries and releases pending or completed images', async () => {
+    const { slots, props, tab, react, effects, fetch } = await client()
+    const params = { aimCitation: { ref, ...data, formulaLabels: ['a', 'b'] } }
+    const view = slots['sidebar.right.tab.document']({
+      ...props, useTabInfo: () => ({ tab: { ...tab, navigation: { params, revision: 2 } } }),
+      resourceAddress: AIMPreview.fileAddressFor('demo', undefined, data.path),
+      content: { kind: 'text', pages: [{ offset: 1, lines: 1 }], eof: true, text: 'x' },
+    })
+    const header = view.children[1]
+    const images = header.type(header.props).children.find((child: any) => child?.props?.citation)
+    // Persist hook values for each rerender, running only explicitly mounted effects.
+    const mount = (element: any) => {
+      const state: unknown[] = []
+      return () => {
+        let cursor = 0
+        react.useState = (initial: unknown) => {
+          const i = cursor++
+          if (!(i in state)) state[i] = initial
+          return [state[i], (next: unknown) => { state[i] = next }]
+        }
+        return element.type(element.props)
+      }
+    }
+    const controls = mount(images)
+    const collapsed = controls()
+    expect(collapsed.children.at(-1)).toBeFalsy()
+    expect(fetch).not.toHaveBeenCalled()
+    collapsed.children[0].props.onClick()
+    const preview = mount(controls().children.at(-1))
+    const advice = '引用记录不存在，请重新检索。'
+    fetch.mockResolvedValueOnce(Response.json({ message: advice }, { status: 404 }))
+    preview()
+    const close = effects.at(-1)!()
+    await vi.waitFor(() => expect(preview().children[0]).toBe(advice))
+    expect(fetch.mock.calls[0]![0].href).toBe(`dsh-app://app/api/aim-kg/citation?sessionId=demo&ref=${ref}&view=formula&index=1`)
+    preview().children[1].props.onClick()
+    close()
+    fetch.mockResolvedValueOnce(new Response('invalid', { status: 503 }))
+    preview()
+    const retry = effects.at(-1)!()
+    await vi.waitFor(() => expect(preview().children[0]).toBe('formulaFailed'))
+    preview().children[1].props.onClick()
+    retry()
+    fetch.mockResolvedValueOnce(new Response(new Uint8Array([1])))
+    preview()
+    const release = effects.at(-1)!()
+    await vi.waitFor(() => expect(preview().children[1]?.props.src).toMatch(/^blob:/))
+    const revoke = vi.spyOn(URL, 'revokeObjectURL')
+    try {
+      release()
+      expect(revoke).toHaveBeenCalledWith(preview().children[1].props.src)
+    } finally {
+      revoke.mockRestore()
+    }
+    controls().children[1].props.onChange({ target: { value: '2' } })
+    const next = mount(controls().children.at(-1))
+    fetch.mockImplementationOnce(() => new Promise(() => undefined))
+    next()
+    const cancel = effects.at(-1)!()
+    expect(fetch.mock.calls.at(-1)![0].searchParams.get('index')).toBe('2')
+    cancel()
+    expect(fetch.mock.calls.at(-1)![1].signal.aborted).toBe(true)
   })
 
   it('rejects cross-session links and discards a late resolution after navigation', async () => {

@@ -5,6 +5,14 @@ export const RPC_PROTOCOL_VERSION = '1.0' as const
 export const REQUIRED_ENGINE_DISTRIBUTION = 'aimlab-sag' as const
 export const REQUIRED_ENGINE_VERSION = '0.1.1' as const
 export const MAX_FRAME_BYTES = 8 * 1024 * 1024
+export const MAX_QUERY_CHARS = 4_000
+// Older runtime handshakes omit the limits. Never truncate the configured scope.
+export const DEFAULT_SEARCH_LIMITS = { queryChars: MAX_QUERY_CHARS, namespaces: 100 } as const
+
+export interface SearchLimits {
+  readonly queryChars: number
+  readonly namespaces: number
+}
 
 export type RpcId = number
 export type SearchMode = 'fast' | 'precise'
@@ -17,6 +25,7 @@ export interface InitializeResult {
   readonly health: 'available' | 'degraded' | 'unavailable'
   readonly evidenceRead: boolean
   readonly namespaces: readonly string[]
+  readonly searchLimits?: SearchLimits
 }
 
 export interface SearchEvidence {
@@ -107,7 +116,15 @@ function validateResult(value: unknown, id: number): RpcResult {
   const keys = Object.keys(result)
   if (keys.length === 0) return {}
   if ('protocolVersion' in result) {
-    exactKeys(result, ['protocolVersion', 'engineVersion', 'health', 'evidenceRead', 'namespaces'], ['engineDistribution'], `response id ${id} initialize result`)
+    exactKeys(result, ['protocolVersion', 'engineVersion', 'health', 'evidenceRead', 'namespaces'], ['engineDistribution', 'searchLimits'], `response id ${id} initialize result`)
+    if ('searchLimits' in result) {
+      const label = `response id ${id} search limits`
+      const limits = object(result.searchLimits, label)
+      exactKeys(limits, ['queryChars', 'namespaces'], [], label)
+      if (!validId(limits.queryChars) || !limits.queryChars || !validId(limits.namespaces) || !limits.namespaces) {
+        throw new KgProtocolError(`${label} must be positive integers`)
+      }
+    }
     if (typeof result.protocolVersion !== 'string' || typeof result.engineVersion !== 'string'
       || ('engineDistribution' in result && typeof result.engineDistribution !== 'string')
       || !['available', 'degraded', 'unavailable'].includes(String(result.health))
