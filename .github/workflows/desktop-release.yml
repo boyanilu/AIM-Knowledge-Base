@@ -94,15 +94,21 @@ jobs:
       - name: Verify packaged Windows API startup and shutdown
         working-directory: apps/desktop
         run: npm run test:windows-backend
-      - name: Verify Windows Web resources and branding
+      - name: Verify public AIM branding, original workspace and update channel
         working-directory: apps/desktop
-        run: npm run test:packaged-web -- release/win-unpacked
+        run: npm run test:packaged-web -- release/win-unpacked --public
       - name: Verify Windows installer and update metadata
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           $installer = "apps/desktop/release/AIM-Knowledge-Base-Setup-$env:RELEASE_VERSION-win-x64.exe"
+          $brand = Get-Content -Raw -LiteralPath editions/default/profile.json | ConvertFrom-Json
+          foreach ($file in $installer, "apps/desktop/release/win-unpacked/AIM Knowledge Base.exe") {
+            if ((Get-Item -LiteralPath $file).VersionInfo.ProductName -cne $brand.web) {
+              throw "Unexpected public desktop product name in $file"
+            }
+          }
           $signature = Get-AuthenticodeSignature -LiteralPath $installer
           if ($signature.Status -ne 'NotSigned') {
             throw "Expected unsigned Windows installer: $($signature.Status)"

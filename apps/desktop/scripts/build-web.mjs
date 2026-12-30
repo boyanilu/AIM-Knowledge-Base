@@ -28,6 +28,4 @@ const exitCode = await new Promise((resolve) => {
 });
 
 if (exitCode !== 0) process.exit(exitCode);
-if (selection.profile) {
-  await writeFile(path.join(webRoot, ".next", "desktop-edition"), selection.fingerprint);
-}
+await writeFile(path.join(webRoot, ".next", "desktop-edition"), selection.fingerprint);

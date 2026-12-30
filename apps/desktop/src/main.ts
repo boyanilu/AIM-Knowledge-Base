@@ -36,10 +36,16 @@ import { FnOsHostContext, type HostWindow } from "./fnos-host-context";
 const windows = process.platform === "win32";
 const edition = desktopEdition(app.isPackaged, process.resourcesPath,
   app.isPackaged ? require("../package.json").aimEdition : undefined);
-const product = edition?.web ?? "火箭结构设计知识库";
+const product: string = edition?.web ?? (app.isPackaged
+  ? require("../package.json").description
+  : require("../../../editions/default/profile.json").web);
 // Native windows share AIM's taskbar icon. The rendered pages keep the edition brand.
 const windowIcon = path.join(app.getAppPath(), "assets", "aim.png");
-const brand = edition && { query: { product, icon: edition.icon ? pathToFileURL(edition.icon).href : "" } };
+const brand = { query: {
+  product,
+  icon: edition?.icon ? pathToFileURL(edition.icon).href : "",
+  localOnly: edition ? "1" : "0",
+} };
 const devRoot = edition && !app.isPackaged ? developmentRoot(edition) : undefined;
 // The launcher owns shutdown. Keep its activity token out of renderer and utility environments.
 const activityToken = devRoot ? process.env.SAG_DESKTOP_CONTROL_TOKEN : undefined;

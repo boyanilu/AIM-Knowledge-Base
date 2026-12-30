@@ -21,6 +21,7 @@ const defaults = require("../electron-builder.config.cjs");
 const guid = randomUUID();
 const name = "aim-storage-test-" + guid.slice(0, 8);
 const productName = "AIM Storage Test " + guid.slice(0, 8);
+const displayName = productName + " New";
 const temp = realpathSync(tmpdir());
 const sandbox = mkdtempSync(path.join(temp, "aim-nsis-"));
 const cache = path.join(realpathSync(process.env.LOCALAPPDATA), name + "-updater");
@@ -42,12 +43,13 @@ async function installer(legacy) {
   const config = {
     ...settings,
     appId: "invalid.example." + name,
-    productName,
+    // Model the public desktop rename with the pre-existing program and data paths.
+    productName: legacy ? productName : displayName,
     extraMetadata: { ...settings.extraMetadata, productName, name },
     directories: { ...settings.directories, output },
-    win: { ...settings.win, artifactName: "aim-fixture-setup.exe" },
+    win: { ...settings.win, executableName: productName, artifactName: "aim-fixture-setup.exe" },
     nsis: {
-      ...settings.nsis, guid, shortcutName: productName,
+      ...settings.nsis, guid, shortcutName: legacy ? productName : displayName,
       createDesktopShortcut: false, createStartMenuShortcut: false, runAfterFinish: false,
     },
     publish: null,
@@ -118,6 +120,10 @@ try {
     encoding: "utf8", windowsHide: true,
   });
   assert.match(publisher, /Publisher\s+REG_SZ\s+aimlab\s*$/);
+  const installedName = execFileSync("reg.exe", ["query", key, "/v", "DisplayName"], {
+    encoding: "utf8", windowsHide: true,
+  });
+  assert.ok(installedName.includes(displayName));
   for (const folder of ["data", "config", "logs"]) assert(existsSync(path.join(root, folder)));
 
   const retained = [

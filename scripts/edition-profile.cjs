@@ -20,4 +20,12 @@ function readEditionProfile(file, expectedId) {
     slogan: profile.slogan.trim(), features: profile.features };
 }
 
-module.exports = { readEditionProfile };
+// The public desktop uses the default artwork and copy without selecting an
+// edition. In particular, never pass an edition ID or features to its runtime.
+function readDesktopBrand() {
+  const directory = path.resolve(__dirname, "../editions/default");
+  const { web, slogan } = readEditionProfile(path.join(directory, "profile.json"), "default");
+  return { web, slogan, icon: path.join(directory, "icon.png") };
+}
+
+module.exports = { readEditionProfile, readDesktopBrand };

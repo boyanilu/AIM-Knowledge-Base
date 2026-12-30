@@ -8,6 +8,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { desktopEdition } from "../dist/edition.js";
+import profiles from "../../../scripts/edition-profile.cjs";
 
 const app = process.argv[2] && path.resolve(process.argv[2]);
 const windows = process.platform === "win32";
@@ -20,8 +21,32 @@ assert.ok((await lstat(path.join(web, "runtime_modules", "next", "package.json")
 await assert.rejects(lstat(path.join(web, "node_modules")), { code: "ENOENT" });
 const manifest = JSON.parse(await readFile(path.join(resources, "runtime-manifest.json"), "utf8"));
 const edition = desktopEdition(true, resources, manifest.edition);
+const brand = edition ?? profiles.readDesktopBrand();
 const product = manifest.productName ?? (windows ? "AIM Knowledge Base" : "SAG");
 const executable = windows ? path.join(app, product + ".exe") : path.join(app, "Contents", "MacOS", product);
+if (process.argv.includes("--public")) {
+  assert.equal(manifest.edition, undefined, "A GitHub installer must retain the original workspace");
+  assert.equal(product, "AIM Knowledge Base");
+  await assert.rejects(lstat(path.join(resources, "editions")), { code: "ENOENT" });
+
+  // Electron reads its own ASAR. Check the installed identity and the actual artwork,
+  // including assets outside Next.js that the login-page check cannot see.
+  const result = spawnSync(executable, ["-p", `JSON.stringify({
+    metadata: require("./app.asar/package.json"),
+    images: require("node:fs").readdirSync("./app.asar/assets").filter(name => /\\.(png|jpe?g|webp|svg|ico)$/i.test(name))
+  })`], { cwd: resources, windowsHide: true, encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } });
+  assert.equal(result.status, 0, result.stderr);
+  const { metadata, images } = JSON.parse(result.stdout);
+  assert.equal(metadata.aimEdition, undefined);
+  assert.equal(metadata.productName, product, "Keep the original Electron user data directory");
+  assert.equal(metadata.name, "aim-knowledge-base-desktop");
+  assert.equal(metadata.description, brand.web);
+  assert.deepEqual(images, ["aim.png"]);
+
+  const updater = await readFile(path.join(resources, "app-update.yml"), "utf8");
+  const { repository } = JSON.parse(await readFile(new URL("../release-policy.json", import.meta.url), "utf8"));
+  assert.ok(updater.split(/\r?\n/).includes(`url: https://github.com/${repository}/releases/download/desktop-manual-updates`));
+}
 let iconPath = "/shanghuo-emblem.png";
 function verifySignature() {
   if (windows) return;
@@ -78,16 +103,20 @@ try {
   for (const locale of ["zh-CN", "en-US"]) {
     const html = await (await fetch(`${origin}/login`, { headers: { "Accept-Language": locale } })).text();
     assert.ok(html.includes(`<html lang="${locale}"`), `Expected the ${locale} login page`);
-    assert.ok(html.includes(`<title>${edition?.web ?? "火箭结构设计知识库"}</title>`));
+    assert.ok(html.includes(`<title>${brand.web}</title>`));
+    if (!edition) {
+      assert.doesNotMatch(html, /商火|火箭|飞机制造|北航|shanghuo|beihang/i);
+      assert.ok(html.includes(brand.slogan));
+    }
     const iconUrl = /<link rel="icon" href="([^"]+)"/.exec(html)?.[1];
-    if (edition?.icon) {
+    if (brand.icon) {
       assert.match(iconUrl ?? "", /^\/_next\/static\/media\/[-a-zA-Z0-9_.]+\.png$/);
       iconPath = iconUrl;
     } else assert.equal(iconUrl, iconPath);
     assert.doesNotMatch(html, /AIM Knowledge Base|aim-kb\.png|beihang-emblem|sag-icon/);
   }
   const unusedAssets = ["aim-kb.png", "beihang-emblem.png", "sag-icon.png", "icon.png", "icon.svg"];
-  if (edition?.icon) unusedAssets.push("shanghuo-emblem.png");
+  if (brand.icon) unusedAssets.push("shanghuo-emblem.png");
   for (const unused of unusedAssets) {
     assert.equal((await fetch(`${origin}/${unused}`)).status, 404);
   }
@@ -101,7 +130,7 @@ try {
   assert.equal(icon.status, 200);
   iconType = icon.headers.get("content-type");
   const image = Buffer.from(await icon.arrayBuffer());
-  if (edition?.icon) assert.ok(image.equals(await readFile(edition.icon)), "Packaged UI must use the selected icon");
+  if (brand.icon) assert.ok(image.equals(await readFile(brand.icon)), "Packaged UI must use the selected icon");
   iconBytes = image.byteLength;
 } finally {
   child.kill("SIGTERM");

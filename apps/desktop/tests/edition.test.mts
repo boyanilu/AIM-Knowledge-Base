@@ -21,11 +21,33 @@ function fixture(t: TestContext) {
   return dir;
 }
 
-function builder(id: string, more = {}) {
+function builder(id?: string, more = {}) {
+  const selection = id ? env(id) : {};
   return spawnSync(process.execPath, ["-e", "console.log(JSON.stringify(require('./electron-builder.config.cjs')))"], {
-    cwd: desktop, encoding: "utf8", env: { ...runtimeEnvironment(desktopEdition(false, "", undefined, env(id))), ...env(id), ...more },
+    cwd: desktop, encoding: "utf8", env: { ...runtimeEnvironment(desktopEdition(false, "", undefined, selection)), ...selection, ...more },
   });
 }
+
+test("the public desktop uses the default brand without changing the original installation", () => {
+  const result = builder(undefined, { SAG_UPDATE_GITHUB_REPOSITORY: "boyanilu/AIM-Knowledge-Base" });
+  assert.equal(result.status, 0, result.stderr);
+  const config = JSON.parse(result.stdout);
+  const { web } = JSON.parse(readFileSync(profile("default"), "utf8"));
+  assert.equal(config.extraMetadata.description, web);
+  assert.equal(config.nsis.shortcutName, web);
+  assert.equal(config.win.icon, "assets/aim.png");
+  assert.equal(config.extraMetadata.aimEdition, undefined);
+  assert.ok(!config.files.some((file: string) => /wordmark|shanghuo|beihang/i.test(file)));
+  assert.ok(!config.extraResources.some((item: { to: string }) => item.to.startsWith("editions/")));
+  assert.equal(config.publish.url, "https://github.com/boyanilu/AIM-Knowledge-Base/releases/download/desktop-manual-updates");
+  if (process.platform === "win32") {
+    assert.equal(config.productName, web);
+    assert.equal(config.appId, "io.github.boyanilu.aimkb");
+    assert.equal(config.win.executableName, "AIM Knowledge Base");
+    assert.equal(config.extraMetadata.productName, "AIM Knowledge Base");
+    assert.equal(config.extraMetadata.name, "aim-knowledge-base-desktop");
+  }
+});
 
 test("customer builds have different installer identities and contain only their own selected profile", () => {
   const a = JSON.parse(builder("a").stdout);
@@ -40,7 +62,8 @@ test("customer builds have different installer identities and contain only their
     assert.equal(config.mac.icon, config.win.icon);
     assert.ok(config.files.includes(config.win.icon));
     const hasBrand = existsSync(path.join(path.dirname(profile(id)), "icon.png"));
-    assert.equal(config.files.includes("assets/shanghuo.png"), !hasBrand);
+    assert.equal(config.files.includes("assets/wordmark.png"), !hasBrand);
+    assert.equal(config.files.includes("assets/wordmark-background.svg"), !hasBrand);
   }
   assert.notEqual(a.win.artifactName, b.win.artifactName);
   assert.notEqual(a.directories.output, b.directories.output);
