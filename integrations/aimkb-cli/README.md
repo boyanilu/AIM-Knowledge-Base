@@ -2,10 +2,10 @@
 
 [English](README.en.md) · [检索与文档操作](docs/aimkb-personal-agent.zh-CN.md)
 
-Codex 和 Claude Code 可在终端调用 `aimkb` 并读取 JSON 结果。使用 Node.js 24 和 npm，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 选择包含 `aimlab-aimkb-cli-*.tgz` 的版本。若全局安装过 `@aim-lab/aimkb-cli`，请先运行 `npm uninstall -g @aim-lab/aimkb-cli`，避免两个包争用 `aimkb` 命令。下载后在文件所在目录运行该版本说明中的安装命令。以 CLI 0.11.0 为例。
+Codex 和 Claude Code 可在终端调用 `aimkb` 并读取 JSON 结果。使用 Node.js 24 和 npm，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 选择包含 `aimlab-aimkb-cli-*.tgz` 的版本。若全局安装过 `@aim-lab/aimkb-cli`，请先运行 `npm uninstall -g @aim-lab/aimkb-cli`，避免两个包争用 `aimkb` 命令。下载后在文件所在目录运行该版本说明中的安装命令。以 CLI 0.11.1 为例。
 
 ```sh
-npm install -g --ignore-scripts ./aimlab-aimkb-cli-0.11.0.tgz
+npm install -g --ignore-scripts ./aimlab-aimkb-cli-0.11.1.tgz
 aimkb --json version
 aimkb --json auth status
 ```
