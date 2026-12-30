@@ -1039,7 +1039,12 @@ export const api = {
         );
       };
       const fd = new FormData();
-      fd.append("file", file);
+      // Directory selections can otherwise put webkitRelativePath in the multipart filename.
+      if (file.webkitRelativePath) {
+        fd.append("file", file.slice(0, file.size, file.type), file.name);
+      } else {
+        fd.append("file", file);
+      }
       xhr.send(fd);
     }),
 
