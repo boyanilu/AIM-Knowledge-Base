@@ -17,6 +17,8 @@ const hit = {
     { side: "exit", material: "M2", thickness_mm: "1.6" }],
   total_mm: "3.4", page: 1, row_no: 4, raw: "trial text", bbox: null,
 };
+const { outside_range, layers, total_mm, row_no, raw, bbox, ...file } = hit;
+const documentHit = { ...file, rows: [{ outside_range, layers, total_mm, row_no, raw, bbox }] };
 
 async function fixture(t, mode = "local") {
   const dir = await mkdtemp(join(tmpdir(), "aimkb-editions-"));
@@ -54,7 +56,10 @@ async function fixture(t, mode = "local") {
     if (method === "POST" && path === (mode === "local" ? api : client + "/api") + search) {
       return { status: state.status, body: {
         indexed_documents: 1, incomplete_documents: 0, issues: [], document_count: 1, row_count: 1,
-        hits: [hit], next_offset: null,
+        group_by: body.group_by ?? "document", result_count: 1, next_offset: null,
+        hits: [body.group_by === "row" ? hit : body.group_by === "total_mm"
+          ? { ...file, outside_range, row_no, raw, bbox, value: total_mm, document_count: 1, row_count: 1 }
+          : documentHit],
       } };
     }
     return { status: 404 };
@@ -160,12 +165,14 @@ test("PCD keeps explicit scope, exact numbers and ordered thicknesses, with no f
     await json([...query, ...flag], "INVALID_ARGUMENT");
     assert.deepEqual(requests, []);
   }
-  assert.deepEqual((await json([...query, "--source", "test_a"])).hits, [hit]);
+  assert.deepEqual((await json([...query, "--source", "test_a"])).hits, [documentHit]);
   assert.deepEqual(requests.at(-1), { method: "POST", path: api + search, body: {
     source_ids: ["test_a"], identifier: hit.code, device: "007", layer_count: 2,
     entry: "M1", entry_mm: "1.80", exit: "M2", exit_mm: "1.6",
   } });
-  assert.match((await run(...query)).stdout, /PCD-X-07.*row 4.*simulated[\s\S]*M1 1.8 mm → M2 1.6 mm/u);
+  assert.doesNotMatch((await run(...query)).stdout, /M1 1.8 mm/u);
+  assert.match((await run(...query, "--group-by", "row")).stdout, /PCD-X-07.*row 4.*simulated[\s\S]*M1 1.8 mm → M2 1.6 mm/u);
+  assert.match((await run(...query, "--group-by", "total_mm")).stdout, /3.4 mm.*PCD-X-07.*row 4/u);
   const record = JSON.parse((await run("--output", "ndjson", ...query)).stdout);
   assert.deepEqual([record.operation, record.event, record.data.row_count], ["pcd", "completed", 1]);
   await json([...query, "--source", "other"], "INVALID_RESPONSE");

@@ -2,12 +2,27 @@ import { execFileSync, execSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import editionProfile from "../../../scripts/edition-profile.cjs";
+import { readSkill, skillPath } from "./edition-skill.mjs";
 
 const root = dirname(import.meta.dirname);
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 
 export function brandName(id) {
   return manifest.name + "-" + id;
+}
+
+function stageSkill(dir, profile) {
+  const shared = readSkill(join(root, "../..", skillPath));
+  const file = join(dirname(profile), skillPath);
+  const custom = existsSync(file) ? readSkill(file) : undefined;
+  const { name, description } = custom ?? shared;
+  const content = custom ? custom.content + "\n\n" + shared.content : shared.content;
+  const target = join(dir, skillPath);
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, [
+    "---", "name: " + name, "description: " + description, "---", "", content, "",
+  ].join("\n"));
+  copyFileSync(join(import.meta.dirname, "edition-skill.mjs"), join(dir, "index.js"));
 }
 
 /** Only the selected public fields and image go into the self-contained browser bundle. */
@@ -27,9 +42,8 @@ export function stageBrand(dir, file, expectedId) {
     (_, key) => "    const " + key + " = " + JSON.stringify(values[key]) + ";");
 
   mkdirSync(join(dir, "locale"));
-  for (const filename of ["index.js", "LICENSE"]) {
-    copyFileSync(join(root, filename), join(dir, filename));
-  }
+  copyFileSync(join(root, "LICENSE"), join(dir, "LICENSE"));
+  stageSkill(dir, file);
   const patch = readFileSync(join(root, "cordis.patch.yml"), "utf8")
     .replace("id: dsh-brand", "id: dsh-brand-" + id)
     .replace(manifest.name, name);
@@ -39,6 +53,7 @@ export function stageBrand(dir, file, expectedId) {
   writeFileSync(join(dir, "README.md"), "# " + agent + "\n\n" + slogan + "\n");
   writeFileSync(join(dir, "package.json"), JSON.stringify({
     ...manifest, name, description: agent + " · " + slogan, scripts: undefined,
+    files: [...manifest.files, skillPath],
   }, null, 2));
   for (const locale of ["zh", "en"]) {
     const path = join("locale", locale + ".json");

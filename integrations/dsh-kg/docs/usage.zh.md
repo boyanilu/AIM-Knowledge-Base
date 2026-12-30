@@ -191,6 +191,10 @@ Headless 命令行只接收文本任务，也没有图形预览。以图检索�
 
 ### 安装问答 skill
 
+使用[按甲方构建的品牌包](../../dsh-brand/README.md#按甲方加载问答技能)时，DSH 自动加载对应的 `kg-knowledge-qa`。A 版提供火箭结构设计问答，B 版提供钻铆工艺和标准检索。切换品牌后请新建会话，并另行确认知识库连接。项目中的同名技能优先级更高。
+
+以下手动安装步骤适用于单独使用通用技能的项目。
+
 dsh 会扫描 `<项目>/.dsh/skills`、`~/.dsh/skills`（`$DSH_HOME/skills`）和 `~/.agents/skills` 中的 `<name>/SKILL.md`。
 
 在仓库根目录安装到当前项目：

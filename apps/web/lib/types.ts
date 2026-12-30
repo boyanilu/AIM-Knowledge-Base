@@ -720,6 +720,10 @@ export interface ImageHit {
   score: number;
 }
 
+export type PcdGrouping = "document" | "row" | "device" | "fastener" | "revision" | "drawing" | "item" | "ref" |
+  "layer_count" | "material" | "entry" | "middle" | "exit" | "thickness_mm" | "entry_mm" | "middle_mm" |
+  "exit_mm" | "total_mm";
+
 export type PcdSearchRequest = Partial<Record<
   "identifier" | "fastener" | "device" | "drawing" | "item" | "ref" | "revision" |
   "entry" | "middle" | "exit" | "entry_mm" | "middle_mm" | "exit_mm" | "total_mm",
@@ -729,6 +733,7 @@ export type PcdSearchRequest = Partial<Record<
   revision_mode?: "all" | "current" | "historical" | "unknown";
   row_no?: number;
   layer_count?: 2 | 3;
+  group_by?: PcdGrouping;
   offset?: number;
   page_size?: number;
 };
@@ -740,7 +745,7 @@ export interface PcdIndexResponse {
   next_id: string | null;
 }
 
-export interface PcdHit {
+interface PcdOrigin {
   index_id: string;
   source_id: string;
   source_name: string;
@@ -751,18 +756,31 @@ export interface PcdHit {
   revision_state: "current" | "historical" | "unknown";
   method: "text" | "ocr";
   simulated: boolean;
-  outside_range: boolean;
+  page: number;
+}
+
+interface PcdFile extends PcdOrigin {
   fastener: string;
   device: string;
   drawings: string[];
   references: Record<string, string>;
-  layers: { side: "entry" | "middle" | "exit"; material: string; thickness_mm: string }[];
-  total_mm: string;
-  page: number;
+}
+
+interface PcdLocation {
   row_no: number;
+  outside_range: boolean;
   raw: string;
   bbox: [number, number, number, number] | null;
 }
+
+interface PcdRow extends PcdLocation {
+  layers: { side: "entry" | "middle" | "exit"; material: string; thickness_mm: string }[];
+  total_mm: string;
+}
+
+export type PcdHit = PcdFile & PcdRow;
+export type PcdDocumentHit = PcdFile & { rows: PcdRow[] };
+export type PcdValueHit = PcdOrigin & PcdLocation & { value: string; document_count: number; row_count: number };
 
 export interface PcdSearchResponse {
   indexed_documents: number;
@@ -770,7 +788,9 @@ export interface PcdSearchResponse {
   issues: { source_name: string; filename: string; rejected_rows: number[] }[];
   document_count: number;
   row_count: number;
-  hits: PcdHit[];
+  group_by: PcdGrouping;
+  result_count: number;
+  hits: (PcdHit | PcdDocumentHit | PcdValueHit)[];
   next_offset: number | null;
 }
 

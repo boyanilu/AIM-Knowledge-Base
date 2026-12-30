@@ -10,12 +10,14 @@ from pydantic import ValidationError
 
 from sag_api.core.db import SessionLocal
 from sag_api.parsing.pcd import identifier, microns
-from sag_api.schemas.pcd import PcdFilters, PcdSearchRequest
+from sag_api.schemas.pcd import PcdDocumentHit, PcdFile, PcdFilters, PcdSearchRequest
 from sag_api.services.pcd_service import search_pcd
 from sag_api.tools.base import Tool, ToolContext, ToolMeta, ToolResult
 
 PCD_TOOL = "search_pcd_conditions"
 _PCD_KEYWORDS = ("PCD", "生产控制文件", "钻铆", "工况", "紧固件", "设备", "入刀", "出刀")
+_CPS = re.compile(r"(?<![A-Z0-9-])CPS(?:\s*\d+)?(?![A-Z0-9])")
+_FILE_FIELDS = {"device", "fastener", "revision", "drawing", "item", "ref"}
 # Keep the entire hyphenated key, including material suffixes such as (ML).
 _KEY = re.compile(
     r"(?<![A-Z0-9-])(?:[A-Z0-9]+(?:\([A-Z\u4e00-\u9fff]+\))?(?:-[A-Z0-9]+)+|CPS ?\d{4,}"
@@ -59,9 +61,20 @@ def _query_keys(text: str) -> set[str]:
     }
 
 
+def is_cps_lookup(query: str) -> bool:
+    """Distinguish the standard's own clauses from PCDs referencing it."""
+    text = identifier(query)
+    standard = _CPS.search(text)
+    if not standard:
+        return False
+    if "PCD" not in text and "生产控制文件" not in text:
+        return True
+    return text[standard.end():].lstrip().startswith(("中", "里", "原文", "条款"))
+
+
 def is_pcd_lookup(query: str) -> bool:
     text = identifier(query)
-    return any(keyword in text for keyword in _PCD_KEYWORDS)
+    return any(keyword in text for keyword in _PCD_KEYWORDS) and not is_cps_lookup(text)
 
 
 def _measurements_text(query: str) -> str:
@@ -115,8 +128,8 @@ class SearchPcdConditionsTool(Tool):
     meta = ToolMeta(
         name=PCD_TOOL,
         description=(
-            "按用户给出的条件查 PCD 产品工况。逐字保留所有编号及前导零，未提供的条件省略。"
-            "没有编号时仍可按工况查询。用户未给出任何筛选条件时传空对象 {}，查询当前信源范围内的全部工况。"
+            "精确查找 PCD。逐字保留所有编号及前导零，未提供的条件省略。可以不传筛选条件。"
+            "默认 group_by=document，要求工况明细才用 row，问某一参数的取值时用对应字段名分组。"
             "PCD 文号或不限层位的材料编号用 identifier，不可分别查三个层位再合计。"
             "fastener 是紧固件，device 是设备，entry/middle/exit 是入刀侧/中间层/出刀侧。"
             "厚度用十进制毫米字符串，用户指定总厚度时用 total_mm。所有条件须同时匹配同一工况行。默认查全部版次。"
@@ -148,9 +161,10 @@ class SearchPcdConditionsTool(Tool):
             (filters.layer_count is not None and counts != {filters.layer_count})
             or not _matches_input(text, filters)
         ):
-            return ToolResult(
-                content="未执行查询。编号或工况与用户输入不一致。请保留所有编号、行号、层数、方向和厚度再试。"
-            )
+            supplied = {filters.identifier, *(getattr(filters, name) for name in _FIELDS)}
+            missing = _query_keys(text) - supplied
+            hint = "请补全编号 " + "、".join(sorted(missing)) if missing else "请核对编号、行号、层数、方向和厚度"
+            return ToolResult(content=f"未执行查询。编号或工况与用户输入不一致。{hint}，不要修改其他筛选条件。")
         if ctx.resolve_visible_sources:
             visible = {(s.id, s.sag_source_config_id) for s in await ctx.resolve_visible_sources()}
             if any((s.id, s.sag_source_config_id) not in visible for s in ctx.sources):
@@ -160,40 +174,63 @@ class SearchPcdConditionsTool(Tool):
         async with SessionLocal() as session:
             result = await search_pcd(session, request, include_hidden=ctx.explicit_source_scope)
 
-        rows = []
+        hits = []
         citations = []
         for n, hit in enumerate(result.hits, ctx.citation_offset + 1):
-            row = hit.model_dump(
-                exclude={"raw", "bbox", "document_id", "source_id", "index_id", "drawings", "references"}
+            item = hit.model_dump(
+                exclude={"raw", "bbox", "document_id", "source_id", "index_id", "drawings", "references", "rows"}
             )
-            # The model gets a short marker only. A PCD row belongs to a particular
-            # published index, not to a semantic chunk or its result rank.
-            row["citation"] = f"[{n}]"
+            # One original-page link per displayed unit. Keep every matched row
+            # number without expanding a file into a page of repeated citations.
+            if isinstance(hit, PcdDocumentHit):
+                location = hit.rows[0]
+                item["row_numbers"] = [row.row_no for row in hit.rows]
+                item["outside_range_rows"] = [row.row_no for row in hit.rows if row.outside_range]
+                item["row_no"] = location.row_no
+            else:
+                location = hit
+                if filters.group_by in _FILE_FIELDS:
+                    # The physical row is only a preview anchor. It does not
+                    # own the document's equipment or control references.
+                    item.pop("row_no")
+                    item.pop("outside_range")
+            item["citation"] = f"[{n}]"
             citations.append({
                 "n": n, "chunk_id": None, "source_id": hit.source_id, "source_name": hit.source_name,
-                "heading": f"{hit.code} · 第 {hit.page} 页 · 工况 {hit.row_no}",
-                "snippet": hit.raw, "score": 0,
-                "pcd": hit.model_dump(include={"index_id", "filename", "code", "page", "row_no"}),
+                "heading": f"{hit.code} · 第 {hit.page} 页 · 工况 {location.row_no}",
+                "snippet": location.raw, "score": 0,
+                "pcd": {**hit.model_dump(include={"index_id", "filename", "code", "page"}), "row_no": location.row_no},
             })
-            if filters.drawing or filters.identifier in hit.drawings:
-                row["drawings"] = hit.drawings
-            if filters.item or filters.ref or filters.identifier in hit.references.values():
-                row["references"] = hit.references
-            rows.append(row)
+            if isinstance(hit, PcdFile):
+                if filters.drawing or filters.identifier in hit.drawings:
+                    item["drawings"] = hit.drawings
+                if filters.item or filters.ref or filters.identifier in hit.references.values():
+                    item["references"] = hit.references
+            hits.append(item)
         # The activity preview is bounded. Keep the effective filters ahead of potentially long hits.
         data = {"filters": filters.model_dump(exclude_none=True), **result.model_dump(exclude={"hits", "issues"})}
-        data["page_document_count"] = len({hit.document_id for hit in result.hits})
-        data["hits"] = rows
-        details: dict[str, int | str] = {"section_count": len(rows), "pcd_row_count": result.row_count}
+        if result.group_by in ("document", "row"):
+            data["page_document_count"] = len({hit.document_id for hit in result.hits})
+        elif result.group_by in _FILE_FIELDS:
+            data["value_scope"] = "文件级参数。请引用文件原页，不要标注工况行号。"
+        if result.next_offset is not None:
+            data["pagination"] = "本页已足够回答一般查询。除非用户明确要求翻页、列全或指定更多条数，否则现在就回答。"
+        data["hits"] = hits
+        details: dict[str, int | str] = {"section_count": len(hits), "pcd_row_count": result.row_count}
         # Totals are computed over the full result, not the current page. Preserve
         # ordinary model answers when the user also requested identifiers or details.
         notice = None
         if not result.indexed_documents:
             notice = "所选信源没有已建索引的 PCD 文件，无法判断是否命中。"
         elif _COUNTS_ONLY.search(text) and not re.search("文号|行号|明细|详情|列出|分别|逐条|哪些", text):
-            notice = f"{result.document_count} 份文件，{result.row_count} 行工况。"
+            if result.group_by in ("document", "row"):
+                notice = f"{result.document_count} 份文件，{result.row_count} 行工况。"
+            else:
+                notice = f"共 {result.result_count} 个不同取值。"
         elif not result.row_count:
             notice = "在所选信源已建索引的 PCD 工况中，未找到同时满足全部条件的记录（0 份文件，0 行工况）。"
+        elif not result.result_count:
+            notice = f"匹配 {result.document_count} 份文件、{result.row_count} 行工况，未记录所查参数的取值。"
         if notice:
             if result.incomplete_documents:
                 notice += f"仍有 {result.incomplete_documents} 份文件需要复核，未通过校验的行未计入结果。"

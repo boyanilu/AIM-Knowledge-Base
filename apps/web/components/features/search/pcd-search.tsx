@@ -5,36 +5,48 @@ import { ArrowLeft, ArrowRight, ChevronDown, FileSearch, Loader2, Search } from 
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
-import { PcdOriginal } from "@/components/features/pcd-original";
+import { PcdOriginal, type PcdPreviewTarget } from "@/components/features/pcd-original";
 import { Input } from "@/components/ui/input";
 import { api, ApiError } from "@/lib/api";
-import type { PcdHit, PcdSearchRequest, PcdSearchResponse, Source } from "@/lib/types";
+import type {
+  PcdDocumentHit, PcdGrouping, PcdHit, PcdSearchRequest, PcdSearchResponse, PcdValueHit, Source,
+} from "@/lib/types";
 
 import type { SearchScope } from "./search-provider";
 
 const selectClass = "h-9 w-full min-w-0 rounded-md border border-input bg-card px-2 text-sm text-foreground";
 const labelClass = "flex min-w-0 flex-col gap-1.5 text-xs text-muted-foreground";
 const sides = ["entry", "middle", "exit"] as const;
-const pageSize = 20;
+const pageSize = 10;
 
-function DocumentRows({ rows, preview }: { rows: PcdHit[]; preview: (hit: PcdHit) => void }) {
+type Preview = (hit: PcdPreviewTarget) => void;
+
+function ValueResult({ hit, unit, preview }: { hit: PcdValueHit; unit: string; preview: Preview }) {
   const t = useTranslations("Pcd");
-  const hit = rows[0];
   return (
-    <article className="rounded-lg border bg-card text-sm shadow-soft">
-      <div className="space-y-2 p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="break-all font-mono text-sm font-semibold">{hit.code}</h3>
-          <span className="rounded bg-muted px-1.5 py-0.5 text-xs">{t(hit.revision_state)}</span>
-          {hit.simulated && <span className="text-xs text-muted-foreground">{t("simulated")}</span>}
-          {hit.method === "ocr" && <span className="text-xs text-amber-700 dark:text-amber-400">{t("ocr")}</span>}
-        </div>
-        <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs">
-          <span className="break-all text-muted-foreground">{hit.source_name}</span>
-          <span>{t("fastener")} <strong className="font-mono font-medium">{hit.fastener}</strong></span>
-          <span>{t("device")} <strong className="font-mono font-medium">{hit.device}</strong></span>
-        </div>
+    <article className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-4 text-sm shadow-soft">
+      <div className="min-w-0 space-y-1">
+        <h3 className="break-all font-mono font-semibold">{hit.value}{unit}</h3>
+        <p className="text-xs text-muted-foreground">{t("found", { docs: hit.document_count, rows: hit.row_count })}</p>
       </div>
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span className="break-all">{t("example")} · {hit.source_name} · {hit.code}</span>
+        {hit.simulated && <span>{t("simulated")}</span>}
+        {hit.method === "ocr" && <span className="text-amber-700 dark:text-amber-400">{t("ocr")}</span>}
+        <Button type="button" size="sm" variant="outline" onClick={() => preview(hit)}>
+          <FileSearch />{t("location", { page: hit.page, row: hit.row_no })}
+        </Button>
+      </div>
+      {hit.outside_range && <p className="w-full text-xs text-amber-700 dark:text-amber-400">{t("range")}</p>}
+    </article>
+  );
+}
+
+function DocumentRows({ hit, preview }: { hit: PcdDocumentHit | PcdHit; preview: Preview }) {
+  const t = useTranslations("Pcd");
+  const rows = "rows" in hit ? hit.rows : [hit];
+  const details = (
+    <>
       {rows.map((row) => (
         <div key={row.row_no} className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3">
           <div className="flex min-w-0 basis-full flex-wrap items-center gap-2 sm:flex-1">
@@ -52,13 +64,45 @@ function DocumentRows({ rows, preview }: { rows: PcdHit[]; preview: (hit: PcdHit
             <div className="text-[11px] text-muted-foreground">{t("total")}</div>
             <span className="font-mono font-medium">{row.total_mm} mm</span>
           </div>
-          <Button type="button" size="sm" variant="outline" onClick={() => preview(row)}>
+          <Button type="button" size="sm" variant="outline" onClick={() => preview({ ...hit, ...row })}>
             <FileSearch />
-            {t("location", { page: row.page, row: row.row_no })}
+            {t("location", { page: hit.page, row: row.row_no })}
           </Button>
           {row.outside_range && <p className="w-full text-xs text-amber-700 dark:text-amber-400">{t("range")}</p>}
         </div>
       ))}
+    </>
+  );
+  return (
+    <article className="rounded-lg border bg-card text-sm shadow-soft">
+      <div className="space-y-2 p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="break-all font-mono text-sm font-semibold">{hit.code}</h3>
+          <span className="rounded bg-muted px-1.5 py-0.5 text-xs">{t(hit.revision_state)}</span>
+          {hit.simulated && <span className="text-xs text-muted-foreground">{t("simulated")}</span>}
+          {hit.method === "ocr" && <span className="text-xs text-amber-700 dark:text-amber-400">{t("ocr")}</span>}
+        </div>
+        <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs">
+          <span className="break-all text-muted-foreground">{hit.source_name}</span>
+          <span>{t("fastener")} <strong className="font-mono font-medium">{hit.fastener}</strong></span>
+          <span>{t("device")} <strong className="font-mono font-medium">{hit.device}</strong></span>
+        </div>
+      </div>
+      {"rows" in hit ? (
+        <details className="group border-t">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-xs">
+            <span className="font-medium">{t("matchedRows", { count: rows.length })}</span>
+            <span className="min-w-0 break-words text-muted-foreground">{t("rowNo")} {rows.map(r => r.row_no).join(", ")}</span>
+            {rows.some(row => row.outside_range) && (
+              <span className="text-amber-700 dark:text-amber-400">{t("reviewRange")}</span>
+            )}
+            <span className="ml-auto flex items-center gap-1 text-primary">
+              {t("rowDetails")}<ChevronDown className="size-3.5 group-open:rotate-180" />
+            </span>
+          </summary>
+          {details}
+        </details>
+      ) : details}
       <details className="border-t px-4 py-2 text-xs text-muted-foreground">
         <summary className="cursor-pointer py-1">{t("refs")}</summary>
         <p className="my-2 break-words">{hit.drawings.join(" · ")}</p>
@@ -141,7 +185,7 @@ export function PcdSearch({ initialIdentifier, scope, sources, onBack }: Props) 
   const [error, setError] = React.useState("");
   const [result, setResult] = React.useState<PcdSearchResponse | null>(null);
   const [offset, setOffset] = React.useState(0);
-  const [preview, setPreview] = React.useState<PcdHit | null>(null);
+  const [preview, setPreview] = React.useState<PcdPreviewTarget | null>(null);
   const request = React.useRef<AbortController | null>(null);
   const form = React.useRef<HTMLFormElement>(null);
   const list = React.useRef<HTMLDivElement>(null);
@@ -186,11 +230,16 @@ export function PcdSearch({ initialIdentifier, scope, sources, onBack }: Props) 
     }
   }
 
-  const groups = new Map<string, PcdHit[]>();
-  for (const hit of result?.hits ?? []) {
-    if (!groups.has(hit.index_id)) groups.set(hit.index_id, []);
-    groups.get(hit.index_id)!.push(hit);
-  }
+  const parameters: Record<Exclude<PcdGrouping, "document" | "row">, string> = {
+    device: t("device"), fastener: t("fastener"), revision: t("revisionValue"), drawing: t("drawing"),
+    item: t("item"), ref: t("ref"), layer_count: t("count"), material: t("material"),
+    entry: t("materialLabel", { side: t("entry") }), middle: t("materialLabel", { side: t("middle") }),
+    exit: t("materialLabel", { side: t("exit") }), thickness_mm: t("layerThickness"),
+    entry_mm: t("thicknessLabel", { side: t("entry") }), middle_mm: t("thicknessLabel", { side: t("middle") }),
+    exit_mm: t("thicknessLabel", { side: t("exit") }), total_mm: t("total"),
+  };
+  const parameter = result && result.group_by !== "document" && result.group_by !== "row"
+    ? parameters[result.group_by] : null;
 
   return (
     <div data-pcd-search className="mx-auto flex w-full max-w-4xl flex-col gap-5">
@@ -212,7 +261,7 @@ export function PcdSearch({ initialIdentifier, scope, sources, onBack }: Props) 
         onSubmit={(e) => { e.preventDefault(); void submit(); }}
         className="space-y-4 rounded-lg border bg-card p-4 shadow-soft"
       >
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
           <label className={labelClass}>
             {t("source")}
             <select name="source" className={selectClass} value={selection} onChange={(e) => setSelection(e.target.value)}>
@@ -229,6 +278,18 @@ export function PcdSearch({ initialIdentifier, scope, sources, onBack }: Props) 
               autoFocus name="identifier" value={identifier} onChange={(e) => setIdentifier(e.target.value)} maxLength={128}
               placeholder={t("placeholder")} className="text-foreground"
             />
+          </label>
+          <label className={labelClass}>
+            {t("groupBy")}
+            <select name="group_by" className={selectClass}>
+              <option value="document">{t("documents")}</option>
+              <option value="row">{t("rowDetails")}</option>
+              <optgroup label={t("distinctValues")}>
+                {Object.entries(parameters).map(([field, label]) =>
+                  <option key={field} value={field}>{label}</option>
+                )}
+              </optgroup>
+            </select>
           </label>
         </div>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -308,7 +369,10 @@ export function PcdSearch({ initialIdentifier, scope, sources, onBack }: Props) 
         {result && (
           <>
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="text-sm font-semibold">{t("found", { docs: result.document_count, rows: result.row_count })}</h2>
+              <h2 className="text-sm font-semibold">
+                {parameter && <>{t("valueCount", { field: parameter, count: result.result_count })} · </>}
+                {t("found", { docs: result.document_count, rows: result.row_count })}
+              </h2>
               <span className="text-xs text-muted-foreground">{t("indexed", { count: result.indexed_documents })}</span>
             </div>
             {result.incomplete_documents > 0 && (
@@ -328,19 +392,23 @@ export function PcdSearch({ initialIdentifier, scope, sources, onBack }: Props) 
             )}
             {!result.hits.length && (
               <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-                {result.indexed_documents ? t("empty") : t("noIndex")}
+                {!result.indexed_documents ? t("noIndex") : parameter && result.row_count ? t("noValues") : t("empty")}
               </p>
             )}
-            {Array.from(groups, ([id, rows]) => <DocumentRows key={id} rows={rows} preview={setPreview} />)}
+            {result.hits.map(hit => "value" in hit ? (
+              <ValueResult key={hit.value} hit={hit} preview={setPreview} unit={result.group_by.endsWith("_mm") ? " mm" : ""} />
+            ) : (
+              <DocumentRows key={"rows" in hit ? hit.index_id : `${hit.index_id}:${hit.row_no}`} hit={hit} preview={setPreview} />
+            ))}
             {(offset > 0 || result.next_offset !== null) && (
               <div className="flex items-center justify-center gap-3">
                 <Button size="sm" variant="outline" disabled={busy || offset === 0} onClick={() => void submit(offset - pageSize)}>
                   {t("previous")}
                 </Button>
-                <span className="text-xs">{offset / pageSize + 1} / {Math.ceil(result.row_count / pageSize)}</span>
+                <span className="text-xs">{offset / pageSize + 1} / {Math.ceil(result.result_count / pageSize)}</span>
                 <Button
                   size="sm" variant="outline" disabled={busy || result.next_offset === null}
-                  onClick={() => void submit(offset + pageSize)}
+                  onClick={() => { if (result.next_offset !== null) void submit(result.next_offset); }}
                 >
                   {t("next")}
                 </Button>

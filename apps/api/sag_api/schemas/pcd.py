@@ -9,6 +9,10 @@ from sag_api.parsing.pcd import identifier, microns
 Key = Annotated[str, AfterValidator(identifier), StringConstraints(min_length=1, max_length=128, pattern=r"^[^\x00]+$")]
 Id = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
 Revision = Literal["current", "historical", "unknown"]
+PcdGrouping = Literal[
+    "document", "row", "device", "fastener", "revision", "drawing", "item", "ref", "layer_count",
+    "material", "entry", "middle", "exit", "thickness_mm", "entry_mm", "middle_mm", "exit_mm", "total_mm",
+]
 
 
 class PcdFilters(BaseModel):
@@ -33,8 +37,12 @@ class PcdFilters(BaseModel):
     exit: Key | None = Field(None, description="出刀侧材料牌号")
     exit_mm: str | None = None
     total_mm: str | None = None
-    offset: int = Field(0, ge=0, le=10_000_000)
-    page_size: int = Field(20, ge=1, le=100)
+    group_by: PcdGrouping = Field(
+        "document", description="默认按文件返回。明确要求工况明细用 row，询问某一参数有哪些取值时填该字段名。"
+        "material 和 thickness_mm 跨层去重。用作筛选的参数不改变返回单位。"
+    )
+    offset: int = Field(0, ge=0, le=10_000_000, description="按 group_by 指定的单位跳过的结果数")
+    page_size: int = Field(10, ge=1, le=100)
 
     @model_validator(mode="after")
     def check_layers(self) -> Self:
@@ -78,7 +86,7 @@ class PcdLayer(BaseModel):
     thickness_mm: str
 
 
-class PcdHit(BaseModel):
+class PcdOrigin(BaseModel):
     index_id: str
     source_id: str
     source_name: str
@@ -89,17 +97,42 @@ class PcdHit(BaseModel):
     revision_state: Revision
     simulated: bool
     method: Literal["text", "ocr"]
-    outside_range: bool
+    page: int = 1
+
+
+class PcdFile(PcdOrigin):
     fastener: str
     device: str
     drawings: list[str]
     references: dict[str, str]
-    layers: list[PcdLayer]
-    total_mm: str
-    page: int = 1
+
+
+class PcdLocation(BaseModel):
     row_no: int
+    outside_range: bool
     raw: str
     bbox: tuple[float, float, float, float] | None
+
+
+class PcdRow(PcdLocation):
+    layers: list[PcdLayer]
+    total_mm: str
+
+
+class PcdDocumentHit(PcdFile):
+    rows: list[PcdRow] = Field(min_length=1, description="该发布文件内所有满足查询条件的工况，按原行号排列")
+
+
+class PcdHit(PcdFile, PcdRow):
+    """One physical row in the explicit detail view."""
+
+
+class PcdValueHit(PcdOrigin, PcdLocation):
+    """Counts for a distinct value, with one matching source row as an example."""
+
+    value: str
+    document_count: int
+    row_count: int
 
 
 class PcdIssue(BaseModel):
@@ -114,5 +147,7 @@ class PcdSearchResponse(BaseModel):
     issues: list[PcdIssue]
     document_count: int
     row_count: int
-    hits: list[PcdHit]
+    group_by: PcdGrouping
+    result_count: int
+    hits: list[PcdDocumentHit | PcdHit | PcdValueHit]
     next_offset: int | None

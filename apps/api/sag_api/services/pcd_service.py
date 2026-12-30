@@ -6,8 +6,9 @@ import asyncio
 import hashlib
 from io import BytesIO
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import case, delete, func, or_, select, union, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, NotFoundError, ValidationError
@@ -16,13 +17,16 @@ from sag_api.db.models import Document, Job, Source
 from sag_api.db.models.pcd import PcdCondition, PcdIndex, PcdReference
 from sag_api.parsing.pcd import Sheet, extract_sheet, identifier, microns, page_image
 from sag_api.schemas.pcd import (
+    PcdDocumentHit,
     PcdHit,
     PcdIndexRequest,
     PcdIndexResponse,
     PcdIssue,
     PcdLayer,
+    PcdRow,
     PcdSearchRequest,
     PcdSearchResponse,
+    PcdValueHit,
 )
 from sag_api.services.document_image_artifacts import publication_artifacts, read_publication_markdown
 from sag_api.services.source_version_files import publication_file_paths
@@ -263,12 +267,8 @@ def _mm(um: int) -> str:
     return f"{um // 1000}.{um % 1000:03d}".rstrip("0").rstrip(".")
 
 
-def _hit(index: PcdIndex, row: PcdCondition, filename: str, source: str, refs: list[PcdReference]) -> PcdHit:
-    references = {r.item: r.identifier for r in refs if r.item}
-    if len(references) != sum(bool(r.item) for r in refs):
-        # Earlier indexes could contain two identifiers for the same control.
-        raise ConflictError(f"《{filename}》同一控制项存在不同引用号，请补建 PCD 索引后复核。")
-    return PcdHit(
+def _origin(index: PcdIndex, filename: str, source: str) -> dict:
+    return dict(
         index_id=index.id,
         source_id=index.source_id,
         source_name=source,
@@ -279,21 +279,157 @@ def _hit(index: PcdIndex, row: PcdCondition, filename: str, source: str, refs: l
         revision_state=index.revision_state,
         simulated=index.simulated,
         method=index.method,
-        outside_range=row.outside_range,
-        fastener=index.fastener,
-        device=index.device,
-        drawings=sorted(r.identifier for r in refs if not r.item),
-        references=references,
+    )
+
+
+def _location(row: PcdCondition) -> dict:
+    return dict(row_no=row.row_no, raw=row.raw, bbox=row.bbox, outside_range=row.outside_range)
+
+
+def _row(row: PcdCondition) -> PcdRow:
+    return PcdRow(
+        **_location(row),
         layers=[
             PcdLayer(side=side, material=material, thickness_mm=_mm(getattr(row, f"{side}_um")))
             for side in ("entry", "middle", "exit")
             if (material := getattr(row, side))
         ],
         total_mm=_mm(row.total_um),
-        row_no=row.row_no,
-        raw=row.raw,
-        bbox=row.bbox,
     )
+
+
+def _parameter_rows(match, query: PcdSearchRequest):
+    """One occurrence per (value, published index, physical row), even for repeated layers or references."""
+    field = query.group_by
+    keys = (PcdIndex.id.label("index_id"), PcdCondition.row_no)
+    if field in ("material", "thickness_mm"):
+        suffix = "_um" if field == "thickness_mm" else ""
+        columns = [getattr(PcdCondition, side + suffix) for side in ("entry", "middle", "exit")]
+        return union(*(
+            match.with_only_columns(*keys, column.label("value")).where(column.is_not(None))
+            for column in columns
+        ))
+    if field in ("drawing", "item", "ref"):
+        # Keep the filter's correlated EXISTS independent of the projected control.
+        ref = aliased(PcdReference)
+        match = match.join(ref, ref.index_id == PcdIndex.id)
+        if field == "drawing":
+            match = match.where(ref.item == "")
+            if query.drawing:
+                match = match.where(ref.identifier == query.drawing)
+        else:
+            match = match.where(ref.item != "")
+            if query.item:
+                match = match.where(ref.item == query.item)
+            if query.ref:
+                match = match.where(ref.identifier == query.ref)
+            elif query.identifier and field == "item":
+                # A generic identifier can also be a standard number. When
+                # that is the match, only return controls citing that number.
+                match = match.where(or_(
+                    ref.identifier == query.identifier,
+                    ~_reference(PcdReference.item != "", PcdReference.identifier == query.identifier),
+                ))
+        column = ref.item if field == "item" else ref.identifier
+        return match.with_only_columns(*keys, column.label("value")).distinct()
+    if field == "layer_count":
+        column = case((PcdCondition.middle.is_(None), 2), else_=3)
+    elif field in ("device", "fastener", "revision"):
+        column = getattr(PcdIndex, field)
+        match = match.where(column != "")
+    else:
+        column = getattr(PcdCondition, field.replace("_mm", "_um"))
+    return match.with_only_columns(*keys, column.label("value")).where(column.is_not(None))
+
+
+async def _parameter_page(session: AsyncSession, match, query: PcdSearchRequest):
+    if query.group_by in ("item", "ref"):
+        # Legacy indexes can contain ambiguous references. Check the full
+        # control before a ref filter or DISTINCT masks the conflict.
+        conflict = await session.scalar(
+            select(PcdReference.index_id)
+            .where(PcdReference.item != "", PcdReference.index_id.in_(match.with_only_columns(PcdIndex.id)))
+            .group_by(PcdReference.index_id, PcdReference.item).having(func.count() > 1).limit(1)
+        )
+        if conflict:
+            raise ConflictError("同一控制项存在不同引用号，请补建 PCD 索引后复核。")
+    occurrences = _parameter_rows(match, query).cte("occurrences")
+    values = occurrences.c
+    total = await session.scalar(select(func.count(func.distinct(values.value))))
+    page = (
+        select(
+            values.value, func.count(func.distinct(values.index_id)).label("docs"), func.count().label("rows"),
+            func.min(values.index_id).label("sample_id"),
+        )
+        .group_by(values.value).order_by(values.value).offset(query.offset).limit(query.page_size)
+        .cte("value_page")
+    )
+    # The row number must come from the selected index and match the value.
+    sample_row = (
+        select(func.min(values.row_no))
+        .where(values.index_id == page.c.sample_id, values.value == page.c.value)
+        .correlate(page).scalar_subquery()
+    )
+    statement = (
+        match.join(page, page.c.sample_id == PcdIndex.id)
+        .where(PcdCondition.row_no == sample_row)
+        .add_columns(page.c.value, page.c.docs, page.c.rows)
+        .order_by(page.c.value)
+    )
+    results = (await session.execute(statement)).all()
+    hits = [
+        PcdValueHit(
+            **_origin(index, filename, source), **_location(row),
+            value=_mm(value) if query.group_by.endswith("_mm") else str(value),
+            document_count=docs, row_count=rows,
+        )
+        for index, row, filename, source, value, docs, rows in results
+    ]
+    return total, hits
+
+
+async def _file_page(session: AsyncSession, match, query: PcdSearchRequest, scope):
+    order = (PcdIndex.code, PcdIndex.document_id)
+    if query.group_by == "document":
+        # Page unique publications before loading their rows. Equal codes in
+        # different documents or sources must not collapse into one result.
+        page = (
+            match.with_only_columns(PcdIndex.id, *order).distinct().order_by(*order)
+            .offset(query.offset).limit(query.page_size).subquery()
+        )
+        statement = match.join(page, page.c.id == PcdIndex.id).order_by(*order, PcdCondition.row_no)
+    else:
+        statement = match.order_by(*order, PcdCondition.row_no).offset(query.offset).limit(query.page_size)
+    results = (await session.execute(statement)).all()
+    refs: dict[str, list[PcdReference]] = {r.id: [] for r, *_ in results}
+    if not refs:
+        return []
+    for ref in await session.scalars(
+        select(PcdReference).where(PcdReference.index_id.in_(list(refs))).order_by(PcdReference.item)
+    ):
+        refs[ref.index_id].append(ref)
+    # A publication can change while the references are loaded.
+    valid = await session.scalars(_published(PcdIndex.id, scope=scope).where(PcdIndex.id.in_(list(refs))))
+    if set(valid) != refs.keys():
+        raise ConflictError("PCD 已更新，请重新查询")
+    hits = []
+    for index, row, filename, source in results:
+        if query.group_by == "document" and hits and hits[-1].index_id == index.id:
+            hits[-1].rows.append(_row(row))
+            continue
+        items = refs[index.id]
+        references = {r.item: r.identifier for r in items if r.item}
+        if len(references) != sum(bool(r.item) for r in items):
+            raise ConflictError(f"《{filename}》同一控制项存在不同引用号，请补建 PCD 索引后复核。")
+        file = dict(
+            **_origin(index, filename, source), fastener=index.fastener, device=index.device,
+            drawings=sorted(r.identifier for r in items if not r.item), references=references,
+        )
+        if query.group_by == "document":
+            hits.append(PcdDocumentHit(**file, rows=[_row(row)]))
+        else:
+            hits.append(PcdHit(**file, **_row(row).model_dump()))
+    return hits
 
 
 async def search_pcd(
@@ -339,24 +475,11 @@ async def search_pcd(
             )
         )
     ).one()
-    results = (
-        await session.execute(
-            match.order_by(PcdIndex.code, PcdIndex.document_id, PcdCondition.row_no)
-            .offset(query.offset)
-            .limit(query.page_size)
-        )
-    ).all()
-    refs: dict[str, list[PcdReference]] = {r.id: [] for r, *_ in results}
-    if refs:
-        for ref in await session.scalars(
-            select(PcdReference).where(PcdReference.index_id.in_(list(refs))).order_by(PcdReference.item)
-        ):
-            refs[ref.index_id].append(ref)
-        # A publication can change while the references are loaded.
-        valid = await session.scalars(_published(PcdIndex.id, scope=scope).where(PcdIndex.id.in_(list(refs))))
-        if set(valid) != refs.keys():
-            raise ConflictError("PCD 已更新，请重新查询")
-    hits = [_hit(*result, refs[result[0].id]) for result in results]
+    if query.group_by in ("document", "row"):
+        total = documents if query.group_by == "document" else count
+        hits = await _file_page(session, match, query, scope)
+    else:
+        total, hits = await _parameter_page(session, match, query)
     end = query.offset + len(hits)
     return PcdSearchResponse(
         indexed_documents=indexed,
@@ -364,8 +487,10 @@ async def search_pcd(
         issues=issues,
         document_count=documents,
         row_count=count,
+        group_by=query.group_by,
+        result_count=total,
         hits=hits,
-        next_offset=end if hits and end < count else None,
+        next_offset=end if hits and end < total else None,
     )
 
 

@@ -14,7 +14,7 @@ import { renderPersonalHuman, type SearchDisplayOptions } from "../human.js";
 import { documentStatus, getDocument, listDocuments, selectDocumentSource } from "../knowledge/document.js";
 import { milliseconds } from "../knowledge/jobs.js";
 import { getEntityContext, grep, outline, read } from "../knowledge/operations.js";
-import { pcdFilters, searchPcd } from "../knowledge/pcd.js";
+import { pcdFilters, pcdGroups, searchPcd } from "../knowledge/pcd.js";
 import { selectedEdition } from "../profile/discovery.js";
 import { readImage } from "../knowledge/read-image.js";
 import { MAX_IMAGE_MIB } from "../knowledge/local-api.js";
@@ -691,6 +691,7 @@ export function registerPersonalSagCommands(
       .option("--entry <material>").option("--entry-mm <mm>")
       .option("--middle <material>").option("--middle-mm <mm>")
       .option("--exit <material>").option("--exit-mm <mm>").option("--total-mm <mm>")
+      .addOption(new Option("--group-by <unit>", "Page by document (default), row or distinct parameter").choices(pcdGroups))
       .option("--page-size <number>", "Results per page (1-100)").option("--offset <number>", "Previous next_offset")
       .action(async (identifier: string | undefined, options: Record<string, string | string[]>) => {
         const filters = pcdFilters(identifier, options);

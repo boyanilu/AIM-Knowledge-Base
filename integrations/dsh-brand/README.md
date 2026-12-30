@@ -30,7 +30,23 @@ dsh plugin --profile web add ./integrations/dsh-brand/artifacts/a/aimlab-dsh-bra
 
 **切换界面会保留当前知识库连接和会话。** 同一个 profile 只需一份 [AIM 知识库插件](../dsh-kg/README.md)和可选的[无联网搜索预设](../dsh-no-web-search-preset/README.md)。涉及不同甲方数据时，使用下方的独立启动方式，或分别配置各自的 `DSH_HOME` 和后端。请在提问前核对知识库连接。
 
-新增甲方只需准备 [版本配置](../../docs/edition-implementation-plan.md#从配置到运行进程)。包名、配置行 ID 和浏览器模块名按版本 ID 生成。修改智能体名称后仍可按相同包名升级。若包版本号没有变化，请从新路径安装，避免复用旧内容。
+新增甲方只需准备 [版本配置](../../docs/edition-implementation-plan.md#从配置到运行进程)。包名、配置行 ID 和浏览器模块名按版本 ID 生成。修改智能体名称或问答技能后仍可按相同包名升级。若包版本号没有变化，请从新路径安装，避免复用旧内容。
+
+## 按甲方加载问答技能
+
+在桌面端和 Web 中启用一个版本的品牌包，配合知识库插件使用。新会话可直接提问，也可输入 `/kg-knowledge-qa` 加问题。构建时只合入对应版本的专属内容和[通用检索与引用规则](../../skills/kg-knowledge-qa/SKILL.md)。
+
+| 版本 | 技能内容 | 示例 |
+| --- | --- | --- |
+| [A 版](../../editions/a/skills/kg-knowledge-qa/SKILL.md) | 火箭结构设计，核对载荷工况、材料取值、公式与计算依据 | 手册给出的公式适用于哪些边界条件？ |
+| [B 版](../../editions/b/skills/kg-knowledge-qa/SKILL.md) | 飞机制造工艺，区分 PCD 工况检索和 CPS 标准正文 | 只查 CPS2010，能确定窝径上下限吗？ |
+| default 或没有专属文件的版本 | 通用知识库问答 | 比较两份资料的说法并列出出处。 |
+
+切换时先停用旧品牌，再启用目标品牌并新建会话。可在技能列表中核对 `kg-knowledge-qa` 的英文说明。切换不会改变知识库连接或授予工具权限。按版本启动时，和 `AIM_EDITION_ID` 不一致的品牌跳过注册。PCD 精确查询仍需连接已启用该功能的 B 版。
+
+项目目录下的 `.dsh/skills`、`.agents/skills` 中的同名技能优先于品牌包，品牌包优先于用户目录的同名技能。升级时请留意项目中的旧副本。插件停用后，DSH 会卸载它注册的技能，保留用户文件。
+
+新增专属规则时，在 `editions/<id>/skills/kg-knowledge-qa/SKILL.md` 中沿用现有的两行元数据格式。保持名称不变，用单行英文 `description` 描述适用范围和触发条件，正文只写该甲方的规则。执行上方构建命令后，安装包的 `skills/kg-knowledge-qa/SKILL.md` 包含完整技能。不要在技能中写入客户原文、信源 ID 或连接信息。
 
 ## 在开发环境中按版本启动
 

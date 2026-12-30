@@ -108,7 +108,16 @@ async function applyLocal(ctx: Context, config: ResolvedLocalConfig, connection:
       ctx.tools.register(createPcdTool(manager, config, cite))
       ctx.systemPrompt.section({
         name: 'tool:dsh-kg:pcd', order: 113,
-        text: 'Use kg_search_pcd for PCD and drilling/riveting conditions. Report document_count and row_count for all matches, then a compact sample from one page. Do not fetch other pages unless explicitly requested. For more, keep filters and use next_offset. Include the document code with revision, page and row. Link each row in place as [第 3 行](citation_href) using its exact returned path. Never invent links. Distinguish simulations from originals and flag incomplete indexes.',
+        text: [
+          'Use kg_search_pcd for PCD files and their drilling/riveting conditions. Resolve source_ids with kg_list_sources. Keep simulations and originals separate.',
+          'For CPS requirements use kg_search and kg_read on the specified standard itself, even for questions about fasteners or equipment.',
+          'Check the source filename, scope and clause. A reference list is not an inventory. Report conflicting language versions side by side without choosing a limit unless the source resolves it.',
+          'Default to one item per file with code, row_numbers and one original-page link. Filtering by a device still returns documents.',
+          'Use group_by=row only for explicit row details. For one parameter, group by that field even with row_no (e.g. device for 设备有哪些, total_mm for 第4行总厚度).',
+          'Report result_count distinct values, each with its own example. Never sum overlapping counts. Use document_count and row_count for overall totals.',
+          'Link each item with its exact citation_href pointing at row_no. File-level references are not row-specific. Flag incomplete indexes, OCR and outliers for review without ruling on validity.',
+          'Stop after one page unless the user requests more. Keep filters and grouping with next_offset.',
+        ].join(' '),
       })
     }
     yield () => undefined

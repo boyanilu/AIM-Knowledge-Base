@@ -45,17 +45,19 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 ```sh
 node scripts/edition.mjs dsh-kg b -- pcd --source-id SOURCE_ID --identifier PCD-T1-FX5-RI-07-001-B
 node scripts/edition.mjs dsh-kg b -- pcd --source-id SOURCE_ID --device R-020-L01 --layer-count 2 --entry-mm 1.8 --exit-mm 1.6
+node scripts/edition.mjs dsh-kg b -- pcd --source-id SOURCE_ID --device R-020-L01 --group-by row
+node scripts/edition.mjs dsh-kg b -- pcd --source-id SOURCE_ID --device R-020-L01 --group-by total_mm
 ```
 
-多次传入 `--source-id` 可限定多个信源。每次查询的全部条件须匹配同一工况行，默认每页 10 行。继续翻页时保留条件并使用结果的 `next_offset` 作为 `--offset`。请区分模拟资料、原件和待复核行，引用编号不能代替标准条款原文。常规问答仍使用 `kg_search`。
+多次传入 `--source-id` 可限定多个信源。全部条件须匹配同一工况行，默认每页 10 份文件，每份列出匹配的 `row_numbers`。明确查工况明细时用 `--group-by row`，查单项参数时按字段去重，例如 `--group-by total_mm`。翻页时保留条件和分组，使用 `next_offset` 作为 `--offset`。返回字段见 [PCD 精确检索](../../docs/pcd-search.md)。请区分模拟资料、原件和待复核行。查 CPS 条款时在指定标准信源中用 `kg_search` 和 `kg_read` 核对正文。
 
-在支持 PCD 工况预览的本地 AIM 中，DSH 对话里的 `kg_search_pcd` 为命中行提供当前会话的 `citation_href`。点击引用可打开对应版本的原页，有坐标时会标出该行。命中较多时可展示部分工况和链接。若文档已重新发布或信源不可见，请重新查询。独立 CLI 输出保留文号、页码和行号，不生成会话链接。
+在支持 PCD 工况预览的本地 AIM 中，DSH 对话里的 `kg_search_pcd` 为每项提供当前会话的 `citation_href`。文件链接指向首个匹配行，工况链接指向该行，参数链接指向一个实际出处。有坐标时会标出该行。若文档已重新发布或信源不可见，请重新查询。独立 CLI 输出保留文号、页码和行号，不生成会话链接。
 
 ## 安装问答 skill
 
-`skills/kg-knowledge-qa/` 是配套的问答 skill，约定检索范围、证据取舍、引用编号和图片处理方式，减少会话中的试探性检索。dsh 会扫描项目根目录的 `.dsh/skills/`、`~/.dsh/skills/`（或 `$DSH_HOME/skills/`）以及 `~/.agents/skills/`，每个 skill 使用 `<name>/SKILL.md` 形式。
+使用[按甲方构建的品牌包](../dsh-brand/README.md#按甲方加载问答技能)时，DSH 会自动注册该版本的 `kg-knowledge-qa`，无需手动复制。项目中的同名技能会优先加载。
 
-在仓库根目录安装到当前项目：
+单独使用知识库插件时，可在仓库根目录安装通用问答技能到当前项目，获得检索、引用和图片处理规则。
 
 ```sh
 mkdir -p .dsh/skills
