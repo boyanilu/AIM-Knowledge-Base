@@ -6,7 +6,7 @@
 
 | 版本配置 | Web 和桌面 | DSH 智能体 | 可选功能 |
 | --- | --- | --- | --- |
-| [a](../editions/a/profile.json) | 火箭结构设计知识库 | 火箭设计智能体 | 公共功能 |
+| [a](../editions/a/profile.json) | 火箭结构设计知识库 | 火箭结构设计智能体 | 公共功能 |
 | [b](../editions/b/profile.json) | 飞机制造工艺知识库 | 钻铆工艺智能体 | 公共功能及 [PCD](pcd-search.md) |
 | [default](../editions/default/profile.json) | AIM 知识库 | AIDesigner | 公共功能 |
 

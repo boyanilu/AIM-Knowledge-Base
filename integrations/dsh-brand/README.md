@@ -14,9 +14,9 @@ node scripts/edition.mjs build default --dsh
 
 | DSH 插件页名称 | 包名 | `integrations/dsh-brand/artifacts/` 下的文件 |
 | --- | --- | --- |
-| 火箭设计智能体界面 · a | `@aimlab/dsh-brand-a` | `a/aimlab-dsh-brand-a-0.1.4.tgz` |
-| 钻铆工艺智能体界面 · b | `@aimlab/dsh-brand-b` | `b/aimlab-dsh-brand-b-0.1.4.tgz` |
-| AIDesigner界面 · default | `@aimlab/dsh-brand-default` | `default/aimlab-dsh-brand-default-0.1.4.tgz` |
+| 火箭结构设计智能体界面 | `@aimlab/dsh-brand-a` | `a/aimlab-dsh-brand-a-0.1.4.tgz` |
+| 钻铆工艺智能体界面 | `@aimlab/dsh-brand-b` | `b/aimlab-dsh-brand-b-0.1.4.tgz` |
+| AIDesigner界面 | `@aimlab/dsh-brand-default` | `default/aimlab-dsh-brand-default-0.1.4.tgz` |
 
 1. 在 DSH 桌面端或 Web 的 **插件 → 添加插件** 中，逐个添加上述文件的绝对路径。将安装包留在稳定的位置。桌面端和 Web 分别管理自己的插件列表。
 2. 在 **插件 → 已安装** 中，打开当前品牌包，点击详情顶部的 **停用插件**。若已启用普通包 `@aimlab/dsh-brand`，也将它停用。然后打开目标品牌包，点击 **启用插件**。停用会保留安装包，之后可以再切回来。
@@ -65,7 +65,7 @@ node scripts/edition.mjs dev a --dsh
 
 ## 手动安装普通包
 
-普通包保留原来的品牌和包名。使用 DSH 0.3 的用户可继续使用品牌插件 `0.1.3`，升级 DSH 后再安装新版。
+普通包 `@aimlab/dsh-brand` 的侧边栏显示「火箭结构设计智能体」。使用 DSH 0.3 的用户可继续使用品牌插件 `0.1.3`，升级 DSH 后再安装新版。
 
 从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `aimlab-dsh-brand-*.tgz`，在下载目录执行 `dsh plugin --profile web add ./aimlab-dsh-brand-0.1.4.tgz`。请按实际文件名调整版本号。
 
@@ -84,7 +84,7 @@ dsh plugin --profile web add ./artifacts/aimlab-dsh-brand-0.1.4.tgz
 
 界面文本与图标随包提供。开发者调整普通包时可修改以下文件。
 
-- 在 `client.js` 中通过 `AGENT`、`MARK_LABEL` 和 `SLOGAN` 设置智能体名称、图标替代文本和首页标语。
+- 在 `client.js` 中通过 `AGENT` 和 `SLOGAN` 设置智能体名称和首页标语。图标替代文本跟随智能体名称。
 - 在 `client.js` 中通过 `EMBLEM` 内联 PNG 图像。`npm test` 会校验其内容与 `icon.png` 一致。
 - 在 `locale/zh.json` 和 `locale/en.json` 中设置「插件」页的标题和描述。
 

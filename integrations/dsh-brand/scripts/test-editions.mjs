@@ -26,7 +26,8 @@ test("the bundle renders only its selected copy and icon, including literal JS r
   assert.deepEqual(readFileSync(join(stage, "icon.png")), icon);
   assert.doesNotMatch(readFileSync(join(stage, "client.js"), "utf8"), /火箭|结构设计/);
   assert.equal(JSON.parse(readFileSync(join(stage, "package.json"), "utf8")).name, "@aimlab/dsh-brand-sample");
-  assert.equal(JSON.parse(readFileSync(join(stage, "locale", "zh.json"), "utf8")).meta.title, agent + "界面 · sample");
+  assert.equal(JSON.parse(readFileSync(join(stage, "locale", "zh.json"), "utf8")).meta.title, agent + "界面");
+  assert.equal(JSON.parse(readFileSync(join(stage, "locale", "en.json"), "utf8")).meta.title, agent + " interface");
   assert.deepEqual(readSkill(join(stage, skillPath)), readSkill(join(import.meta.dirname, "../../..", skillPath)));
 });
 
