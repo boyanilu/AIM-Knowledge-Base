@@ -2,6 +2,13 @@ import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import type { AnswerFigures } from './answer-figures.js'
 
+// A space in ". /" makes Markdown treat the whole link as plain text. Match
+// it before isolated markers so its label cannot be linked a second time.
+const math = /\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$|\$[^$\n]+\$/u
+const spacedLink = /(?<![!\\[])\[(?<label>(?:\[[1-9]\d*\])?[^[\]\r\n|]*)\]\(\.[ \t]+(?<path>\/\.aim-citations\/c_[\w-]{22}\.aimref)\)/u
+const marker = /(?<![!\\[])\[(?<number>[1-9]\d*)\](?!\])/u
+const tokens = new RegExp([math.source, spacedLink.source, marker.source].join('|'), 'gu')
+
 // Plain source rows may be bullets or separate lines in one paragraph.
 // Never pull another marker, a table cell or adjacent markup into the link.
 function sourceEnd(text: string, start: number, end: number, nodeEnd: number): number {
@@ -18,19 +25,23 @@ function completeLinks(text: string, available: ReadonlySet<string>) {
   const tree = fromMarkdown(text)
   const targets = new Map<string, string | null>()
   let hasCitation = false
-  const markers: { number: string; start: number; end: number }[] = []
+  type Edit = { start: number; end: number } & ({ number: string } | { label: string; href: string })
+  const edits: Edit[] = []
   type Node = typeof tree | typeof tree.children[number]
+
+  function remember(label: string, href: string) {
+    if (available.has(href)) hasCitation = true
+    const number = /^\[([1-9]\d*)\](?!\[)/u.exec(label)?.[1] ?? /^([1-9]\d*)$/u.exec(label)?.[1]
+    if (number) {
+      const previous = targets.get(number)
+      targets.set(number, previous === undefined || previous === href ? href : null)
+    }
+  }
 
   function visit(node: Node): void {
     if (node.type === 'link') {
-      if (available.has(node.url)) hasCitation = true
       const first = node.children[0]
-      const label = first?.type === 'text' ? first.value.trim() : ''
-      const number = /^\[([1-9]\d*)\](?!\[)/u.exec(label)?.[1] ?? /^([1-9]\d*)$/u.exec(label)?.[1]
-      if (number) {
-        const previous = targets.get(number)
-        targets.set(number, previous === undefined || previous === node.url ? node.url : null)
-      }
+      remember(first?.type === 'text' ? first.value.trim() : '', node.url)
       return
     }
     if (node.type === 'linkReference' || node.type === 'blockquote') return
@@ -45,23 +56,31 @@ function completeLinks(text: string, available: ReadonlySet<string>) {
     // Work against source offsets. Decoded Markdown loses backslashes and
     // entities. Leave examples, math, images and existing links untouched.
     const raw = text.slice(start, end)
-    const tokens = /\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$|\$[^$\n]+\$|(?<![!\\[])\[([1-9]\d*)\](?!\])/gu
     for (const match of raw.matchAll(tokens)) {
-      if (!match[1]) continue
+      const { label, path, number } = match.groups!
       const offset = start + match.index
       const after = offset + match[0].length
+      if (path && label !== undefined) {
+        const href = '.' + path
+        if (!available.has(href)) continue
+        remember(label.trim(), href)
+        edits.push({ start: offset, end: after, label, href })
+        continue
+      }
+      if (!number) continue
       const lineStart = match.index === 0 || raw[match.index - 1] === '\n'
-      markers.push({ number: match[1], start: offset, end: lineStart ? sourceEnd(text, offset, after, end) : after })
+      edits.push({ number, start: offset, end: lineStart ? sourceEnd(text, offset, after, end) : after })
     }
   }
   visit(tree)
   let result = ''
   let cursor = 0
-  for (const marker of markers) {
-    const href = targets.get(marker.number)
+  for (const edit of edits) {
+    const href = 'href' in edit ? edit.href : targets.get(edit.number)
     if (!href || !available.has(href)) continue
-    result += text.slice(cursor, marker.start) + '[' + text.slice(marker.start, marker.end) + '](' + href + ')'
-    cursor = marker.end
+    const label = 'label' in edit ? edit.label : text.slice(edit.start, edit.end)
+    result += text.slice(cursor, edit.start) + '[' + label + '](' + href + ')'
+    cursor = edit.end
   }
   return { text: result + text.slice(cursor), targets, hasCitation }
 }
