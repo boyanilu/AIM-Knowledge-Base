@@ -229,8 +229,8 @@ async def test_fast_search_shares_one_vector_per_adapter_and_call(isolate):
     assert [client.generate.await_count for client in clients] == [2, 2]
 
 
-@pytest.mark.parametrize(("strategy", "calls"), [("multi_es_fast", 1), ("multi", 3)])
-async def test_global_search_shares_only_fast_chunk_and_event_embeddings(isolate, monkeypatch, strategy, calls):
+@pytest.mark.parametrize(("strategy", "calls"), [("vector", 1), ("multi_es_fast", 1), ("multi", 3)])
+async def test_global_search_shares_chunk_and_event_embeddings_for_fast_modes(isolate, monkeypatch, strategy, calls):
     from sag_api.api.v1 import search as search_api
     from sag_api.sag.dto import SearchOutcome
     from sag_api.schemas.search import GlobalSearchRequest
@@ -244,7 +244,8 @@ async def test_global_search_shares_only_fast_chunk_and_event_embeddings(isolate
         return SearchOutcome(query=query, sections=[])
 
     access = SimpleNamespace(
-        settings=isolate.stock, effective_search_strategy=AsyncMock(return_value=strategy), search=chunk,
+        settings=isolate.stock, effective_search_strategy=AsyncMock(return_value=strategy),
+        search=chunk, search_chunk_vectors=chunk,
     )
     reader = SearchReader(access)
     sources = [SimpleNamespace(sag_source_config_id=str(i)) for i in range(2)]
