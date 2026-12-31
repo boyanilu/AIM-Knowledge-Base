@@ -10,7 +10,7 @@ from sqlalchemy import delete, select, update
 from sag_api.core import db
 from sag_api.core.config import Settings
 from sag_api.core.errors import ConflictError
-from sag_api.db.models import Document, Job, Source, UniverseOverview, User
+from sag_api.db.models import Document, ExplorationSession, ExplorationStep, Job, Source, UniverseOverview, User
 from sag_api.db.models.job import job_payload_matches
 from sag_api.db.models.pcd import PcdIndex
 from sag_api.enums import DocumentStatus, JobType
@@ -19,6 +19,7 @@ from sag_api.sag.config_builder import build_metadata_config, create_metadata_en
 from sag_api.schemas.pcd import PcdSearchRequest
 from sag_api.services import pcd_service
 from sag_api.services.source_snapshots import list_snapshots
+from sag_api.services.universe_service import list_explorations
 
 pytestmark = pytest.mark.skipif("SAG_E2E_METADATA_URL" not in os.environ, reason="requires disposable metadata service")
 
@@ -141,6 +142,27 @@ async def test_metadata_roundtrip_and_transaction_guards(metadata_pool):
         await session.execute(delete(Source).where(Source.id == source.id))
     async with sessions() as session:
         assert await session.get(Job, job.id) is None
+
+
+async def test_exploration_list_counts_steps_without_grouping_json(metadata_pool):
+    await db.init_db()
+    async with db.session_factory(metadata_pool)() as session:
+        user = User(email=f"{uuid4().hex}@example.invalid", password_hash="DISABLED", is_active=False)
+        session.add(user)
+        await session.flush()
+        older = ExplorationSession(user_id=user.id, updated_at=datetime(2025, 1, 1, tzinfo=UTC))
+        newer = ExplorationSession(
+            user_id=user.id, source_ids=["s1", "s2"], updated_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        session.add_all([older, newer])
+        await session.flush()
+        session.add_all([ExplorationStep(session_id=newer.id, query=q) for q in ("first", "second")])
+        await session.flush()
+
+        rows = await list_explorations(session, user.id)
+        assert rows == [(newer, 2), (older, 0)]
+        assert await list_explorations(session, user.id, limit=1) == [(newer, 2)]
+        assert await list_explorations(session, uuid4().hex) == []
 
 
 async def test_pcd_publication_inventory_validates_counts_and_grouped_pages(metadata_pool, monkeypatch):
