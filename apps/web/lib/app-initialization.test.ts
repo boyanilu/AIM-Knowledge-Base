@@ -161,6 +161,8 @@ describe("app initialization", () => {
     expect(typeof initialization.requiresNormalMode).toBe("function");
     expect(initialization.requiresNormalMode("/settings")).toBe(true);
     expect(initialization.requiresNormalMode("/settings/integrations")).toBe(true);
+    expect(initialization.requiresNormalMode("/generate")).toBe(true);
+    expect(initialization.requiresNormalMode("/inspection")).toBe(true);
     expect(initialization.requiresNormalMode("/chat")).toBe(false);
     expect(initialization.requiresNormalMode("/settings-other")).toBe(false);
   });

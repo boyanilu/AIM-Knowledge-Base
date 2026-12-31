@@ -5,6 +5,8 @@ import { useTranslations } from "next-intl";
 import { usePathname } from "next/navigation";
 import { TriangleAlert } from "lucide-react";
 
+import { PCD_ENABLED } from "@/lib/edition";
+import { pcdDemoPageFromPathname } from "@/lib/pcd-demo";
 import {
   workspaceSectionFromPathname,
 } from "@/lib/workspace";
@@ -37,6 +39,7 @@ function sectionLabel(
 export function SiteHeader() {
   const t = useTranslations("SiteHeader");
   const nav = useTranslations("Navigation");
+  const pcd = useTranslations("PcdDemo");
   const productName = useTranslations("Metadata")("productName");
   const { isMobile, open, openMobile } = useSidebar();
   const sidebarVisible = isMobile ? openMobile : open;
@@ -48,7 +51,8 @@ export function SiteHeader() {
     windowMode,
     windowScalingEnabled,
   } = useApp();
-  const label = sectionLabel(pathname, {
+  const demo = PCD_ENABLED && pcdDemoPageFromPathname(pathname);
+  const label = demo ? pcd(demo.id) : sectionLabel(pathname, {
     search: nav("search"),
     answer: nav("answer"),
     knowledge: nav("knowledge"),

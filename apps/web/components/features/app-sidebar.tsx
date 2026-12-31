@@ -10,15 +10,19 @@ import {
   ChevronDown,
   ChevronUp,
   ChevronsUpDown,
+  FilePlus2,
   LogOut,
   MessageSquarePlus,
+  ScanLine,
   Settings,
 } from "lucide-react";
 import { toast } from "sonner";
 
 import { api, ApiError } from "@/lib/api";
 import { PRODUCT_ICON } from "@/lib/branding";
+import { PCD_ENABLED } from "@/lib/edition";
 import { relativeTime } from "@/lib/format";
+import { PCD_DEMO_PAGES } from "@/lib/pcd-demo";
 import {
   WORKSPACE_SECTIONS,
   workspaceSectionFromPathname,
@@ -140,6 +144,7 @@ function NavUser() {
 export function AppSidebar({ contained = false }: { contained?: boolean }) {
   const t = useTranslations("AppSidebar");
   const nav = useTranslations("Navigation");
+  const pcd = useTranslations("PcdDemo");
   const locale = useLocale();
   const routePath = usePathname();
   const router = useRouter();
@@ -227,6 +232,20 @@ export function AppSidebar({ contained = false }: { contained?: boolean }) {
                           {item.shortcut}
                         </kbd>
                       )}
+                    </Link>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              );
+            })}
+            {PCD_ENABLED && PCD_DEMO_PAGES.map(({ id, href }) => {
+              const Icon = id === "generate" ? FilePlus2 : ScanLine;
+              const label = pcd(id);
+              return (
+                <SidebarMenuItem key={id}>
+                  <SidebarMenuButton asChild isActive={pathname === href} tooltip={label}>
+                    <Link href={href} aria-current={pathname === href ? "page" : undefined}>
+                      <Icon />
+                      <span>{label}</span>
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>

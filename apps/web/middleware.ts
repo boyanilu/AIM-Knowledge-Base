@@ -3,10 +3,16 @@ import type { NextRequest } from "next/server";
 
 import { tokenCookieName } from "@/lib/auth-cookie";
 import { isLoginPath, loginHref, safeReturnPath } from "@/lib/auth";
+import { PCD_ENABLED } from "@/lib/edition";
+import { pcdDemoPageFromPathname } from "@/lib/pcd-demo";
 
 export function middleware(req: NextRequest) {
   const token = req.cookies.get(tokenCookieName(req.headers.get("host") ?? ""))?.value;
   const { pathname } = req.nextUrl;
+
+  if (!PCD_ENABLED && (pcdDemoPageFromPathname(pathname) || pathname.startsWith("/pcd/"))) {
+    return new NextResponse(null, { status: 404 });
+  }
 
   if (pathname === "/") {
     const url = req.nextUrl.clone();
@@ -26,5 +32,6 @@ export function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.).*)"],
+  // Include the demo PDF in the same edition and login checks as its page.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.).*)", "/pcd/:path*"],
 };
