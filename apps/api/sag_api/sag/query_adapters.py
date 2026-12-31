@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import math
-
 from aimlab.sag.core.adapters import AdapterRegistry, truncate_for_embedding
+from aimlab.sag.storage import valid_cosine_vector
 
 from sag_api.core import chatbot_runtime
 from sag_api.core.chatbot_config import KEYLESS_API_KEY, error
@@ -137,13 +136,7 @@ class ScopedAdapter:
                 vectors = [result] if name == "generate" else result
                 expected = active.stock.effective_embedding_schema_dimensions
                 count = 1 if name == "generate" else len(args[0])
-                if len(vectors) != count or any(
-                    len(vector) != expected
-                    or any(
-                        isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in vector
-                    )
-                    for vector in vectors
-                ):
+                if len(vectors) != count or any(not valid_cosine_vector(vector, expected) for vector in vectors):
                     raise error("Query embedding returned malformed vectors or mismatched dimensions")
             return result
         except ConfigurationError:
@@ -163,8 +156,8 @@ class ScopedAdapter:
     async def generate(self, *args, **kwargs):
         return await self.invoke("generate", *args, **kwargs)
 
-    async def batch_generate(self, *args, **kwargs):
-        return await self.invoke("batch_generate", *args, **kwargs)
+    async def batch_generate(self, texts):
+        return await self.invoke("batch_generate", texts)
 
     async def close(self):
         await self.original.close()

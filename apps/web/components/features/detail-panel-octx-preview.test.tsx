@@ -33,8 +33,8 @@ describe("OCTX document preview", () => {
       </NextIntlClientProvider>,
     );
 
-    expect(html).toContain("此文档来自 OCTX 数据包");
-    expect(html).toContain("未包含原始 PDF 文件");
+    expect(html).toContain("此文档仅有解析稿");
+    expect(html).toContain("未包含原文件");
     expect(html).toContain("查看解析内容");
     expect(html).not.toContain(">下载</button>");
   });

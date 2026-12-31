@@ -192,7 +192,8 @@ def decode_response(response: dict, *, streamed_text: str = "") -> tuple[str, li
             )
         elif kind != "reasoning":
             raise invalid("Unsupported Responses output item; hosted tools are not enabled")
-    if not text and not calls:
+    answer = "".join(text)
+    if not answer.strip() and not calls:
         raise invalid("Responses returned no text or function calls")
     raw = response.get("usage") or {}
     usage = {
@@ -204,7 +205,6 @@ def decode_response(response: dict, *, streamed_text: str = "") -> tuple[str, li
         usage["prompt_tokens_details"] = raw["input_tokens_details"]
     if raw.get("output_tokens_details"):
         usage["completion_tokens_details"] = raw["output_tokens_details"]
-    answer = "".join(text)
     if streamed_text and streamed_text != answer:
         # A rejected final frame must never become the next turn's replay.
         raise invalid("Responses completed text does not match streamed text")

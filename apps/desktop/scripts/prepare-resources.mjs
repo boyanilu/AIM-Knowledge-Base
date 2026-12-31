@@ -80,8 +80,8 @@ async function verifyContainedRelativeSymlinks(root) {
 }
 
 const marker = path.join(webRoot, ".next", "desktop-edition");
-if ((await exists(marker) ? await readFile(marker, "utf8") : null) !== selection.fingerprint) {
-  throw new Error("Web build belongs to another edition. Rebuild with npm run build:web.");
+if (!(await exists(marker)) || await readFile(marker, "utf8") !== selection.webMarker) {
+  throw new Error("Missing or mismatched desktop Web build marker. Rebuild with npm run build:web.");
 }
 if (!(await exists(path.join(standaloneSource, "server.js")))) {
   throw new Error(
@@ -166,7 +166,7 @@ await writeFile(
       ...(selection.profile && {
         edition: { id: selection.profile.id, fingerprint: selection.fingerprint }, productName: selection.productName,
       }),
-      apiPort: Number(process.env.SAG_DESKTOP_API_PORT || 8000),
+      apiPort: Number(selection.apiPort),
       generatedAt: new Date().toISOString(),
     },
     null,

@@ -245,7 +245,9 @@ curl -s http://localhost:8000/api/v1/openai/<AGENT_ID>/chat/completions \
   -d '{"messages":[{"role":"user","content":"这份资料讲了什么？"}]}'
 ```
 
-返回标准 `chat.completion`，并额外提供 `sag.citations` 引用字段；标准客户端会忽略未知字段。设置 `"stream": true` 后以 SSE 分块返回。
+返回标准 `chat.completion` 和额外的 `sag.citations` 引用字段。默认关闭联网。设置 `"web_enabled": true` 后，本轮可用已配置的联网和外部工具。与旧版 `knowledge_only` 同时传入时，以 `web_enabled` 为准。
+
+设置 `"stream": true` 后，SSE 先返回助手角色，待回答定稿后再发送正文，省去中间调用工具时的前言。达到输出上限时保留已生成的文字，并返回 `finish_reason: "length"`。取消或异常中断时返回错误，保留可用的片段。
 
 ### 作为 Dify 外部知识库
 
@@ -381,7 +383,7 @@ cd apps/web && npm run build
 
 ### 直接使用 AIM Knowledge Engine
 
-[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) 沿用 SAG 算法，发行名为 `aimlab-sag`，Python 导入路径为 `aimlab.sag`。引擎从 `0.0.1` 开始独立编号，使用 MIT 许可，支持 Python 3.11 及以上版本。API、Windows 桌面后端和 DSH 内嵌运行时统一使用 [PyPI 上的 aimlab-sag 0.1.1](https://pypi.org/project/aimlab-sag/0.1.1/)。锁文件记录了 wheel 和源码包的 SHA-256 校验值。
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) 沿用 SAG 算法，发行名为 `aimlab-sag`，Python 导入路径为 `aimlab.sag`。引擎从 `0.0.1` 开始独立编号，使用 MIT 许可，支持 Python 3.11 及以上版本。API、Windows 桌面后端和 DSH 内嵌运行时统一使用 [PyPI 上的 aimlab-sag 0.1.2](https://pypi.org/project/aimlab-sag/0.1.2/)。锁文件记录了 wheel 和源码包的 SHA-256 校验值。
 
 在平台根目录使用以下命令安装锁定版本。切换现有环境时保留原有的 `--extra` 选项，例如 PostgreSQL 部署使用 `--extra postgres`。包名变更保留 `SAG_` 配置和存储格式，沿用相同模型和向量维度时无需重建索引。
 

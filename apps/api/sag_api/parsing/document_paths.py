@@ -5,8 +5,26 @@ from __future__ import annotations
 import hashlib
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from sag_api.core.paths import storage_id
+
+if TYPE_CHECKING:
+    from sag_api.db.models import Document
+    from sag_api.schemas.document import DocumentOut
+
+
+def is_parsed_only(document: Document | DocumentOut) -> bool:
+    """OCTX installations and package snapshots without raw bytes own only Markdown."""
+    if getattr(document, "octx_installation_id", None):
+        return True
+    if not getattr(document, "octx_document_id", None):
+        return False
+    # Managed originals always use original.<ext>. Older bundles used a UUID prefix.
+    name = Path(document.storage_path or "").name
+    return name == "snapshot.md" or (
+        name == f"{document.id}_snapshot.md" and document.filename != "snapshot.md"
+    )
 
 
 def is_storage_id(name: str) -> bool:

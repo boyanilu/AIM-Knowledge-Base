@@ -1,6 +1,6 @@
 export type FolderImportDecision = "undecided" | "skip" | "upload";
 export type FolderImportStatus = "eligible" | "conflict" | "rejected";
-export type FolderImportRejectReason = "unsupported_type" | "file_too_large" | "missing_name";
+export type FolderImportRejectReason = "unsupported_type" | "file_too_large" | "missing_name" | "empty_file";
 
 export interface FolderImportItem {
   id: string;
@@ -20,19 +20,29 @@ export interface FolderImportPlan {
 }
 
 function normalizedName(name: string): string {
-  return name.normalize("NFC").toLocaleLowerCase();
+  return name.normalize("NFC").toLowerCase();
 }
 
 // 文件夹内查重按相对路径归一，使不同子目录下的同名文件不再互相误判为重复。
 // 后端为每次上传分配唯一 doc_id 存盘，同名文件不会互相覆盖，因此仅完整相对路径
 // 相同才算真正的重复。缺少相对路径时回退到文件名。
 function normalizedPath(path: string): string {
-  return path.normalize("NFC").replace(/\\/g, "/").toLocaleLowerCase();
+  return normalizedName(path.replace(/\\/g, "/"));
 }
 
-function extensionOf(name: string): string {
+export function extensionOf(name: string): string {
   const extensionIndex = name.lastIndexOf(".");
-  return extensionIndex === -1 ? "" : name.slice(extensionIndex).toLocaleLowerCase();
+  return extensionIndex === -1 ? "" : name.slice(extensionIndex).toLowerCase();
+}
+
+export function uploadValidator(allowedExts: string[], maxBytes: number) {
+  const allowed = new Set(allowedExts.map((extension) => extension.toLowerCase()));
+  return (file: File): FolderImportRejectReason | undefined => {
+    if (!file.name) return "missing_name";
+    if (allowed.size && !allowed.has(extensionOf(file.name))) return "unsupported_type";
+    if (!file.size) return "empty_file";
+    if (file.size > maxBytes) return "file_too_large";
+  };
 }
 
 export function buildFolderImportPlan(
@@ -42,7 +52,7 @@ export function buildFolderImportPlan(
   maxBytes: number,
 ): FolderImportPlan {
   const existing = new Set(existingNames.map(normalizedName));
-  const allowed = new Set(allowedExts.map((extension) => extension.toLocaleLowerCase()));
+  const validate = uploadValidator(allowedExts, maxBytes);
   const paths = new Map<string, number>();
 
   for (const file of files) {
@@ -57,15 +67,7 @@ export function buildFolderImportPlan(
     const displayPath = file.webkitRelativePath || name;
     const normalized = name ? normalizedName(name) : "";
     const normalizedRelative = name ? normalizedPath(displayPath) : "";
-    let rejectReason: FolderImportRejectReason | undefined;
-
-    if (!name) {
-      rejectReason = "missing_name";
-    } else if (!allowed.has(extensionOf(name))) {
-      rejectReason = "unsupported_type";
-    } else if (file.size > maxBytes) {
-      rejectReason = "file_too_large";
-    }
+    const rejectReason = validate(file);
 
     if (rejectReason) {
       return {
@@ -168,7 +170,7 @@ export function resolveAllFolderImportConflicts(
 ): FolderImportPlan {
   let changed = false;
   const items = plan.items.map((item) => {
-    if (item.selected && item.status === "conflict" && item.decision !== decision) {
+    if (item.selected && item.status === "conflict" && item.decision === "undecided") {
       changed = true;
       return { ...item, decision };
     }

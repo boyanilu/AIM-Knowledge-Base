@@ -26,6 +26,8 @@ from sag_agent import (
 from sag_agent import (
     ToolResult as RuntimeToolResult,
 )
+from sag_api.parsing.formulas import display_formulas
+from sag_api.parsing.markdown_links import iter_http_urls
 from sag_api.sag import SourceGraphInfo
 from sag_api.services.answer_images import (
     bind_image_citations,
@@ -116,9 +118,7 @@ _IMAGE_ONLY_VIEW = re.compile(
     r"只(?:看|根据|依据|分析|描述|识别|读).{0,8}(?:图|附件)|(?:不[要用必需]?|无需|别)(?:访问|查|搜|检索|调用)"
     r"|\b(?:translate|image only|without search|do not search)\b", re.IGNORECASE,
 )
-_ANSWER_URL = re.compile(r"https?://[^\s<>\"'`，。；：！？、（）【】《》]+", re.IGNORECASE)
 _MAX_EXTERNAL_CITATIONS = 12
-_URL_TRAILING_PUNCTUATION = ".,;:!?)]}，。；：！？、"
 
 
 def _tool_supports_research(tool: AgentTool) -> bool:
@@ -221,7 +221,6 @@ def _finalize_answer_citations(
     }
     urls = (item["image_url"] for item in image_sources) if image_sources is not None else None
     canonical, explicit, selected = normalize_answer(answer, urls, known)
-    canonical = re.sub(r"[ \t]+([，。！？；：,.?;:]|!(?!\[))", r"\1", canonical.strip("\r\n").rstrip())
     used = list(explicit)
     if selected:
         bind_image_citations(
@@ -238,6 +237,12 @@ def _finalize_answer_citations(
                 canonical += "\n\n**工况原页示例**\n\n" + "\n".join(
                     f"- {known[n]['heading']} [{n}]" for n in used
                 )
+    # Uncited examples already carry the label in their headings. For a linked
+    # answer, use only the cited files, even when a search returned mixed data.
+    if pcd_examples is not None and explicit and "模拟数据" not in canonical:
+        simulated = [f"[{n}]" for n in explicit if (known[n].get("pcd") or {}).get("simulated")]
+        if simulated:
+            canonical += f"\n\n引用 {'、'.join(simulated)} 来自标有“模拟数据”的文件。"
     return canonical, [
         {
             **known[n], "kind": "internal", "mapped": n in explicit,
@@ -271,6 +276,8 @@ def _normalize_external_url(value: Any) -> str | None:
     if parsed.username is not None or parsed.password is not None:
         return None
     netloc = parsed.hostname.lower()
+    if ":" in netloc:
+        netloc = f"[{netloc}]"
     if parsed.port is not None:
         netloc = f"{netloc}:{parsed.port}"
     return urlunsplit((parsed.scheme.lower(), netloc, parsed.path or "", parsed.query, ""))
@@ -289,11 +296,7 @@ def _build_external_citations(
     UI can present them without pretending they support a particular claim.
     """
 
-    answer_urls = {
-        normalized
-        for match in _ANSWER_URL.findall(answer)
-        if (normalized := _normalize_external_url(match.rstrip(_URL_TRAILING_PUNCTUATION)))
-    }
+    answer_urls = {url for raw in iter_http_urls(answer) if (url := _normalize_external_url(raw))}
     citations: list[dict[str, Any]] = []
     seen: set[str] = set()
     for reference in references:
@@ -448,9 +451,15 @@ def _adapt_tool(host_tool, host_context: HostToolContext, citations: list[dict])
                 for citation, section in zip(result.citations, sections, strict=False):
                     source = sources_by_config.get(section.source_config_id)
                     if source and "$$" in section.content and section.source_id and section.chunk_id:
-                        host_context.formula_sources[citation["n"]] = (
-                            source.id, source.sag_source_config_id, section.source_id, section.chunk_id,
-                        )
+                        indices = section.formula_indices
+                        if indices is None:
+                            indices = range(1, len(display_formulas(section.content)) + 1)
+                        for visible_index, original_index in enumerate(indices, 1):
+                            if original_index is not None:
+                                host_context.formula_sources[citation["n"], visible_index] = (
+                                    source.id, source.sag_source_config_id, section.source_id, section.chunk_id,
+                                    original_index,
+                                )
             if not current:
                 image_references = []
                 if image_mode:

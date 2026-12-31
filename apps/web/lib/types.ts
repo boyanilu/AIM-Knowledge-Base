@@ -233,7 +233,7 @@ export interface Citation {
   event_refs?: CitationEventRef[];
   image_refs?: ImageCitationRef[];
   /** A physical condition row is bound to the published PCD index, without a chunk ID. */
-  pcd?: Pick<PcdHit, "index_id" | "filename" | "code" | "page" | "row_no">;
+  pcd?: Pick<PcdHit, "index_id" | "filename" | "code" | "page" | "row_no"> & { simulated?: boolean };
   /** Source chunk used to locate the original passage; not rendered as event copy. */
   snippet: string;
   score: number;
@@ -1096,6 +1096,7 @@ export interface Capabilities {
   vector_provider: string;
   language: string;
   search_strategy: SearchStrategy;
+  search_source_candidate_limit?: number;
   /**
    * Strategies the backend currently accepts. When the field is missing
    * (older API), the client falls back to the full enum defined by
@@ -1177,6 +1178,7 @@ export interface KnowledgeBundleConflict {
   source_name?: string;
   target_source_id?: string;
   target_source_name?: string;
+  target_candidates?: { id: string; name: string }[];
 }
 
 export interface KnowledgeBundleSkippedSource {
@@ -1204,6 +1206,7 @@ export interface KnowledgeBundleSegment {
 
 export interface KnowledgeBundleResume extends KnowledgeBundleSegment {
   action: "new" | "update";
+  target_source_ids?: Record<string, string | null>;
   reset_vectors: boolean;
   progress: number;
 }
@@ -1266,6 +1269,7 @@ export interface KnowledgeBundleExportRequest {
 
 export interface KnowledgeBundleImportDecision {
   action: "create_new" | "overwrite";
+  target_source_ids?: Record<string, string | null>;
   reset_vectors?: boolean;
   resume?: boolean;
 }

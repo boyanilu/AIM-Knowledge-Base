@@ -48,6 +48,19 @@ def _attr(value: Any, name: str, default: Any = None) -> Any:
     return getattr(value, name, default)
 
 
+def _verified_finish_reason(stream: Any, reason: str | None) -> str | None:
+    # SafeStream adds one layer when the chat model is configured separately.
+    wrapper = getattr(stream, "stream", stream)
+    if reason not in ("stop", "tool_calls") or getattr(wrapper, "custom_llm_provider", None) != "openai":
+        return reason
+    # LiteLLM synthesizes success at EOF and maps unknown reasons to stop.
+    # Require a provider finish, preserving legitimate aliases used by gateways.
+    raw = getattr(wrapper, "received_finish_reason", reason) or getattr(wrapper, "intermittent_finish_reason", None)
+    if raw in ("stop", "tool_calls", "tool_use", "end_turn", "stop_sequence", "STOP", "COMPLETE", "eos", "eos_token"):
+        return reason
+    return raw or "missing_finish"
+
+
 def image_input_error(message: str) -> UpstreamError | None:
     """Recognize a provider's modality refusal without preserving its request or response."""
     detail = message[:2048].partition("data:image/")[0]
@@ -202,6 +215,7 @@ class LLMClient:
         self._ensure_configured()
         tool_parts: dict[int, dict[str, str]] = {}
         finish_reason: str | None = None
+        saw_content = False
         stream = None
         try:
             stream = await self._create_completion(
@@ -228,10 +242,13 @@ class LLMClient:
                 if not choices:
                     continue
                 choice = choices[0]
-                finish_reason = _attr(choice, "finish_reason") or finish_reason
+                reason = _attr(choice, "finish_reason")
+                if reason:
+                    finish_reason = reason if finish_reason in (None, reason) else "conflicting_finish"
                 delta = _attr(choice, "delta", {})
                 token = _attr(delta, "content")
                 if token:
+                    saw_content = True
                     yield ModelChunk(text_delta=token)
                 for fallback_index, tool_delta in enumerate(_attr(delta, "tool_calls") or []):
                     index = _attr(tool_delta, "index")
@@ -274,8 +291,11 @@ class LLMClient:
                         parse_error=parse_error,
                     )
                 )
-            if calls or finish_reason:
-                yield ModelChunk(tool_calls=tuple(calls), finish_reason=finish_reason)
+            finish_reason = _verified_finish_reason(stream, finish_reason)
+            if calls or finish_reason or saw_content:
+                # EOF alone is not a Chat Completions finish frame. The runtime
+                # retains streamed text, but must not execute unfinished calls.
+                yield ModelChunk(tool_calls=tuple(calls), finish_reason=finish_reason or "missing_finish")
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001

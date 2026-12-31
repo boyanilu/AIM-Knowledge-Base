@@ -682,7 +682,10 @@ export function registerPersonalSagCommands(
   if (edition?.features.includes("pcd")) {
     program.command("pcd").description("Production control documents")
       .command("search [identifier]").description("Match complete identifiers and ordered layers on the same row")
-      .option("--source <source-id...>", "Restrict to these sources (required for device sessions)")
+      .option("--identifier <id>", "Document number. Put a positional number before --source or after --")
+      .option("--source <source-id...>", "Consumes all following IDs. Mark filters with --identifier, --device or --ref")
+      .option("--source-id <id>", "One literal source ID, repeat for number-like IDs. Device sessions require a source",
+        (id: string, previous: string[] = []) => [...previous, id])
       .option("--fastener <id>").option("--device <id>").option("--drawing <id>")
       .option("--ref <id>", "Referenced identifier").option("--item <id>", "Control item")
       .option("--revision <id>").option("--row-no <number>", "First-page row number (1-999)")
@@ -695,6 +698,9 @@ export function registerPersonalSagCommands(
       .option("--page-size <number>", "Results per page (1-100)").option("--offset <number>", "Previous next_offset")
       .action(async (identifier: string | undefined, options: Record<string, string | string[]>) => {
         const filters = pcdFilters(identifier, options);
+        if (!filters.identifier && Array.isArray(options.source) && options.source.length > 1) {
+          runtime.writeStderr("Using all values after --source as source IDs. Use --identifier, --device or --ref for filters.\n");
+        }
         emit(program, runtime, await searchPcd(await personalContext(program, runtime), filters));
       });
   }

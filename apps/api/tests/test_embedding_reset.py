@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from aimlab.sag.exceptions import StorageError
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -14,9 +15,10 @@ from sag_api.core.deps import get_current_user, get_engine_manager, get_job_queu
 from sag_api.core.errors import ConfigurationError
 from sag_api.db.base import Base
 from sag_api.db.models import Document, Job, Setting, Source
-from sag_api.enums import DocumentStatus, JobType
+from sag_api.enums import DocumentStatus, JobStatus, JobType
 from sag_api.jobs.inproc import InProcessAsyncQueue
 from sag_api.jobs.tasks import TASK_HANDLERS
+from sag_api.sag import EngineManager, vector_reset
 from sag_api.services import document_images
 from sag_api.services import embedding_reset as reset
 
@@ -189,6 +191,55 @@ async def test_reset_probes_before_confirmation_and_only_publishes_complete_vect
                     assert documents[1].status == DocumentStatus.DELETING
                     assert documents[1].vector_identity == old_identity
                     assert result["completed_vectors"] == result["total_vectors"] == 4
+    finally:
+        await db.dispose()
+
+
+@pytest.mark.parametrize("retryable", [True, False])
+async def test_reset_retains_candidate_only_until_validation_retries_exhausted(tmp_path, monkeypatch, retryable):
+    db = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'queue.db'}")
+    sessions = async_sessionmaker(db, expire_on_commit=False)
+    stock = Settings(_env_file=None, data_dir=str(tmp_path), embedding_model="local/test", job_max_attempts=2)
+    manager = EngineManager(stock)
+    queue = InProcessAsyncQueue(sessions, manager)
+    retry, discard = Mock(), AsyncMock()
+    monkeypatch.setattr(reset, "SessionLocal", sessions)
+    monkeypatch.setattr(reset, "settings", stock)
+    monkeypatch.setattr(queue, "_schedule_retry", retry)
+    monkeypatch.setattr(manager, "rebuild_source_vectors", AsyncMock(return_value={"chunks": 0}))
+    monkeypatch.setattr(manager, "discard_vector_generation", discard)
+    failure = StorageError("read failed", retryable=retryable)
+    verify = AsyncMock(side_effect=failure)
+    monkeypatch.setattr(vector_reset.vector_rebuild, "verify_published_vectors", verify)
+    try:
+        async with db.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with sessions.begin() as session:
+            session.add(Source(id="one", name="One", sag_source_config_id="cfg"))
+            await session.flush()
+            inventory = await reset._inventory(session)
+            job = Job(type=JobType.RESET_EMBEDDINGS, payload={
+                "scope": "all", "inventory": inventory.signature,
+                "target_signature": reset._target_signature(stock), "stage": "queued",
+            })
+            session.add(job)
+            await session.flush()
+            session.add(Setting(scope=reset._SCOPE, key=reset._TARGET, value={"job_id": job.id, "settings": {}}))
+        for attempt in range(1, stock.job_max_attempts + 1):
+            await queue._run_job(job.id)
+            async with sessions() as session:
+                result = await session.get(Job, job.id)
+                pending = await reset.pending_target(session)
+                assert verify.await_count == result.attempts == attempt
+                if retryable and attempt < stock.job_max_attempts:
+                    assert result.status == JobStatus.QUEUED and pending.value["job_id"] == job.id
+                    discard.assert_not_awaited()
+                    continue
+                assert result.status == JobStatus.FAILED and result.payload["failed_stage"] == "verifying"
+                assert pending is None
+                discard.assert_awaited_once()
+                break
+        assert retry.call_count == (stock.job_max_attempts - 1 if retryable else 0)
     finally:
         await db.dispose()
 

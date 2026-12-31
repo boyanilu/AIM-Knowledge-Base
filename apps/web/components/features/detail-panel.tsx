@@ -23,7 +23,8 @@ import { editionFetch } from "@/lib/edition";
 import type { Citation, CitationEventRef, Doc } from "@/lib/types";
 import { formatBytes, formatDate, formatTokenCount, relativeTime } from "@/lib/format";
 import { documentParserStatus } from "@/lib/document-parser-status";
-import { cleanCitationText, stripCitationTransportTokens } from "@/lib/citation-presentation";
+import { citationOrigin, cleanCitationText, stripCitationTransportTokens } from "@/lib/citation-presentation";
+import { DOCUMENT_CHANGED_EVENT } from "@/lib/document-events";
 import { cn } from "@/lib/utils";
 import { ChunkedMarkdown, ChunkedRawText } from "@/components/features/markdown-content";
 import { FormulaImages } from "@/components/features/formula-images";
@@ -90,12 +91,10 @@ const Ctx = React.createContext<PanelCtx>({
 
 const DEFAULT_PANEL_SIZE = 34;
 
-function chunkKey(target: Extract<DetailTarget, { kind: "chunk" }>) {
-  const { sourceId, chunkId, imageUrl, savedExcerpt } = target;
-  return JSON.stringify([
-    sourceId, chunkId, imageUrl, savedExcerpt?.sessionId, savedExcerpt?.threadId,
-    savedExcerpt?.messageId, savedExcerpt?.citation.n,
-  ]);
+type ChunkTarget = Extract<DetailTarget, { kind: "chunk" }>;
+
+function chunkViewKey({ sourceId, chunkId, imageUrl }: ChunkTarget) {
+  return JSON.stringify([sourceId, chunkId, imageUrl]);
 }
 
 function pcdKey({ sourceId, pcd }: PcdTarget) {
@@ -109,7 +108,12 @@ function sameTarget(a: PanelTarget, b: PanelTarget): boolean {
     return a.sourceId === b.sourceId && a.documentId === b.documentId;
   }
   if (a.kind === "chunk" && b.kind === "chunk") {
-    return chunkKey(a) === chunkKey(b);
+    // Only a repeat click on the same citation closes the shared reading view.
+    const left = a.savedExcerpt;
+    const right = b.savedExcerpt;
+    return chunkViewKey(a) === chunkViewKey(b)
+      && left?.sessionId === right?.sessionId && left?.threadId === right?.threadId
+      && left?.messageId === right?.messageId && left?.citation.n === right?.citation.n;
   }
   return false;
 }
@@ -252,24 +256,19 @@ function TextBody({
   );
 }
 
-export function ChunkView({
-  target,
-}: {
-  target: Extract<DetailTarget, { kind: "chunk" }>;
-}) {
+export function ChunkView({ target }: { target: ChunkTarget }) {
+  return <ChunkReader key={chunkViewKey(target)} target={target} />;
+}
+
+function ChunkReader({ target }: { target: ChunkTarget }) {
+  const { sourceId, chunkId, imageUrl } = target;
   const t = useTranslations("DetailPanel");
   const tRef = React.useRef(t);
   tRef.current = t;
   const locale = useLocale();
   const { timezone } = useApp();
-  const [content, setContent] = React.useState<string | null>(null);
-  const [meta, setMeta] = React.useState<{
-    heading: string;
-    sourceName: string;
-    formulas?: { labels: string[]; revision: string };
-  } | null>(null);
+  const [result, setResult] = React.useState<Awaited<ReturnType<typeof api.getChunk>> | Error | null>(null);
   const [mode, setMode] = React.useState<"md" | "raw">("md");
-  const [error, setError] = React.useState<Error | null>(null);
   const citationEvent = React.useMemo(
     () =>
       (target.eventRefs ?? []).find((event) => cleanCitationText(event.title)),
@@ -283,39 +282,41 @@ export function ChunkView({
     : "";
 
   React.useEffect(() => {
-    let alive = true;
-    setContent(null);
-    setMeta(null);
-    if (target.imageUrl) setMode("md");
-    setError(null);
-    api
-      .getChunk(target.sourceId, target.chunkId, target.imageUrl)
-      .then((c) => {
-        if (!alive) return;
-        setContent(c.content);
-        setMeta({
-          heading: c.heading || target.heading || tRef.current("chunk.fallbackHeading"),
-          sourceName: c.source_name,
-          formulas: c.formulas,
-        });
-      })
-      .catch((e) => {
-        if (!alive) return;
-        setError(e instanceof ApiError ? e : new Error(tRef.current("chunk.loadFailed")));
-      });
-    return () => {
-      alive = false;
+    let latest = 0;
+    const read = async () => {
+      const request = ++latest;
+      try {
+        const chunk = await api.getChunk(sourceId, chunkId, imageUrl);
+        if (request === latest) setResult(chunk);
+      } catch (e) {
+        if (request === latest) setResult(e instanceof ApiError ? e : new Error(tRef.current("chunk.loadFailed")));
+      }
     };
-    // 只依赖真正会变的字段，target 本身每次点击都是新对象引用；t 是每次渲染新引用（tRef 兜底）。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target.sourceId, target.chunkId, target.heading, target.imageUrl]);
+    // A chunk URL has no document ID. Recheck this source on document
+    // changes and when returning from a different tab or window.
+    const onChanged = (event: Event) => {
+      if ((event as CustomEvent<{ sourceId: string }>).detail?.sourceId !== sourceId) return;
+      // A different document in this source may have changed. Keep the reader
+      // mounted until the response confirms a new revision or a missing chunk.
+      void read();
+    };
+    void read();
+    window.addEventListener(DOCUMENT_CHANGED_EVENT, onChanged);
+    window.addEventListener("focus", read);
+    return () => {
+      latest++;
+      window.removeEventListener(DOCUMENT_CHANGED_EVENT, onChanged);
+      window.removeEventListener("focus", read);
+    };
+  }, [sourceId, chunkId, imageUrl]);
 
-  if (error) {
+  if (result instanceof Error) {
+    const error = result;
     const missing = error instanceof ApiError && error.status === 404;
     const saved = target.savedExcerpt?.citation;
     const excerpt = stripCitationTransportTokens(saved?.snippet);
-    if (saved && excerpt && !target.imageUrl && missing && error.code === "not_found" && !error.retryable) {
-      const origin = [saved.source_name, saved.heading].map(cleanCitationText).filter(Boolean).join(" · ");
+    if (saved && excerpt && !imageUrl && missing && error.code === "not_found" && !error.retryable) {
+      const origin = citationOrigin(saved);
       return (
         <section role="status" className="flex min-w-0 flex-col gap-3 break-words">
           <h3 className="font-display text-base font-medium">{t("chunk.savedExcerpt", { number: saved.n })}</h3>
@@ -329,11 +330,11 @@ export function ChunkView({
     }
     return (
       <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-        {missing && target.imageUrl ? t("chunk.imageExpired") : error.message}
+        {missing && imageUrl ? t("chunk.imageExpired") : error.message}
       </p>
     );
   }
-  if (content === null) {
+  if (result === null) {
     return (
       <div className="flex flex-col gap-2">
         <Skeleton className="h-5 w-2/3" />
@@ -341,27 +342,28 @@ export function ChunkView({
       </div>
     );
   }
-  const formulas = meta?.formulas ? (
+  const heading = result.heading || target.heading || t("chunk.fallbackHeading");
+  const sourceName = result.source_name ?? target.sourceName ?? t("chunk.source");
+  const formulas = result.formulas ? (
     <FormulaImages
-      key={[target.sourceId, target.chunkId, meta.formulas.revision].join("/")}
-      sourceId={target.sourceId}
-      chunkId={target.chunkId}
-      labels={meta.formulas.labels}
-      revision={meta.formulas.revision}
+      key={result.formulas.revision}
+      sourceId={sourceId}
+      chunkId={chunkId}
+      labels={result.formulas.labels}
+      revision={result.formulas.revision}
     />
   ) : null;
-  if (!target.imageUrl && citationEvent && eventTitle) {
-    const evidenceHeading = meta?.heading || target.heading || t("chunk.fallbackHeading");
-    const evidenceSource = meta?.sourceName ?? target.sourceName ?? t("chunk.source");
-    return (
-      <div className="flex min-w-0 flex-col gap-5">
+  const hasEvent = !imageUrl && Boolean(eventTitle);
+  return (
+    <div className={cn("flex min-w-0 flex-col", hasEvent ? "gap-5" : "gap-3")}>
+      {hasEvent && (
         <section className="rounded-lg border border-amber-500/20 bg-amber-500/[0.07] p-3.5 shadow-sm dark:border-amber-300/20 dark:bg-amber-300/[0.07]">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             <Link
-              href={`/knowledge/${target.sourceId}`}
+              href={`/knowledge/${sourceId}`}
               className="min-w-0 truncate hover:text-foreground"
             >
-              {evidenceSource}
+              {sourceName}
             </Link>
             {eventCategory && (
               <span className="rounded bg-background/70 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-200">
@@ -384,46 +386,41 @@ export function ChunkView({
             </div>
           )}
         </section>
-
-        <section className="rounded-lg border bg-background/75 p-3.5 shadow-sm">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <h4 className="text-xs font-medium text-muted-foreground">
-                {t("chunk.sourceEvidence")}
-              </h4>
-              {evidenceHeading && (
-                <p className="mt-1 truncate text-sm font-medium text-foreground">
-                  {evidenceHeading}
-                </p>
-              )}
-            </div>
-            <RenderModeToggle mode={mode} onChange={setMode} />
+      )}
+      <section className={hasEvent ? "rounded-lg border bg-background/75 p-3.5 shadow-sm" : "flex min-w-0 flex-col gap-3"}>
+        <div className={cn("flex justify-between", hasEvent ? "items-center gap-3" : "items-start gap-2")}>
+          <div className="min-w-0">
+            {hasEvent ? (
+              <>
+                <h4 className="text-xs font-medium text-muted-foreground">
+                  {t("chunk.sourceEvidence")}
+                </h4>
+                <p className="mt-1 truncate text-sm font-medium text-foreground">{heading}</p>
+              </>
+            ) : (
+              <>
+                <h3 className="font-display text-base font-medium">{heading}</h3>
+                <Link
+                  href={`/knowledge/${sourceId}`}
+                  className="mt-0.5 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  {t("chunk.from", { source: sourceName })}
+                  <ArrowUpRight className="size-3" />
+                </Link>
+              </>
+            )}
           </div>
-          {formulas}
-          <div className="mt-3">
-            <TextBody text={stripCitationTransportTokens(content)} mode={mode} />
-          </div>
-        </section>
-      </div>
-    );
-  }
-  return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h3 className="font-display text-base font-medium">{meta?.heading}</h3>
-          <Link
-            href={`/knowledge/${target.sourceId}`}
-            className="mt-0.5 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-          >
-            {t("chunk.from", { source: meta?.sourceName ?? target.sourceName ?? t("chunk.source") })}
-            <ArrowUpRight className="size-3" />
-          </Link>
+          <RenderModeToggle mode={mode} onChange={setMode} />
         </div>
-        <RenderModeToggle mode={mode} onChange={setMode} />
-      </div>
-      {formulas}
-      <TextBody text={content} mode={mode} imageUrl={target.imageUrl} />
+        {formulas}
+        <div className={hasEvent ? "mt-3" : undefined}>
+          <TextBody
+            text={hasEvent ? stripCitationTransportTokens(result.content) : result.content}
+            mode={mode}
+            imageUrl={imageUrl ? result.image_url || imageUrl : undefined}
+          />
+        </div>
+      </section>
     </div>
   );
 }
@@ -887,7 +884,7 @@ function PanelBody({ target }: { target: PanelTarget }) {
     return <PcdDocumentPreview key={pcdKey(target)} hit={hit} />;
   }
   return target.kind === "chunk" ? (
-    <ChunkView key={chunkKey(target)} target={target} />
+    <ChunkView target={target} />
   ) : (
     <DocumentDetailContent sourceId={target.sourceId} documentId={target.documentId} />
   );

@@ -43,12 +43,17 @@ from sag_api.enums import (
 )
 from sag_api.octx.runner import BuildPackageRequest
 from sag_api.octx.storage import FileSignature, StoredUpload
-from sag_api.parsing.document_paths import is_publication_directory
+from sag_api.parsing.document_paths import is_parsed_only, is_publication_directory
 from sag_api.parsing.mineru_artifacts import assets_dir_for
 from sag_api.sag.bundle_image_vectors import export_images
 from sag_api.sag.octx_importer import extraction_model_metadata
 from sag_api.sag.octx_snapshot import export_snapshot, is_sensitive_metadata_key
-from sag_api.sag.octx_vector_protocol import configured_embedding_identity
+from sag_api.sag.octx_vector_protocol import (
+    INPUT_FIELDS,
+    configured_embedding_identity,
+    export_vector_identity,
+    shared_vector_identity,
+)
 from sag_api.services.deletion_cleanup import remove_path_strict
 from sag_api.services.octx_checkpoint import merge_checkpoint
 from sag_api.services.octx_gc_service import remove_transfer_staging
@@ -481,33 +486,29 @@ async def _advance_export(
         raise ConflictError("knowledge bundle export state changed")
 
 
+_PORTABLE_IDENTITY_KEYS = (
+    "provider", "model", "dimensions", "model_fingerprint", "revision", "dtype", "normalized", *INPUT_FIELDS,
+)
+
+
 def _embedding_profile(
     source: Source,
     documents: list[Document],
     *,
     allow_config_fallback: bool = False,
 ) -> dict[str, Any] | None:
-    config = source.config if isinstance(source.config, dict) else {}
-    candidates = [config.get("octx_vector_identity"), *(document.vector_identity for document in documents)]
-    identity = next(
-        (
-            item
-            for item in candidates
-            if isinstance(item, dict)
-            and item.get("provider")
-            and item.get("model")
-            and item.get("dimensions")
-            and item.get("model_fingerprint")
-        ),
-        None,
-    )
-    if identity is None and allow_config_fallback:
-        identity = configured_embedding_identity(settings)
+    # The partition-wide aggregate can include documents outside this export.
+    identities = [document.vector_identity for document in documents]
+    if allow_config_fallback:
+        # This display-only model must never promote mixed rows to a compatible profile.
+        identity = shared_vector_identity(identities) if any(identities) else configured_embedding_identity(settings)
+    else:
+        identity = export_vector_identity(identities)
     if not isinstance(identity, dict):
         return None
     return {
         key: identity[key]
-        for key in ("provider", "model", "dimensions", "model_fingerprint", "dtype", "normalized")
+        for key in _PORTABLE_IDENTITY_KEYS
         if identity.get(key) is not None
     }
 
@@ -559,7 +560,7 @@ def _embedding_profile_from_document(document: Document) -> dict[str, Any] | Non
         return None
     return {
         key: identity[key]
-        for key in ("provider", "model", "dimensions", "model_fingerprint", "dtype", "normalized")
+        for key in _PORTABLE_IDENTITY_KEYS
         if identity.get(key) is not None
     } or None
 
@@ -598,7 +599,9 @@ def _copy_originals(
     for document in documents:
         if stop and stop.is_set():
             raise ConflictError("export cancelled during original copy")
-        original = _safe_source_file(document.storage_path, upload_root, source_id)
+        original = None if is_parsed_only(document) else _safe_source_file(
+            document.storage_path, upload_root, source_id,
+        )
         if original is None:
             warnings.append({"document_id": document.id, "code": "original_missing"})
             continue

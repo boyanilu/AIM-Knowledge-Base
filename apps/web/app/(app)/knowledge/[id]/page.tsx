@@ -65,6 +65,8 @@ export default function SourceDetailPage() {
     documents,
     documentActivities,
     refresh,
+    refreshing,
+    error,
     mutateDocument,
     notFound,
   } = useSourceContent(id);
@@ -97,6 +99,21 @@ export default function SourceDetailPage() {
   const onRestored = React.useCallback(() => {
     if (target?.sourceId === id) close();
   }, [target?.sourceId, id, close]);
+
+  if (error && !notFound && (!source || documents === null)) {
+    return (
+      <div className="space-y-3 px-4 py-5 md:px-6">
+        <Link href="/knowledge" className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+          <ArrowLeft className="size-3.5" />
+          {t("allSources")}
+        </Link>
+        <p role="alert" className="text-sm text-destructive">{error}</p>
+        <Button variant="outline" disabled={refreshing} onClick={() => void refresh()}>
+          {t("retry")}
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div

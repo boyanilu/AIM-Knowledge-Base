@@ -249,6 +249,7 @@ async def test_original_embedding_omits_unsupported_request_dimensions(client, i
         [],
         [{"index": 0, "embedding": []}],
         [{"index": 0, "embedding": [1.0, 2.0]}],
+        [{"index": 0, "embedding": [0.0, 0.0, 0.0]}],
         [{"index": 0, "embedding": ["nan", 2.0, 3.0]}],
     ],
 )

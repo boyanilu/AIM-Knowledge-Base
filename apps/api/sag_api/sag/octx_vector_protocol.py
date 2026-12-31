@@ -5,11 +5,12 @@ import hashlib
 import json
 import logging
 import unicodedata
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from aimlab.sag.core.adapters import Capability, has_capability
+import aimlab.sag.core.adapters as adapters
+from aimlab.sag import pipeline
 from aimlab.sag.multimodal import is_qwen_vl_embedding
 from octx import vector_profile_fingerprint
 
@@ -30,15 +31,11 @@ ROLE_RECIPES: dict[str, dict[str, Any]] = {
         "separator": "",
         "fallback": {"fields": ["text"], "separator": ""},
     },
-    "chunk.content": {"fields": ["heading", "text"], "separator": "\n\n"},
+    "chunk.content": {"fields": ["text"], "separator": ""},
     "event.title": {"fields": ["title"], "separator": ""},
     "event.content": {"fields": ["title", "content"], "separator": "\n\n"},
     "entity.name": {"fields": ["name"], "separator": ""},
-    "event_entity.relation": {
-        "fields": ["description"],
-        "separator": "",
-        "fallback": {"fields": ["event.title", "entity.name"], "separator": "\n\n"},
-    },
+    "event_entity.relation": {"fields": ["description"], "separator": ""},
 }
 
 ROLE_STORAGE = {
@@ -50,7 +47,11 @@ ROLE_STORAGE = {
     "event_entity.relation": ("event_entity_vectors", "vector"),
 }
 
-RECIPE_IDS = {role: f"sag.{role.replace('.', '-')}/1" for role in ROLE_TARGETS}
+# The public input helpers already exist on aimlab-sag 0.1.1. Versioned
+# descriptors were added later without changing their native role semantics.
+NATIVE_INPUT_VERSION = getattr(pipeline, "NATIVE_EMBEDDING_INPUT_VERSION", "sag.native.v1")
+RECIPE_IDS = {role: f"{NATIVE_INPUT_VERSION}.{role.replace('.', '-')}/2" for role in ROLE_TARGETS}
+INPUT_FIELDS = ("input_version", "input_formatter", "input_max_tokens")
 _CANONICALIZATION = {
     "encoding": "UTF-8",
     "unicode_normalization": "NFC",
@@ -100,6 +101,41 @@ def input_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _formatter_version() -> str:
+    describe = getattr(adapters, "embedding_formatter_version", None)
+    return describe() if describe else "aimlab-sag.0.1.1/legacy"
+
+
+def exchange_input_hash(
+    role: str, record: dict[str, Any], *, identity: dict | None, original_input: str | None = None,
+) -> str | None:
+    """Only bind a vector if the OCTX recipe reproduces its actual encoder input.
+
+    OCTX 0.1 cannot describe per-row truncation, local relation IDs or arbitrary
+    text normalization. Omit just those rows and let the recipient regenerate them.
+    """
+    rendered = render_role_input(role, record)
+    if role.startswith("chunk."):
+        heading, body = pipeline.chunk_embedding_inputs(record.get("heading"), record.get("text"))
+        restored = heading if role == "chunk.heading" else body
+    elif role.startswith("event."):
+        title, body = pipeline.event_embedding_inputs(str(record.get("title") or "")[:255], record.get("content"))
+        restored = title if role == "event.title" else body
+    elif role == "entity.name":
+        restored = record.get("name")
+    else:
+        # Local event/entity IDs are remapped when the package is installed.
+        restored = record.get("description")
+    if not rendered or rendered != restored or (original_input is not None and original_input != rendered):
+        return None
+    budget = (identity or {}).get("input_max_tokens", 0)
+    if type(budget) is not int or budget < 0:
+        return None
+    if budget and adapters.truncate_for_embedding(rendered, budget) != rendered:
+        return None
+    return input_sha256(rendered)
+
+
 def normalize_embedding_model_name(model: str | None) -> str:
     """Normalize an embedding model name by stripping provider prefixes and case."""
     return str(model or "").strip().rsplit("/", 1)[-1].casefold()
@@ -121,12 +157,12 @@ def model_fingerprint(embedding_client: Any) -> str:
     return "sag-config:sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
-def embedding_identity(embedding_client: Any) -> dict[str, Any] | None:
+def embedding_identity(embedding_client: Any, *, include_input: bool = True) -> dict[str, Any] | None:
     dimensions = getattr(embedding_client, "dimensions", None)
     model = str(getattr(embedding_client, "model", "")).strip()
     if not model or dimensions is None:
         return None
-    return {
+    identity = {
         "provider": _embedding_provider(embedding_client),
         "model": model,
         "model_fingerprint": model_fingerprint(embedding_client),
@@ -134,6 +170,13 @@ def embedding_identity(embedding_client: Any) -> dict[str, Any] | None:
         "dtype": "float32",
         "normalized": False,
     }
+    if include_input:
+        identity.update(
+            input_version=NATIVE_INPUT_VERSION,
+            input_formatter=_formatter_version(),
+            input_max_tokens=int(getattr(embedding_client, "max_tokens", 0) or 0),
+        )
+    return identity
 
 
 def _configured_dimension(settings: Any) -> int | None:
@@ -160,7 +203,7 @@ def _configured_dimension(settings: Any) -> int | None:
     return None
 
 
-def configured_embedding_identity(settings: Any) -> dict[str, Any] | None:
+def configured_embedding_identity(settings: Any, *, include_input: bool = True) -> dict[str, Any] | None:
     """由当前配置解析 embedding 身份，供 OCTX 向量复用比对。
 
     身份必须来自配置：``engine.resources.embedding`` 是
@@ -171,8 +214,9 @@ def configured_embedding_identity(settings: Any) -> dict[str, Any] | None:
         model = settings.embedding_model
         base_url = settings.effective_embedding_base_url
         dimensions = _configured_dimension(settings)
+        max_tokens = getattr(settings, "embedding_max_tokens", 0)
 
-    return embedding_identity(Configuration())
+    return embedding_identity(Configuration(), include_input=include_input)
 
 
 def initialize_vector_identity_state(
@@ -222,6 +266,32 @@ def vector_identities_compatible(
     return True
 
 
+def shared_vector_identity(identities: Sequence[dict[str, Any] | None]) -> dict[str, Any] | None:
+    """A single role profile must describe every selected publication."""
+    if not identities or not _complete_vector_identity(identities[0]):
+        return None
+    first = identities[0]
+    assert first is not None
+    if any(
+        other is None or not vector_identities_compatible(first, other)
+        or any(first.get(key) != other.get(key) for key in INPUT_FIELDS)
+        for other in identities[1:]
+    ):
+        return None
+    return first
+
+
+def export_vector_identity(identities: Sequence[dict[str, Any] | None]) -> dict[str, Any] | None:
+    """Historical model metadata alone cannot establish the input used to build a vector."""
+    identity = shared_vector_identity(identities)
+    if not identity or identity.get("input_version") != NATIVE_INPUT_VERSION:
+        return None
+    budget = identity.get("input_max_tokens")
+    if type(budget) is not int or budget < 0 or identity.get("input_formatter") != _formatter_version():
+        return None
+    return identity
+
+
 def _assign_vector_identity_config(source: Any, updated: dict[str, Any]) -> bool:
     current = dict(getattr(source, "config", None) or {})
     if current == updated:
@@ -248,7 +318,7 @@ def apply_vector_identity_record(source: Any, identity: dict[str, Any] | None) -
     elif (
         state == _KNOWN
         and isinstance(recorded, dict)
-        and vector_identities_compatible(recorded, identity)
+        and shared_vector_identity([recorded, identity])
     ):
         current[_VECTOR_IDENTITY_STATE_KEY] = _KNOWN
         current[_VECTOR_IDENTITY_KEY] = recorded
@@ -275,14 +345,10 @@ def reconcile_vector_identity_records(
         current.pop(_VECTOR_IDENTITY_KEY, None)
         return _assign_vector_identity_config(source, current)
 
-    first = identities[0]
-    compatible = _complete_vector_identity(first) and all(
-        vector_identities_compatible(first, identity)
-        for identity in identities
-    )
-    if compatible:
+    first = shared_vector_identity(identities)
+    if first is not None:
         current[_VECTOR_IDENTITY_STATE_KEY] = _KNOWN
-        current[_VECTOR_IDENTITY_KEY] = dict(first or {})
+        current[_VECTOR_IDENTITY_KEY] = dict(first)
     else:
         current[_VECTOR_IDENTITY_STATE_KEY] = _MIXED
         current.pop(_VECTOR_IDENTITY_KEY, None)
@@ -376,6 +442,23 @@ def _vector_array(values: list[list[float]], *, dimension: int):
     return pa.array(values, type=pa.list_(pa.float32(), dimension))
 
 
+def valid_arrow_vectors(column: Any, dimensions: int) -> Any:
+    """Vectorized equivalent of SAG's float32 cosine check, including sliced batches."""
+    import numpy as np
+    import pyarrow as pa
+
+    if (
+        dimensions < 1 or not pa.types.is_fixed_size_list(column.type)
+        or column.type.list_size != dimensions or not pa.types.is_float32(column.type.value_type)
+    ):
+        raise ValueError("Invalid vector dimensions or storage type")
+    values = column.values.slice(column.offset * dimensions, len(column) * dimensions)
+    matrix = values.to_numpy(zero_copy_only=False).reshape(len(column), dimensions)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        norms = np.square(matrix).sum(axis=1, dtype=np.float64).astype(np.float32)
+    return column.is_valid().to_numpy(zero_copy_only=False) & np.isfinite(norms) & (norms > 0)
+
+
 def _normalize_arrow_vector_column(vectors: Any):
     """Accept fixed or uniformly sized Arrow float32 vectors without Python materialization."""
     import pyarrow as pa
@@ -404,17 +487,8 @@ def _role_records(workspace: Path) -> dict[str, list[tuple[str, dict[str, Any]]]
     events = _read_jsonl(workspace / "data/events.jsonl")
     entities = _read_jsonl(workspace / "data/entities.jsonl")
     relations = _read_jsonl(workspace / "relations/event-entities.jsonl")
-    events_by_id = {str(record["id"]): record for record in events}
-    entities_by_id = {str(record["id"]): record for record in entities}
     relation_records = [
-        (
-            f"event_entity:{relation['event_id']}:{relation['entity_id']}",
-            {
-                **relation,
-                "event": events_by_id[str(relation["event_id"])],
-                "entity": entities_by_id[str(relation["entity_id"])],
-            },
-        )
+        (f"event_entity:{relation['event_id']}:{relation['entity_id']}", relation)
         for relation in relations
     ]
     return {
@@ -467,6 +541,7 @@ async def _iter_vector_batches(
     batch_size: int,
     manifest: Any = None,
     records_by_local_id: dict[str, tuple[str, dict[str, Any]]] | None = None,
+    identity: dict[str, Any] | None = None,
 ):
     """Keep OCTX ID and recipe mapping here. Storage owns projections and partition scans."""
     import pyarrow as pa
@@ -475,7 +550,7 @@ async def _iter_vector_batches(
     seen: set[str] = set()
 
     async def read_batches():
-        if routing and has_capability(vector_store, Capability.VECTOR_SCAN):
+        if routing and adapters.has_capability(vector_store, adapters.Capability.VECTOR_SCAN):
             async for batch in vector_store.read_vector_batches(
                 index, [vector_field], data_source_id=routing, batch_size=batch_size,
             ):
@@ -505,7 +580,10 @@ async def _iter_vector_batches(
                 pairs = []
                 for key in keys:
                     raw = rows.get(key, {}).get(vector_field)
-                    if raw is not None and (value := _float_vector(raw)):
+                    if (
+                        raw is not None and (value := _float_vector(raw))
+                        and (not identity or len(value) == int(identity.get("dimensions") or len(value)))
+                    ):
                         pairs.append((key, value))
                 if not pairs:
                     continue
@@ -522,13 +600,13 @@ async def _iter_vector_batches(
             selected = manifest.lookup(role, ids)
         else:
             assert records_by_local_id is not None
-            selected = {
-                key: (
-                    records_by_local_id[key][0],
-                    input_sha256(render_role_input(role, records_by_local_id[key][1])),
-                )
-                for key in ids if key in records_by_local_id
-            }
+            selected = {}
+            for key in ids:
+                if key in records_by_local_id:
+                    record_id, record = records_by_local_id[key]
+                    digest = exchange_input_hash(role, record, identity=identity)
+                    if digest is not None:
+                        selected[key] = (record_id, digest)
         # Apply the same row selection to vectors, record IDs and input hashes.
         vectors = batch.column(vector_field)
         if vectors.null_count == len(vectors):
@@ -537,7 +615,10 @@ async def _iter_vector_batches(
         positions = []
         partitions = batch.column("data_source_id").to_pylist()
         for position, key in enumerate(ids):
-            if not lengths[position] or key not in selected or key in seen:
+            if (
+                not lengths[position] or key not in selected or key in seen
+                or identity and lengths[position] != int(identity.get("dimensions") or lengths[position])
+            ):
                 continue
             if routing and partitions[position] != routing:
                 continue
@@ -548,10 +629,8 @@ async def _iter_vector_batches(
         if len(positions) != batch.num_rows:
             vectors = pc.take(vectors, pa.array(positions, type=pa.int32()))
         vectors = _normalize_arrow_vector_column(vectors)
-        values = vectors.flatten()
-        finite = pc.fill_null(pc.is_finite(values), False)
-        if not pc.all(finite).as_py():
-            keep = finite.to_numpy(zero_copy_only=False).reshape(len(vectors), vectors.type.list_size).all(axis=1)
+        keep = valid_arrow_vectors(vectors, vectors.type.list_size)
+        if not keep.all():
             positions = [i for i, valid in zip(positions, keep, strict=True) if valid]
             if not positions:
                 continue
@@ -573,9 +652,9 @@ async def write_existing_vector_payload(
 ) -> set[str]:
     if batch_size < 1:
         raise ValueError("OCTX vector export batch size must be positive")
-    export_identity = vector_identity
-    if export_identity is None and embedding_client is not None:
-        export_identity = embedding_identity(embedding_client)
+    if vector_identity is None and embedding_client is not None:
+        vector_identity = embedding_identity(embedding_client)
+    export_identity = export_vector_identity([vector_identity])
     import pyarrow as pa
     import pyarrow.ipc as ipc
 
@@ -617,6 +696,7 @@ async def write_existing_vector_payload(
                     batch_size=batch_size,
                     manifest=manifest,
                     records_by_local_id=rows_by_local_id,
+                    identity=vector_identity,
                 )
                 async for output_records, vector_values in vector_batches:
                     if on_progress is not None:

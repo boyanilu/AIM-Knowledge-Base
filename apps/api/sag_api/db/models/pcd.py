@@ -28,6 +28,16 @@ class PcdIndex(IDMixin, Base):
     device: Mapped[str] = mapped_column(String(128), index=True)
 
 
+class PcdIndexProgress(Base):
+    """Last committed rebuild per PDF, including PDFs without a PCD table."""
+
+    __tablename__ = "pcd_index_progress"
+
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
+    build_key: Mapped[str] = mapped_column(String(64))
+    index_id: Mapped[str | None] = mapped_column(ForeignKey("pcd_indexes.id", ondelete="CASCADE"), index=True)
+
+
 class PcdCondition(Base):
     """One physical row. Only the middle cell can be absent in the supported templates."""
 

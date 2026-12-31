@@ -18,9 +18,10 @@ from sag_api.core.deps import (
 from sag_api.core.errors import ApiError, ConflictError, NotFoundError, ValidationError
 from sag_api.core.logging import get_logger
 from sag_api.core.paths import long_path
-from sag_api.db.models import Job, User
+from sag_api.db.models import Document, Job, User
 from sag_api.enums import DocumentStatus, JobType
 from sag_api.jobs import JobQueue
+from sag_api.parsing.document_paths import is_parsed_only
 from sag_api.parsing.text import (
     TextDecodingError,
     is_text_preview,
@@ -221,6 +222,14 @@ async def get_(
     return DocumentOut.model_validate(await get_public_document(session, source, document_id))
 
 
+def _require_original(document: Document) -> None:
+    if is_parsed_only(document):
+        package = "OCTX 数据包" if document.octx_installation_id else "知识包"
+        raise NotFoundError(f"{package}未包含原始文件，请查看解析内容")
+    if not document.storage_path or not long_path(document.storage_path).is_file():
+        raise NotFoundError("原始文件不存在或已被清理")
+
+
 @router.get("/{document_id}/file")
 async def get_file(
     source_id: str,
@@ -231,14 +240,9 @@ async def get_file(
     """原始文件（预览/下载）。文件已被清理时返回 404。"""
     from fastapi.responses import FileResponse
 
-    from sag_api.core.errors import NotFoundError
-
     source = await get_source(session, source_id)
     document = await get_public_document(session, source, document_id)
-    if document.octx_installation_id:
-        raise NotFoundError("OCTX 数据包未包含原始文件，请查看解析内容")
-    if not document.storage_path or not long_path(document.storage_path).is_file():
-        raise NotFoundError("原始文件不存在或已被清理")
+    _require_original(document)
     return FileResponse(
         long_path(document.storage_path),
         media_type=document.content_type or "application/octet-stream",
@@ -259,10 +263,7 @@ async def get_preview(
 
     source = await get_source(session, source_id)
     document = await get_public_document(session, source, document_id)
-    if document.octx_installation_id:
-        raise NotFoundError("OCTX 数据包未包含原始文件，请查看解析内容")
-    if not document.storage_path or not long_path(document.storage_path).is_file():
-        raise NotFoundError("原始文件不存在或已被清理")
+    _require_original(document)
     if is_text_preview(document.filename, document.content_type):
         try:
             decoded = await asyncio.to_thread(read_text_file, document.storage_path)

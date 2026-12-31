@@ -74,8 +74,16 @@ export type ConversationDelivery =
   | "failed"
   | "cancelled";
 
+/** The ask endpoint accepts up to eight IDs, even with a larger retrieval pool. */
+export function conversationSourceLimit(configured = 8): number {
+  return Math.min(8, configured);
+}
+
 export interface ConversationMessage {
   id: string;
+  replyToId?: string;
+  /** A server ID is independent of whether generation succeeded. */
+  persisted?: boolean;
   runId?: string;
   threadId: string | null;
   role: "user" | "assistant" | "system";
@@ -152,6 +160,7 @@ export interface ConversationSendInput {
   knowledgeOnly?: boolean;
   webEnabled?: boolean;
   title?: string;
+  onAccepted?: () => void;
 }
 
 export interface ConversationSendResult {
@@ -188,6 +197,7 @@ interface HistoryOperation {
 
 interface ActiveOperation {
   sessionId: string;
+  onAccepted?: () => void;
   requestId: string;
   userMessageId: string;
   assistantMessageId: string;
@@ -231,11 +241,14 @@ function normalizeMessage(message: Message): ConversationMessage {
   const delivery: ConversationDelivery =
     status === "failed" ? "failed" : status === "cancelled" ? "cancelled" : "persisted";
   const errorMessage =
-    status !== "ok" && message.error && typeof message.error.message === "string"
+    status !== "ok" && message.error && typeof message.error.message === "string" && message.error.message
       ? serverErrorMessage(message.error.code, message.error.message)
-      : undefined;
+      : status === "cancelled" ? clientErrorMessage("stopped")
+        : status === "failed" ? clientErrorMessage("generationFailed") : undefined;
   return {
     id: message.id,
+    replyToId: message.reply_to_id ?? undefined,
+    persisted: Boolean(message.id),
     threadId: message.thread_id,
     runId: message.run_id ?? undefined,
     role: message.role,
@@ -356,6 +369,7 @@ export class ConversationRuntime {
     sessions: [],
   };
   private activeOperation: ActiveOperation | null = null;
+  private retryController: AbortController | null = null;
   private activeSessionId: string | null = null;
   private serial = 0;
   private accessSerial = 0;
@@ -549,11 +563,9 @@ export class ConversationRuntime {
             ? prependHistory(persisted, snapshot.messages)
             : mergeHistory(persisted, snapshot.messages);
         const messages = this.boundMessages(sessionId, merged);
-        const reachedWindow = messages.length >= this.maxMessagesPerSession;
         const addedMessage =
           mode === "replace" || persisted.some((message) => !currentIds.has(message.id));
-        const canContinue =
-          !reachedWindow && addedMessage && page.has_more && Boolean(page.next_cursor);
+        const canContinue = addedMessage && page.has_more && Boolean(page.next_cursor);
         return {
           ...snapshot,
           error: recoverAfterUserId && !snapshot.run ? null : snapshot.error,
@@ -594,7 +606,10 @@ export class ConversationRuntime {
     if (!query && !attachmentIds.length) {
       throw new Error(clientErrorMessage("queryOrAttachmentRequired"));
     }
-    if (this.activeOperation) throw new ConversationBusyError();
+    if (this.activeOperation || this.retryController) throw new ConversationBusyError();
+    if (sourceScope.length > conversationSourceLimit()) {
+      throw new Error(clientErrorMessage("sourceLimit", { count: conversationSourceLimit() }));
+    }
 
     const startedAt = this.now();
     const requestId = this.createId("request");
@@ -603,6 +618,7 @@ export class ConversationRuntime {
     const controller = new AbortController();
     const operation: ActiveOperation = {
       sessionId,
+      onAccepted: input.onAccepted,
       requestId,
       userMessageId,
       assistantMessageId,
@@ -696,6 +712,9 @@ export class ConversationRuntime {
         onEvent: (event) => this.handleEvent(operation, event),
         signal: controller.signal,
       });
+      if (outcome.status === "completed" && this.isCurrentOperation(operation)) {
+        operation.onAccepted?.();
+      }
       await this.finishOperation(operation, outcome);
       return { threadId, outcome };
     } catch (reason) {
@@ -769,19 +788,64 @@ export class ConversationRuntime {
     await this.resolveApproval(sessionId, toolCallId, false, reason);
   }
 
-  async retry(sessionId: string, assistantMessageId: string): Promise<ConversationSendResult> {
+  async retry(
+    sessionId: string,
+    assistantMessageId: string,
+    options: { fallbackScope?: MessageSourceScope[]; webEnabled?: boolean; sourceLimit?: number } = {},
+  ): Promise<ConversationSendResult> {
+    this.assertAvailable();
+    if (this.activeOperation || this.retryController) throw new ConversationBusyError();
     const snapshot = this.getSessionSnapshot(sessionId);
     const index = snapshot.messages.findIndex((message) => message.id === assistantMessageId);
     if (index < 0) throw new Error(clientErrorMessage("messageMissing"));
-    const user = [...snapshot.messages.slice(0, index)]
-      .reverse()
-      .find((message) => message.role === "user");
+    const { replyToId } = snapshot.messages[index];
+    let user = replyToId
+      ? snapshot.messages.find((message) => message.role === "user" && message.id === replyToId)
+      : snapshot.messages.slice(0, index).reverse().find((message) => message.role === "user");
+    if (!user && replyToId && snapshot.threadId) {
+      // Fetch the linked turn without scrolling or replacing the visible window.
+      // At the window limit, history no longer exposes its next cursor.
+      const controller = new AbortController();
+      const selection = this.activeSessionId;
+      this.retryController = controller;
+      const seen = new Set<string | null>();
+      let cursor = snapshot.history.nextCursor;
+      try {
+        while (!seen.has(cursor)) {
+          seen.add(cursor);
+          const page = await this.transport.listMessages({
+            agentId: this.agentId, threadId: snapshot.threadId, cursor, signal: controller.signal,
+          });
+          this.assertAvailable();
+          const current = this.getSessionSnapshot(sessionId);
+          if (this.activeSessionId !== selection || current.threadId !== snapshot.threadId
+            || !current.messages.some((m) => m.id === assistantMessageId && m.replyToId === replyToId)) {
+            throw new Error(clientErrorMessage("messageMissing"));
+          }
+          const linked = page.items.find((message) => message.role === "user" && message.id === replyToId);
+          if (linked) {
+            user = normalizeMessage(linked);
+            break;
+          }
+          if (!page.has_more || !page.next_cursor) break;
+          cursor = page.next_cursor;
+        }
+      } finally {
+        this.retryController = null;
+      }
+    }
     if (!user) throw new Error(clientErrorMessage("originalQuestionMissing"));
+    const sourceScope = user.sourceScope ?? options.fallbackScope;
+    const limit = conversationSourceLimit(options.sourceLimit);
+    if (sourceScope && sourceScope.length > limit) {
+      throw new Error(clientErrorMessage("sourceLimit", { count: limit }));
+    }
     return this.send(sessionId, {
       query: user.content,
       attachmentIds: user.attachments.map(({ id }) => id),
       historyMessageId: user.attachments.length ? user.id : undefined,
-      sourceScope: user.sourceScope ?? undefined,
+      sourceScope,
+      webEnabled: options.webEnabled,
     });
   }
 
@@ -808,6 +872,7 @@ export class ConversationRuntime {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.retryController?.abort();
     this.historyOperations.forEach((operation) => operation.controller.abort());
     this.historyOperations.clear();
     const operation = this.activeOperation;
@@ -921,6 +986,8 @@ export class ConversationRuntime {
         ...message, content: "",
       }));
     } else if (event.type === "run.started") {
+      operation.onAccepted?.();
+      operation.onAccepted = undefined;
       if (Array.isArray(event.payload.source_scope)) {
         messages = updateMessage(messages, operation.userMessageId, (message) => ({
           ...message,
@@ -932,8 +999,10 @@ export class ConversationRuntime {
         messages = updateMessage(messages, operation.userMessageId, (message) => ({
           ...message,
           id: persistedUserId,
+          persisted: true,
         }));
         operation.userMessageId = persistedUserId;
+        this.notifyActivity();
       }
       const citations = citationsFromArtifacts({ citations: event.payload.citations });
       if (citations.length) {
@@ -1136,6 +1205,8 @@ export class ConversationRuntime {
           updateMessage(current.messages, operation.assistantMessageId, (message) => ({
             ...(unconfirmed ? discardPreview(message) : message),
             id: assistantMessageId,
+            persisted: Boolean(outcome.messageId),
+            replyToId: operation.userMessageId,
             runId: outcome.messageId ? outcome.runId : undefined,
             delivery,
             errorMessage: errorText,
@@ -1250,7 +1321,11 @@ export class ConversationRuntime {
     const record = this.record(sessionId);
     const next = update(record.snapshot);
     if (next === record.snapshot) return;
-    record.snapshot = next;
+    // Both history pages and optimistic sends can fill the window. A stale
+    // cursor skips evicted questions when retrying a reply that is still visible.
+    record.snapshot = next.history.hasMore && next.messages.length >= this.maxMessagesPerSession
+      ? { ...next, history: { ...next.history, hasMore: false, nextCursor: null } }
+      : next;
     record.listeners.forEach((listener) => listener());
     if (refreshIndex) this.refreshIndex();
   }

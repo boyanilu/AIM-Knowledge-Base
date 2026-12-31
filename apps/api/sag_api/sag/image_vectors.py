@@ -33,6 +33,7 @@ from sag_api.core.errors import ValidationError
 from sag_api.core.logging import get_logger
 from sag_api.core.paths import long_path, resolved_path, source_location
 from sag_api.parsing.mineru_artifacts import assets_dir_for, parse_source_asset_url, source_asset_url
+from sag_api.parsing.text import decode_markdown_bytes
 from sag_api.sag import image_index_store as store
 from sag_api.sag.image_candidates import (
     DocumentImageCandidate,
@@ -93,7 +94,7 @@ def vector_target(settings: Settings) -> dict:
     url = urlsplit(dashscope_base_url(endpoint) if images else endpoint)
     identity = [
         url.scheme, url.hostname, url.port, url.path.rstrip("/"),
-        configured_embedding_identity(settings), settings.effective_embedding_request_dimensions,
+        configured_embedding_identity(settings, include_input=False), settings.effective_embedding_request_dimensions,
         settings.embedding_max_tokens,
     ]
     return {
@@ -105,6 +106,19 @@ def vector_target(settings: Settings) -> dict:
 
 def image_file_to_data_uri(file_path: str) -> str:
     return image_data_uri(long_path(file_path).read_bytes(), image_mime(file_path))
+
+
+def _deletion_indexes(
+    settings: Settings | None, data_dir: str, generation: str | None | EllipsisType,
+    *, all_generations: bool, strict: bool,
+):
+    # Each index opens lazily, before the loop body handling individual deletes.
+    try:
+        yield from store.deletion_indexes(settings, data_dir, generation, all_generations=all_generations)
+    except Exception:
+        if strict:
+            raise
+        log.warning("打开待清理的图片向量索引失败", exc_info=True)
 
 
 def delete_by_document(
@@ -135,7 +149,7 @@ def delete_by_documents(
     """Reclaim retired document IDs from the active index and legacy generations."""
     if not document_ids:
         return
-    for index in store.deletion_indexes(settings, data_dir, generation, all_generations=all_generations):
+    for index in _deletion_indexes(settings, data_dir, generation, all_generations=all_generations, strict=strict):
         try:
             index.delete_documents(document_ids)
         except Exception:
@@ -155,7 +169,7 @@ def delete_by_source(
 ) -> None:
     if not source_id:
         return
-    for index in store.deletion_indexes(settings, data_dir, generation, all_generations=all_generations):
+    for index in _deletion_indexes(settings, data_dir, generation, all_generations=all_generations, strict=strict):
         try:
             index.delete_source(source_id)
         except Exception:
@@ -330,7 +344,7 @@ def restored_image_inputs(
         publication_id=publication_id, published_parent=parsed.parent,
         native_markdown=native,
         expected_assets_dir=Path(assets_dir_for(str(parsed))).name,
-        markdown=long_path(parsed).read_text(encoding="utf-8-sig"), adapter=adapter,
+        markdown=decode_markdown_bytes(long_path(parsed).read_bytes()), adapter=adapter,
     )
 
 

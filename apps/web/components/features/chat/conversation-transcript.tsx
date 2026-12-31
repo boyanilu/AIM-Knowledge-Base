@@ -14,6 +14,8 @@ import {
 
 export interface ConversationTranscriptMessage {
   id: string;
+  replyToId?: string;
+  persisted?: boolean;
   role: "user" | "assistant" | "system";
   content: string;
   citations?: Citation[];
@@ -144,7 +146,7 @@ export const ConversationMessageItem = React.memo(function ConversationMessageIt
 
   const steps = activity?.steps ?? message.steps ?? [];
   const waiting = streaming && !message.content;
-  const showFooter = !streaming && (message.content || message.errorMessage);
+  const showFooter = !streaming && (message.content || message.errorMessage || message.persisted);
   const footer = showFooter
     ? renderAssistantFooter?.({ message, index, previousUser })
     : null;
@@ -218,10 +220,11 @@ export function ConversationTranscript<
   }
 
   let previousUser: Message | undefined;
+  const questions = new Map(messages.filter((message) => message.role === "user").map((message) => [message.id, message]));
   return (
     <div className={cn("flex flex-col gap-6", className)}>
       {messages.map((message, index) => {
-        const precedingUser = previousUser;
+        const precedingUser = message.replyToId ? questions.get(message.replyToId) : previousUser;
         if (message.role === "user") previousUser = message;
         const currentActivity = live?.messageId === message.id
           ? {

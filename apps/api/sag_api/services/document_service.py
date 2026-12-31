@@ -13,8 +13,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sag_api.core.async_io import finish_io, run_storage_io
 from sag_api.core.config import settings
 from sag_api.core.errors import ConflictError, DocumentRestartRequiredError, NotFoundError, ValidationError
 from sag_api.core.paths import absolute_path, long_path, resolved_path, storage_id
@@ -25,12 +27,13 @@ from sag_api.enums import DocumentStatus, JobStatus, JobType
 from sag_api.jobs import JobQueue
 from sag_api.jobs.control import JobPaused
 from sag_api.jobs.scheduling import DELETE_PRIORITY, MANUAL_RECOVERY, RESUME_PRIORITY, set_scheduler
-from sag_api.parsing.document_paths import is_storage_id, original_name
+from sag_api.parsing.document_paths import is_parsed_only, is_storage_id, original_name
 from sag_api.sag.document_identity import processing_identity_restart_reason
 from sag_api.sag.document_vector_identity import record_document_vector_identity
 from sag_api.sag.dto import extraction_display_percent
 from sag_api.sag.octx_vector_protocol import configured_embedding_identity
 from sag_api.sag.operations import OperationResult, ProcessSourceRequest, document_references
+from sag_api.schemas.document import ingest_input_error
 from sag_api.services.document_image_artifacts import image_checkpoint_matches
 from sag_api.services.document_image_artifacts import published_asset_image as published_asset_image
 from sag_api.services.document_images import image_checkpoint, owns_image_phase, vector_target
@@ -108,6 +111,25 @@ async def read_document_lines(
     return markdown.splitlines(keepends=True) if markdown else None
 
 
+async def _lock_source_for_write(session: AsyncSession, source_id: str) -> None:
+    # FOR NO KEY UPDATE serializes writers while allowing foreign-key references.
+    await session.execute(select(Source.id).where(Source.id == source_id).with_for_update(key_share=True))
+
+
+async def _unregistered_input(
+    session: AsyncSession, source_id: str, model: type[Document] | type[Job], record_id: str, *, committing: bool,
+) -> bool:
+    """Roll back the failed attempt. A lost COMMIT reply can hide a durable registration."""
+    await session.rollback()
+    if not committing:
+        return True
+    async with session.begin():
+        # Wait out an in-flight commit on a lost connection before checking the
+        # new row in a separate statement. If the check fails, retain the file.
+        await _lock_source_for_write(session, source_id)
+        return await session.scalar(select(model.id).where(model.id == record_id)) is None
+
+
 async def create_document_from_upload(
     session: AsyncSession,
     source: Source,
@@ -118,8 +140,9 @@ async def create_document_from_upload(
     upload_dir: str,
     job_queue: JobQueue,
 ) -> tuple[Document, Job]:
+    source_id = source.id
     claimed = await session.execute(
-        update(Source).where(Source.id == source.id, Source.is_deleting.is_(False))
+        update(Source).where(Source.id == source_id, Source.is_deleting.is_(False))
         .values(document_count=Source.document_count + 1)
     )
     if claimed.rowcount != 1:
@@ -127,34 +150,48 @@ async def create_document_from_upload(
         raise ConflictError("信源正在删除或已不存在，无法上传")
     doc_id = new_id()
     safe_name = os.path.basename(filename) or "upload"
-    dest_dir = absolute_path(upload_dir) / storage_id(source.id) / storage_id(doc_id)
-    long_path(dest_dir).mkdir(parents=True)
+    dest_dir = absolute_path(upload_dir) / storage_id(source_id) / storage_id(doc_id)
     storage_path = str(dest_dir / original_name(safe_name))
-    with long_path(storage_path).open("xb") as f:
-        f.write(data)
+    created_directory = created_file = committing = False
+    try:
+        long_path(dest_dir).mkdir(parents=True)
+        created_directory = True
+        with long_path(storage_path).open("xb") as f:
+            created_file = True
+            if f.write(data) != len(data):
+                raise OSError("原始文件写入不完整")
 
-    document = Document(
-        id=doc_id,
-        source_id=source.id,
-        filename=safe_name,
-        content_type=content_type or "application/octet-stream",
-        size_bytes=len(data),
-        storage_path=storage_path,
-        status=DocumentStatus.PENDING,
-        processing_stage="queued",
-    )
-    session.add(document)
-    await session.flush()
-    job = Job(
-        type=JobType.PROCESS_DOCUMENT,
-        source_id=source.id,
-        document_id=doc_id,
-        status=JobStatus.QUEUED,
-        payload={"control_revision": document.control_revision},
-    )
-    session.add(job)
-    await touch_source_revision(session, source.id)
-    await session.commit()
+        document = Document(
+            id=doc_id,
+            source_id=source_id,
+            filename=safe_name,
+            content_type=content_type or "application/octet-stream",
+            size_bytes=len(data),
+            storage_path=storage_path,
+            status=DocumentStatus.PENDING,
+            processing_stage="queued",
+        )
+        session.add(document)
+        await session.flush()
+        job = Job(
+            type=JobType.PROCESS_DOCUMENT,
+            source_id=source_id,
+            document_id=doc_id,
+            status=JobStatus.QUEUED,
+            payload={"control_revision": document.control_revision},
+        )
+        session.add(job)
+        await touch_source_revision(session, source_id)
+        committing = True
+        await session.commit()
+    except BaseException:
+        unbound = await _unregistered_input(session, source_id, Document, doc_id, committing=committing)
+        if created_directory and unbound:
+            if created_file:
+                long_path(storage_path).unlink(missing_ok=True)
+            if not any(long_path(dest_dir).iterdir()):
+                long_path(dest_dir).rmdir()
+        raise
     await session.refresh(document)
     await session.refresh(job)
 
@@ -182,14 +219,14 @@ async def ingest_content(
     job_queue: JobQueue,
 ) -> Document:
     """统一写入：把文本 / 一批消息归一为文档 → 复用 ingest/extract 管线（持续写入）。"""
+    if error := ingest_input_error(text, messages):
+        raise ValidationError(error)
     if messages:
         content = _format_messages(messages)
         filename = f"{title or f'消息-{len(messages)}条'}.md"
-    elif text:
-        content = (f"# {title}\n\n" if title else "") + text
-        filename = f"{title or '文本'}.md"
     else:
-        raise ValidationError("请提供 text 或 messages")
+        content = (f"# {title}\n\n" if title else "") + (text or "")
+        filename = f"{title or '文本'}.md"
 
     document, _job = await create_document_from_upload(
         session,
@@ -276,7 +313,7 @@ def _failed_restart_conditions(source: Source, document: Document, job: Job):
     # A failed replacement owns a separate input while the old version is still published.
     if job.image_checkpoint is not None and original != Path(document.storage_path):
         raise ConflictError("文档原文件路径已变化，请刷新后重试")
-    if document.octx_installation_id or not long_path(original).is_file():
+    if is_parsed_only(document) or not long_path(original).is_file():
         raise DocumentRestartRequiredError("resume_input_unavailable")
     return (
         Document.source_id.in_(select(Source.id).where(
@@ -296,9 +333,9 @@ async def _restart_confirmation_error(
     *, restart_from_original: bool = False,
 ) -> DocumentRestartRequiredError:
     """An explicit restart prompt leaves the failed job available for checkpoint retry."""
-    if not restart_from_original and document.status == DocumentStatus.FAILED and job.status == JobStatus.FAILED:
-        if not await hold_document_for_restart(session, job, DocumentRestartRequiredError(reason)):
-            raise ConflictError("文档或任务状态已变化，请刷新后重试")
+    needs_hold = (
+        not restart_from_original and document.status == DocumentStatus.FAILED and job.status == JobStatus.FAILED
+    )
     expected_job = JobStatus.FAILED if restart_from_original else JobStatus.PAUSED
     expected_document = DocumentStatus.FAILED if restart_from_original else DocumentStatus.PAUSED
     for _ in range(4):
@@ -323,12 +360,20 @@ async def _restart_confirmation_error(
         now = datetime.now(UTC).timestamp()
         confirmation = payload.get("restart_confirmation") or {}
         if (
-            confirmation.get("restart_from_original", False) == restart_from_original
+            not needs_hold
+            and confirmation.get("restart_from_original", False) == restart_from_original
             and all(confirmation.get(key) == value for key, value in binding.items())
             and confirmation.get("expires_at", 0) > now
         ):
             return DocumentRestartRequiredError(reason, confirmation_token=confirmation["token"])
         confirmation = {**binding, "token": secrets.token_urlsafe(32), "expires_at": now + 15 * 60}
+        if needs_hold:
+            # An unreadable target must leave the original failure intact. Persist
+            # the prompt and its binding in the same transaction as the pause.
+            prompt = DocumentRestartRequiredError(reason, confirmation_token=confirmation["token"])
+            if not await hold_document_for_restart(session, job, prompt, confirmation=confirmation):
+                raise ConflictError("文档或任务状态已变化，请刷新后重试")
+            return prompt
         changed = await session.execute(
             update(Job)
             .where(
@@ -490,6 +535,8 @@ async def reprocess_document(
         return latest
 
     original_status, revision = document.status, document.control_revision
+    source_id = source.id
+    committing = False
     job_id = new_id()
     try:
         artifact = await asyncio.to_thread(
@@ -575,6 +622,8 @@ async def reprocess_document(
             payload={
                 "input_artifact": artifact,
                 "previous_storage_path": document.storage_path,
+                # A legacy publication may have no original process job.
+                **({"derived_source_ids": [document.sag_source_id]} if document.sag_source_id else {}),
                 "control_revision": revision + 1,
                 **({"confirmed_identity": confirmed_identity} if confirmed_identity is not None else {}),
             },
@@ -592,10 +641,11 @@ async def reprocess_document(
                 raise ConflictError("文档或任务状态已变化，请刷新后重试")
         session.add(job)
         await touch_source_revision(session, source.id)
+        committing = True
         await session.commit()
     except BaseException:
-        await session.rollback()
-        shutil.rmtree(long_path(artifact["directory"]))
+        if await _unregistered_input(session, source_id, Job, job_id, committing=committing):
+            shutil.rmtree(long_path(artifact["directory"]))
         raise
     await session.refresh(document)
     await session.refresh(job)
@@ -676,11 +726,10 @@ def _source_sum_clause(source_id: str, column):
 
 
 async def _refresh_source_counts(session: AsyncSession, source: Source) -> None:
-    """原子重算信源聚合计数。
-
-    删除任务与文档级变更（上传/删除等）可并发提交；用单条 UPDATE 在数据库
-    层串行化计数写入，避免「先 SELECT 后赋值」在两者交错时丢失计数。
-    """
+    """Serialize with uploads before taking the snapshot for all three counts."""
+    # PostgreSQL READ COMMITTED takes a snapshot at statement start. An UPDATE
+    # waiting on an upload's source lock would still aggregate pre-upload rows.
+    await _lock_source_for_write(session, source.id)
     document_count = select(func.count(Document.id)).where(*_source_document_filter(source.id)).scalar_subquery()
     await session.execute(
         update(Source)
@@ -744,9 +793,12 @@ async def qualify_historical_publications(session: AsyncSession) -> None:
             if not deleting:
                 document.error = "历史任务缺少完成记录，请确认后重新处理；原始数据已保留"
         payload = dict(job.payload or {})
-        payload["restart_required"] = "legacy_checkpoint"
         if old_input:
             payload["derived_source_ids"] = sorted({old_input, *(payload.get("derived_source_ids") or [])})
+        if deleting and job.type == JobType.DELETE_DOCUMENT and job.status == JobStatus.FAILED:
+            job.payload = payload
+            continue
+        payload["restart_required"] = "legacy_checkpoint"
         job.payload = set_scheduler(payload, blocked_reason=MANUAL_RECOVERY)
         job.status = JobStatus.PAUSED
     await session.flush()
@@ -1060,7 +1112,9 @@ async def _commit_document_job_transition(
     return True
 
 
-async def hold_document_for_restart(session: AsyncSession, job: Job, error: DocumentRestartRequiredError) -> bool:
+async def hold_document_for_restart(
+    session: AsyncSession, job: Job, error: DocumentRestartRequiredError, *, confirmation: dict | None = None,
+) -> bool:
     """Persist a confirmation gate without replacing the request or publication."""
     document = await session.get(Document, job.document_id, populate_existing=True) if job.document_id else None
     if (
@@ -1073,6 +1127,11 @@ async def hold_document_for_restart(session: AsyncSession, job: Job, error: Docu
         }
     ):
         return False
+    payload = {**(job.payload or {}), "restart_required": error.reason}
+    if confirmation is not None:
+        if document.status != DocumentStatus.FAILED or document.control_revision != confirmation["control_revision"]:
+            return False
+        payload["restart_confirmation"] = confirmation
     return await _commit_document_job_transition(
         session,
         document,
@@ -1091,10 +1150,7 @@ async def hold_document_for_restart(session: AsyncSession, job: Job, error: Docu
             "status": JobStatus.PAUSED,
             "finished_at": None,
             "error": error.message,
-            "payload": set_scheduler(
-                {**(job.payload or {}), "restart_required": error.reason},
-                blocked_reason=MANUAL_RECOVERY,
-            ),
+            "payload": set_scheduler(payload, blocked_reason=MANUAL_RECOVERY),
         },
     )
 
@@ -1240,7 +1296,7 @@ async def _resume_document_job(
     retrying_failed = expected_document_status == DocumentStatus.FAILED
     try:
         receipt = await reconcile_document_receipt(
-            session, source, document, job, engine_manager, job_queue=job_queue,
+            session, source, document, job, engine_manager, job_queue=job_queue, recover_progress=True,
         )
     except DocumentRestartRequiredError as error:
         raise await _restart_confirmation_error(
@@ -1330,6 +1386,72 @@ async def _resume_document_job(
     return job
 
 
+async def _finish_pending_delete(
+    session: AsyncSession, document: Document, cleanup: Job,
+) -> Job:
+    """A never-started input needs only file cleanup, outside the worker queue."""
+    from sag_api.services.deletion_cleanup import remove_parsed_sidecars_strict, remove_path_strict
+
+    try:
+        for path in cleanup.payload["artifact_paths"]:
+            await run_storage_io(remove_parsed_sidecars_strict, path)
+        for directory in cleanup.payload["candidate_directories"]:
+            await run_storage_io(remove_path_strict, directory)
+    except OSError:
+        cleanup.status = JobStatus.FAILED
+        cleanup.error = "文件清理失败，请检查文件占用或权限后继续删除"
+        document.status = DocumentStatus.DELETE_FAILED
+        document.error = cleanup.error
+    else:
+        cleanup.document_id = None
+        await session.flush()
+        await session.delete(document)
+        cleanup.status = JobStatus.SUCCEEDED
+        cleanup.progress = 1.0
+        cleanup.payload = {**cleanup.payload, "delete_stage": "completed"}
+    cleanup.finished_at = datetime.now(UTC)
+    await session.commit()
+    await session.refresh(cleanup)
+    return cleanup
+
+
+async def _concurrent_delete(session: AsyncSession, source_id: str, document_id: str) -> Job | None:
+    return await session.scalar(
+        select(Job).where(
+            Job.source_id == source_id,
+            Job.type == JobType.DELETE_DOCUMENT,
+            Job.payload["target_document_id"].as_string() == document_id,
+            Job.payload["superseded_by_job_id"].as_string().is_(None),
+        ).order_by(Job.created_at.desc(), Job.id.desc()).limit(1)
+        .execution_options(populate_existing=True)
+    )
+
+
+async def _processing_jobs_for_delete(session: AsyncSession, document_id: str) -> list[Job]:
+    jobs = select(Job).where(
+        Job.document_id == document_id, Job.type == JobType.PROCESS_DOCUMENT,
+        Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+    ).order_by(Job.id).execution_options(populate_existing=True)
+    if session.get_bind().dialect.name != "postgresql":
+        return list(await session.scalars(jobs.with_for_update()))
+
+    # Progress writers take the document first. A parser can already own the
+    # job while saving its checkpoint. Never wait on it while holding the
+    # document: rolling back the savepoint releases our lock before retrying.
+    document = select(Document.id).where(Document.id == document_id).with_for_update(key_share=True)
+    for attempt in range(7):
+        if attempt:
+            await asyncio.sleep(0.01 * 2**(attempt - 1))
+        try:
+            async with session.begin_nested():
+                await session.execute(document)
+                return list(await session.scalars(jobs.with_for_update(nowait=True)))
+        except DBAPIError as error:
+            if getattr(error.orig, "sqlstate", None) != "55P03":  # PostgreSQL lock_not_available
+                raise
+    raise ConflictError("文档处理任务正在更新，请稍后重试删除")
+
+
 async def delete_document(
     session: AsyncSession,
     source: Source,
@@ -1339,8 +1461,6 @@ async def delete_document(
 ) -> Job:
     document = await get_document(session, source, document_id)
     source_record_id = source.id
-    cleanup_targets = await _document_cleanup_targets(session, document)
-    derived_source_ids = set(cleanup_targets["derived_source_ids"])
     existing = await session.scalar(
         select(Job)
         .where(
@@ -1350,17 +1470,13 @@ async def delete_document(
         .order_by(Job.created_at.desc())
         .limit(1)
     )
-    active_jobs = list(
-        (
-            await session.scalars(
-                select(Job).where(
-                    Job.document_id == document.id,
-                    Job.type == JobType.PROCESS_DOCUMENT,
-                    Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
-                )
-            )
-        ).all()
-    )
+    if (
+        existing is not None
+        and existing.status == JobStatus.RUNNING
+        and (existing.payload or {}).get("cleanup_mode") == "metadata_only"
+    ):
+        return existing
+    active_jobs = await _processing_jobs_for_delete(session, document.id)
 
     # A document whose processor has never started cannot have written any
     # engine-side records. Delete it inside this request so it is never held up
@@ -1368,7 +1484,6 @@ async def delete_document(
     metadata_only = (
         document.status == DocumentStatus.PENDING
         and not document.sag_source_id
-        and not derived_source_ids
         and all(
             active_job.status == JobStatus.QUEUED
             and active_job.started_at is None
@@ -1377,6 +1492,9 @@ async def delete_document(
             for active_job in active_jobs
         )
     )
+    if metadata_only:
+        cleanup_targets = await _document_cleanup_targets(session, document)
+        metadata_only = not cleanup_targets["derived_source_ids"]
     if metadata_only:
         target_document_id = document.id
         candidate_job_ids = [candidate.id for candidate in active_jobs]
@@ -1398,28 +1516,7 @@ async def delete_document(
                 # A worker claimed the processor after the optimistic read.
                 # Roll back any partial fence and use cooperative deletion.
                 await session.rollback()
-                completed_jobs = list(
-                    (
-                        await session.scalars(
-                            select(Job)
-                            .where(
-                                Job.source_id == source_record_id,
-                                Job.type == JobType.DELETE_DOCUMENT,
-                                Job.status == JobStatus.SUCCEEDED,
-                            )
-                            .order_by(Job.created_at.desc(), Job.id.desc())
-                            .limit(100)
-                        )
-                    ).all()
-                )
-                completed = next(
-                    (
-                        candidate
-                        for candidate in completed_jobs
-                        if (candidate.payload or {}).get("target_document_id") == target_document_id
-                    ),
-                    None,
-                )
+                completed = await _concurrent_delete(session, source_record_id, target_document_id)
                 if completed is not None:
                     return completed
                 current_source = await session.get(
@@ -1442,67 +1539,39 @@ async def delete_document(
                 Document.is_active.is_(True),
                 Document.status == DocumentStatus.PENDING,
                 Document.sag_source_id.is_(None),
+                Document.control_revision == document.control_revision,
             )
-            .values(status=DocumentStatus.DELETING, error=None)
+            .values(status=DocumentStatus.DELETING, error=None, control_revision=document.control_revision + 1)
             .execution_options(synchronize_session=False)
         )
         if claimed.rowcount != 1:
             await session.rollback()
-            completed_jobs = list(
-                (
-                    await session.scalars(
-                        select(Job)
-                        .where(
-                            Job.source_id == source_record_id,
-                            Job.type == JobType.DELETE_DOCUMENT,
-                            Job.status == JobStatus.SUCCEEDED,
-                        )
-                        .order_by(Job.created_at.desc(), Job.id.desc())
-                        .limit(100)
-                    )
-                ).all()
-            )
-            completed = next(
-                (
-                    candidate
-                    for candidate in completed_jobs
-                    if (candidate.payload or {}).get("target_document_id") == target_document_id
-                ),
-                None,
-            )
+            completed = await _concurrent_delete(session, source_record_id, target_document_id)
             if completed is not None:
                 return completed
             raise ConflictError("文档状态已变化，请刷新后重试")
-        completed_at = datetime.now(UTC)
-        completed = Job(
+        cleanup = Job(
             type=JobType.DELETE_DOCUMENT,
             source_id=source.id,
-            document_id=None,
-            status=JobStatus.SUCCEEDED,
-            progress=1.0,
+            document_id=target_document_id,
+            status=JobStatus.RUNNING,
+            progress=0.75,
             attempts=1,
             payload=set_scheduler(
-                {"target_document_id": target_document_id, "cleanup_mode": "metadata_only", **cleanup_targets},
+                {
+                    "target_document_id": target_document_id, "cleanup_mode": "metadata_only",
+                    "delete_stage": "files", **cleanup_targets,
+                },
                 priority=DELETE_PRIORITY,
             ),
-            started_at=completed_at,
-            finished_at=completed_at,
+            started_at=datetime.now(UTC),
         )
-        session.add(completed)
-        await session.delete(document)
+        session.add(cleanup)
         await session.flush()
         await _refresh_source_counts(session, source)
         await touch_source_revision(session, source.id)
         await session.commit()
-        await session.refresh(completed)
-        from sag_api.parsing.service import remove_parsed_sidecars
-
-        for path in cleanup_targets["artifact_paths"]:
-            remove_parsed_sidecars(path)
-        for directory in cleanup_targets["candidate_directories"]:
-            if long_path(directory).exists():
-                shutil.rmtree(long_path(directory))
-        return completed
+        return await finish_io(_finish_pending_delete(session, document, cleanup))
 
     if existing is None:
         original_status = document.status
@@ -1535,7 +1604,17 @@ async def delete_document(
             return existing
         await session.refresh(document)
 
-    for job in active_jobs:
+    # A worker may have bound its durable request since the optimistic check.
+    # After the revision fence, re-read even cached ORM objects before merging
+    # the pause intent and storing the complete cleanup plan.
+    latest = list(await session.scalars(
+        select(Job).where(Job.document_id == document.id).order_by(Job.id)
+        .with_for_update().execution_options(populate_existing=True)
+    ))
+    cleanup_targets = document_cleanup_targets(document, latest)
+    for job in latest:
+        if job.type != JobType.PROCESS_DOCUMENT or job.status not in {JobStatus.QUEUED, JobStatus.RUNNING}:
+            continue
         job.payload = {**(job.payload or {}), "pause_requested": True}
         if job.status == JobStatus.QUEUED:
             job.status = JobStatus.PAUSED

@@ -353,7 +353,9 @@ class SearchContextTool(Tool):
         source_refs = {s.sag_source_config_id: {"id": s.id, "name": s.name} for s in ctx.sources}
         sources_by_config = {source.sag_source_config_id: source for source in ctx.sources}
         chat_images = bool(inputs) and ctx.original_query is not None
-        scope = await publication_snapshot(ctx.sources) if chat_images or ctx.resolve_visible_sources else None
+        track_events = callable(getattr(ctx.engine_manager, "search_event_scores", None))
+        track_publications = chat_images or ctx.resolve_visible_sources or track_events
+        scope = await publication_snapshot(ctx.sources) if track_publications else None
         published = scope.inputs if scope else await published_document_inputs(ctx.sources)
         image_publications = {s.id: published.get(s.sag_source_config_id, ()) for s in ctx.sources}
         generation = getattr(runtime_settings, "active_vector_generation", None)
@@ -483,11 +485,16 @@ class SearchContextTool(Tool):
                 filenames = await scope.evidence_filenames(sections)
         # The sidecar can finish well after text retrieval. Check both before numbering any evidence.
         changed = not await _sources_current(ctx, ctx.sources)
-        if not changed:
-            changed = (
-                scope != await publication_snapshot(ctx.sources) if scope
-                else published != await published_document_inputs(ctx.sources)
-            )
+        if not changed and scope:
+            current = await publication_snapshot(ctx.sources)
+            changed = scope != current
+            if changed and not (inputs or image_hits or outcome.stats.get("ranked_candidates")):
+                changed = not scope.text_evidence_current(
+                    current, sections,
+                    {(event.source_config_id, event.source_id) for event in graph.events} if graph else set(),
+                )
+        elif not changed:
+            changed = published != await published_document_inputs(ctx.sources)
         if changed:
             if images:
                 return _image_notice(images, error="publication_changed")
@@ -596,21 +603,22 @@ class ReadFormulaImageTool(Tool):
         from sag_api.services.citation_preview import read_formula_image
 
         n, index = args.get("citation"), args.get("formula_index")
-        if type(n) is not int or type(index) is not int or index < 1 or n not in ctx.formula_sources:
+        if type(n) is not int or type(index) is not int or (n, index) not in ctx.formula_sources:
             return ToolResult("请先用 search_context 找到含独立公式的原文，再指定本轮引用和公式序号。")
-        source_id, config, publication, chunk_id = ctx.formula_sources[n]
+        target = ctx.formula_sources[n, index]
+        source_id, config, publication, chunk_id, original_index = target
         visible = await ctx.resolve_visible_sources() if ctx.resolve_visible_sources else ctx.sources
         source = next((s for s in visible if s.id == source_id and s.sag_source_config_id == config), None)
         if source is None:
             return ToolResult("该引用已不在当前范围内，请重新检索。")
         # Different searches can number the very same published chunk twice.
         for previous, ordinal in ctx.formula_images:
-            if ordinal == index and ctx.formula_sources[previous] == ctx.formula_sources[n]:
-                return ToolResult(f"请复用已读取的 [{previous}] 第 {index} 个公式原图，对应 [{n}] 的同一公式。")
+            if ctx.formula_sources[previous, ordinal] == target:
+                return ToolResult(f"请复用已读取的 [{previous}] 第 {ordinal} 个公式原图，对应 [{n}] 的同一公式。")
         try:
             async with SessionLocal() as session:
                 image = await read_formula_image(
-                    session, source, ctx.engine_manager, chunk_id, index, publication=publication,
+                    session, source, ctx.engine_manager, chunk_id, original_index, publication=publication,
                 )
         except (ConflictError, NotFoundError) as exc:
             return ToolResult(f"未读取原图：{exc.message}。请说明未能核验，勿猜测原图。")
@@ -639,17 +647,28 @@ class GetEntityTool(Tool):
         name = (args.get("name") or "").strip()
         if not name or not ctx.sources:
             return ToolResult(content="（未找到该实体）")
-        from sag_api.services.insight_service import find_entity_context
+        from sag_api.services.insight_service import entity_match_type, find_entity_context
 
+        fallback = None
         for source in ctx.sources:
             found = await find_entity_context(ctx.engine_manager, source, name)
-            if found is not None and await _sources_current(ctx, [source]):
-                match, snippets = found
-                body = "\n\n".join(snippets) if snippets else match.description or ""
-                return ToolResult(
-                    content=f"实体「{match.name}」（{match.type}）：\n{body}".strip(),
-                    data={"entity_id": match.id, "source_id": source.id},
-                )
+            if found is None:
+                continue
+            match, snippets = found
+            kind = entity_match_type(match, name)
+            body = "\n\n".join(snippets) if snippets else match.description or ""
+            label = "（部分名称匹配）" if kind == "substring" else ""
+            result = ToolResult(
+                content=f"实体「{match.name}」（{match.type}）{label}：\n{body}".strip(),
+                data={"entity_id": match.id, "source_id": source.id, "match_type": kind},
+            )
+            if kind == "exact":
+                if await _sources_current(ctx, [source]):
+                    return result
+            elif fallback is None:
+                fallback = source, result
+        if fallback is not None and await _sources_current(ctx, [fallback[0]]):
+            return fallback[1]
         return ToolResult(content="（未找到该实体）")
 
 

@@ -762,7 +762,7 @@ async def test_agent_tool_loop_dispatch_and_citations():
             r = await c.post(
                 f"/api/v1/openai/{agent['id']}/chat/completions",
                 headers=A,
-                json={"messages": [{"role": "user", "content": "你好"}]},
+                json={"messages": [{"role": "user", "content": "你好"}], "web_enabled": True},
             )
             assert r.status_code == 200, r.text
             body = r.json()
@@ -794,7 +794,7 @@ async def test_agent_external_tool_returns_structured_citation_when_model_omits_
             response = await c.post(
                 f"/api/v1/openai/{agent['id']}/chat/completions",
                 headers=A,
-                json={"messages": [{"role": "user", "content": "请搜索并核实更新"}]},
+                json={"messages": [{"role": "user", "content": "请搜索并核实更新"}], "web_enabled": True},
             )
 
             assert response.status_code == 200, response.text
@@ -822,6 +822,7 @@ async def test_agent_external_tool_returns_structured_citation_when_model_omits_
                 headers=A,
                 json={
                     "messages": [{"role": "user", "content": "请搜索并核实更新"}],
+                    "web_enabled": True,
                     "stream": True,
                 },
             ) as streamed:

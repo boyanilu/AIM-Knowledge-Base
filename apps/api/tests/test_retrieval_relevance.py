@@ -10,6 +10,7 @@ from sag_api.sag import RetrievedSection, SearchOutcome
 from sag_api.services.retrieval_service import (
     fallback_search_answer,
     rerank_sections,
+    stream_synthesize_search_answer,
     synthesize_search_answer,
 )
 
@@ -50,6 +51,80 @@ def test_rerank_uses_semantic_floor_when_no_lexical_signal_exists():
     )
 
     assert [item.chunk_id for item in result.sections] == ["strong"]
+
+
+@pytest.mark.parametrize("query", ["establishment year", "Cedar"])
+def test_rrf_similarity_matches_vector_evidence_with_and_without_shared_words(query):
+    same = {"content": "Cedar was founded in 1998.", "data_source_id": "source"}
+    ranked = RetrievedSection.from_section({
+        **same, "id": "event", "score": 1 / 61,
+        "metadata": {"score_source": "rrf", "vector_score": 1.0, "event_ids": ["e"]},
+    })
+    direct = RetrievedSection.from_section({
+        **same, "id": "chunk", "score": 1.0, "metadata": {"recall_channel": "query_chunk_fallback"},
+    })
+    result = rerank_sections(query, [ranked, direct], limit=2)
+    assert [item.chunk_id for item in result.sections] == ["event", "chunk"]
+    assert ranked.score == 1 / 61
+
+
+def test_rrf_rank_alone_does_not_qualify_as_semantic_evidence():
+    hits = [
+        RetrievedSection(chunk_id=str(i), content="Unrelated", score=1 / 61,
+                         metadata={"score_source": "rrf", "vector_score": similarity})
+        for i, similarity in enumerate([None, 0.1, 0.5, 1.0])
+    ]
+    assert not rerank_sections("establishment year", hits[:2], limit=2).sections
+    assert [s.chunk_id for s in rerank_sections("establishment year", hits, limit=4).sections] == ["3"]
+
+
+def _llm_selection(chunk_id, similarity):
+    return RetrievedSection.from_section({
+        "id": chunk_id, "source_id": "doc", "data_source_id": "a", "score": None,
+        "content": "Annual records.",
+        "metadata": {"score_source": "llm", "vector_score": similarity, "event_ids": ["event"]},
+    })
+
+
+def test_llm_rank_by_itself_is_not_a_similarity_score():
+    hits = [_llm_selection(str(i), score) for i, score in enumerate([None, 0.1, float("nan"), 0.5, 1.0])]
+    assert not rerank_sections("formation", hits[:3], limit=5).sections
+    assert [hit.chunk_id for hit in rerank_sections("formation", hits, limit=5).sections] == ["4"]
+
+
+async def test_multi_keeps_selected_order_before_vector_supplements_and_across_sources(monkeypatch):
+    from sag_api.sag import EngineManager
+
+    manager = EngineManager(Settings(_env_file=None))
+
+    async def search(scid, query, **kwargs):
+        if scid == "b":
+            return SearchOutcome(query=query, sections=[RetrievedSection(chunk_id="other", score=0.86)])
+        return SearchOutcome(query=query, sections=[
+            _llm_selection("weak", 0.1), _llm_selection("selected", 0.75), _llm_selection("next", 0.99),
+            RetrievedSection(chunk_id="extra", score=0.96, metadata={"recall_channel": "query_chunk_fallback"}),
+        ])
+
+    monkeypatch.setattr(manager, "search", search)
+    one = await manager.search_many([("a", None)], "formation", strategy="multi", top_k=1)
+    assert [hit.chunk_id for hit in one.sections] == ["selected"]
+    assert one.sections[0].score == 0 and one.sections[0].relevance_score == 0.75
+
+    targets = [("a", None), ("b", None)]
+    for order in (targets, targets[::-1]):
+        merged = await manager.search_many(order, "formation", strategy="multi", top_k=5)
+        final = rerank_sections("formation", merged.sections, limit=5)
+        assert [hit.chunk_id for hit in final.sections] == ["other", "selected", "next", "extra"]
+        assert final.filtered_count == 1
+
+
+def test_llm_selection_survives_a_longer_lexical_excerpt_of_the_same_publication():
+    selected = _llm_selection("selected", 0.75)
+    longer = RetrievedSection(chunk_id="selected", source_id="doc", source_config_id="a",
+                              content="Annual records. Formation was complete in 1998.")
+    result = rerank_sections("formation", [selected], lexical=[longer], limit=1)
+    assert result.sections[0].content == longer.content
+    assert result.sections[0].metadata == selected.metadata
 
 
 def test_rerank_accepts_split_evidence_for_contiguous_chinese_query():
@@ -427,6 +502,29 @@ def test_fallback_answer_cites_only_selected_sections(published_inputs):
     assert "张杰为乡村儿童建设音乐教室" in answer
     assert "[1]" in answer and "[2]" in answer
     assert "[3]" not in answer
+
+
+@pytest.mark.parametrize(("query", "sentence"), [
+    ("测试片厚度", "测试片厚度为 1.80 mm。"),
+    ("测试片厚度", "测试片厚度为 18 mm。"),
+    ("软件版本", "软件版本为 0.1.1。"),
+    ("thickness", "The thickness is 1.80 mm."),
+])
+async def test_fallback_preserves_numbers_units_and_sentence_boundaries(query, sentence):
+    evidence = [section("one", "", f"Other. {sentence} Other.", 0.9)]
+    answer = await synthesize_search_answer(query, evidence, llm=None)
+    updates = [part async for part in stream_synthesize_search_answer(query, evidence, llm=None)]
+    assert answer.endswith(f"- {sentence} [1]") and "Other" not in answer
+    assert [(part.kind, part.text) for part in updates] == [("completed", answer)]
+
+
+async def test_fallback_does_not_split_a_measurement_near_length_limit_or_accept_formula_as_citation():
+    evidence = [section("one", "", "测量" + "甲" * 256 + "1.80 mm及其他数据。", 0.9)]
+    llm = SimpleNamespace(configured=True, complete=AsyncMock(return_value=r"只有公式 $\sqrt[1]{x}$"))
+    answer = await synthesize_search_answer("测量", evidence, llm=llm)
+    assert answer.endswith("1.80 mm… [1]")
+    llm.complete.return_value = r"公式 $\sqrt[3]{x}$ 及其来源 [1]"
+    assert await synthesize_search_answer("测量", evidence, llm=llm) == llm.complete.return_value
 
 
 def test_fallback_excerpt_honors_segmentation_rollback(monkeypatch):

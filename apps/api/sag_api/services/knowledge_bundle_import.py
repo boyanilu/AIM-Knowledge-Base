@@ -11,6 +11,7 @@ import stat
 import threading
 import uuid
 import zipfile
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -30,7 +31,7 @@ from sag_api.core.errors import (
     ValidationError,
     VectorSchemaConflict,
 )
-from sag_api.core.paths import long_path, storage_id
+from sag_api.core.paths import long_path, resolved_path, storage_id
 from sag_api.db.base import new_id
 from sag_api.db.models import Document, Job, OctxTransfer, SnapshotResource, Source
 from sag_api.db.models.octx import transition_transfer
@@ -58,7 +59,12 @@ from sag_api.sag import bundle_image_vectors, image_index_store, image_vectors
 from sag_api.sag.octx_importer import build_structured_plan, import_structured_plan
 from sag_api.sag.octx_plan_store import OctxPlanStore
 from sag_api.sag.octx_smoke_test import smoke_test_installation
-from sag_api.sag.octx_vector_protocol import configured_embedding_identity, replace_vector_identity_record
+from sag_api.sag.octx_vector_protocol import (
+    configured_embedding_identity,
+    export_vector_identity,
+    replace_vector_identity_record,
+    vector_identities_compatible,
+)
 from sag_api.sag.octx_vector_rebuilder import rebuild_vectors
 from sag_api.sag.octx_vector_reuse import inspect_vector_reuse_counts
 from sag_api.services.knowledge_bundle_export import (
@@ -437,60 +443,86 @@ def _source_revision(source: Source) -> int:
     return int.from_bytes(fingerprint[:8], "big") & ((1 << 63) - 1)
 
 
+def _check_update_store(target: Source, data_dir: str) -> None:
+    # Only resolve a local binding, never a path supplied by the ZIP.
+    engine = (target.config or {}).get("engine", {})
+    if isinstance(engine, dict):
+        directory = engine.get("data_dir") or data_dir
+        try:
+            if isinstance(directory, (str, Path)) and resolved_path(directory) == resolved_path(data_dir):
+                return
+        except (OSError, RuntimeError, ValueError):
+            pass
+    raise ConflictError("目标信源使用独立存储，无法覆盖更新，请选择新建信源。")
+
+
 async def _analyze_conflicts(
     session: AsyncSession, metadata: dict[str, Any], *, update_data_dir: str | None = None,
+    target_source_ids: dict[str, str | None] | None = None,
 ) -> tuple[list[dict], dict[str, str], dict[str, int]]:
-    sources = list((await session.scalars(select(Source).execution_options(populate_existing=True))).all())
-    by_id = {source.id: source for source in sources}
+    """Reserve stable identities across the entire ZIP before considering any name."""
+    sources = await session.scalars(select(Source).order_by(Source.id).execution_options(populate_existing=True))
+    names = {str(item["id"]): str(item.get("name") or "").strip().casefold() for item in metadata["sources"]}
+    by_id: dict[str, Source] = {}
+    by_origin: dict[str, list[Source]] = defaultdict(list)
+    by_name: dict[str, list[Source]] = defaultdict(list)
+    for source in sources:
+        binding = (source.config or {}).get("knowledge_bundle")
+        origin = str(binding.get("origin_source_id") or "") if isinstance(binding, dict) else ""
+        # A retiring identity must not redirect an overwrite to an unrelated namesake.
+        if source.id in names:
+            by_id[source.id] = source
+        elif origin in names:
+            matches = by_origin[origin]
+            if not source.is_deleting:
+                matches.append(source)
+        elif not source.is_deleting and (name := source.name.strip().casefold()):
+            by_name[name].append(source)
+    unmatched_names = Counter(name for key, name in names.items() if key not in by_id and key not in by_origin)
     conflicts: list[dict] = []
     targets: dict[str, str] = {}
     revisions: dict[str, int] = {}
-    claimed_target_ids: set[str] = set()
+    ambiguous: set[str] = set()
     for item in metadata["sources"]:
         origin_id = str(item["id"])
-        target = by_id.get(origin_id)
-        if target is None:
-            target = next(
-                (
-                    source
-                    for source in sources
-                    if str((source.config or {}).get("knowledge_bundle", {}).get("origin_source_id") or "") == origin_id
-                ),
-                None,
-            )
-        if target is None:
-            normalized_name = str(item.get("name") or "").strip().casefold()
-            matches = [
-                source
-                for source in sources
-                if normalized_name
-                and source.id not in claimed_target_ids
-                and not source.is_deleting
-                and source.name.strip().casefold() == normalized_name
-            ]
-            if len(matches) == 1:
-                target = matches[0]
-        if target is None or target.is_deleting or target.id in claimed_target_ids:
+        name = names[origin_id]
+        if origin_id in by_id:
+            if by_id[origin_id].is_deleting:
+                continue
+            matches = [by_id[origin_id]]
+        else:
+            matches = by_origin.get(origin_id, by_name.get(name))
+        if not matches:
             continue
-        # ZIP staging, verification and cleanup share the default store. Only
-        # inspect the local binding, never a path supplied by the archive.
+        for source in matches:
+            if source.id not in revisions:
+                revisions[source.id] = _source_revision(source)
+        conflict = {"bundle_source_id": origin_id, "source_name": item.get("name")}
+        conflicts.append(conflict)
+        if len(matches) > 1 or (origin_id not in by_id and origin_id not in by_origin and unmatched_names[name] > 1):
+            ambiguous.add(origin_id)
+            conflict["target_candidates"] = [{"id": source.id, "name": source.name} for source in matches]
+            # No selection during preview. An explicit null at confirmation creates a new source.
+            selected = (target_source_ids or {}).get(origin_id)
+            if selected is None:
+                continue
+            target = next((source for source in matches if source.id == selected), None)
+            if target is None:
+                raise ConflictError("所选覆盖目标已变化，请重新上传。", code=ErrorCode.KNOWLEDGE_BUNDLE_TARGET_CHANGED)
+        else:
+            target = matches[0]
         if update_data_dir is not None:
-            engine = (target.config or {}).get("engine") or {}
-            if not isinstance(engine, dict) or (engine.get("data_dir") or update_data_dir) != update_data_dir:
-                # Keep the pending decision usable for "new" on this same upload.
-                raise ConflictError("目标信源使用独立存储，无法覆盖更新，请选择新建信源。")
-        claimed_target_ids.add(target.id)
+            _check_update_store(target, update_data_dir)
         targets[origin_id] = target.id
-        revisions[target.id] = _source_revision(target)
-        conflicts.append(
-            {
-                "bundle_source_id": origin_id,
-                "source_name": item.get("name"),
-                "target_source_id": target.id,
-                "target_source_name": target.name,
-                "target_revision": revisions[target.id],
-            }
+        conflict.update(
+            target_source_id=target.id, target_source_name=target.name, target_revision=revisions[target.id],
         )
+    if target_source_ids is not None and set(target_source_ids) != ambiguous:
+        raise ConflictError(
+            "请为每个匹配不唯一的信源选择覆盖目标或新建。", code=ErrorCode.KNOWLEDGE_BUNDLE_TARGET_CHANGED,
+        )
+    if len(set(targets.values())) != len(targets):
+        raise ValidationError("每个本地信源只能被覆盖一次。")
     return conflicts, targets, revisions
 
 
@@ -562,6 +594,16 @@ async def _check_destination_images(sources: list[dict]) -> None:
         raise VectorSchemaConflict() from error
 
 
+def _document_vectors_compatible(source: dict, local: dict | None) -> bool:
+    # Legacy bundles could claim the first document's model for a mixed source.
+    # Each role has just one profile, so an unproven source needs regeneration.
+    identity = export_vector_identity([document.get("vector_identity") for document in source["documents"]])
+    return bool(
+        identity and local and identity.get("input_version") == local.get("input_version")
+        and vector_identities_compatible(identity, local)
+    )
+
+
 async def preflight_import(
     session: AsyncSession,
     transfer: OctxTransfer,
@@ -614,11 +656,13 @@ async def preflight_import(
         vector_valid = bool(isinstance(vector_layer, dict) and vector_layer.get("valid") is True)
         profile = profiles_by_id.get(str(source["source_id"]), {})
         vectors_included = bool(manifest.get("include_vectors", True)) and profile.get("vectors_included") is True
+        source_id = str(source["source_id"])
         compatible_counts = (
             await run_storage_io(inspect_vector_reuse_counts, path, local_identity=local_identity)
-            if vector_valid and vectors_included else {}
+            if vector_valid and vectors_included
+            and _document_vectors_compatible(metadata_by_id[source_id], local_identity)
+            else {}
         )
-        source_id = str(source["source_id"])
         image_index, image_digests, image_reuse_digests = await run_storage_io(
             bundle_image_vectors.preview_images, path.parent, source_id, metadata_by_id[source_id]["documents"],
             inspected["image_caches"][source_id], settings,
@@ -642,7 +686,7 @@ async def preflight_import(
         reports.append({"source_id": source["source_id"], "valid": True, "record_counts": validated.record_counts})
     conflicts, targets, revisions = await _analyze_conflicts(session, metadata)
     await _check_destination_images(bundle_sources)
-    previous = await resume_candidate(session, transfer, targets, revisions, profile_digest)
+    previous = await resume_candidate(session, transfer, targets, revisions, profile_digest, preview=True)
     expires_at = datetime.now(UTC) + timedelta(minutes=15)
     token = issue_decision_token(
         DecisionTokenClaims(
@@ -697,6 +741,7 @@ async def submit_import_decision(
     requested_by_user_id: str,
     reset_vectors: bool = False,
     resume: bool = True,
+    target_source_ids: dict[str, str | None] | None = None,
 ) -> OctxTransfer:
     transfer = await session.scalar(select(OctxTransfer).where(OctxTransfer.id == transfer_id).with_for_update())
     if (
@@ -728,16 +773,21 @@ async def submit_import_decision(
     if action not in {"new", "update"}:
         raise ValidationError("knowledge bundle import action must be new, update, or cancel")
     metadata = dict((transfer.checkpoint or {}).get("bundle_metadata") or {})
+    selections = (target_source_ids or {}) if action == "update" else None
     conflicts, targets, revisions = await _analyze_conflicts(
         session, metadata, update_data_dir=settings.effective_data_dir if action == "update" else None,
+        target_source_ids=selections,
     )
-    if action == "update" and not conflicts:
-        raise ConflictError("knowledge bundle has no conflicting sources to update")
-    if action == "update" and revisions != claims.source_revisions:
+    automatic = {key: value for key, value in targets.items() if key not in (selections or {})}
+    if action == "update" and (
+        revisions != claims.source_revisions or automatic != transfer.checkpoint.get("conflict_targets", automatic)
+    ):
         raise ConflictError(
             "a target source changed after conflict analysis; upload the bundle again",
             code=ErrorCode.KNOWLEDGE_BUNDLE_TARGET_CHANGED,
         )
+    if action == "update" and not targets:
+        raise ConflictError("knowledge bundle has no conflicting sources to update")
     profile = _checkpoint_profile(transfer.checkpoint)
     if transfer.checkpoint.get("preview_profile", profile) != profile or (
         "preview_profile" not in transfer.checkpoint and image_vectors.is_image_embedding_enabled(settings)
@@ -781,6 +831,9 @@ async def submit_import_decision(
         restore_state=saved.get("restore_state", {}),
         files_staged=bool(saved.get("files_staged")),
         resumed_from=previous.id if previous else None,
+        conflicts=conflicts,
+        conflict_targets=targets,
+        target_source_ids=selections,
         confirmed_target_revisions=revisions if action == "update" else {},
         reset_vectors=reset_vectors,
         allowed_actions=[],
@@ -1083,6 +1136,7 @@ async def execute_import(
     *,
     storage: KnowledgeBundleStorage,
     engine_manager: Any,
+    job_queue: JobQueue | None = None,
     attempt: int = 1,
 ) -> OctxTransfer:
     if not is_knowledge_bundle_transfer(transfer) or transfer.direction is not OctxTransferDirection.IMPORT:
@@ -1103,10 +1157,14 @@ async def execute_import(
         raise ConflictError("restore partition already published", code=ErrorCode.KNOWLEDGE_BUNDLE_TARGET_CHANGED)
     if transfer.selected_action is OctxImportAction.UPDATE:
         # Jobs confirmed before this guard was introduced can still be queued.
-        _conflicts, _targets, current_revisions = await _analyze_conflicts(
+        _, current_targets, current_revisions = await _analyze_conflicts(
             session, metadata, update_data_dir=getattr(engine_manager, "settings", settings).data_dir,
+            target_source_ids=checkpoint.get("target_source_ids") or {},
         )
-        if current_revisions != dict(checkpoint.get("confirmed_target_revisions") or {}):
+        if (
+            current_revisions != dict(checkpoint.get("confirmed_target_revisions") or {})
+            or current_targets != checkpoint.get("conflict_targets")
+        ):
             raise ConflictError(
                 "a target source changed after confirmation; restart the import",
                 code=ErrorCode.KNOWLEDGE_BUNDLE_TARGET_CHANGED,
@@ -1172,8 +1230,11 @@ async def execute_import(
             kind: int(imported.counts.get(kind) or 0) for kind in ("chunks", "events", "entities", "event_entities")
         }
         vector_checkpoint = dict(progress.source.get("restoring_vectors", {}).get("cursor") or {})
-        reuse = (not checkpoint.get("reset_vectors") and bool(checkpoint.get("include_vectors", True))
-                 and settings.octx_arrow_vector_reuse_enabled)
+        reuse = (
+            not checkpoint.get("reset_vectors") and bool(checkpoint.get("include_vectors", True))
+            and settings.octx_arrow_vector_reuse_enabled
+            and _document_vectors_compatible(item["metadata"], local_identity)
+        )
         # The Arrow reader writes its own SQLite indexes. Keep the saved plan immutable.
         vector_plan = item["plan_path"]
         if reuse:
@@ -1236,12 +1297,51 @@ async def execute_import(
     transfer.progress = 0.85
     merge_checkpoint(transfer, progress_detail={"phase": "activating"})
     await session.commit()
+
+    from sag_api.services.universe_service import universe_refresh_transaction
+
+    async with universe_refresh_transaction(
+        session, published_source_ids=tuple(target["target_source_id"] for target in targets),
+        reason="knowledge_bundle_imported",
+    ) as (_, created):
+        replaced, old_cleanup_targets, retained_partition_ids = await _publish_bundle(
+            session, transfer, checkpoint, metadata, staged, local_identity, engine_manager,
+        )
+    try:
+        if job_queue is not None:
+            for job in created:
+                try:
+                    await job_queue.enqueue_durably(job.id)
+                except Exception:
+                    logger.exception("知识宇宙刷新任务已保存，等待重新派发 job=%s", job.id)
+        await session.refresh(transfer)
+        if old_cleanup_targets:
+            await collect_bundle_documents(session, transfer, settings)
+            await session.commit()
+    finally:
+        # The switch committed. A failed refresh must not strand the previous
+        # source's files and rows, nor cause a second switch on a queue retry.
+        await _collect_replaced_sources(
+            replaced,
+            old_cleanup_targets,
+            sessions=async_sessionmaker(session.bind, expire_on_commit=False),
+            retained_partition_ids=retained_partition_ids,
+            engine_manager=engine_manager,
+        )
+    return transfer
+
+
+async def _publish_bundle(
+    session: AsyncSession, transfer: OctxTransfer, checkpoint: dict, metadata: dict, staged: list[dict],
+    local_identity: dict | None, engine_manager: Any,
+) -> tuple[list[tuple[str, str, str]], list[dict], list[str]]:
     await _ensure_transfer_active(session, transfer, stage="before_publish")
     if checkpoint.get("restore_profile") and checkpoint["restore_profile"] != _checkpoint_profile(checkpoint):
         raise _config_changed()
     if transfer.selected_action is OctxImportAction.UPDATE:
         _, current_targets, revisions = await _analyze_conflicts(
             session, metadata, update_data_dir=getattr(engine_manager, "settings", settings).data_dir,
+            target_source_ids=checkpoint.get("target_source_ids") or {},
         )
         if revisions != checkpoint["confirmed_target_revisions"] or current_targets != checkpoint["conflict_targets"]:
             raise ConflictError(
@@ -1398,23 +1498,7 @@ async def execute_import(
     )
     transition_transfer(transfer, OctxTransferStatus.READY)
     replaced = [(record.id, record.source_id, record.partition_id) for record in retirements]
-    await session.commit()
-    try:
-        await session.refresh(transfer)
-        if old_cleanup_targets:
-            await collect_bundle_documents(session, transfer, settings)
-            await session.commit()
-    finally:
-        # The switch committed. A failed refresh must not strand the previous
-        # source's files and rows, nor cause a second switch on a queue retry.
-        await _collect_replaced_sources(
-            replaced,
-            old_cleanup_targets,
-            sessions=async_sessionmaker(session.bind, expire_on_commit=False),
-            retained_partition_ids=retained_partition_ids,
-            engine_manager=engine_manager,
-        )
-    return transfer
+    return replaced, old_cleanup_targets, retained_partition_ids
 
 
 async def _collect_replaced_sources(

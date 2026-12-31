@@ -6,6 +6,7 @@ interface ClientErrorValues {
   status?: number;
   heading?: string;
   index?: number;
+  count?: number;
   label?: string;
 }
 
@@ -36,6 +37,8 @@ const messages = {
     newConversation: "新会话",
     missingSource: "知识星点缺少信息源上下文",
     conversationBusy: "已有回答正在生成，请等待完成或先停止",
+    sourceLimit: ({ count }: ClientErrorValues) => "最多可选择 " + count + " 个信源",
+    incompleteResponse: "回答未完整生成，可重试获取完整内容。",
     historyLoadFailed: "加载对话失败",
     queryOrAttachmentRequired: "问题或附件至少提供一项",
     conversationCreateFailed: "创建会话失败",
@@ -117,6 +120,8 @@ const messages = {
     newConversation: "New conversation",
     missingSource: "The knowledge node is missing its source context",
     conversationBusy: "An answer is already being generated. Wait for it to finish or stop it first.",
+    sourceLimit: ({ count }: ClientErrorValues) => "You can select up to " + count + (count === 1 ? " source" : " sources"),
+    incompleteResponse: "The answer is incomplete. Retry to get a full response.",
     historyLoadFailed: "Failed to load conversation",
     queryOrAttachmentRequired: "Provide a question or at least one attachment",
     conversationCreateFailed: "Failed to create conversation",
@@ -202,6 +207,7 @@ export function serverErrorMessage(
   const normalizedCode = (code ?? "").toLowerCase();
   let key: ClientErrorKey = "serverRequestFailed";
   if (normalizedCode === "edition_mismatch") key = "editionMismatch";
+  else if (normalizedCode === "incomplete_response") key = "incompleteResponse";
   else if (normalizedCode === "image_input_unsupported") key = "imageInputUnsupported";
   else if (normalizedCode === "image_decoder_unavailable") key = "imageDecoderUnavailable";
   else if (normalizedCode === "vector_schema_busy") key = "vectorSchemaBusy";

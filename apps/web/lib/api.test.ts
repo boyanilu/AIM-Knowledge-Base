@@ -19,6 +19,7 @@ class FakeXMLHttpRequest {
   onload: (() => void) | null = null;
   onerror: (() => void) | null = null;
   upload = {} as XMLHttpRequestUpload;
+  body?: FormData;
   readonly requestHeaders = new Map<string, string>();
   private readonly responseHeaders: Record<string, string>;
 
@@ -37,7 +38,8 @@ class FakeXMLHttpRequest {
     return this.responseHeaders[name] ?? null;
   }
 
-  send() {
+  send(body: FormData) {
+    this.body = body;
     this.status = FakeXMLHttpRequest.nextResponse.status;
     this.responseText = FakeXMLHttpRequest.nextResponse.body;
     queueMicrotask(() => this.onload?.());
@@ -112,6 +114,24 @@ describe("unauthorized request ownership", () => {
     await expect(api.capabilities()).rejects.toMatchObject({ status: 401 });
     expect(location.href).toBe(href);
   });
+});
+
+it("checks a draft attachment with a fresh authenticated byte range and distinguishes missing files from outages", async () => {
+  setToken("test-token");
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(new Response("x", { status: 206, headers: { "Content-Type": "image/png" } }))
+    .mockResolvedValueOnce(new Response(null, { status: 404, headers: { "X-Request-Id": "missing" } }))
+    .mockResolvedValueOnce(new Response(null, { status: 503, headers: { "X-Request-Id": "unavailable" } }));
+  vi.stubGlobal("fetch", fetch);
+  await expect(api.attachmentExists("draft.png")).resolves.toBe(true);
+  const [url, options] = fetch.mock.calls[0];
+  expect(url).toMatch(/\/api\/v1\/attachments\/draft\.png$/);
+  expect(options.cache).toBe("no-store");
+  const headers = new Headers(options.headers);
+  expect(headers.get("authorization")).toBe("Bearer test-token");
+  expect(headers.get("range")).toBe("bytes=0-0");
+  await expect(api.attachmentExists("missing.png")).resolves.toBe(false);
+  await expect(api.attachmentExists("draft.png")).rejects.toMatchObject({ status: 503 });
 });
 
 describe("document restart confirmation", () => {
@@ -196,12 +216,14 @@ describe("uploadDocumentWithProgress", () => {
     expect(JSON.parse(request.body)).toEqual({ operation: "upload", code: "invalid_response" });
   });
 
-  it("returns the document and request ID while sending the supplied folder import batch ID", async () => {
+  it("sends the batch ID and leaf filename for a folder upload and returns the document and request ID", async () => {
     vi.stubGlobal("XMLHttpRequest", FakeXMLHttpRequest);
+    const file = new File(["# note"], "note.md", { type: "text/markdown" });
+    Object.defineProperty(file, "webkitRelativePath", { value: "notes/one/note.md" });
 
     const result = await api.uploadDocumentWithProgress(
       "source-1",
-      new File(["# note"], "note.md", { type: "text/markdown" }),
+      file,
       () => {},
       undefined,
       { folderImportId: "018f5f7e-89ab-7def-8123-0123456789a0" },
@@ -212,6 +234,9 @@ describe("uploadDocumentWithProgress", () => {
       requestId: "request-success",
     });
     expect(FakeXMLHttpRequest.instances).toHaveLength(1);
+    const uploaded = FakeXMLHttpRequest.instances[0].body?.get("file") as File;
+    expect(uploaded).toMatchObject({ name: file.name, size: file.size, type: file.type });
+    expect(uploaded.webkitRelativePath).toBeFalsy();
     expect(FakeXMLHttpRequest.instances[0].requestHeaders.get("X-SAG-Folder-Import-Id")).toBe(
       "018f5f7e-89ab-7def-8123-0123456789a0",
     );

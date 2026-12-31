@@ -108,6 +108,12 @@ class ErrorCode(StrEnum):
     TOO_MANY_SEARCH_SOURCES = "too_many_search_sources"
     """单次检索指定的信源数量超过上限。"""
 
+    PCD_INDEX_REVIEW_REQUIRED = "pcd_index_review_required"
+    """PCD 索引存在互相冲突的引用，需补建并复核。"""
+
+    PCD_PUBLICATION_CHANGED = "pcd_publication_changed"
+    """查询期间 PCD 发布版本已变化，需重新查询。"""
+
     DOCUMENT_RESTART_REQUIRED = "document_restart_required"
     """文档断点无法沿用，需要用户确认创建新的处理任务。"""
 

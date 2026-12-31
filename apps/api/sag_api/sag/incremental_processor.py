@@ -26,7 +26,7 @@ from aimlab.sag.pipeline import (
 
 from sag_api.core.logging import get_logger
 from sag_api.core.paths import long_path
-from sag_api.parsing.text import normalize_newlines
+from sag_api.parsing.text import decode_markdown_bytes
 
 PauseCheck = Callable[[], Awaitable[bool]]
 StageCallback = Callable[[str], Awaitable[None]]
@@ -109,6 +109,13 @@ def document_extraction_options(
     )
 
 
+def document_chunk_options(original: str | Path, mode: str, max_tokens: int) -> ChunkOptions:
+    """Use the same effective policy for persisted requests and restart confirmation."""
+    # Excel's original record groups must reach the standard table-aware chunker.
+    strict = mode == "heading_strict" and Path(original).suffix.lower() not in {".xls", ".xlsx"}
+    return ChunkOptions(strategy="heading_strict" if strict else "standard", max_tokens=max_tokens)
+
+
 class IncrementalDocumentProcessor:
     def __init__(
         self,
@@ -125,7 +132,7 @@ class IncrementalDocumentProcessor:
         self._source_config_id = source_config_id
         self._max_concurrency = max(1, min(100, max_concurrency))
         self._chunk_max_tokens = chunk_max_tokens
-        self._chunk_mode = chunk_mode if chunk_mode in {"standard", "heading_strict"} else "standard"
+        self._chunk_mode = chunk_mode
         self._document_title = (document_title or "").strip()
         self._max_entities_per_event = max(1, min(20, max_entities_per_event))
 
@@ -153,7 +160,7 @@ class IncrementalDocumentProcessor:
                 }
             ),
             source=DocumentSource(
-                content=normalize_newlines(content_bytes.decode("utf-8-sig")),
+                content=await asyncio.to_thread(decode_markdown_bytes, content_bytes),
                 original_file=FileSource(path=str(original), format_hint=original.suffix.lower().lstrip(".")),
                 original_sha256=sha256(original_bytes).hexdigest(),
                 format_hint="markdown",
@@ -164,10 +171,7 @@ class IncrementalDocumentProcessor:
                     title=self._document_title or None,
                 ),
             ),
-            chunk_options=ChunkOptions(
-                strategy="standard" if original_path is not None else self._chunk_mode,
-                max_tokens=self._chunk_max_tokens,
-            ),
+            chunk_options=document_chunk_options(original, self._chunk_mode, self._chunk_max_tokens),
             extraction_options=document_extraction_options(
                 language, max_concurrency=self._max_concurrency,
                 max_entities_per_event=self._max_entities_per_event,

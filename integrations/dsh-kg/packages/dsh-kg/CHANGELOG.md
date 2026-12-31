@@ -2,6 +2,9 @@
 
 ## @aimlab/dsh-kg 0.0.6
 
+- Embedded mode uses `aimlab-sag==0.1.2`. [Set up the new sidecar](docs/embedded.md) and point `pythonCommand` at its interpreter. Keep the existing data directory and embedding configuration.
+- Embedded searches accept up to 100 namespaces and 4,000 Unicode code points per query. If the profile has more namespaces, select a subset for each search.
+- Local connections now keep deployment path prefixes when opening images. Discovery timeouts also cover reading the response body.
 - Build and test with DeepSeek Harness [0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2), Cordis 4.3 and Schemastery 3.21. The KG plugin also accepts hosts with Cordis 4.2.
 - Resolve the bundled DSH version for `dsh-kg` commands launched by the desktop CLI, even when the standalone CLI is missing or has a different version.
 - Keep the same package name and profile to reuse the saved knowledge base connection. Install the customer interface separately.

@@ -129,6 +129,34 @@ test("status without a document reuses the SDK summary and does not invent a sta
   assert.equal((await check(["document", "status"], documentPaths)).searchable, true);
 });
 
+test("single-source and global status account for all documents including new states", async t => {
+  const { state, check } = await setup(t);
+  const statuses = ["pending", "loading", "extracting", "pausing", "paused", "ready", "failed", "deleting", "delete_failed"];
+  state.sources.body = [B];
+  state.documents.body = [...statuses, "scheduled"].map((status, i) => ({ ...failed, status, id: String(i) }));
+  const single = await check(["source", "status", "B"], [sources + "/B", docs("B")]);
+  const all = await check(["source", "status"], [sources, docs("B")]);
+  for (const { total, searchable, ...counts } of [single.documents, all.documents]) {
+    assert.deepEqual(counts, Object.fromEntries([...statuses, "unknown"].map(status => [status, 1])));
+    assert.equal(total, Object.values(counts).reduce((sum, value) => sum + value, 0));
+    assert.notEqual(searchable, true);
+  }
+});
+
+test("entity lookup keeps ordinary names on the existing route and slashes in the query", async t => {
+  for (const basePath of ["/workspace/api/v1", "/client/v1/api"]) {
+    const entity = { entity_id: "123", name: "CAD/CAM", type: "Tool", description: "", context: "Example",
+      source_id: "B", source_name: "Source", match_type: "exact" };
+    const { run, requests } = await mockSag(t, (_, signed) => signed ? { body: entity } : { status: 401 }, { basePath });
+    assert.deepEqual(result(await run("get-entity", " CAD/CAM ", "--source", "B", "--json")), entity);
+    assert.deepEqual(result(await run("get-entity", "CAD", "--source", "B", "--json")), entity);
+    assert.deepEqual(requests, [
+      get(basePath + "/sources/B/entities/context?name=CAD%2FCAM"),
+      get(basePath + "/sources/B/entities/CAD/context"),
+    ]);
+  }
+});
+
 test("status keeps published text searchable during image failure without counting the job as ready", async t => {
   const { state, check } = await setup(t);
   const published = { ...failed, has_publication: true, processing_stage: "image_indexing",

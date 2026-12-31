@@ -391,18 +391,21 @@ export function KnowledgeBundleImportDialog({
   const locale = useLocale();
   const inputRef = React.useRef<HTMLInputElement>(null);
   const completionNotified = React.useRef<string | null>(null);
+  const selectionRef = React.useRef(0);
+  const invalidateSelection = React.useCallback(() => { selectionRef.current++; }, []);
   const [file, setFile] = React.useState<File | null>(null);
   const [transfer, setTransfer] = React.useState<KnowledgeBundleTransfer | null>(null);
   const [uploading, setUploading] = React.useState(false);
   const [deciding, setDeciding] = React.useState(false);
   const [dragActive, setDragActive] = React.useState(false);
   const [action, setAction] = React.useState<KnowledgeBundleImportDecision["action"]>("create_new");
+  const [targets, setTargets] = React.useState(new Map<string, string | null>());
   const [resetVectors, setResetVectors] = React.useState(false);
   const [resume, setResume] = React.useState(true);
   const [error, setError] = React.useState<unknown | null>(null);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (open) return invalidateSelection;
     setFile(null);
     setTransfer(null);
     setUploading(false);
@@ -412,7 +415,7 @@ export function KnowledgeBundleImportDialog({
     setResetVectors(false);
     setError(null);
     completionNotified.current = null;
-  }, [open]);
+  }, [open, invalidateSelection]);
 
   const reportImportError = React.useCallback((reason: unknown | null) => {
     const restart = reason instanceof ApiError ? reuploadMessage(reason.code) : undefined;
@@ -437,14 +440,24 @@ export function KnowledgeBundleImportDialog({
   const failed = status === "FAILED";
   const progress = knowledgeBundleProgressPercent(transfer?.progress ?? 0);
   const conflicts = transfer?.conflicts ?? [];
+  const needsTargets = conflicts.some((conflict) => conflict.target_candidates?.length);
+  const resolved = conflicts.map((conflict) => conflict.target_source_id
+    || (conflict.target_candidates?.length && conflict.bundle_source_id
+      ? targets.get(conflict.bundle_source_id)
+      : undefined));
+  const overwriteIds = resolved.filter((id): id is string => Boolean(id));
   const canOverwrite = Boolean(transfer?.allowed_actions.includes("update"))
-    && conflicts.length > 0
-    && conflicts.every((conflict) => Boolean(conflict.target_source_id));
+    && resolved.every((id) => id !== undefined)
+    && overwriteIds.length > 0
+    && new Set(overwriteIds).size === overwriteIds.length;
   const decisionRequired = status === "DECISION_REQUIRED";
   const detail = transfer?.progress_detail;
   const offer = decisionRequired ? detail?.resume : undefined;
   const sameAction = offer?.action === (action === "overwrite" ? "update" : "new");
-  const canResume = sameAction && resetVectors === offer?.reset_vectors;
+  const sameTargets = Object.entries(offer?.target_source_ids ?? {}).every(
+    ([origin, target]) => targets.get(origin) === target,
+  );
+  const canResume = sameAction && sameTargets && resetVectors === offer?.reset_vectors;
   const continuing = canResume && resume;
   const vectorResetOffered = decisionRequired && (transfer?.sources ?? []).some(
     (source) => ["missing", "incompatible", "partial"].includes(source.vector_status ?? "")
@@ -453,6 +466,7 @@ export function KnowledgeBundleImportDialog({
 
   React.useEffect(() => {
     setAction("create_new");
+    setTargets(new Map());
     setResetVectors(false);
     setResume(true);
   }, [transfer?.id]);
@@ -465,6 +479,11 @@ export function KnowledgeBundleImportDialog({
   }, [onImported, open, ready, transfer]);
 
   const startFile = async (nextFile: File) => {
+    const selection = ++selectionRef.current;
+    setFile(null);
+    setTransfer(null);
+    setDeciding(false);
+    setUploading(false);
     setError(null);
     if (!isSupportedKnowledgeBundleFile(nextFile)) {
       setError(new Error(t("invalidFile")));
@@ -472,43 +491,45 @@ export function KnowledgeBundleImportDialog({
     }
     if (isLegacyKnowledgeBundleFile(nextFile)) {
       await onLegacyImport(nextFile);
-      onOpenChange(false);
+      if (selection === selectionRef.current) onOpenChange(false);
       return;
     }
 
     setFile(nextFile);
-    setTransfer(null);
     setUploading(true);
     completionNotified.current = null;
     try {
       const next = await api.uploadKnowledgeBundle(nextFile);
-      setTransfer(next);
+      if (selection === selectionRef.current) setTransfer(next);
     } catch (reason) {
-      reportImportError(reason);
+      if (selection === selectionRef.current) reportImportError(reason);
     } finally {
-      setUploading(false);
+      if (selection === selectionRef.current) setUploading(false);
     }
   };
 
   const decide = async () => {
-    if (!transfer || deciding || (action === "overwrite" && !canOverwrite)) return;
+    if (!transfer || !file || !decisionRequired || deciding || (action === "overwrite" && !canOverwrite)) return;
+    const selection = selectionRef.current;
     setDeciding(true);
     setError(null);
     try {
       const next = await api.decideKnowledgeBundleImport(transfer.id, {
         action,
+        ...(action === "overwrite" && needsTargets ? { target_source_ids: Object.fromEntries(targets) } : {}),
         ...(vectorResetOffered && resetVectors ? { reset_vectors: true } : {}),
         ...(offer && !continuing ? { resume: false } : {}),
       });
-      setTransfer(next);
+      if (selection === selectionRef.current) setTransfer(next);
     } catch (reason) {
-      reportImportError(reason);
+      if (selection === selectionRef.current) reportImportError(reason);
     } finally {
-      setDeciding(false);
+      if (selection === selectionRef.current) setDeciding(false);
     }
   };
 
   const chooseAnother = () => {
+    invalidateSelection();
     setFile(null);
     setTransfer(null);
     setError(null);
@@ -617,8 +638,9 @@ export function KnowledgeBundleImportDialog({
               <p className="mt-2 text-xs leading-5 text-muted-foreground">
                 {!sameAction
                   ? t("resumeAction", { action: offer.action === "new" ? t("createNew") : t("overwrite") })
-                  : !canResume ? t(offer.reset_vectors ? "resumeWithReset" : "resumeWithoutReset")
-                    : continuing ? t("resumeHint") : t("restartHint")}
+                  : !sameTargets ? t("resumeTargets")
+                    : !canResume ? t(offer.reset_vectors ? "resumeWithReset" : "resumeWithoutReset")
+                      : continuing ? t("resumeHint") : t("restartHint")}
               </p>
             </section>
           )}
@@ -679,7 +701,9 @@ export function KnowledgeBundleImportDialog({
                 {t("conflictTitle", { count: conflicts.length })}
               </p>
               <p className="mt-1.5 text-xs leading-5 text-muted-foreground">
-                {t("conflictDescription", { count: conflicts.length })}
+                {needsTargets && decisionRequired
+                  ? t("chooseConflictTargets")
+                  : t("conflictDescription", { count: overwriteIds.length })}
               </p>
               <ul
                 aria-label={t("conflictTitle", { count: conflicts.length })}
@@ -691,9 +715,40 @@ export function KnowledgeBundleImportDialog({
                   const key = conflict.bundle_source_id
                     ?? conflict.target_source_id
                     ?? conflict.source_name;
+                  const origin = conflict.bundle_source_id;
+                  if (decisionRequired && origin && conflict.target_candidates?.length) {
+                    const selected = targets.get(origin);
+                    const previous = offer?.target_source_ids?.[origin];
+                    return (
+                      <li key={origin} className="text-xs leading-5">
+                        <label className="grid gap-1 break-all">
+                          {bundleLabel} ({origin})
+                          <select
+                            disabled={deciding || !transfer.allowed_actions.includes("update")}
+                            className="min-w-0 max-w-full rounded-md border bg-background px-2 py-1"
+                            value={selected === null ? "new" : selected ? `target:${selected}` : ""}
+                            onChange={(event) => {
+                              const value = event.currentTarget.value;
+                              const target = value === "new" ? null : value.slice("target:".length);
+                              setTargets((previous) => new Map(previous).set(origin, target));
+                              setAction("create_new");
+                            }}
+                          >
+                            <option value="" disabled>{t("chooseConflictTarget")}</option>
+                            <option value="new">{t("createNew")}{previous === null && t("previousTarget")}</option>
+                            {conflict.target_candidates.map(({ id, name }) => (
+                              <option key={id} value={`target:${id}`} disabled={id !== selected && overwriteIds.includes(id)}>
+                                {name} ({id}){previous === id && t("previousTarget")}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </li>
+                    );
+                  }
                   return (
                     <li key={key} className="break-words text-xs leading-5">
-                      {bundleLabel} → {targetLabel}
+                      {bundleLabel} → {targetLabel || t("createNew")}
                     </li>
                   );
                 })}
@@ -772,7 +827,7 @@ export function KnowledgeBundleImportDialog({
                 <span>
                   <span className="block text-sm font-medium">{t("overwrite")}</span>
                   <span className="mt-1 block text-xs leading-5 text-muted-foreground">
-                    {t("overwriteHint", { count: conflicts.length })}
+                    {t("overwriteHint", { count: overwriteIds.length })}
                   </span>
                 </span>
               </label>

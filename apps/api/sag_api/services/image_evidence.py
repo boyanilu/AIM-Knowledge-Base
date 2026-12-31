@@ -13,6 +13,7 @@ from sag_api.core.db import SessionLocal
 from sag_api.core.logging import get_logger
 from sag_api.db.models import Document, Source
 from sag_api.generation.prompt import build_citations
+from sag_api.parsing.formulas import display_formulas, formula_excerpt
 from sag_api.parsing.image_captions import FigureCaption, image_captions_by_path
 from sag_api.parsing.mineru_artifacts import iter_asset_image_references, legacy_asset_name
 from sag_api.sag import EngineManager, RetrievedSection
@@ -95,6 +96,7 @@ class ImageLocation:
     heading: str
     rank: int
     content: str
+    formula_indices: tuple[int | None, ...] | None = None
 
     def restore(self, item: ImageEvidence) -> None:
         item.caption, item.caption_source = self.caption, self.caption_source
@@ -105,7 +107,7 @@ class ImageLocation:
             item.section = RetrievedSection(
                 source_config_id=self.source_config_id, source_id=self.hit.publication_id,
                 chunk_id=self.chunk_id, heading=self.heading, rank=self.rank, content=self.content,
-                metadata={"score_source": "image_reference"},
+                metadata={"score_source": "image_reference"}, formula_indices=self.formula_indices,
             )
 
 
@@ -117,10 +119,13 @@ def snapshot_image_locations(evidence: list[ImageEvidence], sources: list[Source
         caption, section = item.caption, item.section
         if item.status not in {"chunk", "artifact"}:
             continue
+        if section:
+            section = _image_section(section, item)
         locations.append(ImageLocation(
             item.hit, caption, item.caption_source, configs[item.hit.source_id],
             section.chunk_id if section else None, section.heading if section else "",
-            section.rank if section else 0, _image_excerpt(section, item) if section else "",
+            section.rank if section else 0, section.content if section else "",
+            section.formula_indices if section else None,
         ))
     return tuple(locations)
 
@@ -172,6 +177,10 @@ def _scan_sections(
                 candidate = section
                 if original and path in full and (path not in clean or len(original) > len(section.content)):
                     candidate = section.model_copy(update={"content": original})
+                    # The crop reader addresses the clean chunk. Raw-only math has
+                    # no reliable ordinal there if the two sequences disagree.
+                    if "$$" in original and display_formulas(original) != display_formulas(section.content):
+                        candidate.formula_indices = ()
                 item._observe(clean.get(path, []), "chunk", candidate)
                 item._observe(full.get(path, []), "raw", candidate)
 
@@ -284,23 +293,24 @@ _EXTRA_IMAGE_SECTIONS = 2
 _IMAGE_WINDOW = 1000
 
 
-def _image_excerpt(section: RetrievedSection, item: ImageEvidence) -> str:
+def _image_section(section: RetrievedSection, item: ImageEvidence) -> RetrievedSection:
     """Keep actual prose near the figure, never substitute a caption read from another artifact."""
     body = section.content
-    if len(body) <= _IMAGE_WINDOW:
-        return body
-    dirs = {item.assets_dir, legacy_asset_name(item.assets_dir)}
-    for ref in iter_asset_image_references(body):
-        if ref.parts and ref.parts[0] in dirs and ref.parts[1] == item.hit.image_path:
-            # Citation previews keep only the beginning of this window, even for a final figure.
-            start = max(0, ref.offset - _IMAGE_WINDOW // 3)
-            return body[start:start + _IMAGE_WINDOW]
-    return body[:_IMAGE_WINDOW]
-
-
-def _image_section(section: RetrievedSection, item: ImageEvidence) -> RetrievedSection:
+    indices = section.formula_indices
+    if len(body) > _IMAGE_WINDOW:
+        start = 0
+        dirs = {item.assets_dir, legacy_asset_name(item.assets_dir)}
+        for ref in iter_asset_image_references(body):
+            if ref.parts and ref.parts[0] in dirs and ref.parts[1] == item.hit.image_path:
+                # Citation previews keep only the beginning of this window, even for a final figure.
+                start = max(0, ref.offset - _IMAGE_WINDOW // 3)
+                break
+        body, visible = formula_excerpt(body, start, start + _IMAGE_WINDOW)
+        indices = visible if indices is None else tuple(
+            indices[i - 1] if i and i <= len(indices) else None for i in visible
+        )
     return section.model_copy(update={
-        "content": _image_excerpt(section, item), "score": 0.0, "metadata": {"score_source": "image_reference"},
+        "content": body, "formula_indices": indices, "score": 0.0, "metadata": {"score_source": "image_reference"},
     })
 
 

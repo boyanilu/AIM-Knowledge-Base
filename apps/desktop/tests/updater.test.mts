@@ -13,7 +13,7 @@ const source = readFileSync(join(output, 'updater.js'), 'utf8');
 after(() => rmSync(output, { recursive: true, force: true }));
 
 // Replace only the Electron/network/installer boundary; execute the real controller.
-function harness(packaged = true) {
+function harness(packaged = true, beforeInstall?: () => Promise<boolean>) {
   let checks = 0, downloads = 0, installs = 0, dialogs = 0;
   const timers: Array<() => void> = [];
   const nativeUpdater = new EventEmitter();
@@ -33,7 +33,7 @@ function harness(packaged = true) {
   };
   const exports: any = {};
   runInNewContext(source, { exports, require: (id: string) => modules[id], process: { resourcesPath: '/resources' }, setTimeout: (fn: () => void) => { timers.push(fn); return { unref() {} }; }, setInterval: (fn: () => void) => { timers.push(fn); return { unref() {} }; }, clearTimeout() {}, clearInterval() {} });
-  const controller = exports.createUpdaterController(() => ({ isDestroyed: () => false, webContents: { send() {} } }));
+  const controller = exports.createUpdaterController(() => ({ isDestroyed: () => false, webContents: { send() {} } }), { beforeInstall });
   return { updater, nativeUpdater, controller, timers, counts: () => ({ checks, downloads, installs, dialogs }) };
 }
 
@@ -81,16 +81,56 @@ test('download failures retain the target and allow explicit retry', async () =>
   h.updater.downloadUpdate = async () => { throw new Error('network reset'); };
   assert.equal((await h.controller.download('2.0.0')).started, false);
   assert.equal(h.controller.getState().operation, 'download'); assert.equal(h.controller.getState().version, '2.0.0');
+  h.updater.checkForUpdates = async () => {
+    h.updater.emit('checking-for-update');
+    h.updater.emit('error', new Error('offline'));
+    throw new Error('offline');
+  };
+  await h.controller.check();
+  assert.equal(h.controller.getState().operation, 'download');
   h.updater.downloadUpdate = async () => {};
   assert.equal((await h.controller.download('2.0.0')).started, true);
   h.updater.emit('update-downloaded', { version: '2.0.0' }); assert.equal(h.controller.getState().status, 'downloaded');
+});
+
+for (const trigger of ['timer', 'manual']) test(`${trigger} recheck replaces a failed download and requires fresh consent`, async () => {
+  const h = harness();
+  h.timers[0](); await Promise.resolve();
+  h.updater.emit('update-available', { version: '2.0.0' });
+  h.updater.downloadUpdate = async () => { throw new Error('network reset'); };
+  await h.controller.download('2.0.0');
+  if (trigger === 'timer') { h.timers[1](); await Promise.resolve(); }
+  else await h.controller.check();
+  assert.equal(h.counts().checks, 2);
+  h.updater.emit('update-available', { version: '2.1.0' });
+  h.updater.emit('update-downloaded', { version: '2.0.0' });
+  assert.equal(h.controller.getState().status, 'available');
+  assert.equal(h.controller.getState().version, '2.1.0');
+  assert.equal((await h.controller.download('2.0.0')).started, false);
+  assert.equal((await h.controller.install('2.1.0')).reason, 'unavailable');
+  h.updater.downloadUpdate = async () => {};
+  assert.equal((await h.controller.download('2.1.0')).started, true);
+});
+
+test('cancelling installation keeps the downloaded update ready for another explicit attempt', async () => {
+  let approved = false;
+  const h = harness(true, async () => approved);
+  h.updater.emit('update-available', { version: '2.0.0' });
+  await h.controller.download('2.0.0');
+  h.updater.emit('update-downloaded', { version: '2.0.0' });
+  assert.equal((await h.controller.install('2.0.0')).reason, 'cancelled');
+  assert.equal(h.controller.getState().status, 'downloaded');
+  assert.equal(h.counts().installs, 0);
+  approved = true;
+  assert.equal((await h.controller.install('2.0.0')).started, true);
+  assert.equal(h.counts().installs, 1);
 });
 
 test('installation failures allow explicit retry without authorizing ordinary quit', async () => {
   const h = harness(); h.updater.emit('update-available', { version: '2.0.0' });
   await h.controller.download('2.0.0'); h.updater.emit('update-downloaded', { version: '2.0.0' });
   h.updater.quitAndInstall = () => { throw new Error('installer failed'); };
-  assert.equal((await h.controller.install('2.0.0')).started, false); assert.equal(h.controller.getState().operation, 'install');
+  assert.equal((await h.controller.install('2.0.0')).reason, 'failed'); assert.equal(h.controller.getState().operation, 'install');
   h.updater.quitAndInstall = () => {};
   assert.equal((await h.controller.install('2.0.0')).started, true); assert.equal(h.updater.autoInstallOnAppQuit, false);
 });

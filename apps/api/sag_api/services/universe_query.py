@@ -17,7 +17,7 @@ import math
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sag_api.core.config import settings
@@ -155,17 +155,36 @@ async def overview_is_stale(
     source_count = await session.scalar(select(func.count(Source.id)).where(Source.is_deleting.is_(False)))
     if int(overview.source_count or 0) != int(source_count or 0):
         return True
-    undercounted_sources = await session.scalar(
+    matching_sources = await session.scalar(
         select(func.count(UniversePartition.id))
         .join(Source, Source.id == UniversePartition.source_id)
         .where(
             UniversePartition.overview_id == overview.id,
             UniversePartition.kind == "source",
             Source.is_deleting.is_(False),
-            UniversePartition.event_count < Source.event_count,
+            UniversePartition.event_count >= Source.event_count,
+            UniversePartition.label == Source.name,
+            UniversePartition.sag_source_config_id == Source.sag_source_config_id,
         )
     )
-    return bool(undercounted_sources)
+    return int(matching_sources or 0) != int(source_count or 0)
+
+
+async def _sources_switched(session: AsyncSession, overview: UniverseOverview) -> bool:
+    """Use live labels and counts until a replacement partition has been indexed."""
+    return bool(await session.scalar(
+        select(UniversePartition.id)
+        .join(Source, Source.id == UniversePartition.source_id)
+        .where(
+            UniversePartition.overview_id == overview.id,
+            UniversePartition.kind == "source",
+            Source.is_deleting.is_(False),
+            or_(
+                UniversePartition.label != Source.name,
+                UniversePartition.sag_source_config_id != Source.sag_source_config_id,
+            ),
+        ).limit(1)
+    ))
 
 
 async def universe_rebuild_is_pending(session: AsyncSession, user_id: str) -> bool:
@@ -186,7 +205,10 @@ async def universe_manifest(
 ) -> dict[str, Any]:
     overview = await active_overview(session, user_id)
     stale = await overview_is_stale(session, user_id, overview)
-    if overview is None or int(overview.schema_version or 1) < 4:
+    if (
+        overview is None or int(overview.schema_version or 1) < 4
+        or (stale and await _sources_switched(session, overview))
+    ):
         rebuilding = await universe_rebuild_is_pending(session, user_id)
         latest_failed = await session.scalar(
             select(UniverseOverview.id)

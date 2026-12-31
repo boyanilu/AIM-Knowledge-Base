@@ -59,6 +59,19 @@ def test_cors_origins_env_formats(monkeypatch, raw, expected):
     assert Settings(_env_file=None).cors_origins == expected
 
 
+@pytest.mark.parametrize(
+    "name,value",
+    [("SAG_DOCUMENT_STRICT_FILTERING", "true"), ("SAG_DOCUMENT_EVENT_ENTITY_ATTEMPTS", "3")],
+)
+def test_unsupported_extraction_options_are_reported_but_readable(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.warns(UserWarning, match=name):
+        config = Settings(_env_file=None)
+    field = name.removeprefix("SAG_").lower()
+    assert str(getattr(config, field)).lower() == value
+    assert field not in config.model_dump()
+
+
 def test_legacy_atomic_env_strategy_maps_to_precise(monkeypatch):
     monkeypatch.setenv("SAG_SEARCH_STRATEGY", "atomic")
     assert Settings(_env_file=None).search_strategy == "multi"

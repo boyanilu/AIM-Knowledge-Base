@@ -8,7 +8,7 @@ resolution-markers = [
 
 [[package]]
 name = "aimlab-sag"
-version = "0.1.1"
+version = "0.1.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -29,9 +29,9 @@ dependencies = [
     { name = "tokenizers" },
     { name = "tzdata" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4b/b8/671b7f1711e77822d73cd072bc80334ff4f88a7aa845d98e583253461e30/aimlab_sag-0.1.1.tar.gz", hash = "sha256:4260164084ad2a8b93936bce382ed18d4e2a31423e9c2e349fb7a154336c2f43", size = 3959657, upload-time = "2026-12-28T16:31:49.004Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ec/3b/1b1e02dfc030f8148f8bd5cb36b2fb443b34764245c46738640393b0e4b6/aimlab_sag-0.1.2.tar.gz", hash = "sha256:4d6a593fde1e74491f0445cd62d7359f375bed379c7345287dd523ca8244ff0c", size = 4023156, upload-time = "2026-12-30T23:55:02.255Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/30/c4/5fa66b15f10d512749a82e7803cfb6556326dedbad508dd1bd374329c7f8/aimlab_sag-0.1.1-py3-none-any.whl", hash = "sha256:9ad1fc05352f84a8eccd0215412fb5dbada0dde4d0bd197d94209394188cc7a1", size = 3456392, upload-time = "2026-12-28T16:31:47.342Z" },
+    { url = "https://files.pythonhosted.org/packages/59/c0/7778c91d8f4553e93bdc7f80ca7ae61b6f1b4c55d2f3dcd4f6c1ea8b7ee9/aimlab_sag-0.1.2-py3-none-any.whl", hash = "sha256:e4b2e9dcae03e91db40882c00df9d4125301aee6f78d0a8228b3aee303123b76", size = 3482368, upload-time = "2026-12-30T23:55:00.461Z" },
 ]
 
 [package.optional-dependencies]
@@ -671,8 +671,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aimlab-sag", specifier = "==0.1.1" },
-    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.1.1" },
+    { name = "aimlab-sag", specifier = "==0.1.2" },
+    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.1.2" },
     { name = "dashscope", specifier = "==2.1.2" },
     { name = "pydantic", specifier = ">=2.5,<3" },
 ]

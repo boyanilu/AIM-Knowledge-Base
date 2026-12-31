@@ -178,7 +178,9 @@ async def _export_knowledge_bundle(session: AsyncSession, job: Job, transfer: Oc
     job.progress = 1.0
 
 
-async def _import_knowledge_bundle(session: AsyncSession, job: Job, transfer: OctxTransfer, *, engine_manager) -> None:
+async def _import_knowledge_bundle(
+    session: AsyncSession, job: Job, transfer: OctxTransfer, *, engine_manager, job_queue=None,
+) -> None:
     from sag_api.services.knowledge_bundle_export import default_knowledge_bundle_storage
     from sag_api.services.knowledge_bundle_import import execute_import
 
@@ -198,6 +200,7 @@ async def _import_knowledge_bundle(session: AsyncSession, job: Job, transfer: Oc
                 transfer,
                 storage=default_knowledge_bundle_storage(),
                 engine_manager=engine_manager,
+                job_queue=job_queue,
                 attempt=attempt,
             )
     except Exception as error:
@@ -320,7 +323,7 @@ async def import_octx(session: AsyncSession, job: Job, *, engine_manager=None, j
         job.progress = 1.0
         return
     if is_knowledge_bundle_transfer(transfer):
-        await _import_knowledge_bundle(session, job, transfer, engine_manager=engine_manager)
+        await _import_knowledge_bundle(session, job, transfer, engine_manager=engine_manager, job_queue=job_queue)
         return
     resources = [f"asset:{transfer.asset_id}"]
     if transfer.target_source_id:

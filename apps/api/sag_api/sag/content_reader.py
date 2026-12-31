@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from aimlab.sag.readers import ContentQueries, GraphQueries
@@ -27,6 +28,25 @@ if TYPE_CHECKING:
     from sag_api.sag.engine_access import EngineAccess
 
 _IMAGE_REFERENCE_LIMIT = 64
+
+
+def _literal_positions(text: str, folded_pattern: str) -> Iterator[int]:
+    """Return original offsets even when Unicode folding expands a character such as ß."""
+    if not folded_pattern:
+        return
+    folded = text.casefold()
+    position = folded.find(folded_pattern)
+    original = folded_end = 0
+    while position >= 0:
+        if len(folded) == len(text):
+            yield position
+        else:
+            # Walk the original string once, without a per-character offset table.
+            while folded_end <= position:
+                folded_end += len(text[original].casefold())
+                original += 1
+            yield original - 1
+        position = folded.find(folded_pattern, position + len(folded_pattern))
 
 
 class ImageReferenceChunks(NamedTuple):
@@ -272,13 +292,16 @@ class ContentReader:
         source_ids: tuple[str, ...],
         source: Source | None = None,
         types: list[str] | None = None,
+        name: str | None = None,
         limit: int = 100,
     ) -> list[EntityInfo]:
         """读取该源的事件—实体图谱，按热度（关联事件数）排序。extract 后才有数据。"""
         if not source_ids:
             return []
         async with self._access.relational_read({source_config_id: source}) as session:
-            rows = await GraphQueries(session, {source_config_id: source_ids}).entities(types=types, limit=limit)
+            rows = await GraphQueries(session, {source_config_id: source_ids}).entities(
+                types=types, name=name, limit=limit
+            )
         return [
             EntityInfo(
                 id=e.id,
@@ -299,10 +322,11 @@ class ContentReader:
         event_limit: int = 1_000,
         entity_limit: int = 1_000,
         expected_event_count: int | None = None,
+        count_source_ids: list[str] | None = None,
     ) -> SourceGraphInfo:
         """按展示预算读取一个按文档均衡的事件—实体图谱。
 
-        图谱只读取本次展示文档对应的引擎 source_id。事件使用窗口排名轮询各文档，
+        实体总数按完整筛选范围去重，图谱节点只从本次展示文档采样。事件使用窗口排名轮询各文档，
         避免单篇长文占满配额；关联边覆盖优先并限制密度，避免高基数图谱拖垮浏览器。
         保留 expected_event_count 兼容旧调用方。文档计数无法证明已删除事件属于当前世代。
         """
@@ -311,6 +335,9 @@ class ContentReader:
         async with self._access.relational_read({source_config_id: source}) as session:
             queries = GraphQueries(session, {source_config_id: source_ids})
             total_entities, event_rows = await queries.events_by_input(limit=event_limit)
+            if count_source_ids is not None:
+                full_scope = GraphQueries(session, {source_config_id: count_source_ids})
+                total_entities, _ = await full_scope.events_by_input(limit=0)
             event_ids = {row.id for row in event_rows}
             events = [
                 GraphEventInfo(
@@ -421,13 +448,23 @@ class ContentReader:
         *,
         source: Source | None = None,
         doc_sag_id: str | None = None,
-        limit: int = 300,
+        limit: int | None = None,
     ) -> list[dict]:
-        """分块大纲：heading + rank（可限定单文档），供 MCP outline。"""
+        """按稳定的分块顺序分页读取，默认返回完整大纲。"""
         async with self._access.relational_read({source_config_id: source}) as session:
             ids = (doc_sag_id,) if doc_sag_id else None
-            rows = await ContentQueries(session, {source_config_id: ids}).headings(limit=limit)
-        return [{"chunk_id": cid, "heading": (h or "").strip(), "rank": int(r or 0)} for cid, h, r in rows]
+            reader = ContentQueries(session, {source_config_id: ids})
+            rows = await reader.section_headings(limit=limit)
+        return [
+            {
+                "chunk_id": item.id,
+                "heading": (item.heading or "").strip(),
+                "rank": int(item.rank or 0),
+                "section_id": item.section_id,
+                "level": item.level,
+            }
+            for item in rows
+        ]
 
     async def get_document_markdown(
         self,
@@ -450,28 +487,24 @@ class ContentReader:
         limit: int = 20,
         source_ids: tuple[str, ...] | None = None,
     ) -> list[dict]:
-        """精确文本匹配（LIKE，大小写不敏感）：语义检索之外的确定性查找。"""
+        """在原文中定位忽略大小写的字面命中，返回对应标题与摘录。"""
         if source_ids is not None and not source_ids:
             return []
         async with self._access.relational_read({source_config_id: source}) as session:
-            rows = await ContentQueries(session, {source_config_id: source_ids}).grep(pattern, limit=limit)
+            rows = await ContentQueries(session, {source_config_id: source_ids}).grep_with_locations(
+                pattern, limit=limit,
+            )
         out = []
-        for cid, heading, content, document_source_id in rows:
+        needle = pattern.casefold()
+        for cid, heading, content, document_source_id, location in rows:
             text = content or ""
-            lowered = text.lower()
-            needle = pattern.lower()
-            positions: list[int] = []
-            start = 0
-            while (position := lowered.find(needle, start)) >= 0:
-                positions.append(position)
-                start = position + max(1, len(needle))
 
             def quality(position: int, content: str = text) -> int:
                 window = content[max(0, position - 40) : position + 700]
                 cjk = sum("\u3400" <= char <= "\u9fff" for char in window)
                 return cjk - window.count("http") * 40 - window.count("](") * 15
 
-            best = max(positions, key=quality) if positions else 0
+            best = max(_literal_positions(text, needle), key=quality, default=0)
             prefix_start = max(0, best - 500)
             prefix = text[prefix_start:best]
             dates = list(
@@ -490,7 +523,7 @@ class ContentReader:
                 candidate = re.sub(r"!\[[^]]*\]\([^)]*\)", "", line)
                 candidate = re.sub(r"\[([^]]+)\]\([^)]*\)", r"\1", candidate)
                 candidate = candidate.lstrip("#* -").strip()
-                if needle in candidate.lower() and 2 <= len(candidate) <= 160:
+                if 2 <= len(candidate) <= 160 and needle in candidate.casefold():
                     display_heading = candidate
                     break
             out.append(
@@ -499,6 +532,7 @@ class ContentReader:
                     "heading": display_heading,
                     "snippet": snippet,
                     "source_id": document_source_id,
+                    **({"metadata": location} if location else {}),
                 }
             )
         return out

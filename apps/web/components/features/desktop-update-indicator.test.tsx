@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NextIntlClientProvider } from "next-intl";
 import { describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 
 import messages from "@/messages/zh-CN.json";
 import { SidebarProvider } from "@/components/ui/sidebar";
@@ -16,6 +17,8 @@ import {
   type DesktopUpdateBridge,
   type DesktopUpdateState,
 } from "./desktop-update-indicator";
+
+vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 
 function render(state: DesktopUpdateState) {
   return renderToStaticMarkup(
@@ -102,7 +105,10 @@ it("only calls the version-bound download and installation actions on separate c
   window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener() {}, removeEventListener() {} });
   let listener: ((state: DesktopUpdateState) => void) | undefined;
   const download = vi.fn().mockResolvedValue({ started: true });
-  const install = vi.fn().mockResolvedValue({ started: true });
+  const install = vi.fn()
+    .mockResolvedValueOnce({ started: false, reason: "cancelled" })
+    .mockResolvedValueOnce({ started: false, reason: "failed" })
+    .mockResolvedValue({ started: true });
   window.sagDesktop = {
     isDesktop: true, platform: "darwin", appInfo: vi.fn(), checkForUpdates: vi.fn(), getDiagnosticsInfo: vi.fn(),
     getUpdateState: async () => ({ status: "available", version: "2.0.0" }),
@@ -124,5 +130,12 @@ it("only calls the version-bound download and installation actions on separate c
     expect(install).not.toHaveBeenCalled();
     await act(async () => container.querySelector("button")!.click());
     expect(install).toHaveBeenCalledWith("2.0.0");
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("重启以更新 2.0.0");
+    await act(async () => container.querySelector("button")!.click());
+    expect(toast.error).toHaveBeenCalledWith(messages.DesktopUpdate.installFailed);
+    await act(async () => container.querySelector("button")!.click());
+    expect(install).toHaveBeenCalledTimes(3);
+    expect(download).toHaveBeenCalledTimes(1);
   } finally { await act(async () => root.unmount()); container.remove(); delete window.sagDesktop; }
 });

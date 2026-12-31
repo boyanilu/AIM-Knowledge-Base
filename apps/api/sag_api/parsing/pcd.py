@@ -19,8 +19,10 @@ from sag_api.core.paths import long_path
 log = get_logger("parsing.pcd")
 
 _DASHES = str.maketrans("‐‑‒–—−﹣", "-------")
-_CODE = re.compile(r"(?<![A-Z0-9])PCD-[A-Z0-9]+(?:-[A-Z0-9]+)+-[A-Z]\d{0,3}(?![A-Z0-9-])")
-_LAYER = re.compile(r"([A-Z0-9][A-Z0-9./+-]*(?:\([A-Z\u4e00-\u9fff][A-Z0-9\u4e00-\u9fff]*\)[A-Z0-9-]*)*)\(([\d.]+)\)")
+PCD_CODE = re.compile(r"(?<![A-Z0-9])PCD-[A-Z0-9]+(?:-[A-Z0-9]+)+-[A-Z]\d{0,3}(?![A-Z0-9-])")
+MATERIAL_SUFFIX = r"(?:\([A-Z\u4e00-\u9fff][A-Z0-9\u4e00-\u9fff]*\)[A-Z0-9-]*)*"
+MATERIAL = re.compile(rf"[A-Z0-9][A-Z0-9./+-]*{MATERIAL_SUFFIX}")
+_LAYER = re.compile(rf"({MATERIAL.pattern})\(([\d.]+)\)")
 _DRAWING_NUMBER = r"\d{4}C\d{5}(?:[A-Z]\d{2})?"
 _DRAWING = re.compile(rf"(?<![A-Z0-9]){_DRAWING_NUMBER}(?![A-Z0-9])")
 _REF = re.compile(r"(?:CPS\d{4,}|E-[A-Z0-9-]+)(?![A-Z0-9-])")
@@ -146,14 +148,18 @@ def _read_rows(sheet: Sheet, header: str, rows: list[tuple[list[str], str, tuple
 
 
 def _read_header(sheet: Sheet, header: str, columns: list[str], fastener: str, device: str, filename: str) -> None:
-    if not all(key in header for key in ("生产控制文件", "适用工况", "总厚度(MM)")):
+    # A text layer can put the unit on its own baseline. In an HTML table the
+    # unit must still be in the same cell, even when it starts on a new line.
+    labels = (identifier(cell) for cell in columns) if sheet.method == "ocr" else (header,)
+    has_unit = any(re.search(r"总厚度\s*\(MM\)", label) for label in labels)
+    if "生产控制文件" not in header or "适用工况" not in header or not has_unit:
         raise ValueError("Missing PCD header")
     expected = [key for key in _COLUMNS if key != "中间层材料" or key in header]
     observed = [key for column in columns for key in _COLUMNS if column.startswith(key)]
     if observed != expected:
         raise ValueError("Unsupported product column order")
-    codes = set(_CODE.findall(header))
-    named = _CODE.fullmatch(identifier(Path(filename).stem))
+    codes = set(PCD_CODE.findall(header))
+    named = PCD_CODE.fullmatch(identifier(Path(filename).stem))
     if len(codes) != 1 or (named and named[0] not in codes):
         raise ValueError("Conflicting PCD numbers")
     sheet.code = codes.pop()
@@ -166,6 +172,16 @@ def _read_header(sheet: Sheet, header: str, columns: list[str], fastener: str, d
     sheet.drawings = set(_DRAWING.findall(header.split("紧固件牌号")[0]))
 
 
+def _archive_status(pdf) -> Literal["current", "historical", "unknown"]:
+    if len(pdf.pages) > 1:
+        history = re.sub(r"\s+", "", identifier(pdf.pages[1].extract_text()))
+        old = "历史记录(已替代)" in history
+        current = "档案状态当前记录" in history
+        if old != current:
+            return "historical" if old else "current"
+    return "unknown"
+
+
 def _text_sheet(pdf, filename: str, digest: str) -> Sheet | None:
     page = pdf.pages[0]
     lines = page.extract_text_lines()
@@ -175,25 +191,37 @@ def _text_sheet(pdf, filename: str, digest: str) -> Sheet | None:
     start = next((i for i, line in enumerate(texts) if _ROW.match(line)), None)
     if start is None or not any("适用工况" in line for line in texts[:start]):
         return None
-    end = next(i for i, line in enumerate(texts) if "标准试件" in line or "可代表厚范围" in line)
+    end = next((i for i, line in enumerate(texts) if "标准试件" in line or "可代表厚范围" in line), None)
+    if end is None:
+        return None
     words = page.extract_words()
 
-    def adjacent(label: str, right: float) -> str:
-        (anchor,) = [w for w in words if w["text"] == label]
-        (value,) = [
+    def adjacent(label: str, right: float) -> str | None:
+        anchors = [w for w in words if w["text"] == label]
+        if not anchors:
+            return None
+        (anchor,) = anchors
+        values = [
             w["text"]
             for w in words
             if anchor["x1"] <= w["x0"] < right and abs(w["top"] - anchor["top"]) < anchor["height"]
         ]
+        if not values:
+            return None
+        (value,) = values
         return identifier(value)
 
+    fastener = adjacent("紧固件牌号", page.width * 0.37)
+    device = adjacent("设备编号", page.width)
+    if fastener is None or device is None:
+        # A split label or missing cell boundary can be recovered from the
+        # published table. Multiple competing values above remain ambiguous.
+        return None
     sheet = Sheet(digest, "text")
     header = "\n".join(texts[:start])
     # Multi-line labels do not necessarily appear in column order in the text stream.
     columns = [w["text"] for w in sorted(words, key=lambda w: w["x0"]) if w["top"] < lines[start]["top"]]
-    _read_header(
-        sheet, header, columns, adjacent("紧固件牌号", page.width * 0.37), adjacent("设备编号", page.width), filename
-    )
+    _read_header(sheet, header, columns, fastener, device, filename)
     rows = []
     for line, value in zip(lines[start:end], texts[start:end], strict=True):
         box = tuple(
@@ -230,12 +258,7 @@ def _text_sheet(pdf, filename: str, digest: str) -> Sheet | None:
             for word in near:
                 if 0 < len(item := identifier(word["text"])) <= 64:
                     sheet.references.update((item, ref) for ref in refs)
-    if len(pdf.pages) > 1:
-        history = identifier(pdf.pages[1].extract_text()).replace(" ", "")
-        if "历史记录(已替代)" in history:
-            sheet.revision_state = "historical"
-        elif "档案状态当前记录" in history:
-            sheet.revision_state = "current"
+    sheet.revision_state = _archive_status(pdf)
     return _check_controls(sheet)
 
 
@@ -323,7 +346,9 @@ def _ocr_sheet(markdown: str, filename: str, digest: str, page=None) -> Sheet:
                     sheet.drawings.update(numbers)
     products = rows[start + 1 : end]
     boxes = []
-    if page is not None and start == 4 and all(identifier(r[0]) == f"({i})" for i, r in enumerate(products, 1)):
+    # A merged header can represent the same four physical bands in either
+    # four or five HTML rows. The grid and row numbers still have to agree.
+    if page is not None and start in (3, 4) and all(identifier(r[0]) == f"({i})" for i, r in enumerate(products, 1)):
         try:
             boxes = _scan_boxes(page_image(page), len(products), len(rows[start]))
         except Exception as error:
@@ -374,7 +399,16 @@ def extract_sheet(path: str, filename: str, markdown: str, expected_sha256: str 
                 raise ValueError("Source digest changed")
             stream.seek(0)
             with pdfplumber.open(stream, pages=[1, 2]) as pdf:
-                return _text_sheet(pdf, filename, digest) or _ocr_sheet(markdown, filename, digest, pdf.pages[0])
+                sheet = _text_sheet(pdf, filename, digest)
+                if sheet is not None:
+                    return sheet
+                page = pdf.pages[0]
+                table = _ocr_sheet(markdown, filename, digest, page)
+                codes = set(PCD_CODE.findall(identifier(page.extract_text())))
+                if codes and codes != {table.code}:
+                    raise ValueError("Conflicting PCD numbers")
+                table.revision_state = _archive_status(pdf)
+                return table
     except Exception as error:
         log.warning("PCD 索引未通过校验 (%s)", type(error).__name__)
         return Sheet(digest, incomplete=True)

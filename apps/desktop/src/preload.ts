@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 
-import type { DesktopDiagnosticsInfo, UpdateState } from "./channels";
+import type { DesktopDiagnosticsInfo, InstallResult, UpdateState } from "./channels";
 
 // A sandboxed Electron preload only supports a limited require() surface and
 // cannot load local CommonJS modules. Keep these stable IPC names self-contained
@@ -23,7 +23,7 @@ export interface SagDesktopBridge {
   checkForUpdates(): Promise<{ supported: boolean }>;
   getUpdateState(): Promise<UpdateState>;
   downloadUpdate(version: string): Promise<{ started: boolean }>;
-  installUpdate(version: string): Promise<{ started: boolean }>;
+  installUpdate(version: string): Promise<InstallResult>;
   getDiagnosticsInfo(): Promise<DesktopDiagnosticsInfo>;
   onUpdateState(listener: (state: UpdateState) => void): () => void;
 }

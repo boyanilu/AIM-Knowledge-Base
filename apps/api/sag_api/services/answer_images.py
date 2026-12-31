@@ -13,6 +13,7 @@ from sag_api.core.db import SessionLocal
 from sag_api.core.logging import get_logger
 from sag_api.db.models import Document, Source
 from sag_api.parsing.mineru_artifacts import (
+    MARKDOWN_LINK_LABEL,
     iter_api_image_references,
     iter_asset_image_references,
     parse_source_asset_url,
@@ -29,9 +30,12 @@ log = get_logger("answer_images")
 # The tools emit inline links with encoded paths. Quoted examples and incomplete
 # Markdown must never be counted as a choice of evidence, including on cancellation.
 _FENCE = re.compile(r"^ {0,3}(~{3,}|`{3,})")
+# Match the Web renderer's identifier boundary even after unspaced Chinese prose.
+_PCD_ROW_LIST = re.compile(r"""(?<![A-Za-z0-9_])(?:row_numbers|outside_range_rows)["']?\s*[=:：]\s*$""")
+_MATH_END = {r"\(": r"\)", r"\[": r"\]", "$$": "$$"}
 _TOKEN = re.compile(
-    r"\\.|(?P<ticks>`+)"
-    r'|(?P<embed>!?)\[(?P<alt>[^\[\]\n]*)\]\((?P<target><[^>\n]+>|[^\s)]+)(?:[ \t]+"[^"\n]*")?[ \t]*\)'
+    r"\\(?:sqrt[ \t]*)?\[\d+\]|(?P<math>\\[()\[\]]|\$\$)|\$(?!\s)(?:\\.|[^\\$\n])+\$|\\.|(?P<ticks>`+)"
+    rf'|(?P<embed>!?)\[(?P<alt>{MARKDOWN_LINK_LABEL})\]\((?P<target><[^>\n]+>|[^\s)]+)(?:[ \t]+"[^"\n]*")?[ \t]*\)'
     r"|\[(?P<number>\d+)](?!\()|［(?P<wide>\d+)］(?!\()"
 )
 _RELATIVE_ASSET = re.compile(r"^(?:\./)?[^/\\]+\.assets/images/")
@@ -39,29 +43,43 @@ _PLACEHOLDER = re.compile(r"^(?:https?://[^/?#]+\.(?:invalid|example)(?:[/?#]|$)
 
 
 def _lines(text: str) -> Iterator[tuple[str, list[re.Match[str]]]]:
-    fence = ticks = ""
+    """Find prose citations and resource links without interpreting code or TeX as evidence."""
+    fence = ticks = math_end = ""
     for line in text.splitlines(keepends=True):
         delimiter = _FENCE.match(line)
-        if delimiter or fence:
+        if (delimiter and not math_end) or fence:
             ticks = ""
             if not fence:
                 fence = delimiter[1]
             elif delimiter and delimiter[1].startswith(fence) and not line[delimiter.end():].strip():
                 fence = ""
             yield line, []
-        elif not line.strip() or line.startswith(("    ", "\t")):
+        elif not math_end and (not line.strip() or line.startswith(("    ", "\t"))):
             ticks = ""
             yield line, []
-        elif not ticks and "`" not in line:
-            yield line, list(_TOKEN.finditer(line))
         else:
             tokens = []
             for token in _TOKEN.finditer(line):
-                if token["ticks"]:
+                if math_end:
+                    if token["math"] == math_end:
+                        math_end = ""
+                elif token["ticks"]:
                     ticks = "" if ticks == token["ticks"] else ticks or token["ticks"]
+                elif not ticks and token["math"]:
+                    math_end = _MATH_END.get(token["math"], "")
                 elif not ticks:
                     tokens.append(token)
             yield line, tokens
+
+
+def valid_citation_numbers(text: str) -> list[int]:
+    """Use the same prose spans as chat. Out-of-range markers must fail search validation."""
+    return [
+        int(number) if len(number) <= 12 else 0
+        for _, tokens in _lines(text)
+        for token in tokens
+        if (number := token["number"])
+    ]
 
 
 def image_references_from_markdown(markdown: str) -> list[dict[str, str]]:
@@ -94,6 +112,7 @@ def normalize_answer(
     index = _url_lookup(urls) if urls is not None else None
     selected: dict[str, None] = {}
     explicit: dict[int, None] = {}
+    pcd = known is not None and any(item.get("pcd") for item in known.values())
     output = []
     for line, tokens in _lines(answer):
         if not tokens:
@@ -150,14 +169,25 @@ def normalize_answer(
             marker = token["number"] or (token["wide"] if index is not None else None)
             if marker and known is not None:
                 number = int(marker) if len(marker) <= 12 else None
-                if only_images or number not in known:
+                if pcd and _PCD_ROW_LIST.search(line, previous, token.start()):
+                    # A copied singleton row list is data, even when its number
+                    # coincides with a source. Render it literally in Markdown.
+                    replacements[token] = f"`{token[0]}`"
+                elif only_images or number not in known:
                     replacements[token] = ""
                 else:
                     explicit[number] = None
                     if index is not None:
                         replacements[token] = f"[{number}]"
             if token in replacements:
-                output.extend((line[previous:token.start()], replacements[token]))
+                before = line[previous:token.start()]
+                if marker and not replacements[token]:
+                    # Remove the separator of a discarded marker only. Global
+                    # punctuation cleanup can silently change a code literal.
+                    after = line[token.end():token.end() + 2]
+                    if not after or (after[0] in " \t，。！？；：,.?;:!" and after != "!["):
+                        before = before.rstrip(" \t")
+                output.extend((before, replacements[token]))
                 previous = token.end()
         output.append(line[previous:])
     return "".join(output), list(explicit), list(selected)

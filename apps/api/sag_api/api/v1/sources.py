@@ -177,7 +177,9 @@ async def get_chunk(
     if connector and target:
         payload["citation"] = target.descriptor().model_dump()
     if image_url is not None:
-        payload["content"] = await image_chunk_content(session, source, engine_manager, chunk, target, image_url)
+        payload["content"], payload["image_url"] = await image_chunk_content(
+            session, source, engine_manager, chunk, target, image_url,
+        )
     else:
         payload["content"] = rewrite_api_image_links(chunk.content, source.id, chunk.publication_id)
         if not connector and target and target.document.has_publication and (labels := formula_labels(chunk.content)):

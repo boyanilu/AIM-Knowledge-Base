@@ -16,7 +16,8 @@
       manager.querySelector("p").textContent = "此版本使用独立的本机数据目录。";
     }
   }
-  const custom = image?.startsWith("file:///");
+  // pathToFileURL produces file:///C:/... for drives and file://server/... for UNC shares.
+  const custom = image && URL.parse(image)?.protocol === "file:";
   const wordmark = localOnly && !custom;
   document.body.classList.toggle("custom-icon", !wordmark);
   icon.src = custom ? image : wordmark ? "./wordmark.png" : "./aim.png";

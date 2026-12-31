@@ -295,7 +295,7 @@ async def test_old_processing_cannot_overwrite_reclaimed_document(processing_doc
 
 
 @pytest.mark.asyncio
-async def test_resume_invalidates_old_callbacks_and_resets_new_run(processing_document, document_engine_manager):
+async def test_resume_keeps_progress_and_ignores_old_callbacks(processing_document, document_engine_manager):
     source_id, document_id, job_id, _request = processing_document
     callbacks = {}
 
@@ -303,7 +303,7 @@ async def test_resume_invalidates_old_callbacks_and_resets_new_run(processing_do
         async def process_document(self, *_args, on_stage, on_progress, **_kwargs):
             callbacks.update(stage=on_stage, progress=on_progress)
             await on_stage("extracting")
-            await on_progress(2033, 2033)
+            await on_progress(4, 10)
             return None
 
     async with SessionLocal() as session:
@@ -331,14 +331,14 @@ async def test_resume_invalidates_old_callbacks_and_resets_new_run(processing_do
 
     class Second(UncommittedDocumentManager):
         async def process_document(self, *_args, on_stage, on_progress, **_kwargs):
+            await on_stage("waiting_extraction")
             await on_stage("extracting")
             state = await snapshot(document_id)
             assert state.run_id and state.run_id != old_run
-            assert (state.completed, state.total) == (0, 2033)
+            assert (state.completed, state.total, state.api["progress"]) == (4, 10, 48)
             await callbacks["stage"]("finalizing")
             await callbacks["progress"](2033, 2033)
-            assert (await snapshot(document_id)).completed == 0
-            await on_progress(10, 2033)
+            assert (await snapshot(document_id)).completed == 4
             return None
 
     async with SessionLocal() as session:
@@ -347,7 +347,10 @@ async def test_resume_invalidates_old_callbacks_and_resets_new_run(processing_do
         await session.commit()
         with pytest.raises(JobPaused):
             await tasks._process_document_unlocked(session, job, engine_manager=Second(), lease_lost=asyncio.Event())
-    assert (await snapshot(document_id)).completed == 10
+    paused = await snapshot(document_id)
+    assert (paused.status, paused.completed, paused.total, paused.api["progress"]) == (DocumentStatus.PAUSED, 4, 10, 48)
+    async with SessionLocal() as session:
+        assert (await session.get(Job, job_id)).progress == 0.48
 
 
 @pytest.mark.asyncio

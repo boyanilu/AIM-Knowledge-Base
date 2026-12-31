@@ -33,7 +33,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function renderSelectionStep() {
+async function renderFilePicker() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -63,6 +63,11 @@ async function renderSelectionStep() {
   if (!(fileInput instanceof HTMLInputElement)) {
     throw new Error("folder import file input not found");
   }
+  return { container, root, fileInput };
+}
+
+async function renderSelectionStep() {
+  const { container, root, fileInput } = await renderFilePicker();
   Object.defineProperty(fileInput, "files", {
     configurable: true,
     value: Array.from(
@@ -86,6 +91,19 @@ async function renderSelectionStep() {
 }
 
 describe("FolderImportDialog", () => {
+  it("reports an empty directory visibly without starting an import", async () => {
+    const { container, root, fileInput } = await renderFilePicker();
+    try {
+      await act(async () => { fileInput.dispatchEvent(new Event("change", { bubbles: true })); });
+      const note = container.querySelector('[aria-live="polite"]');
+      expect(note?.textContent).toBe(messages.FolderImport.emptyFolder);
+      expect(note?.classList.contains("sr-only")).toBe(false);
+      expect(container.textContent).toContain(messages.FolderImport.chooseFilesFallback);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("keeps accessible file and folder choices visible before scanning", () => {
     const html = renderToStaticMarkup(
       <NextIntlClientProvider

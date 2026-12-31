@@ -210,7 +210,8 @@ function renderEntityContext(value: Record<string, unknown>): string {
   const type = typeof value.type === "string" ? value.type : "";
   const source = typeof value.source_name === "string" ? value.source_name : "";
   const context = typeof value.context === "string" ? value.context : "";
-  return `Entity: ${name}${type ? ` (${type})` : ""}\nSource: ${source}\n\n${context}\n`;
+  const match = value.match_type === "substring" ? " [substring match]" : "";
+  return `Entity: ${name}${type ? ` (${type})` : ""}${match}\nSource: ${source}\n\n${context}\n`;
 }
 
 function renderTask(value: Record<string, unknown>): string {

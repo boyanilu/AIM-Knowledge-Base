@@ -87,8 +87,8 @@ export async function discoverLocalOrigin(environment: NodeJS.ProcessEnv, editio
       // been reused. Pin the operation journal and export to this library.
       if (!file || path.basename(file) !== "connection.json" || path.basename(path.dirname(file)) !== edition.id ||
           environment.SAG_CLI_CONFIG !== path.join(path.dirname(file), "aimkb", "config.yaml") ||
-          origin !== "http://127.0.0.1:" + port || origin !== environment.SAG_CLIENT_PUBLIC_URL ||
-          port !== environment.SAG_DESKTOP_API_PORT)
+          !port || !/^[1-9]\d{0,4}$/u.test(port) || port !== environment.SAG_DESKTOP_API_PORT ||
+          origin !== localOrigin("http://127.0.0.1:" + port) || origin !== localOrigin(environment.SAG_CLIENT_PUBLIC_URL))
         throw new Error();
       const descriptor = await readDescriptor(file, false);
       if (descriptor.origin !== origin || typeof descriptor.instanceId !== "string" ||

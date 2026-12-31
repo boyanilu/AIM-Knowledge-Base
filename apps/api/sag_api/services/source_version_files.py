@@ -20,13 +20,14 @@ from sag_api.core.config import settings
 from sag_api.core.errors import ValidationError
 from sag_api.core.paths import long_path, resolved_path, source_location, storage_id
 from sag_api.db.models import Document, Job
-from sag_api.parsing.document_paths import is_managed_original, is_publication_directory
+from sag_api.parsing.document_paths import is_managed_original, is_parsed_only, is_publication_directory
 from sag_api.parsing.mineru_artifacts import (
     assets_dir_for,
     iter_asset_image_references,
     legacy_asset_name,
     markdown_image_paths,
 )
+from sag_api.parsing.text import decode_markdown_bytes
 from sag_api.services.deletion_cleanup import remove_path_strict
 
 _Item = TypeVar("_Item")
@@ -256,7 +257,7 @@ def markdown_image_files(
     raw: Path, staged: Path, *, copied_assets: Path | None = None, shared: bool = False,
 ) -> Iterator[tuple[Path, Path]]:
     """Read references from the staged bytes and check each source path before copying."""
-    markdown = long_path(staged).read_text(encoding="utf-8-sig")
+    markdown = decode_markdown_bytes(long_path(staged).read_bytes())
     paths = markdown_image_paths(markdown, raw, shared=shared)
     for relative in sorted({image.relative for image in paths}, key=Path.as_posix):
         if raw.parent / relative.parts[0] == copied_assets:
@@ -316,7 +317,7 @@ def _check_images(parsed: Path) -> None:
     """Check the staged copy once. Later reads verify its content digest."""
     assets = Path(assets_dir_for(str(parsed)))
     names = {assets.name, legacy_asset_name(assets.name)}
-    markdown = long_path(parsed).read_text(encoding="utf-8")
+    markdown = decode_markdown_bytes(long_path(parsed).read_bytes())
     for reference in iter_asset_image_references(markdown):
         parts = reference.parts
         if parts and parts[0] in names:
@@ -341,14 +342,7 @@ def capture_files(root: Path, source_id: str, documents: list[Document], jobs: l
     result = dict(_map_io(capture, paths))
     for doc in documents:
         record = result[doc.id]
-        # OCTX owns a controlled Markdown body even when there was no original PDF.
-        record["markdown_only"] = bool(
-            doc.octx_installation_id
-            or doc.octx_document_id and (
-                record["name"] == "snapshot.md"
-                or record["name"] == f"{doc.id}_snapshot.md" and doc.filename != "snapshot.md"
-            )
-        )
+        record["markdown_only"] = is_parsed_only(doc)
         if not record["markdown_only"] and doc.size_bytes and doc.size_bytes != record["size_bytes"]:
             raise ValidationError("原始文件大小已发生变化，请重新处理后再创建快照")
     return result

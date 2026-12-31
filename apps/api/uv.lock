@@ -14,7 +14,7 @@ resolution-markers = [
 
 [[package]]
 name = "aimlab-sag"
-version = "0.1.1"
+version = "0.1.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -35,9 +35,9 @@ dependencies = [
     { name = "tokenizers" },
     { name = "tzdata" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4b/b8/671b7f1711e77822d73cd072bc80334ff4f88a7aa845d98e583253461e30/aimlab_sag-0.1.1.tar.gz", hash = "sha256:4260164084ad2a8b93936bce382ed18d4e2a31423e9c2e349fb7a154336c2f43", size = 3959657, upload-time = "2026-12-28T16:31:49.004Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ec/3b/1b1e02dfc030f8148f8bd5cb36b2fb443b34764245c46738640393b0e4b6/aimlab_sag-0.1.2.tar.gz", hash = "sha256:4d6a593fde1e74491f0445cd62d7359f375bed379c7345287dd523ca8244ff0c", size = 4023156, upload-time = "2026-12-30T23:55:02.255Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/30/c4/5fa66b15f10d512749a82e7803cfb6556326dedbad508dd1bd374329c7f8/aimlab_sag-0.1.1-py3-none-any.whl", hash = "sha256:9ad1fc05352f84a8eccd0215412fb5dbada0dde4d0bd197d94209394188cc7a1", size = 3456392, upload-time = "2026-12-28T16:31:47.342Z" },
+    { url = "https://files.pythonhosted.org/packages/59/c0/7778c91d8f4553e93bdc7f80ca7ae61b6f1b4c55d2f3dcd4f6c1ea8b7ee9/aimlab_sag-0.1.2-py3-none-any.whl", hash = "sha256:e4b2e9dcae03e91db40882c00df9d4125301aee6f78d0a8228b3aee303123b76", size = 3482368, upload-time = "2026-12-30T23:55:00.461Z" },
 ]
 
 [package.optional-dependencies]
@@ -3623,6 +3623,7 @@ dependencies = [
     { name = "numpy", version = "2.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "octx", extra = ["vectors"] },
     { name = "orjson" },
+    { name = "pandas" },
     { name = "pdfplumber" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -3659,10 +3660,10 @@ postgres = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aimlab-sag", specifier = "==0.1.1" },
-    { name = "aimlab-sag", extras = ["es"], marker = "extra == 'es'", specifier = "==0.1.1" },
-    { name = "aimlab-sag", extras = ["mysql"], marker = "extra == 'mysql'", specifier = "==0.1.1" },
-    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.1.1" },
+    { name = "aimlab-sag", specifier = "==0.1.2" },
+    { name = "aimlab-sag", extras = ["es"], marker = "extra == 'es'", specifier = "==0.1.2" },
+    { name = "aimlab-sag", extras = ["mysql"], marker = "extra == 'mysql'", specifier = "==0.1.2" },
+    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.1.2" },
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.13" },
     { name = "anyio", marker = "extra == 'dev'", specifier = ">=4.4" },
@@ -3684,6 +3685,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "octx", extras = ["vectors"], specifier = "==0.1.6" },
     { name = "orjson", specifier = ">=3.11.6,<4" },
+    { name = "pandas", specifier = ">=2" },
     { name = "pdfplumber", specifier = ">=0.11,<0.12" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pydantic-settings", specifier = ">=2.3" },

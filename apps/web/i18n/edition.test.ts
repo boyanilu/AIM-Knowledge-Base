@@ -54,6 +54,12 @@ it("keeps only valid aircraft row locators in streamed and saved citations", asy
   vi.resetModules();
   const { citationsFromArtifacts } = await import("@/lib/agent-run-activity");
   expect(citationsFromArtifacts(input)).toEqual([{ ...citation, kind: "internal" }]);
+  const citations = [true, false, "true"].map((simulated, n) => ({
+    ...citation, n: n + 1, pcd: { ...pcd, simulated },
+  }));
+  expect(citationsFromArtifacts({ citations }).map(item => item.pcd)).toStrictEqual([
+    { ...pcd, simulated: true }, pcd, pcd,
+  ]);
 });
 
 it("applies a selected profile to both languages and verifies the exact enabled features", async () => {

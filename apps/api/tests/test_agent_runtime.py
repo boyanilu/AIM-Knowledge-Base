@@ -392,7 +392,74 @@ async def test_cancel_emits_terminal_event_and_result():
         result = await handle.result()
 
     assert result.status == RunStatus.CANCELLED
-    assert events[-1].type == EventType.RUN_CANCELLED
+    assert [event.type for event in events if event.type.value.startswith("run.")] == [
+        EventType.RUN_STARTED, EventType.RUN_CANCELLED,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_completed_listener_cannot_change_terminal_status():
+    reached = asyncio.Event()
+    observed = []
+
+    async def listen(event):
+        if event.type.value.startswith("run."):
+            observed.append(event.type)
+        if event.type == EventType.RUN_COMPLETED:
+            reached.set()
+            await asyncio.Event().wait()
+
+    async with AgentRuntime() as runtime:
+        runtime.subscribe(listen)
+        handle = runtime.run(Agent(name="done", model=ScriptedModel([ModelChunk(text_delta="ok")])), "go")
+        await asyncio.wait_for(reached.wait(), 3)
+        handle.cancel()
+        result = await asyncio.wait_for(handle.result(), 3)
+        events = await collect(handle)
+        assert result.status == handle.status == RunStatus.COMPLETED
+        assert result.output == "ok"
+        assert observed == [EventType.RUN_STARTED, EventType.RUN_COMPLETED]
+        assert events[-1].type == EventType.RUN_COMPLETED
+        assert await runtime.store.events(handle.run_id) == events
+        assert await runtime.store.result(handle.run_id) == result
+
+
+@pytest.mark.asyncio
+async def test_duplicate_id_cannot_modify_or_evict_the_original_run():
+    store = MemoryRunStore(max_runs=2)
+    agent = Agent(name="store", model=ScriptedModel([ModelChunk(text_delta="a")], [ModelChunk(text_delta="b")]))
+    async with AgentRuntime(RuntimeConfig(store=store)) as runtime:
+        first = await runtime.run(agent, "one", run_id="a").result()
+        original = await store.events("a")
+        duplicate = runtime.run(agent, "duplicate", run_id="a")
+        rejected = await duplicate.result()
+        assert rejected.status == RunStatus.FAILED
+        assert rejected.error.code == "run_store_error"
+        assert [event.type async for event in duplicate] == [EventType.RUN_FAILED]
+        assert await store.result("a") == first
+        second = await runtime.run(agent, "two", run_id="b").result()
+        assert second.output == "b"
+        assert await store.events("a") == original
+        assert await store.result("a") == first
+
+
+@pytest.mark.asyncio
+async def test_incomplete_tool_call_never_runs():
+    async def execute(arguments, context):
+        pytest.fail("truncated call should never run")
+
+    model = ScriptedModel([ModelChunk(
+        text_delta="Part", tool_calls=(ToolCall(id="t", name="echo"),), finish_reason="length",
+    )])
+    tool = AgentTool(ToolSpec(name="echo", description="echo"), execute)
+    async with AgentRuntime() as runtime:
+        handle = runtime.run(Agent(name="partial", model=model, tools=(tool,)), "go")
+        events = await collect(handle)
+        result = await handle.result()
+        assert result.status == RunStatus.FAILED
+        assert result.error.details == {"finish_reason": "length"}
+        assert events[-1].type == EventType.RUN_FAILED
+        assert not any(event.type == EventType.TOOL_STARTED for event in events)
 
 
 @pytest.mark.asyncio

@@ -54,6 +54,7 @@ from sag_api.octx.runner import BuildPackageRequest, OctxRunner
 from sag_api.octx.semver import bump_semver_patch, parse_semver, validate_semver
 from sag_api.octx.storage import OctxStorage
 from sag_api.sag.octx_snapshot import export_snapshot
+from sag_api.sag.octx_vector_protocol import export_vector_identity
 from sag_api.services.octx_checkpoint import merge_checkpoint
 from sag_api.services.octx_diagnostics_service import append_octx_trace
 from sag_api.services.octx_storage_service import storage_directory
@@ -602,11 +603,7 @@ async def execute_export(
     # to carry complete vectors from the source partition. The stored identity
     # controls whether the profile is compatible or rebuild_required; importers
     # make the final reuse decision and export never calls the embedding provider.
-    # 迁移注记:0.8.2 起 DataSource 无 target_config,向量身份改存业务库 Source.config。
-    source_config = source.config if isinstance(source.config, dict) else {}
-    stored_vector_identity = source_config.get("octx_vector_identity")
-    if not isinstance(stored_vector_identity, dict):
-        stored_vector_identity = None
+    stored_vector_identity = export_vector_identity([document.vector_identity for document in selected_documents])
 
     async def save_export_progress(detail: dict[str, Any]) -> None:
         await _ensure_transfer_active(session, transfer, stage=str(detail.get("phase") or "export"))

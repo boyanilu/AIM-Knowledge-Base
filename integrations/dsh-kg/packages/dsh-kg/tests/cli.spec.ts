@@ -93,6 +93,49 @@ describe('dsh-kg CLI', () => {
       expect(transport).not.toHaveBeenCalled()
     })
 
+    it('distinguishes discovery errors, help and confirmed feature absence without querying', async () => {
+      vi.stubEnv('AIM_EDITION_ID', 'b')
+      const { deps, runtime } = dependencies()
+      const command = ['pcd', '--source-id', 'S1']
+      const unavailable = { createRuntime: async () => { throw new Error('incomplete edition configuration') } }
+      expect(await runCli(['pcd', '-h'], output().io, unavailable)).toBe(0)
+      expect(await runCli(command, output().io, unavailable)).toBe(1)
+      for (const reason of ['connection failed', 'edition b features do not match']) {
+        runtime.discovery.discover.mockRejectedValue(new Error(reason))
+        const capture = output()
+        expect(await runCli(command, capture.io, deps)).toBe(1)
+        expect(capture.stderr.join('')).toContain('dsh-kg doctor')
+        expect(capture.stderr.join('')).toContain(reason)
+        expect(capture.stderr.join('')).not.toContain('未提供此操作')
+        expect(await runCli(['pcd', '-h'], capture.io, deps)).toBe(0)
+        expect(capture.stdout.join('')).toContain('用法')
+      }
+      runtime.discovery.discover.mockResolvedValue({ source: 'file', descriptor, diagnostics: [] })
+      expect(await runCli(command, output().io, deps)).toBe(1)
+      runtime.discovery.discover.mockResolvedValue({ source: 'file', descriptor, diagnostics: [], editionFeatures: [] })
+      const capture = output()
+      expect(await runCli(['pcd', '-h'], capture.io, deps)).toBe(0)
+      expect(capture.stdout.join('')).not.toContain('pcd')
+      expect(await runCli(command, capture.io, deps)).toBe(2)
+      expect(capture.stderr.join('')).toContain('未提供此操作')
+      expect(runtime.inspect).not.toHaveBeenCalled()
+    })
+
+    it('cancels the active discovery request at the CLI deadline for help and doctor', async () => {
+      vi.stubEnv('AIM_EDITION_ID', 'b')
+      const { deps, runtime } = dependencies()
+      const requests: AbortSignal[] = []
+      runtime.discovery.discover.mockImplementation(signal => new Promise((_resolve, reject) => {
+        requests.push(signal)
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      }))
+      const capture = output()
+      const bounded = { ...deps, requestTimeoutMs: 40 }
+      expect(await runCli(['pcd', '-h'], capture.io, bounded)).toBe(0)
+      expect(await runCli(['doctor'], capture.io, bounded)).toBe(1)
+      expect(requests.map(signal => signal.aborted)).toEqual([true, true])
+    })
+
     it('uses the scoped search endpoint, rejects malformed scopes and refuses foreign rows', async () => {
       vi.stubEnv('AIM_EDITION_ID', 'b')
       const { deps, runtime } = dependencies({ discovered: descriptor })

@@ -250,7 +250,139 @@ async def test_search_many_caps_candidates_and_concurrency(monkeypatch):
         "requested_strategy": "multi",
         "effective_strategy": "multi",
         "fallback_used": False,
+        "source_stats": {
+            scid: {"status": "ok", "effective_strategy": "multi", "fallback_used": False, "fallback_reason": None}
+            for scid in calls
+        },
     }
+
+
+@pytest.mark.parametrize(("reason", "category"), [
+    ("ranking_timeout", "ranking_timeout"),
+    ("invalid_model_output: diagnostic", "invalid_model_output"),
+])
+async def test_multi_reports_coarse_ranking_with_hits_without_retry(monkeypatch, reason, category):
+    from sag_api.core.config import Settings
+    from sag_api.sag import EngineManager, RetrievedSection, SearchOutcome
+
+    manager = EngineManager(Settings(_env_file=None, search_fallback_vector=True))
+
+    async def raw(scid, query, *, strategy, **kwargs):
+        assert strategy == "multi"
+        hit = RetrievedSection(chunk_id=scid, score=0.8)
+        ranking = {"method": "llm", "fallback_reason": reason if scid == "coarse" else None}
+        return SearchOutcome(query=query, sections=[hit], stats={"ranking": ranking})
+
+    monkeypatch.setattr(manager, "_search_raw", raw)
+    single = await manager.search("coarse", "q", strategy="multi")
+    assert single.stats["effective_strategy"] == "multi" and single.stats["fallback_used"]
+    assert single.stats["fallback_reason"] == single.stats["ranking"]["fallback_reason"] == category
+
+    targets = [("ranked", None), ("coarse", None)]
+    first, second = [
+        await manager.search_many(order, "q", strategy="multi") for order in (targets, targets[::-1])
+    ]
+    assert first == second
+    assert {hit.chunk_id for hit in first.sections} == {"ranked", "coarse"}
+    assert first.stats["effective_strategy"] == "multi" and first.stats["fallback_used"]
+    assert first.stats["ranking"] == {"method": "llm", "fallback_reason": category}
+    assert first.stats["source_stats"]["coarse"]["fallback_reason"] == category
+    assert not first.stats["source_stats"]["ranked"]["fallback_used"]
+
+
+@pytest.mark.parametrize(("cause", "reason"), [
+    (None, "empty_results"), (TimeoutError, "timeout"), (RuntimeError, "search_error"),
+])
+async def test_search_many_reports_partial_vector_fallback_in_either_order(monkeypatch, cause, reason):
+    from sag_api.core.config import Settings
+    from sag_api.sag import EngineManager, RetrievedSection, SearchOutcome
+
+    manager = EngineManager(Settings(_env_file=None, search_fallback_vector=True))
+
+    async def raw(scid, query, *, strategy, **kwargs):
+        if strategy != "vector" and scid != "fast":
+            if cause:
+                raise cause("private diagnostic")
+            return SearchOutcome(query=query, sections=[])
+        hit = RetrievedSection(chunk_id=scid, score=0.8)
+        if scid == "fast":
+            hit.score = 1 / 61
+            hit.metadata = {"score_source": "rrf", "vector_score": 0.97}
+        return SearchOutcome(query=query, sections=[hit])
+
+    monkeypatch.setattr(manager, "_search_raw", raw)
+    targets = [("fast", None), ("fallback", None)]
+    first, second = [
+        await manager.search_many(order, "q", strategy="multi_es_fast") for order in (targets, targets[::-1])
+    ]
+    assert first == second
+    assert [hit.chunk_id for hit in first.sections] == ["fast", "fallback"]
+    assert first.stats["effective_strategy"] == "multi_es_fast" and first.stats["fallback_used"]
+    assert first.stats["source_stats"]["fallback"] == {
+        "status": "ok", "effective_strategy": "vector", "fallback_used": True, "fallback_reason": reason,
+    }
+    one = await manager.search_many(targets[::-1], "q", strategy="multi_es_fast", top_k=1)
+    assert [hit.chunk_id for hit in one.sections] == ["fast"]
+    all_vector = await manager.search_many(targets[1:], "q", strategy="multi_es_fast")
+    assert all_vector.stats["effective_strategy"] == "vector"
+
+
+@pytest.mark.parametrize("strategy", ["vector", "multi_es_fast", "multi", "multi_jev"])
+async def test_search_scope_reaches_engine_with_every_published_input(monkeypatch, strategy):
+    from aimlab.sag.pipeline import SearchHit, SearchResult
+
+    from sag_api.core.config import Settings
+    from sag_api.sag import EngineManager
+
+    manager = EngineManager(Settings(_env_file=None, jev_endpoint="https://jev.invalid/score"))
+    captured = []
+
+    @asynccontextmanager
+    async def read(*args, **kwargs):
+        class Engine:
+            async def search(self, request):
+                captured.append(request.scope.source_ids)
+                return SearchResult(query=request.query, original_query=request.query, chunks=(
+                    SearchHit(id="chunk", score=0.95, data_source_id="cfg", source_id=request.scope.source_ids[-1]),
+                ))
+        yield Engine()
+
+    monkeypatch.setattr(manager, "read", read)
+    for count in (999, 1000, 1001):
+        published = tuple(f"pub{i:04d}" for i in range(count))
+        result = await manager.search_many(
+            [("cfg", None)], "q", strategy=strategy, source_ids_by_config={"cfg": published},
+            include_ranked_candidates=True,
+        )
+        assert captured == [published]
+        assert [s.source_id for s in result.sections] == [published[-1]]
+        assert not result.stats["fallback_used"]
+        captured.clear()
+
+
+async def test_search_many_surfaces_failed_sources_without_losing_successful_peers(monkeypatch):
+    from sag_api.core.config import Settings
+    from sag_api.core.errors import UpstreamError
+    from sag_api.sag import EngineManager, RetrievedSection, SearchOutcome
+
+    manager = EngineManager(Settings(_env_file=None))
+
+    async def raw(scid, query, *, source_ids, **kwargs):
+        if scid == "large":
+            assert len(source_ids) == 1001
+            raise UpstreamError("SearchScope validation failed")
+        return SearchOutcome(query=query, sections=[RetrievedSection(chunk_id="visible", score=0.8)])
+
+    monkeypatch.setattr(manager, "_search_raw", raw)
+    targets = [("large", None), ("peer", None)]
+    inputs = {"large": tuple(str(i) for i in range(1001)), "peer": ("published",)}
+    partial = await manager.search_many(targets, "q", strategy="multi", source_ids_by_config=inputs)
+    assert [s.chunk_id for s in partial.sections] == ["visible"]
+    assert partial.stats["partial"] is True
+    assert partial.stats["source_stats"]["large"] == {"status": "failed", "error_code": "upstream_error"}
+    assert "SearchScope" not in str(partial.stats)
+    with pytest.raises(UpstreamError, match="SearchScope"):
+        await manager.search_many(targets[:1], "q", strategy="multi", source_ids_by_config=inputs)
 
 
 @pytest.mark.asyncio
@@ -531,11 +663,13 @@ async def test_capabilities_endpoint_exposes_disabled_strategies(monkeypatch):
     async with app.router.lifespan_context(app):
         # Preview pgvector capabilities without starting a PostgreSQL deployment.
         monkeypatch.setattr(settings, "sag_vector_provider", "pgvector")
+        monkeypatch.setattr(settings, "search_source_candidate_limit", 3)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
             response = await client.get("/api/v1/system/capabilities")
 
     assert response.status_code == 200, response.text
     payload = response.json()
+    assert payload["search_source_candidate_limit"] == 3
     assert payload["search_strategies"] == ["vector"]
     assert payload["search_strategies_disabled"]["multi"]["reason"] == "vector_provider_lacks_lexical"
     assert "multi_es_fast" in payload["search_strategies_disabled"]
@@ -753,7 +887,7 @@ async def test_grep_scopes_published_document_before_limit():
                         source_type="ARTICLE",
                         source_id="visible-document",
                         heading="健康文档",
-                        content="唯一关键词",
+                        content="唯一关键词" + "ß" * 800 + "\nStraße\n",
                         rank=1,
                     ),
                 ]
@@ -766,6 +900,13 @@ async def test_grep_scopes_published_document_before_limit():
             limit=1,
             source_ids=("visible-document",),
         )
+        # Both the preceding characters and the match expand under casefold.
+        # The excerpt and title must still use the original source positions.
+        for query in ("straße", "STRASSE"):
+            hit, = await manager.grep_chunks(
+                source_config_id, query, limit=1, source_ids=("visible-document",),
+            )
+            assert hit["heading"] == "Straße" and "Straße" in hit["snippet"]
     finally:
         await manager.aclose_all()
 

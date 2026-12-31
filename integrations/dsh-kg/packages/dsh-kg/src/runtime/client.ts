@@ -5,6 +5,7 @@ import {
   encodeRequest,
   type RpcRequest,
   type RpcResult,
+  type SearchLimits,
 } from './protocol.js'
 
 interface PendingRequest {
@@ -35,6 +36,11 @@ export class KgRuntimeClient {
   #buffer = ''
   #nextId = 1
   #closedError: Error | undefined
+  #searchLimits: SearchLimits | undefined
+
+  get searchLimits(): SearchLimits | undefined {
+    return this.#searchLimits
+  }
 
   constructor(
     stdin: Writable,
@@ -116,6 +122,7 @@ export class KgRuntimeClient {
       const data = response.error.data ?? { code: 'RUNTIME_ERROR' }
       pending.reject(new KgRuntimeError(response.error.message, data.code, data as unknown as Readonly<Record<string, unknown>>))
     } else {
+      if ('protocolVersion' in response.result) this.#searchLimits = response.result.searchLimits
       pending.resolve(response.result)
     }
   }

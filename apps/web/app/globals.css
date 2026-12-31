@@ -648,7 +648,9 @@
   /* The floating assistant would otherwise cover the outer layer inputs on phones. */
   @media (max-width: 767px) {
     body:has([data-pcd-search]) .sag-pet-shell[data-pet-mode="normal"] {
-      display: none;
+      /* Resize handling needs the actual width and height while hidden. */
+      visibility: hidden;
+      pointer-events: none;
     }
   }
 
@@ -1583,6 +1585,12 @@
     display: flex;
     width: max-content;
     gap: 5px;
+  }
+
+  /* Only capture the gap between the pet and its commands while they are visible. */
+  .sag-pet-rig:hover .sag-pet__actions--commands,
+  .sag-pet__actions--commands[data-visible="true"],
+  .sag-pet__actions--commands:focus-within {
     pointer-events: auto;
   }
 

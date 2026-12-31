@@ -31,7 +31,7 @@ class BackupManifest:
     manifest_path: Path
 
 
-def _sha256_file(path: Path) -> str:
+def file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as source:
         while chunk := source.read(1024 * 1024):
@@ -107,24 +107,46 @@ def _load_manifest(path: Path) -> BackupManifest:
     )
 
 
+def verify_backup(layout: StorageLayout, migration_id: str, *, source_version: str) -> BackupManifest:
+    """Check both parts of the original backup before reusing a journaled copy."""
+    destination = layout.backups / migration_id
+    manifest_path = destination / "manifest.json"
+    try:
+        manifest = _load_manifest(manifest_path)
+        if (
+            manifest.migration_id != migration_id
+            or manifest.source_version != source_version
+            or manifest.engine_path != destination / "engine"
+            or not manifest.engine_path.is_dir()
+            or _tree_stats(manifest.engine_path) != (manifest.engine_size, manifest.engine_sha256)
+        ):
+            raise ValueError("engine copy does not match the manifest")
+        if manifest.sag_db is not None or layout.sag_db is not None:
+            if (
+                manifest.sag_db != destination / "sag.db"
+                or manifest.sag_db_size <= 0
+                or manifest.sag_db.stat().st_size != manifest.sag_db_size
+                or file_sha256(manifest.sag_db) != manifest.sag_db_sha256
+            ):
+                raise ValueError("metadata copy does not match the manifest")
+        return manifest
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+        raise StorageUpgradeError(
+            "existing storage backup failed validation",
+            stage="backup",
+            recoverable=False,
+            backup_path=destination,
+            diagnostic_path=manifest_path,
+        ) from error
+
+
 def create_backup(layout: StorageLayout, migration_id: str, *, source_version: str) -> BackupManifest:
     destination = layout.backups / migration_id
     manifest_path = destination / "manifest.json"
     if manifest_path.is_file():
-        manifest = _load_manifest(manifest_path)
-        engine_size, engine_sha256 = _tree_stats(manifest.engine_path)
-        if (engine_size, engine_sha256) != (
-            manifest.engine_size,
-            manifest.engine_sha256,
-        ):
-            raise StorageUpgradeError(
-                "existing storage backup failed checksum validation",
-                stage="backup",
-                recoverable=False,
-                backup_path=destination,
-                diagnostic_path=manifest_path,
-            )
-        return manifest
+        return verify_backup(layout, migration_id, source_version=source_version)
+    if layout.sag_db is not None and not layout.sag_db.is_file():
+        raise StorageUpgradeError("metadata database missing before backup", stage="backup", recoverable=True)
     if destination.exists():
         raise StorageUpgradeError(
             "incomplete storage backup already exists",
@@ -160,11 +182,11 @@ def create_backup(layout: StorageLayout, migration_id: str, *, source_version: s
         sag_copy: Path | None = None
         sag_sha256: str | None = None
         sag_size = 0
-        if layout.sag_db is not None and layout.sag_db.is_file():
+        if layout.sag_db is not None:
             sag_copy = temporary / "sag.db"
             create_sqlite_backup(layout.sag_db, sag_copy)
             sag_size = sag_copy.stat().st_size
-            sag_sha256 = _sha256_file(sag_copy)
+            sag_sha256 = file_sha256(sag_copy)
 
         created_at = datetime.now(UTC).isoformat()
         payload = {

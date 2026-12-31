@@ -15,19 +15,31 @@ export function pcdFilters(identifier: string | undefined, options: Record<strin
   const invalid = (message: string): never => {
     throw new CliError("INVALID_ARGUMENT", message, { exitCode: exitCodes.invalidArgument });
   };
-  const { source, ...fields } = options;
+  const { source, sourceId, identifier: named, ...fields } = options;
+  if (identifier !== undefined && named !== undefined)
+    return invalid("Supply the PCD identifier either positionally or with --identifier, only once");
   const result: Record<string, unknown> & { source_ids?: string[] } = {};
-  if (source !== undefined) {
-    if (!Array.isArray(source) || !source.length || source.length > 256 ||
-        source.some(id => !/^[A-Za-z0-9_-]{1,64}$/u.test(id))) {
-      return invalid("--source requires 1 to 256 source IDs");
+  if (source !== undefined || sourceId !== undefined) {
+    const inferred = source ?? [], literal = sourceId ?? [];
+    if (!Array.isArray(inferred) || !Array.isArray(literal)) return invalid("Invalid source IDs");
+    const ids = [...inferred, ...literal];
+    if (!ids.length || ids.length > 256 || ids.some(id => !/^[A-Za-z0-9_-]{1,64}$/u.test(id))) {
+      return invalid("Supply 1 to 256 source IDs with --source or --source-id");
     }
-    result.source_ids = [...new Set(source)];
+    // Commander consumes every bare word after a variadic --source. The first
+    // ID is required, but later values may be misplaced search filters.
+    for (const id of inferred.slice(1)) {
+      const flag = /^PCD[-_\d]/iu.test(id) ? "--identifier"
+        : /^CPS[-_]?\d/iu.test(id) ? "--ref"
+        : /^R[-_]\d+[-_]L\d+$/iu.test(id) ? "--device" : undefined;
+      if (flag) return invalid(`Ambiguous number after --source. Use ${flag} for the filter or --source-id for a literal source ID.`);
+    }
+    result.source_ids = [...new Set(ids)];
   }
   const limits: Record<string, [number, number]> = {
     row_no: [1, 999], layer_count: [2, 3], offset: [0, 10_000_000], page_size: [1, 100],
   };
-  for (const [option, value] of Object.entries({ identifier, ...fields })) {
+  for (const [option, value] of Object.entries({ identifier: identifier ?? named, ...fields })) {
     if (value === undefined) continue;
     const field = option.replace(/[A-Z]/gu, c => "_" + c.toLowerCase());
     if (typeof value !== "string" || !value.trim() || value.length > 128)
@@ -78,7 +90,7 @@ export async function searchPcd(context: RuntimeContext<unknown>, filters: Retur
     });
   }
   if (context.clientOptions.apiBasePath === "/client/v1/api" && !filters.source_ids) {
-    throw new CliError("INVALID_ARGUMENT", "Device sessions require --source with a visible source ID", {
+    throw new CliError("INVALID_ARGUMENT", "Device sessions require --source or --source-id with a visible source ID", {
       exitCode: exitCodes.invalidArgument,
     });
   }

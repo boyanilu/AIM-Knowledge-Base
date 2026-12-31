@@ -392,6 +392,33 @@ def test_real_anydoc_csv_uses_decoded_utf8_and_keeps_original_bytes(tmp_path, na
     assert path.read_bytes() == original
 
 
+@pytest.mark.parametrize("encoding,rows", [
+    ("shift_jis", "氏名,住所,金額\n佐藤,東京,120\n"),
+    ("utf-8", "氏名,住所,金額\n佐藤,東京,120\n"),
+    ("cp932", "氏名,住所,備考\n佐藤,東京,こんにちは\n"),
+    ("big5", "標題,城市,金額\n陳先生,臺北,120\n"),
+    ("gb18030", "姓名,城市,金额\n张三,北京,120\n"),
+])
+@pytest.mark.parametrize("provider", [pytest.param("anydoc", marks=requires_anydoc), "markitdown"])
+async def test_csv_preview_and_cached_markdown_agree_across_legacy_encodings(tmp_path, provider, encoding, rows):
+    from sag_api.parsing.text import read_text_file
+
+    csv = tmp_path / "input.csv"
+    csv.write_bytes(rows.encode(encoding))
+    old_signature = "anydoc-0.2.4-v2" if provider == "anydoc" else "markitdown"
+    stale = Path(f"{csv}.parsed.{old_signature}.md")
+    stale.write_text("巵柤 | 廧強 | 嬥妟", encoding="utf-8")
+    assert read_text_file(str(csv)).text == rows
+    config = _settings(document_parser=provider)
+    prepared = await service.prepare_document(str(csv), config)
+    assert not prepared.cached and Path(prepared.path) != stale
+    cached = await service.prepare_document(str(csv), config)
+    assert cached.cached and cached.path == prepared.path
+    markdown = Path(cached.path).read_text(encoding="utf-8")
+    assert all(word in markdown for row in rows.splitlines() for word in row.split(","))
+    assert csv.read_bytes() == rows.encode(encoding)
+
+
 @requires_anydoc
 def test_real_anydoc_csv_encoding_failure_returns_domain_error(tmp_path, monkeypatch):
     """解码失败必须变成明确错误，绝不能把回退编码产生的乱码写进缓存。"""
@@ -403,7 +430,7 @@ def test_real_anydoc_csv_encoding_failure_returns_domain_error(tmp_path, monkeyp
     def fail_decode(_path: str):
         raise text_parser.TextDecodingError("无法可靠识别文本编码")
 
-    monkeypatch.setattr(anydoc_parser, "read_text_file", fail_decode)
+    monkeypatch.setattr(text_parser, "read_text_file", fail_decode)
 
     with pytest.raises(ValidationError, match="CSV 文本编码识别失败"):
         anydoc_parser.convert(str(path))
@@ -831,9 +858,10 @@ async def test_anydoc_fallback_marker_is_isolated_from_mineru(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_anydoc_reuses_markitdown_cache_after_recorded_fallback(tmp_path, monkeypatch):
-    docx = tmp_path / "report.docx"
-    docx.write_bytes(b"fake-office")
+@pytest.mark.parametrize("name", ["report.docx", "report.csv"])
+async def test_anydoc_reuses_markitdown_cache_after_recorded_fallback(tmp_path, monkeypatch, name):
+    original = tmp_path / name
+    original.write_bytes(b"sample")
 
     def unsupported(_path: str) -> str:
         raise anydoc_parser.AnyDocUnsupportedError("AnyDoc 不支持该文件：unrecognized")
@@ -849,11 +877,12 @@ async def test_anydoc_reuses_markitdown_cache_after_recorded_fallback(tmp_path, 
     monkeypatch.setattr(service, "_markitdown_sync", convert)
     settings = _settings(document_parser="anydoc")
 
-    first = await service.prepare_document(str(docx), settings)
-    second = await service.prepare_document(str(docx), settings)
+    first = await service.prepare_document(str(original), settings)
+    second = await service.prepare_document(str(original), settings)
+    direct = await service.prepare_document(str(original), _settings(document_parser="markitdown"))
 
     assert convert_calls == 1
-    assert first.path == second.path
+    assert first.path == second.path == direct.path
     assert second.cached is True
     assert second.fallback_from == "anydoc"
     assert "AnyDoc" in (second.fallback_error or "")

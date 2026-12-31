@@ -108,6 +108,35 @@ async def _mark_document_waiting_retry(session, job) -> bool:
     return marked.rowcount == 1
 
 
+async def _set_processing_maintenance(session, job, *, blocked: bool) -> bool:
+    """Only one writer may change a queued claim's exact scheduling payload."""
+    from sag_api.db.models import Job
+
+    payload = set_scheduler(
+        job.payload, priority=None if blocked else RESUME_PRIORITY,
+        blocked_reason=SOURCE_MAINTENANCE if blocked else None,
+    )
+    transition = update(Job).where(
+        Job.id == job.id, Job.status == JobStatus.QUEUED, Job.claim_revision == job.claim_revision,
+        job_payload_matches(session, job.payload),
+    )
+    if not blocked:
+        payload["resume_requested"] = True
+        transition = transition.where(
+            Job.document_id.in_(
+                select(Document.id).where(
+                    Document.id == job.document_id, Document.source_id == job.source_id,
+                    Document.is_active.is_(True),
+                    Document.status.in_([DocumentStatus.PENDING, DocumentStatus.LOADING, DocumentStatus.EXTRACTING]),
+                )
+            ),
+        )
+    changed = await session.execute(
+        transition.values(payload=payload).execution_options(synchronize_session="fetch")
+    )
+    return changed.rowcount == 1
+
+
 async def _mark_document_queued(session, job) -> None:
     """A released worker no longer owns a live processing snapshot."""
     if job.type != JobType.PROCESS_DOCUMENT or not job.document_id:
@@ -244,6 +273,8 @@ class InProcessAsyncQueue(JobQueue):
                     if get_blocked_reason(job.payload) == MANUAL_RECOVERY:
                         return
                     if job.type == JobType.PROCESS_DOCUMENT and job.source_id:
+                        if job.status != JobStatus.QUEUED:
+                            return
                         source = await session.get(Source, job.source_id, populate_existing=True)
                         if source is None or source.is_deleting:
                             job.status = JobStatus.PAUSED
@@ -263,17 +294,24 @@ class InProcessAsyncQueue(JobQueue):
                         else:
                             self._schedule_source_maintenance(source_id)
                         return
-                    if (
-                        job.type == JobType.PROCESS_DOCUMENT
-                        and job.source_id
-                        and self.source_maintenance_requested(job.source_id)
-                    ):
-                        job.payload = set_scheduler(
-                            job.payload,
-                            blocked_reason=SOURCE_MAINTENANCE,
-                        )
-                        await session.commit()
-                        return
+                    if job.type == JobType.PROCESS_DOCUMENT and job.source_id:
+                        source_id = job.source_id
+                        if self.source_maintenance_requested(source_id):
+                            if get_blocked_reason(job.payload) == SOURCE_MAINTENANCE:
+                                return
+                            if not await _set_processing_maintenance(session, job, blocked=True):
+                                return
+                            await session.commit()
+                            # The closing scan may have run before this commit.
+                            if self.source_maintenance_requested(source_id):
+                                return
+                        if source_id in self._maintenance.closing:
+                            self._maintenance.deferred.setdefault(source_id, set()).add(job_id)
+                            return
+                        if get_blocked_reason(job.payload) == SOURCE_MAINTENANCE:
+                            if not await _set_processing_maintenance(session, job, blocked=False):
+                                return
+                            await session.commit()
                     if get_blocked_reason(job.payload):
                         return
                     priority = get_priority(job.payload)
@@ -645,14 +683,8 @@ class InProcessAsyncQueue(JobQueue):
                                 continue
                             if get_blocked_reason(blocked.payload) != SOURCE_MAINTENANCE:
                                 continue
-                            payload = set_scheduler(
-                                blocked.payload,
-                                priority=RESUME_PRIORITY,
-                                blocked_reason=None,
-                            )
-                            payload["resume_requested"] = True
-                            blocked.payload = payload
-                            candidate_ready_ids.add(blocked.id)
+                            if await _set_processing_maintenance(session, blocked, blocked=False):
+                                candidate_ready_ids.add(blocked.id)
                         await session.commit()
                     ready_ids = candidate_ready_ids
                     break
@@ -683,6 +715,7 @@ class InProcessAsyncQueue(JobQueue):
 
             self._maintenance.ready.discard(source_id)
             self._maintenance.closing.discard(source_id)
+            ready_ids.update(self._maintenance.deferred.pop(source_id, ()))
             if self.source_maintenance_requested(source_id):
                 # A new control request can arrive while the old window closes.
                 # The current coordinator continues its loop; a worker-owned
@@ -812,6 +845,7 @@ class InProcessAsyncQueue(JobQueue):
         self._maintenance.ready.clear()
         self._maintenance.dispatched.clear()
         self._maintenance.closing.clear()
+        self._maintenance.deferred.clear()
         self._started = False
 
     async def _recover(self) -> None:
@@ -823,6 +857,11 @@ class InProcessAsyncQueue(JobQueue):
             reconcile_document_receipt,
         )
         from sag_api.services.source_version_cleanup import schedule_snapshot_cleanup
+
+        def orphan_delete_payload(document_id: str) -> dict:
+            return set_scheduler(
+                {"target_document_id": document_id}, priority=DELETE_PRIORITY, blocked_reason=MANUAL_RECOVERY,
+            )
 
         def paused_stage(document: Document, job: Job) -> str:
             # The scheduler and PAUSED status prevent execution independently
@@ -898,6 +937,32 @@ class InProcessAsyncQueue(JobQueue):
                         job_record_id = job.id
                         target = job.document_id or str((job.payload or {}).get("target_document_id") or "")
                         document = await session.get(Document, target) if target else None
+                        # Older restarts inserted an empty placeholder over a failed cleanup.
+                        # Detach only untouched placeholders when the bound operation still exists.
+                        if (
+                            job.type == JobType.DELETE_DOCUMENT and job.status == JobStatus.PAUSED
+                            and document is not None and document.status == DocumentStatus.DELETE_FAILED
+                            and job.document_id == document.id and job.source_id == document.source_id
+                            and job.started_at is None and not job.attempts and not job.claim_revision
+                            and not job.progress and not job.error and job.payload == orphan_delete_payload(target)
+                        ):
+                            original = await session.scalar(
+                                select(Job).where(
+                                    Job.document_id == target, Job.source_id == job.source_id,
+                                    Job.type == JobType.DELETE_DOCUMENT, Job.status == JobStatus.FAILED,
+                                    Job.created_at <= job.created_at,
+                                ).order_by(Job.created_at.desc(), Job.id.desc()).limit(1)
+                            )
+                            if original and original.payload.get("delete_requests") and not original.payload.get(
+                                "superseded_by_job_id"
+                            ):
+                                job.document_id = None
+                                job.status = JobStatus.FAILED
+                                job.error = "已恢复原删除失败任务"
+                                job.finished_at = _now()
+                                job.payload = {**job.payload, "superseded_by_job_id": original.id}
+                                await session.commit()
+                                continue
                         source = await session.get(Source, job.source_id) if job.source_id else None
                         saved = (job.payload or {}).get("process_request")
                         if (
@@ -960,7 +1025,10 @@ class InProcessAsyncQueue(JobQueue):
                             .where(
                                 Job.document_id == document.id,
                                 Job.type == JobType.DELETE_DOCUMENT,
-                                Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.PAUSED]),
+                                # Failed cleanup still owns its bound delete requests and error.
+                                Job.status.in_([
+                                    JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.PAUSED, JobStatus.FAILED,
+                                ]),
                             )
                             .limit(1)
                         )
@@ -971,11 +1039,7 @@ class InProcessAsyncQueue(JobQueue):
                                     source_id=document.source_id,
                                     document_id=document.id,
                                     status=JobStatus.PAUSED,
-                                    payload=set_scheduler(
-                                        {"target_document_id": document.id},
-                                        priority=DELETE_PRIORITY,
-                                        blocked_reason=MANUAL_RECOVERY,
-                                    ),
+                                    payload=orphan_delete_payload(document.id),
                                 )
                             )
                     await session.commit()
@@ -1127,6 +1191,7 @@ class InProcessAsyncQueue(JobQueue):
             claimed_source_id = job.source_id
             release_source_maintenance = False
             retry_source_maintenance = False
+            parked_for_maintenance = False
             retry_delay_to_schedule: float | None = None
 
             try:
@@ -1197,6 +1262,7 @@ class InProcessAsyncQueue(JobQueue):
                     )
                     if yielded_update.rowcount:
                         await _mark_document_queued(session, job)
+                        parked_for_maintenance = yielded.reason == SOURCE_MAINTENANCE
                         if busy:
                             retry_delay_to_schedule = 0.25
                             retry_source_maintenance = claimed_type in _MAINTENANCE_JOB_TYPES
@@ -1346,6 +1412,11 @@ class InProcessAsyncQueue(JobQueue):
                 completed = await session.scalar(select(Job.id).where(*claimed, Job.status == JobStatus.SUCCEEDED))
                 release_source_maintenance = release_source_maintenance or completed is not None
             await session.commit()
+            if (
+                parked_for_maintenance and claimed_source_id
+                and not self.source_maintenance_requested(claimed_source_id)
+            ):
+                await self.enqueue_durably(job_id)
             if retry_delay_to_schedule is not None:
                 self._schedule_retry(job_id, retry_delay_to_schedule)
             if retry_source_maintenance and claimed_source_id:

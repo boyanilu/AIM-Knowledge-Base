@@ -33,7 +33,13 @@ from sag_api.parsing.mineru_artifacts import (
     write_assets,
 )
 from sag_api.parsing.mineru_auto import AutoMinerUClient
-from sag_api.parsing.text import TextDecodingError, is_plain_text_path, normalize_newlines, read_text_file
+from sag_api.parsing.text import (
+    TextDecodingError,
+    is_plain_text_path,
+    normalize_newlines,
+    read_csv_utf8,
+    read_text_file,
+)
 
 ParseStateCallback = Callable[[dict[str, Any]], Awaitable[None]]
 ParserProvider = Literal["markitdown", "mineru", "anydoc"]
@@ -41,6 +47,7 @@ FallbackSource = Literal["mineru", "anydoc"]
 _PARSE_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 _DOCX_EXTENSION = ".docx"
+_EXCEL_READERS = {".xls": "xlrd", ".xlsx": "openpyxl"}
 _IMAGE_RELATIONSHIP_TYPE = (
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
 )
@@ -77,7 +84,7 @@ def document_parser_identity(path: str, settings: Settings) -> dict[str, Any]:
         provider = "anydoc"
     else:
         provider = "markitdown"
-    identity = {"provider": provider, "signature": _signature(provider, settings)}
+    identity = {"provider": provider, "signature": _signature(provider, settings, path)}
     if provider == "mineru":
         identity.update(service=settings.mineru_provider, endpoint=settings.mineru_base_url)
     return identity
@@ -115,10 +122,7 @@ async def prepare_document(
             # 沿用现有回退流程，隔离探测失败的标记，以便服务恢复后重新解析。
             self_hosted = exc
             signature = f"mineru-unavailable-{settings.mineru_parse_method}"
-    # Rebuild plain-text caches from their originals: older Windows writers could
-    # insert extra blank lines, which are indistinguishable from intentional ones.
-    cache_name = f"{signature}-text-v2" if is_plain_text_path(path) else signature
-    cache_path = parser_cache_path(path, cache_name)
+    cache_path = parser_cache_path(path, signature)
     if _is_cached(cache_path):
         await _emit_cached_state(
             state, provider, signature, cache_path, settings, on_state
@@ -229,7 +233,7 @@ async def _prepare_and_cache(
         await track_state(parser_state)
 
     if provider == "mineru":
-        fallback_signature = _signature("markitdown", settings)
+        fallback_signature = _signature("markitdown", settings, path)
         fallback_cache_path = parser_cache_path(path, fallback_signature)
         fallback_marker_path = _fallback_marker_path(
             path, "mineru", signature, settings
@@ -351,7 +355,7 @@ async def _prepare_anydoc(
         # 异常不在此分支，因此不会被包装成转换错误。
         if should_pause is not None and await should_pause():
             raise ParsePaused() from unsupported
-        fallback_signature = _signature("markitdown", settings)
+        fallback_signature = _signature("markitdown", settings, path)
         fallback_cache_path = parser_cache_path(path, fallback_signature)
         fallback_marker_path = _fallback_marker_path(
             path, "anydoc", signature, settings
@@ -535,7 +539,7 @@ def _cached_fallback_document(
     if provider not in {"mineru", "anydoc"}:
         return None
     source: FallbackSource = "mineru" if provider == "mineru" else "anydoc"
-    markitdown_signature = _signature("markitdown", settings)
+    markitdown_signature = _signature("markitdown", settings, path)
     cache_path = parser_cache_path(path, markitdown_signature)
     marker_path = _fallback_marker_path(path, source, signature, settings)
     if not (_is_cached(marker_path) and _is_cached(cache_path)):
@@ -621,7 +625,7 @@ def parsed_sidecar_paths(path: str) -> list[str]:
     return [os.path.join(directory, name) for name in names if name.startswith(prefix)]
 
 
-def _signature(provider: str, settings: Settings) -> str:
+def _signature(provider: str, settings: Settings, path: str = "") -> str:
     if provider == "mineru":
         if settings.mineru_provider == "official":
             return (
@@ -634,9 +638,14 @@ def _signature(provider: str, settings: Settings) -> str:
                 f"{settings.mineru_parse_method}"
             )
         return f"mineru-{settings.mineru_version}-{settings.mineru_parse_method}"
-    if provider == anydoc_parser.PROVIDER:
-        return anydoc_parser.signature()
-    return "markitdown"
+    signature = anydoc_parser.signature() if provider == anydoc_parser.PROVIDER else "markitdown"
+    # Invalidate converted caches and bound processing requests together.
+    suffix = os.path.splitext(path)[1].lower()
+    if is_plain_text_path(path) or suffix == ".csv":
+        signature += "-text-v3"
+    elif suffix in _EXCEL_READERS:
+        signature += "-excel-v2"
+    return signature
 
 
 def _compatible_state(
@@ -681,6 +690,8 @@ def _mineru_key_fingerprint(settings: Settings) -> str:
 async def _convert_with_markitdown(path: str) -> str:
     try:
         markdown = await asyncio.to_thread(_markitdown_sync, path)
+    except ValidationError:
+        raise
     except (ImportError, ModuleNotFoundError) as exc:
         raise UpstreamError("MarkItDown 未安装，无法解析该文件") from exc
     except Exception as exc:  # noqa: BLE001 - 第三方转换器错误统一映射
@@ -717,7 +728,17 @@ def _is_meaningful_markdown(markdown: str) -> bool:
 def _markitdown_sync(path: str) -> str:
     from markitdown import MarkItDown, StreamInfo
 
-    if path.lower().endswith(_DOCX_EXTENSION):
+    suffix = os.path.splitext(path)[1].lower()
+    if suffix in _EXCEL_READERS:
+        return _excel_markdown(path, _EXCEL_READERS[suffix])
+    if suffix == ".csv":
+        result = MarkItDown().convert_stream(
+            io.BytesIO(read_csv_utf8(path)),
+            stream_info=StreamInfo(
+                filename=os.path.basename(path), mimetype="text/csv", extension=".csv", charset="utf-8",
+            ),
+        )
+    elif path.lower().endswith(_DOCX_EXTENSION):
         with long_path(path).open("rb") as source:
             content = _without_dangling_docx_image_relationships(source.read())
         result = MarkItDown().convert_stream(
@@ -736,6 +757,27 @@ def _markitdown_sync(path: str) -> str:
     if not isinstance(markdown, str):
         raise TypeError("MarkItDown 返回了未知结果格式")
     return markdown
+
+
+def _excel_markdown(path: str, reader: str) -> str:
+    """Keep MarkItDown's HTML conversion without guessing types or missing values."""
+    import pandas as pd
+    from markitdown.converters import HtmlConverter
+
+    with long_path(path).open("rb") as source:
+        sheets = pd.read_excel(
+            source, engine=reader, sheet_name=None, header=None, dtype=object, na_filter=False,
+        )
+    converter = HtmlConverter()
+    sections = []
+    for name, rows in sheets.items():
+        if rows.empty:
+            continue
+        # Read row 1 as data so blank or duplicate headings keep their original labels.
+        table = rows.iloc[1:].set_axis(rows.iloc[0].tolist(), axis="columns")
+        rendered = converter.convert_string(table.to_html(index=False, na_rep="")).markdown.strip()
+        sections.append(f"## {name}\n{rendered}")
+    return "\n\n".join(sections)
 
 
 def _without_dangling_docx_image_relationships(content: bytes) -> bytes:

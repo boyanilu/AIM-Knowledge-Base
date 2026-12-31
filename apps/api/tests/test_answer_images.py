@@ -102,6 +102,18 @@ async def test_adapter_keeps_only_emitted_consistent_card_records_private(monkey
     assert _finalize_answer_citations(f"![未展示]({hidden})", [], image_sources=context.image_sources) == ("未展示", [])
 
 
+async def test_short_image_links_keep_bracketed_units_and_escaped_labels():
+    context = ToolContext(engine_manager=None, image_sources=[_SRC], image_links={_URL: "#fig-1"})
+    for label in ("载荷 [kN]", r"载荷 \[kN\]", "载荷 [1]"):
+        short = await answer_images.resolve_answer_images(f"![{label}](#fig-1)", context)
+        answer, citations = _finalize_answer_citations(
+            short, [{"n": 1, "chunk_id": "A", "source_id": "book"}], image_sources=context.image_sources,
+        )
+        assert answer == f"![{label}]({_URL})"
+        assert [ref["chunk_id"] for ref in citations] == ["B"]
+        assert citations[0]["image_refs"] == [{"image_url": _URL, "match_kind": "similar"}]
+
+
 async def test_short_model_links_are_scoped_to_emitted_cards_and_preserve_claims():
     refs = [{"source_id": "book", "chunk_id": "A", "n": 1}]
     context = ToolContext(engine_manager=None, image_sources=[_SRC], image_links={_URL: "#fig-1"})

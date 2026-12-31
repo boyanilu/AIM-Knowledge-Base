@@ -139,7 +139,10 @@ async def _event_graph_fields(
         event_limit=max(1, len(sections), len(event_scores)),
         event_scores=event_scores,
     )
-    if published != await published_document_inputs(list(sources_by_config.values())):
+    current = await published_document_inputs(list(sources_by_config.values()))
+    if published != current and any(
+        event.source_id not in current.get(event.source_config_id, ()) for event in graph.events
+    ):
         return {"events": [], "entities": [], "relations": []}
     if evidence_events_only:
         # Different scoring channels are not comparable. Follow the evidence
@@ -152,6 +155,7 @@ async def _event_graph_fields(
         events.append(
             SearchEventOut(
                 id=event.id,
+                publication_id=event.source_id,
                 source_id=source.id if source else None,
                 source_name=source.name if source else None,
                 title=event.title,
@@ -395,6 +399,15 @@ class _PreparedGlobalSearch:
             # Retrieval combines independent reads. Once their result is fixed,
             # publishing a new document cannot invalidate the existing evidence.
             valid = original == current if initial else original.remains_current(current)
+            text_only = not (
+                self.scope.has_image or self.response.images or self.response.stats.get("ranked_candidates")
+            )
+            if not valid and text_only:
+                by_source = {source.id: source.sag_source_config_id for source in self.sources}
+                valid = original.text_evidence_current(
+                    current, self.outcome.sections,
+                    {(by_source.get(event.source_id or ""), event.publication_id) for event in self.response.events},
+                )
         reason = None
         if not valid:
             reason = "publication_changed"

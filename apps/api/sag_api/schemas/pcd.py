@@ -71,6 +71,7 @@ class PcdIndexRequest(BaseModel):
 
     source_id: Id
     after_id: Id | None = None
+    build_id: Id | None = Field(None, description="同一次补建和重试使用相同标识，主动重新补建时换用新标识")
 
 
 class PcdIndexResponse(BaseModel):

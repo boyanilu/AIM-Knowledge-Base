@@ -746,6 +746,7 @@ async def test_export_transfer_builds_immutable_fully_validated_release(
                 id=str(__import__("uuid").uuid4()),
                 event_id=event_id,
                 entity_id=entity_id,
+                description="mentions",
                 weight=1,
             )
         )
@@ -766,6 +767,7 @@ async def test_export_transfer_builds_immutable_fully_validated_release(
                 source_id=source.id,
                 filename="export.md",
                 storage_path=str(tmp_path / "export.md"),
+                vector_identity=vector_identity,
                 status=DocumentStatus.READY,
                 sag_source_id=article_id,
                 is_active=True,
@@ -2740,6 +2742,7 @@ async def test_octx_export_import_reexport_records_the_active_vector_identity(
                     source_id=producer_source.id,
                     filename="producer.md",
                     storage_path=str(producer_file),
+                    vector_identity=producer_identity,
                     extraction_model=extractor,
                     status=DocumentStatus.READY,
                     sag_source_id=article_id,

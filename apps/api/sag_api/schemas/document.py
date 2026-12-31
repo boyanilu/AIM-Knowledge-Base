@@ -1,10 +1,22 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
+from typing import Self
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationInfo, computed_field, field_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 from sag_api.enums import DocumentStatus
+from sag_api.parsing.document_paths import is_parsed_only
 from sag_api.schemas.job import JobOut
 
 
@@ -16,12 +28,26 @@ class MessageItem(BaseModel):
     thread: str | None = None
 
 
+def ingest_input_error(text: str | None, messages: Sequence[object] | None) -> str | None:
+    if text is not None and messages is not None:
+        return "text 和 messages 不能同时提供，请分两次提交"
+    if not text and not messages:
+        return "请提供非空的 text 或 messages"
+    return None
+
+
 class IngestRequest(BaseModel):
     """统一写入：文本或一批消息，二选一。"""
 
     text: str | None = None
     title: str | None = None
     messages: list[MessageItem] | None = Field(default=None)
+
+    @model_validator(mode="after")
+    def validate_input(self) -> Self:
+        if error := ingest_input_error(self.text, self.messages):
+            raise ValueError(error)
+        return self
 
 
 class DocumentReprocessRequest(BaseModel):
@@ -77,6 +103,8 @@ class DocumentOut(BaseModel):
     fallback_from: str | None = None
     fallback_reason: str | None = None
     octx_installation_id: str | None = Field(default=None, exclude=True)
+    octx_document_id: str | None = Field(default=None, exclude=True)
+    storage_path: str | None = Field(default=None, exclude=True)
     created_at: datetime
     updated_at: datetime
 
@@ -84,7 +112,7 @@ class DocumentOut(BaseModel):
     @property
     def original_file_available(self) -> bool:
         """OCTX packages can carry parsed concepts without original attachment bytes."""
-        return self.octx_installation_id is None
+        return not is_parsed_only(self)
 
     @field_validator("extraction_model", "embedding_model", mode="before")
     @classmethod

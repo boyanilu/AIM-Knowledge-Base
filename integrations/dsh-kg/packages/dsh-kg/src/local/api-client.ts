@@ -384,10 +384,25 @@ function invalidImageUrl(): never {
   throw new KgApiError(400, 'invalid_image_url', 'Expected a KG source image asset URL on the connected origin', undefined, undefined, undefined, undefined)
 }
 
+function assetUrl(apiUrl: string, value: string): URL {
+  const base = new URL(apiUrl.endsWith('/') ? apiUrl : apiUrl + '/')
+  const url = new URL(value, base)
+  // The API emits /api/v1 even behind a reverse proxy. Preserve the
+  // configured prefix on both search results and direct image reads.
+  if (url.origin === base.origin && base.pathname.endsWith('/api/v1/') && !url.pathname.startsWith(base.pathname + 'sources/')) {
+    if (url.pathname.startsWith('/api/v1/sources/')) {
+      url.pathname = base.pathname + url.pathname.slice('/api/v1/'.length)
+    } else if (url.pathname.startsWith('/sources/')) {
+      url.pathname = base.pathname + url.pathname.slice(1)
+    }
+  }
+  return url
+}
+
 export function imageAssetTarget(apiUrl: string, value: string) {
   const base = new URL(apiUrl)
   let url: URL
-  try { url = new URL(value, base) } catch { return invalidImageUrl() }
+  try { url = assetUrl(apiUrl, value) } catch { return invalidImageUrl() }
   const basePath = base.pathname.replace(/\/+$/u, '')
   const match = url.pathname.startsWith(`${basePath}/sources/`)
     ? /^\/sources\/([^/]+)\/assets\/[^/]+\/images\/(.+)$/u.exec(url.pathname.slice(basePath.length))
@@ -468,9 +483,8 @@ export class KgApiClient {
 
   /** Resolve KG's origin-relative asset paths so callers receive a complete address. */
   private absoluteUrl(value: string): string {
-    const base = this.descriptor.apiUrl.endsWith('/') ? this.descriptor.apiUrl : `${this.descriptor.apiUrl}/`
     try {
-      return new URL(value, base).href
+      return assetUrl(this.descriptor.apiUrl, value).href
     } catch {
       return value
     }

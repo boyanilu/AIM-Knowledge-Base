@@ -125,7 +125,7 @@ async def _check_pcd(client, root: Path, source_id: str):
     async with engine.connect() as connection:
         tables = await connection.run_sync(lambda conn: inspect(conn).get_table_names())
     assert {t for t in tables if t.startswith("pcd_")} == (
-        {"pcd_indexes", "pcd_conditions", "pcd_references"} if enabled else set()
+        {"pcd_indexes", "pcd_conditions", "pcd_references", "pcd_index_progress"} if enabled else set()
     )
     paths = {p for p in app.openapi()["paths"] if p.startswith(f"/api/v1/{prefix}/")}
     expected = {

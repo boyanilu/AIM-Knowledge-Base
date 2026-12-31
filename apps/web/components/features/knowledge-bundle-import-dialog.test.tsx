@@ -280,13 +280,17 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
+    await showDialog(true, options.english);
+  }
+
+  async function showDialog(open: boolean, english = false) {
     await act(async () => {
       root.render(
         <NextIntlClientProvider
-          locale={options.english ? "en-US" : "zh-CN"} timeZone="Asia/Shanghai" messages={options.english ? en : zh}
+          locale={english ? "en-US" : "zh-CN"} timeZone="Asia/Shanghai" messages={english ? en : zh}
         >
           <KnowledgeBundleImportDialog
-            open
+            open={open}
             onOpenChange={() => {}}
             onImported={onImported}
             onLegacyImport={async () => {}}
@@ -296,11 +300,11 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     });
   }
 
-  async function chooseFile() {
+  async function chooseFile(name = "bundle.zip") {
     // Radix Dialog 通过 portal 渲染到 document.body，而非 container。
     const input = document.querySelector<HTMLInputElement>("#knowledge-bundle-import-file");
     expect(input).not.toBeNull();
-    const file = new File(["zip-bytes"], "bundle.zip", { type: "application/zip" });
+    const file = new File(["zip-bytes"], name, { type: "application/zip" });
     Object.defineProperty(input, "files", { configurable: true, value: [file] });
     await act(async () => {
       input!.dispatchEvent(new Event("change", { bubbles: true }));
@@ -320,6 +324,29 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     );
   }
 
+  it.each(["preview", "decision"] as const)("ignores an old %s after reopening with a new file", async (stage) => {
+    let resolveOld!: (result: KnowledgeBundleTransfer) => void;
+    const old = new Promise<KnowledgeBundleTransfer>((resolve) => { resolveOld = resolve; });
+    await mountDialog({ transfer: decisionTransfer({ id: "A" }) });
+    if (stage === "preview") uploadMock.mockReturnValueOnce(old);
+    else decideMock.mockReturnValueOnce(old);
+    await chooseFile("A.zip");
+    if (stage === "decision") {
+      await act(async () => buttonByText(zh.KnowledgeBundle.createNew)!.click());
+    }
+    await showDialog(false);
+    await showDialog(true);
+    uploadMock.mockResolvedValue(decisionTransfer({ id: "B" }));
+    await chooseFile("B.zip");
+    await act(async () => resolveOld(stage === "preview" ? decisionTransfer({ id: "A" }) : readyTransfer()));
+    expect(document.body.textContent).toContain("B.zip");
+    expect(onImported).not.toHaveBeenCalled();
+    decideMock.mockResolvedValue(readyTransfer());
+    await act(async () => buttonByText(zh.KnowledgeBundle.createNew)!.click());
+    expect(decideMock).toHaveBeenLastCalledWith("B", { action: "create_new" });
+    expect(onImported).toHaveBeenCalledTimes(1);
+  });
+
   it("lists every conflict target and keeps conflict-free sources out of the overwrite scope", async () => {
     await mountDialog({ transfer: decisionTransfer() });
     await chooseFile();
@@ -331,6 +358,38 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     expect(list!.textContent).toContain("Beta → 本地 B");
     expect(list!.textContent).not.toContain("Gamma");
     expect(document.body.textContent).toContain("将覆盖以下 2 个已有信源；包内其余信源将新建。");
+  });
+
+  it("requires a distinct target or an explicit new source for every ambiguous match", async () => {
+    decideMock.mockResolvedValue(readyTransfer());
+    await mountDialog({
+      transfer: decisionTransfer({
+        conflicts: ["a", "b"].map((id) => ({
+          bundle_source_id: id, source_name: "Guide", target_candidates: [{ id: "local", name: "Guide" }],
+        })),
+      }),
+    });
+    await chooseFile();
+    const choices = document.querySelectorAll<HTMLSelectElement>('ul[aria-label="检测到 2 个信源冲突"] select');
+    expect(choices).toHaveLength(2);
+    expect(overwriteRadio()!.disabled).toBe(true);
+    await act(async () => {
+      choices[0].value = "target:local";
+      choices[0].dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(choices[1].querySelector<HTMLOptionElement>('option[value="target:local"]')!.disabled).toBe(true);
+    expect(overwriteRadio()!.disabled).toBe(true);
+    await act(async () => {
+      choices[1].value = "new";
+      choices[1].dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(overwriteRadio()!.disabled).toBe(false);
+    expect(overwriteRadio()!.checked).toBe(false);
+    await act(async () => overwriteRadio()!.click());
+    await act(async () => buttonByText("覆盖更新已有信源")!.click());
+    expect(decideMock).toHaveBeenCalledWith("import-1", {
+      action: "overwrite", target_source_ids: { a: "local", b: null },
+    });
   });
 
   it("disables the overwrite option uniformly without the update permission", async () => {
@@ -428,6 +487,33 @@ describe("KnowledgeBundleImportDialog overwrite scope", () => {
     await act(async () => overwriteRadio()!.click());
     expect(buttonByText("继续覆盖更新")).toBeDefined();
     expect(decideMock).not.toHaveBeenCalled();
+  });
+
+  it("only continues an ambiguous update after the same target is explicitly chosen again", async () => {
+    const resume = { ...saved, action: "update" as const, target_source_ids: { a: "new" } };
+    await mountDialog({
+      transfer: decisionTransfer({
+        progress_detail: { resume },
+        conflicts: [{
+          bundle_source_id: "a", source_name: "Guide",
+          target_candidates: ["other", "new"].map((id) => ({ id, name: "Guide" })),
+        }],
+      }),
+    });
+    await chooseFile();
+    const choice = document.querySelector<HTMLSelectElement>('ul[aria-label="检测到 1 个信源冲突"] select')!;
+    expect(choice.value).toBe("");
+    expect(choice.textContent).toContain("Guide (new)（上次选择）");
+    for (const id of ["other", "new"]) {
+      await act(async () => {
+        choice.value = `target:${id}`;
+        choice.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(overwriteRadio()!.checked).toBe(false);
+      await act(async () => overwriteRadio()!.click());
+      expect(Boolean(buttonByText("继续覆盖更新"))).toBe(id === "new");
+      expect(document.body.textContent?.includes("更改目标会从头导入")).toBe(id === "other");
+    }
   });
 
   it("shows the last saved segment and re-upload guidance after a failed import", async () => {

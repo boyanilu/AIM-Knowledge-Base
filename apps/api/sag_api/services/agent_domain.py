@@ -13,12 +13,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Integer, String, case, func, literal, literal_column, select, tuple_
+from sqlalchemy import Integer, String, case, func, literal, literal_column, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import aliased, undefer
+from sqlalchemy.orm import aliased, undefer, with_expression
 
 from sag_api import __version__
 from sag_api.branding import DEFAULT_AGENT_AVATAR, DEFAULT_AGENT_NAME
+from sag_api.core import chatbot_runtime
 from sag_api.core.attachments import ATTACHMENT_ID_RE, attachment_path, media_type_for_attachment
 from sag_api.core.chatbot_runtime import query_operation
 from sag_api.core.config import settings
@@ -180,6 +181,7 @@ async def update_agent(
     agent = await get_agent(session, agent_id)
     if persona is not None and persona.get("search_strategy") == "multi_jev":
         await EngineManager.require_jev_capabilities(settings)
+    custom_name = bool((agent.persona or {}).get("custom_name"))
     if name is not None:
         agent.name = name
     if avatar is not None:
@@ -187,8 +189,10 @@ async def update_agent(
     if persona is not None:
         agent.persona = persona
     # 用户在设置中主动改回旧名称时，保留选择，避免下次读取误判为升级前的默认值。
-    if agent.is_default and settings.edition and _is_legacy_default_agent(agent):
-        agent.persona = {**agent.persona, "custom_name": True}
+    if agent.is_default and (
+        custom_name or _is_legacy_default_agent(agent) or (settings.edition is None and agent.name == "AIMworker")
+    ):
+        agent.persona = {**(agent.persona or {}), "custom_name": True}
     await session.commit()
     await session.refresh(agent)
     return agent
@@ -216,6 +220,8 @@ async def get_default_agent(session: AsyncSession) -> Agent:
     """默认 agent（开箱即用的主对话入口）：get-or-create，幂等。"""
     agent = await session.scalar(select(Agent).where(Agent.is_default.is_(True)))
     if agent is not None:
+        if (agent.persona or {}).get("custom_name"):
+            return agent
         if settings.edition is None and agent.name == "AIMworker":
             agent.name = DEFAULT_AGENT_NAME
         elif _is_legacy_default_agent(agent):
@@ -325,6 +331,26 @@ async def resolve_mcp_specs(session: AsyncSession, agent: Agent) -> list[tuple[s
 
 
 # ── 会话 ────────────────────────────────────────────────────────────
+# Older rows used the last metadata edit as updated_at. Read the indexed
+# message timestamp for those conversations too, without a migration.
+_THREAD_ACTIVITY = func.coalesce(
+    select(Message.created_at)
+    .where(Message.thread_id == Thread.id)
+    .order_by(Message.created_at.desc())
+    .limit(1)
+    .scalar_subquery(),
+    Thread.created_at,
+).label("last_activity")
+
+
+def _conversation_threads():
+    return (
+        select(Thread)
+        .options(with_expression(Thread.updated_at, _THREAD_ACTIVITY))
+        .execution_options(populate_existing=True)
+    )
+
+
 async def list_threads(
     session: AsyncSession,
     agent_id: str,
@@ -334,9 +360,9 @@ async def list_threads(
     offset: int = 0,
 ) -> list[Thread]:
     statement = (
-        select(Thread)
+        _conversation_threads()
         .where(Thread.agent_id == agent_id, Thread.archived.is_(archived))
-        .order_by(Thread.updated_at.desc(), Thread.id.desc())
+        .order_by(_THREAD_ACTIVITY.desc(), Thread.id.desc())
     )
     if offset:
         statement = statement.offset(offset)
@@ -359,12 +385,12 @@ async def update_thread(
     if archived is not None:
         thread.archived = archived
     await session.commit()
-    await session.refresh(thread)
-    return thread
+    return await get_thread(session, agent_id, thread_id)
 
 
 async def create_thread(session: AsyncSession, agent: Agent, title: str = "新会话") -> Thread:
-    thread = Thread(agent_id=agent.id, title=title or "新会话")
+    now = datetime.now(UTC)
+    thread = Thread(agent_id=agent.id, title=title or "新会话", created_at=now, updated_at=now)
     session.add(thread)
     await session.commit()
     await session.refresh(thread)
@@ -372,8 +398,8 @@ async def create_thread(session: AsyncSession, agent: Agent, title: str = "新�
 
 
 async def get_thread(session: AsyncSession, agent_id: str, thread_id: str) -> Thread:
-    thread = await session.get(Thread, thread_id)
-    if thread is None or thread.agent_id != agent_id:
+    thread = await session.scalar(_conversation_threads().where(Thread.id == thread_id, Thread.agent_id == agent_id))
+    if thread is None:
         raise NotFoundError("会话不存在")
     return thread
 
@@ -385,6 +411,7 @@ async def delete_thread(session: AsyncSession, agent_id: str, thread_id: str) ->
 
 
 async def _append_message(session: AsyncSession, message: Message) -> None:
+    now = datetime.now(UTC)
     if session.get_bind().dialect.name == "sqlite":
         # Use a precise timestamp for new turns, even on low-resolution clocks.
         latest = await session.scalar(
@@ -393,10 +420,14 @@ async def _append_message(session: AsyncSession, message: Message) -> None:
             .order_by(Message.created_at.desc())
             .limit(1)
         )
-        now = datetime.now(UTC)
         if latest is not None and latest >= now:
             now = latest + timedelta(microseconds=1)
-        message.created_at = message.updated_at = now
+    message.created_at = message.updated_at = now
+    await session.execute(
+        update(Thread)
+        .where(Thread.id == message.thread_id, Thread.updated_at < now)
+        .values(updated_at=now)
+    )
     session.add(message)
 
 
@@ -488,6 +519,37 @@ def _history_tokens(history: list[dict[str, str]]) -> int:
     return sum(estimate_tokens(m["content"]) for m in history)
 
 
+def _clip_text(text: str, budget: int, *, tail: bool = False) -> str:
+    """Fit a single oversized message with the same CJK-aware estimate as the budget."""
+    if budget <= 0:
+        return ""
+    if estimate_tokens(text) <= budget:
+        return text
+    low, high = 0, min(len(text), budget * 4)
+    while low < high:
+        size = (low + high + 1) // 2
+        if estimate_tokens(text[-size:] if tail else text[:size]) <= budget:
+            low = size
+        else:
+            high = size - 1
+    return text[-low:] if tail else text[:low]
+
+
+def _trim_history(history: list[dict[str, str]], budget: int) -> list[dict[str, str]]:
+    if budget <= 0:
+        return []
+    kept = []
+    for message in reversed(history):
+        cost = estimate_tokens(message["content"])
+        if cost > budget:
+            if not kept:
+                kept.append({**message, "content": _clip_text(message["content"], budget, tail=True)})
+            break
+        kept.append(message)
+        budget -= cost
+    return kept[::-1]
+
+
 async def compress_history(history: list[dict[str, str]], *, llm=None, budget_tokens: int) -> list[dict[str, str]]:
     """上下文阈值压缩：超预算时把较早消息压成一段摘要，仅保留最近 N 条原文。
 
@@ -496,14 +558,12 @@ async def compress_history(history: list[dict[str, str]], *, llm=None, budget_to
     if _history_tokens(history) <= budget_tokens:
         return history
 
-    keep = max(2, settings.history_keep_recent)
-    recent = history[-keep:]
-    older = history[:-keep]
-    if not older:
-        return recent
-
-    if llm is not None and getattr(llm, "configured", False):
-        transcript = "\n".join(f"{'用户' if m['role'] == 'user' else '助手'}：{m['content']}" for m in older)[:12000]
+    recent = _trim_history(history[-max(2, settings.history_keep_recent):], budget_tokens)
+    older = history[:len(history) - len(recent)]
+    label = "（此前对话摘要，供参考）\n"
+    available = budget_tokens - _history_tokens(recent) - estimate_tokens(label)
+    if older and available > 0 and getattr(llm, "configured", False):
+        transcript = "\n".join(f"{'用户' if m['role'] == 'user' else '助手'}：{m['content']}" for m in older)
         try:
             summary = await llm.complete(
                 [
@@ -513,26 +573,15 @@ async def compress_history(history: list[dict[str, str]], *, llm=None, budget_to
                             "把以下对话压缩为要点摘要（≤400字）：保留事实、结论、数字、人物称呼与未决事项；不要评论。"
                         ),
                     },
-                    {"role": "user", "content": transcript},
+                    {"role": "user", "content": _clip_text(transcript[-12000:], budget_tokens, tail=True)},
                 ]
             )
-            return [
-                {"role": "user", "content": f"（此前对话摘要，供参考）\n{summary.strip()}"},
-                *recent,
-            ]
+            if summary.strip():
+                return [{"role": "user", "content": label + _clip_text(summary.strip(), available)}, *recent]
         except Exception:  # noqa: BLE001
             pass
 
-    # 兜底：从最近往前装，装满预算为止
-    trimmed: list[dict[str, str]] = []
-    used = 0
-    for m in reversed(history):
-        t = estimate_tokens(m["content"])
-        if used + t > budget_tokens and trimmed:
-            break
-        trimmed.append(m)
-        used += t
-    return list(reversed(trimmed))
+    return _trim_history(history, budget_tokens)
 
 
 # ── 问答计划 ─────────────────────────────────────────────────────────
@@ -574,6 +623,13 @@ def build_ask_context(
         language=settings.sag_language,
         timezone=settings.timezone,
     )
+    if history:
+        # The stateless compatibility endpoint also supplies history here.
+        # A long query or custom system prompt can further reduce the allowance.
+        active = chatbot_runtime.operation.get() or chatbot_runtime.manager.snapshot()
+        window = active.settings.llm_context_window
+        fixed = estimate_tokens(messages[0]["content"]) + estimate_tokens(query)
+        messages[1:-1] = _trim_history(history, min(int(window * 0.4), int(window * 0.8) - fixed))
     return AskPlan(
         query=query,
         messages=messages,
@@ -662,9 +718,7 @@ async def prepare_ask(
 
     history = await _history(session, thread.id, exclude_id=user_msg.id)
     # 历史预算 = 上下文窗口的 40%（其余留给工具轮/回答）
-    from sag_api.core.chatbot_runtime import manager, operation
-
-    active = operation.get() or manager.snapshot()
+    active = chatbot_runtime.operation.get() or chatbot_runtime.manager.snapshot()
     history = await compress_history(history, llm=llm, budget_tokens=int(active.settings.llm_context_window * 0.4))
     plan = build_ask_context(
         agent=agent,
