@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import en from "@/messages/en-US.json";
 import zh from "@/messages/zh-CN.json";
 
+const pcdNamespaces = ["Pcd", "PcdDemo", "PcdProcess", "PcdGenerate", "PcdInspection"] as const;
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -15,7 +17,7 @@ it("keeps legacy names and removes disabled tool copy in both languages", async 
     const messages = editionMessages(catalog);
     expect(messages.Metadata).toEqual(catalog.Metadata);
     expect(messages.Login).toEqual(catalog.Login);
-    expect(messages.Pcd).toEqual({});
+    for (const key of pcdNamespaces) expect(messages[key]).toEqual({});
     expect(messages.AgentActivity.tools.searchPcd).toBe("");
     expect(catalog.Pcd.title).toContain("PCD");
   }
@@ -78,7 +80,7 @@ it("applies a selected profile to both languages and verifies the exact enabled 
     expect(messages.AppSidebar).not.toHaveProperty("brandTagline");
     expect(DEFAULT_AGENT_NAME).toBe(messages.Metadata.productName);
     expect(messages.Login.submit).toBe(catalog.Login.submit);
-    expect(messages.Pcd).toEqual(catalog.Pcd);
+    for (const key of pcdNamespaces) expect(messages[key]).toEqual(catalog[key]);
   }
   const { matchesEdition } = await import("@/lib/api-base");
   const fetcher = vi.spyOn(globalThis, "fetch");

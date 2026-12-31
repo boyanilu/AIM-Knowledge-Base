@@ -2,7 +2,7 @@ import { PCD_ENABLED } from "@/lib/edition";
 
 type Messages = typeof import("../messages/zh-CN.json");
 
-// Keep the imported locale untouched. Only send enabled search copy to the browser.
+// Keep the imported locale untouched. Only send enabled feature copy to the browser.
 export function editionMessages(messages: Messages) {
   const productName = process.env.NEXT_PUBLIC_AIM_PRODUCT;
   const slogan = process.env.NEXT_PUBLIC_AIM_SLOGAN;
@@ -15,6 +15,10 @@ export function editionMessages(messages: Messages) {
     },
     Login: { ...messages.Login, hero: slogan || messages.Login.hero },
     Pcd: PCD_ENABLED ? messages.Pcd : {},
+    PcdDemo: PCD_ENABLED ? messages.PcdDemo : {},
+    PcdProcess: PCD_ENABLED ? messages.PcdProcess : {},
+    PcdGenerate: PCD_ENABLED ? messages.PcdGenerate : {},
+    PcdInspection: PCD_ENABLED ? messages.PcdInspection : {},
     AgentActivity: {
       ...messages.AgentActivity,
       tools: {
