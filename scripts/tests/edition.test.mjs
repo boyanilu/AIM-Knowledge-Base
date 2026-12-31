@@ -43,7 +43,7 @@ test("one profile selects each origin, storage directory and local client", () =
 test("desktop and plugins use the selected public configuration and the same edition root", async () => {
   const plans = ["default", "a", "b"].map(id => editionPlan(id, { desktop: true, dsh: true }));
   assert.deepEqual(plans.map(plan => plan.id), ["default", "a", "b"]);
-  assert.deepEqual(plans.map(plan => plan.profile.features), [[], [], ["pcd"]]);
+  assert.deepEqual(plans.map(plan => plan.profile.features), [["jev"], [], ["pcd"]]);
   assert.equal(new Set(plans.flatMap(p => [p.webPort, p.apiPort, p.dshPort])).size, 9);
   for (const plan of plans) {
     const ordinary = editionPlan(plan.id);
@@ -159,6 +159,8 @@ test("new profiles work without a branch, invalid profiles and ports fail before
   const client = JSON.parse(stdout);
   assert.equal(client.AIM_EDITION_ID, base.id);
   assert.equal(client.SAG_DSH_CONNECTION_FILE, path.join(repo, ".data/editions/site-3/connection.json"));
+  await writeFile(profile, JSON.stringify({ ...base, features: ["pcd", "jev"] }));
+  assert.deepEqual(readEditionProfile(profile).features, ["pcd", "jev"]);
   const lock = path.join(repo, "output", "editions", ".build.lock");
   await mkdir(path.dirname(lock), { recursive: true });
   await writeFile(lock, "12345");

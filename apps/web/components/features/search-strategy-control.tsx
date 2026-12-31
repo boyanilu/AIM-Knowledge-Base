@@ -2,7 +2,6 @@
 
 import { Check, ChevronDown, ScanLine, ShieldQuestion, Sparkles, Zap } from "lucide-react";
 import { useTranslations } from "next-intl";
-import type { ComponentType } from "react";
 import { PCD_ENABLED } from "@/lib/edition";
 
 import {
@@ -26,12 +25,11 @@ import {
   type SearchStrategyDisabledMap,
 } from "@/lib/retrieval-config";
 
-const STRATEGY_ICONS: Record<SearchStrategy, ComponentType<{ className?: string }>> = {
-  vector: Zap,
-  multi_es_fast: ShieldQuestion,
-  multi: Sparkles,
-  multi_jev: Sparkles,
-};
+function strategyIcon(strategy: SearchStrategy) {
+  if (strategy === "vector") return Zap;
+  if (strategy === "multi_es_fast") return ShieldQuestion;
+  return Sparkles;
+}
 
 export function SearchStrategyControl({
   value,
@@ -53,7 +51,7 @@ export function SearchStrategyControl({
   const t = useTranslations("SearchStrategies");
   const pcd = useTranslations("Pcd");
   const currentStrategy = getSearchStrategy(value);
-  const CurrentIcon = STRATEGY_ICONS[currentStrategy.value];
+  const CurrentIcon = strategyIcon(currentStrategy.value);
 
   return (
     <TooltipProvider delayDuration={150}>
@@ -75,7 +73,7 @@ export function SearchStrategyControl({
             {t("mode")}
           </DropdownMenuLabel>
           {SEARCH_STRATEGIES.map((strategy) => {
-            const Icon = STRATEGY_ICONS[strategy.value];
+            const Icon = strategyIcon(strategy.value);
             const selected = strategy.value === value;
             const isDefault = strategy.value === defaultValue;
             const disabledInfo = disabledMap?.[strategy.value];

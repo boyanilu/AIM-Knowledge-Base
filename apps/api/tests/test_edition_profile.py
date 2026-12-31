@@ -33,10 +33,37 @@ def test_pcd_is_read_only_on_the_client_interface_and_only_enabled_for_the_aircr
 
 def test_only_public_configuration_and_known_features_are_accepted():
     original = profile("b").model_dump()
+    both = EditionProfile.model_validate({**original, "features": ["pcd", "jev"]})
+    assert both.features == ("pcd", "jev")
     for change in ({"features": ["unknown"]}, {"features": ["pcd", "pcd"]},
                    {"web": " "}, {"token": "private"}, {"id": "../a"}):
         with pytest.raises(ValueError):
             EditionProfile.model_validate_json(json.dumps({**original, **change}))
+
+
+@pytest.mark.parametrize("name", ["default", "a", "b"])
+async def test_saved_scoring_configuration_only_applies_to_enabled_editions(monkeypatch, name):
+    from sag_api.core.errors import ConfigurationError
+    from sag_api.sag.config_builder import build_engine_config
+    from sag_api.sag.engine_manager import EngineManager
+    from sag_api.services.settings_service import apply_overrides
+    from sag_api.tools.builtin import knowledge_search_strategy
+
+    monkeypatch.setattr(settings, "_edition", profile(name))
+    active = settings.model_copy(update={"search_strategy": "multi_es_fast", "jev_endpoint": None})
+    saved = {"search_strategy": "multi_jev", "jev_endpoint": "https://example.test/score", "search_top_k": 7}
+    apply_overrides(active, saved)
+    enabled = name == "default"
+    assert active.search_top_k == 7
+    assert active.search_strategy == ("multi_jev" if enabled else "multi_es_fast")
+    assert (build_engine_config(active).jev is not None) is enabled
+    assert knowledge_search_strategy(saved, active) == ("multi_jev" if enabled else "vector")
+    report = await EngineManager.inspect_strategies(active)
+    assert ("multi_jev" in report["enabled"]) is enabled
+    assert "multi_jev" not in report["disabled"]
+    if not enabled:
+        with pytest.raises(ConfigurationError, match="不支持"):
+            await EngineManager.require_jev_capabilities(active)
 
 
 def test_originals_must_belong_to_this_library_and_source(tmp_path, monkeypatch):

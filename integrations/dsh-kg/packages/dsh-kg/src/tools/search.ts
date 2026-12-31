@@ -124,7 +124,9 @@ function createEmbeddedSearchTool(client: KgRuntimeClient, config: ResolvedEmbed
   })
 }
 
-function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnected'>, cite?: LinkCitation, store?: SearchImageStore) {
+function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnected'>, cite?: LinkCitation, store?: SearchImageStore, features?: readonly string[]) {
+  const jev = !features || features.includes('jev')
+  const strategies = ['vector', 'multi', 'multi_es_fast'] as const
   return defineTool({
     name: 'kg_search',
     description: 'Search local KG knowledge bases for passages, opaque evidence_ref values and images. Copy returned citation_href paths into Markdown citations.',
@@ -132,7 +134,11 @@ function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnect
       query: { type: 'string', description: 'Text search terms, including document titles. Required unless image_index is set. Up to 4,000 characters.' },
       image_index: { type: 'integer', description: 'One-based image number in the current user message. Uses the original user text, ignoring query. Only for requested KG image searches.' },
       source_ids: { type: 'array', items: { type: 'string' }, description: 'Nonempty array of KB IDs from kg_list_sources (sources[].id). The server caps distinct IDs at 16 by default (configurable from 1 to 256). Omit to let the server select visible sources within that cap. Never pass names or titles.' },
-      strategy: { type: 'string', enum: ['vector', 'multi', 'multi_es_fast', 'multi_jev'], description: 'Use vector for fast Q&A. Omit for the configured KG default. JEV requires a configured scoring service and lexical search support.' },
+      strategy: {
+        type: 'string', enum: jev ? [...strategies, 'multi_jev'] : strategies,
+        description: 'Use vector for fast Q&A. Omit for the configured KG default.'
+          + (jev ? ' Use multi_jev for JEV reranking. It requires a configured scoring service and lexical search support.' : ''),
+      },
       limit: { type: 'integer', description: 'Maximum results per query, 1–50. Omit to use KG top_k.' },
     },
     output: { schema: LOCAL_SEARCH_OUTPUT_SCHEMA, render: (_args, value) => [{ type: 'text', text: renderLocalSearch(value) }] },
@@ -162,7 +168,7 @@ function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnect
           query: result.query,
           ...(args.image_index === undefined ? {} : { imageIndex: args.image_index }),
           ...(typeof result.stats.image_error === 'string' && result.stats.image_error ? { imageError: result.stats.image_error } : {}),
-          ...(result.stats.requested_strategy === 'multi_jev' ? { retrieval: {
+          ...(jev && result.stats.requested_strategy === 'multi_jev' ? { retrieval: {
             requestedStrategy: 'multi_jev',
             effectiveStrategy: typeof result.stats.effective_strategy === 'string' ? result.stats.effective_strategy : 'multi_jev',
             fallbackUsed: result.stats.fallback_used === true,
@@ -190,8 +196,8 @@ function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnect
 }
 
 /** Build the mode-specific model-facing KG search tool. */
-export function createSearchTool(client: KgRuntimeClient | Pick<KgConnectionManager, 'ensureConnected'>, config: ResolvedConfig, cite?: LinkCitation, store?: SearchImageStore) {
+export function createSearchTool(client: KgRuntimeClient | Pick<KgConnectionManager, 'ensureConnected'>, config: ResolvedConfig, cite?: LinkCitation, store?: SearchImageStore, features?: readonly string[]) {
   return config.mode === 'embedded'
     ? createEmbeddedSearchTool(client as KgRuntimeClient, config)
-    : createLocalSearchTool(client as Pick<KgConnectionManager, 'ensureConnected'>, cite, store)
+    : createLocalSearchTool(client as Pick<KgConnectionManager, 'ensureConnected'>, cite, store, features)
 }

@@ -23,6 +23,42 @@ it("keeps legacy names and removes disabled tool copy in both languages", async 
   }
 });
 
+it.each(["a", "b"])("omits scoring options, messages and stale disabled reasons in %s", async id => {
+  vi.stubEnv("NEXT_PUBLIC_AIM_EDITION", id);
+  vi.stubEnv("NEXT_PUBLIC_AIM_JEV", "0");
+  vi.stubEnv("NEXT_PUBLIC_AIM_PCD", id === "b" ? "1" : "0");
+  const { editionMessages } = await import("./edition");
+  const retrieval = await import("@/lib/retrieval-config");
+  vi.stubEnv("NEXT_PUBLIC_API_BASE", "http://127.0.0.1:9100");
+  const fetcher = vi.spyOn(globalThis, "fetch");
+  await expect((await import("@/lib/api")).testJevModelConfig({})).rejects.toThrow("unavailable");
+  expect(fetcher).not.toHaveBeenCalled();
+  for (const catalog of [en, zh]) {
+    expect(JSON.stringify(editionMessages(catalog))).not.toMatch(/jev|typesafe/i);
+    expect(catalog.KnowledgeConfig.jevTitle).toContain("JEV");
+  }
+  expect(retrieval.SEARCH_STRATEGIES.map(entry => entry.value)).toEqual(["vector", "multi_es_fast", "multi"]);
+  expect(retrieval.getEffectiveSearchStrategy("multi_jev")).toBe("vector");
+  const translate = vi.fn();
+  const stale = { reason: "jev_not_configured", message: "JEV" };
+  expect(retrieval.getSearchStrategiesDisabled({ search_strategies_disabled: { multi_jev: stale } }, translate)).toEqual({});
+  expect(retrieval.getSearchStrategiesDisabled(undefined, translate)).toEqual({});
+  expect(translate).not.toHaveBeenCalled();
+});
+
+it("accepts the default edition only when the API advertises its scoring feature", async () => {
+  vi.stubEnv("NEXT_PUBLIC_AIM_EDITION", "default");
+  vi.stubEnv("NEXT_PUBLIC_AIM_JEV", "1");
+  const { matchesEdition } = await import("@/lib/api-base");
+  const fetcher = vi.spyOn(globalThis, "fetch");
+  for (const features of [[], ["pcd"], ["jev", "jev"], ["jev"]]) {
+    fetcher.mockResolvedValueOnce(Response.json({ status: "ok", edition: "default", features }));
+    expect(await matchesEdition("http://127.0.0.1:9100", "default")).toBe(features.length === 1 && features[0] === "jev");
+  }
+  expect((await import("./edition")).editionMessages(zh).KnowledgeConfig.jevTitle).toContain("JEV");
+  expect((await import("@/lib/retrieval-config")).isSearchStrategy("multi_jev")).toBe(true);
+});
+
 it("separates persistent task names and pending questions even if a port is reused", async () => {
   async function readKeys(edition: string) {
     vi.stubEnv("NEXT_PUBLIC_AIM_EDITION", edition);
@@ -71,6 +107,7 @@ it("applies a selected profile to both languages and verifies the exact enabled 
   vi.stubEnv("NEXT_PUBLIC_AIM_PRODUCT", "Manufacturing");
   vi.stubEnv("NEXT_PUBLIC_AIM_SLOGAN", "Search instructions");
   vi.stubEnv("NEXT_PUBLIC_AIM_PCD", "1");
+  vi.stubEnv("NEXT_PUBLIC_AIM_JEV", "0");
   const { editionMessages } = await import("./edition");
   const { DEFAULT_AGENT_NAME } = await import("@/lib/branding");
   for (const catalog of [en, zh]) {

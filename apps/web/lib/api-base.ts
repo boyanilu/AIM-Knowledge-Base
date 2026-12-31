@@ -1,4 +1,4 @@
-import { PCD_ENABLED } from "./edition";
+import { EDITION_FEATURES } from "./edition";
 
 /** 浏览器通过局域网 IP 打开前端时，自动将 API 指向同主机 8000 端口。 */
 export function resolveApiBase(configured?: string): string {
@@ -57,7 +57,8 @@ export async function checkEdition(base: string, expected: string): Promise<"mat
     if (!response.ok) return "unavailable";
     const health = await response.json();
     const matches = health.status === "ok" && health.edition === expected && Array.isArray(health.features)
-      && (PCD_ENABLED ? health.features.length === 1 && health.features[0] === "pcd" : health.features.length === 0);
+      && health.features.length === EDITION_FEATURES.length
+      && EDITION_FEATURES.every(feature => health.features.includes(feature));
     if (matches && check === latestCheck && expected === process.env.NEXT_PUBLIC_AIM_EDITION) verifiedBase = base;
     return matches ? "match" : "mismatch";
   } catch {

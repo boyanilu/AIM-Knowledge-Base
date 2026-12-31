@@ -39,6 +39,8 @@ const nextConfig = {
     NEXT_PUBLIC_AIM_SLOGAN: brand?.slogan ?? "",
     NEXT_PUBLIC_AIM_CUSTOM_ICON: brand?.icon ? "1" : "0",
     NEXT_PUBLIC_AIM_PCD: edition?.features.includes("pcd") ? "1" : "0",
+    // Unbound Web and public Desktop installations retain their original retrieval modes.
+    NEXT_PUBLIC_AIM_JEV: !edition || edition.features.includes("jev") ? "1" : "0",
   },
   webpack(config) {
     config.resolve.alias["edition-icon.png$"] = brand?.icon

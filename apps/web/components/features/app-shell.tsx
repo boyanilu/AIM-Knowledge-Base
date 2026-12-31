@@ -848,7 +848,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               ? capabilities.search_strategy
               : DEFAULT_SEARCH_STRATEGY
           }
-          disabledMap={getSearchStrategiesDisabled(capabilities, searchStrategies("unsupportedBackend"))}
+          disabledMap={getSearchStrategiesDisabled(capabilities, searchStrategies)}
         >
           <KnowledgeProvider>
           <OctxImportProvider>

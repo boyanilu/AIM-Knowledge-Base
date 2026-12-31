@@ -209,6 +209,28 @@ async def _check_pcd(client, root: Path, source_id: str):
         assert "没有已建索引的 PCD 文件" in saved and saved in reply.text
 
 
+async def _check_common_retrieval(client):
+    """Customer builds do not advertise or accept scoring options, even as disabled choices."""
+    from sag_api.main import app
+
+    assert "jev" not in json.dumps(app.openapi()).lower()
+    for path in ("system/model-config", "system/capabilities"):
+        response = await client.get(path)
+        assert response.status_code == 200
+        assert "jev" not in response.text.lower()
+        assert response.json()["search_strategy"] == "multi_es_fast"
+    assert (await client.post("system/model-config/jev/test", json={})).status_code == 404
+    for patch in ({"jev_model": "sample"}, {"search_strategy": "multi_jev"}):
+        response = await client.put("system/model-config", json=patch)
+        assert response.status_code == 422 and "jev" not in response.text.lower()
+    for path, body in (("search", {"strategy": "multi_jev"}),
+                       ("search/eval-compare", {"strategies": ["vector", "multi_jev"]})):
+        assert (await client.post(path, json={"query": "test", **body})).status_code == 422
+    saved = await client.put("system/model-config", json={"search_top_k": 9})
+    assert saved.status_code == 200 and "jev" not in saved.text.lower()
+    assert saved.json()["config"]["search_top_k"] == 9
+
+
 async def _exercise_api():
     """Runs in an isolated interpreter so settings, engines and startup are real."""
     import httpx
@@ -232,6 +254,7 @@ async def _exercise_api():
         client.headers["X-AIM-Edition"] = root.name
         token = (await client.post("auth/login", json={"name": "Same user"})).json()["access_token"]
         client.headers["authorization"] = "Bearer " + token
+        await _check_common_retrieval(client)
         record = root / "source-id"
         if not record.exists():
             assert (await client.get("sources")).json() == []
@@ -268,6 +291,7 @@ def test_two_editions_survive_restart_in_separate_processes(tmp_path):
                 "SAG_DATABASE_URL": "sqlite+aiosqlite:///./sag.db", "SAG_DATA_DIR": str(root / "engine"),
                 "SAG_UPLOAD_DIR": str(root / "uploads"), "SAG_DSH_CONNECTION_FILE": str(root / "connection.json"),
                 "SAG_DEBUG": "false", "SAG_ENGINE_WARMUP_COUNT": "0", "PYTHON_DOTENV_DISABLED": "1",
+                "SAG_SEARCH_STRATEGY": "multi_jev", "SAG_JEV_ENDPOINT": "https://example.test/score",
                 "HF_HUB_OFFLINE": "1", "LITELLM_LOCAL_MODEL_COST_MAP": "True",
             },
         )

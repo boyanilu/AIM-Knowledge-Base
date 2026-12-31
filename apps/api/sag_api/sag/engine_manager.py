@@ -298,6 +298,8 @@ class EngineManager:
         """校验请求的门面策略。未识别或能力不满足时按配置策略回退,再兜底 vector。"""
         raw = requested or self._settings.search_strategy
         strategy = normalize_search_strategy(raw)
+        if strategy == "multi_jev" and not self._settings.has_feature("jev"):
+            raise ConfigurationError("不支持的检索模式", stage=ErrorStage.RETRIEVE)
         report = self.strategies_capability_report(self._settings, vector=vector)
         if strategy in report["enabled"]:
             if strategy != raw:
@@ -328,6 +330,8 @@ class EngineManager:
         enabled: list[str] = []
         disabled: dict[str, dict[str, str]] = {}
         for strategy in sorted(SEARCH_STRATEGIES):
+            if strategy == "multi_jev" and not settings.has_feature("jev"):
+                continue
             missing = availability[cls._FACADE_TO_ENGINE_STRATEGY[strategy]]
             if not missing:
                 enabled.append(strategy)
@@ -374,6 +378,8 @@ class EngineManager:
     @classmethod
     async def require_jev_capabilities(cls, settings: Settings) -> None:
         """Reject explicit JEV activation before publishing incompatible settings."""
+        if not settings.has_feature("jev"):
+            raise ConfigurationError("不支持的检索模式")
         unavailable = (await cls.inspect_strategies(settings))["disabled"].get("multi_jev")
         if unavailable is not None:
             raise ConfigurationError(unavailable["message"], code=unavailable["reason"])

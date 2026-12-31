@@ -45,6 +45,7 @@ test("each brand includes only its own instructions and skips a different pinned
       const skill = readSkill(join(stage, skillPath));
       assert.equal(skill.description, custom.description);
       assert.equal(skill.content, custom.content + "\n\n" + shared.content);
+      assert.doesNotMatch(skill.description + skill.content, /jev|typesafe/i);
       assert.doesNotMatch(skill.description + skill.content, id === "a" ? /kg_search_pcd|\bCPS\b|钻铆/ : /火箭|rocket/i);
       const brand = await import(pathToFileURL(join(stage, "index.js")));
       process.env.AIM_EDITION_ID = other;

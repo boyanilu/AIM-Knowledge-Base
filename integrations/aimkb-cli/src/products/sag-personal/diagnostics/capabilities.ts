@@ -2,7 +2,7 @@ import { CliError } from "../../../shared/cli/errors.js";
 import { isRecord } from "../../../shared/output/human.js";
 import { toPersonalCliError, type SagClient } from "../knowledge/client.js";
 import { getLocalJson, isLoopback } from "../knowledge/local-api.js";
-import { disabledMessage, searchStrategies } from "../knowledge/search.js";
+import { disabledMessage, editionSearchStrategies } from "../knowledge/search.js";
 import { isAvailableSource } from "../knowledge/source.js";
 import type { RuntimeContext } from "../runtime-context.js";
 
@@ -12,7 +12,6 @@ type Fields = Record<string, unknown>;
 // This inventory describes the CLI surface corresponding to the connector's
 // operations, not access grants. "knowledge.read" maps to "aimkb read-chunk".
 const commonCli = {
-  searchStrategies,
   // SDK 0.3.0 inspectPersonalUpload limits regular files independently of the server.
   clientV1UploadMaxMiB: 25,
   implemented: [
@@ -70,8 +69,12 @@ function publicFields(context: Context) {
 export async function queryCapabilities(context: Context) {
   const { client, clientOptions: options } = context;
   const { edition } = context.connection;
-  const cli = edition?.features.includes("pcd")
-    ? { ...commonCli, implemented: [...commonCli.implemented, "knowledge.search.pcd"] } : commonCli;
+  const cli = {
+    ...commonCli,
+    searchStrategies: editionSearchStrategies(edition),
+    implemented: edition?.features.includes("pcd")
+      ? [...commonCli.implemented, "knowledge.search.pcd"] : commonCli.implemented,
+  };
   const mode = options.apiBasePath?.endsWith("/client/v1/api") ? "client-v1" : "legacy";
   // This authenticated read is common to both protocols. No connector lookup
   // until it succeeds, and no fallback to another identity or API prefix.
@@ -103,6 +106,15 @@ export async function queryCapabilities(context: Context) {
 
   const { identifier, names, disabled } = publicFields(context);
   const info = server.data;
+  // Older local servers can still advertise a strategy absent from the selected profile.
+  let defaultStrategy = identifier(info.search_strategy);
+  let searchStrategies = names(info.search_strategies);
+  const disabledStrategies = disabled(info.search_strategies_disabled);
+  if (!cli.searchStrategies.includes("multi_jev")) {
+    if (defaultStrategy === "multi_jev") defaultStrategy = null;
+    searchStrategies = searchStrategies?.filter(name => name !== "multi_jev") ?? null;
+    if (disabledStrategies) delete disabledStrategies.multi_jev;
+  }
   const dsh = connector.data;
   const upload = isRecord(dsh.upload) ? dsh.upload : {};
   const capabilities = names(dsh.capabilities);
@@ -120,9 +132,7 @@ export async function queryCapabilities(context: Context) {
     searchableSourceCount: candidates.length,
     server: {
       status: server.status,
-      defaultStrategy: identifier(info.search_strategy),
-      searchStrategies: names(info.search_strategies),
-      disabledStrategies: disabled(info.search_strategies_disabled),
+      defaultStrategy, searchStrategies, disabledStrategies,
       imageEmbeddingEnabled: typeof info.image_embedding_enabled === "boolean"
         ? info.image_embedding_enabled : null,
       upload: { maxMb: mb(info.max_upload_mb), extensions: names(info.allowed_upload_exts) },

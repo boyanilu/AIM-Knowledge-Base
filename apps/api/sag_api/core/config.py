@@ -96,7 +96,10 @@ class Settings(BaseSettings):
         return self._edition.id if self._edition else None
 
     def has_feature(self, feature: str) -> bool:
-        return self._edition is not None and feature in self._edition.features
+        # Unbound Web and public Desktop installations retain their original retrieval modes.
+        if self._edition is None:
+            return feature == "jev"
+        return feature in self._edition.features
 
     model_config = SettingsConfigDict(
         env_prefix="SAG_",
@@ -685,6 +688,12 @@ def get_settings() -> Settings:
         raise RuntimeError("已指定版本，但缺少版本配置文件。")
     settings = Settings()
     settings._edition = bind_edition(settings, profile)
+    if not settings.has_feature("jev"):
+        settings.jev_endpoint = settings.jev_api_key = None
+        if settings.search_strategy == "multi_jev":
+            settings.search_strategy = "multi_es_fast"
+        if settings.dify_search_strategy == "multi_jev":
+            settings.dify_search_strategy = "vector"
     return settings
 
 

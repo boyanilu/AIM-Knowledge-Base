@@ -5,11 +5,15 @@ import type { RuntimeContext } from "../runtime-context.js";
 import { SagClient, type SagClientOptions, type SearchInput } from "./client.js";
 import { sectionEvidenceRef } from "./evidence-ref.js";
 
-export const searchStrategies = ["vector", "multi", "multi_es_fast", "multi_jev"] as const;
+const searchStrategies = ["vector", "multi", "multi_es_fast", "multi_jev"] as const;
 export const MAX_SEARCH_TOP_K = 50;
 export type SearchStrategy = (typeof searchStrategies)[number];
 type ExtendedStrategy = Exclude<SearchStrategy, SearchInput["strategy"]>;
 type SearchContext = RuntimeContext<Pick<SagClient, "search" | "capabilities">>;
+
+export function editionSearchStrategies(edition: SearchContext["connection"]["edition"]) {
+  return searchStrategies.filter(strategy => strategy !== "multi_jev" || !edition || edition.features.includes("jev"));
+}
 
 export interface SearchOptions {
   sourceIds?: string[];

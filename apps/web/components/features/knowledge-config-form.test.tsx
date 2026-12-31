@@ -84,6 +84,33 @@ async function select(id: string, label: string) {
   });
 }
 
+it("retries and saves common settings without exposing or resubmitting an old scoring draft", async () => {
+  vi.stubEnv("NEXT_PUBLIC_AIM_JEV", "0");
+  vi.resetModules();
+  try {
+    const { KnowledgeConfigForm: CustomerForm } = await import("./knowledge-config-form");
+    const { editionMessages } = await import("@/i18n/edition");
+    const { api: client } = await import("@/lib/api");
+    const draft = { ...config, search_strategy: "multi_jev", jev_endpoint: "old", jev_ranking_timeout_seconds: -1 };
+    vi.spyOn(client, "getModelConfig").mockRejectedValueOnce(new Error()).mockResolvedValue(draft as never);
+    const save = vi.spyOn(client, "saveModelConfig").mockResolvedValue({ config: draft } as never);
+    await act(async () => root.render(
+      <NextIntlClientProvider locale="en-US" messages={editionMessages(messages)}><CustomerForm /></NextIntlClientProvider>,
+    ));
+    expect(container.textContent).not.toMatch(/jev|typesafe/i);
+    await act(async () => button("Retry").click());
+    expect(container.innerHTML).not.toMatch(/jev|typesafe/i);
+    expect(container.querySelector("#kb-search-strategy")?.textContent).toContain("Fast (vector)");
+    await act(async () => button("Save and apply").click());
+    expect(save).toHaveBeenCalledOnce();
+    expect(save.mock.calls[0][0]).toMatchObject({ search_top_k: 8 });
+    expect(JSON.stringify(save.mock.calls[0][0])).not.toMatch(/jev|search_strategy/i);
+  } finally {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  }
+});
+
 describe("JEV knowledge settings", () => {
   it("prefills 302.AI and the stable latest model without saving or changing the selected strategy", async () => {
     await mount();
