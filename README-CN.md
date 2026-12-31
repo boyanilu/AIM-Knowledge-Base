@@ -491,7 +491,7 @@ config = EngineConfig.from_env()
 
 应用将 `multi` 映射到引擎的 `full_expand`，将 `multi_es_fast` 映射到 `pruned_expand_rff`。两者都依赖词法检索，包括实体抽取结果为空时的召回。LanceDB 和 Elasticsearch 支持四种模式。OceanBase 需要 4.3.5.1 及以上版本，且全部 7 个 NGRAM(2) 全文索引须通过校验。低版本、尚未确认索引可用的 OceanBase 及 pgvector 仅提供 `vector`。这时前两种请求会回退到 `vector`，保留已保存的配置，显式选择 `multi_jev` 则会报错。
 
-在“设置 → 知识库 → 检索”配置 302.AI、TypeSafe 官方或自定义 JEV 服务（默认 `jev-latest`，独立 API Key），再选择 **JEV 精排**。仅保存服务不会启用；默认限时 30 秒、失败报错，可选择粗排降级。
+JEV 精排仅在[通用版](docs/edition-implementation-plan.md)开放。未指定版本的 Web 和公共桌面版也保留此功能。在“设置 → 知识库 → 检索”配置 302.AI、TypeSafe 官方或自定义 JEV 服务（默认 `jev-latest`，独立 API Key），再选择 **JEV 精排**。仅保存服务不会启用。默认限时 30 秒，失败时报错，也可选择返回粗排结果。
 
 通过 `GET /api/v1/system/capabilities` 的 `search_strategies` 和 `search_strategies_disabled` 查看可用模式与禁用原因。PostgreSQL 作为关系库时可搭配支持 JEV 的向量后端。单独启用 JEV 无需重新入库。效果与成本可参考 [SAG 历史评测](https://github.com/boyanilu/AIM-Knowledge-Base/blob/cc784f54203b6b2e169cf4c3100a4f158712a888/CHANGELOG.md#jev-reranking)。
 

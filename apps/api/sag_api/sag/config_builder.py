@@ -208,7 +208,7 @@ def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None 
         embedding=embedding,
         jev=(
             JevConfig(endpoint=settings.jev_endpoint, model=settings.jev_model, api_key=settings.jev_api_key)
-            if settings.jev_endpoint
+            if settings.has_feature("jev") and settings.jev_endpoint
             else None
         ),
         relational=_build_relational(settings, data_dir),

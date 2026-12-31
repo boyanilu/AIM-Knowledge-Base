@@ -55,7 +55,7 @@ export function RetrievalTestDialog({
   const t = useTranslations("RetrievalTest");
   const strategies = useTranslations("SearchStrategies");
   const { capabilities } = useApp();
-  const disabledMap = getSearchStrategiesDisabled(capabilities, strategies("unsupportedBackend"));
+  const disabledMap = getSearchStrategiesDisabled(capabilities, strategies);
 
   const enabledStrategies = SEARCH_STRATEGIES.filter(
     (item) => !disabledMap[item.value],
@@ -248,7 +248,7 @@ export function RetrievalTestDialog({
             judgeMissingLabel={t("judgeMissing")}
             strategyLabelFor={(value: SearchStrategy) => {
               const entry = SEARCH_STRATEGIES.find((s) => s.value === value);
-              return entry ? strategies(entry.labelKey) : value;
+              return entry ? strategies(entry.labelKey) : "";
             }}
           />
         )}

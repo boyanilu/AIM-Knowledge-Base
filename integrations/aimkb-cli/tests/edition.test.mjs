@@ -28,6 +28,10 @@ async function fixture(t, mode = "local") {
   const user = { id: "one", name: "Alice", email: "", created_at: "2026-01-01T00:00:00Z" };
   const { run, requests, origin, env } = await mockSag(t, ({ path, method, body }, signed) => {
     if (!signed) {
+      if (path === api + "/system/capabilities") return { body: {
+        search_strategy: "multi_jev", search_strategies: ["vector", "multi_jev"],
+        search_strategies_disabled: { multi_jev: { reason: "jev_not_configured" } },
+      } };
       if (path === api + "/system/health") return { body: {
         status: "ok", edition: state.edition, features: state.features, instanceId: state.instanceId,
       } };
@@ -79,7 +83,7 @@ async function fixture(t, mode = "local") {
     await mkdir(library, { recursive: true });
     state.edition = id;
     state.instanceId = (++starts).toString(16).padStart(32, "0");
-    state.features = id === "b" ? ["pcd"] : [];
+    state.features = id === "b" ? ["pcd"] : id === "default" ? ["jev"] : [];
     Object.assign(env, {
       AIM_EDITION_ID: id, SAG_EDITION_FILE: join(profile, "profile.json"),
       SAG_DSH_PUBLIC_URL: origin, SAG_CLIENT_PUBLIC_URL: origin, SAG_CLIENT_WEB_URL: origin,
@@ -107,6 +111,22 @@ async function fixture(t, mode = "local") {
   }
   return { json, select, run, requests, state, env };
 }
+
+test("search help and the CLI capability inventory follow the selected retrieval features", async t => {
+  const { json, select, run } = await fixture(t);
+  for (const id of ["a", "b", "default"]) {
+    await select(id);
+    const help = (await run("search", "--help")).stdout;
+    assert.match(help, /multi_es_fast/u);
+    assert.equal(help.includes("multi_jev"), id === "default");
+    await json(["auth", "login", "--name", "Alice"]);
+    const report = await json(["capabilities"]);
+    assert.equal(report.cli.searchStrategies.includes("multi_jev"), id === "default");
+    assert.deepEqual(report.server.searchStrategies, id === "default" ? ["vector", "multi_jev"] : ["vector"]);
+    assert.equal(/jev/iu.test(JSON.stringify(report)), id === "default");
+    if (id !== "default") await json(["search", "test", "--strategy", "multi_jev"], "INVALID_ARGUMENT");
+  }
+});
 
 test("edition login belongs to its library even on a reused port, and PCD requires both declarations", async t => {
   const { json, select, run, requests, state, env } = await fixture(t);

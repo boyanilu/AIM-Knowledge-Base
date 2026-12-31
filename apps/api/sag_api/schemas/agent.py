@@ -5,6 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from sag_api.core.config import settings
 from sag_api.enums import BindingTargetType, MessageRole, MessageStatus
 
 
@@ -30,6 +31,13 @@ class AgentOut(BaseModel):
     is_default: bool = False
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("persona")
+    @classmethod
+    def visible_persona(cls, persona: dict[str, Any]) -> dict[str, Any]:
+        if not settings.has_feature("jev") and persona.get("search_strategy") == "multi_jev":
+            return {key: value for key, value in persona.items() if key != "search_strategy"}
+        return persona
 
 
 class BindingCreate(BaseModel):

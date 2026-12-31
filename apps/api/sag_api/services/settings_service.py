@@ -337,6 +337,12 @@ def apply_overrides(settings: Settings, overrides: dict) -> None:
     updates = {
         key: value for key, value in normalized.items() if key in _PERSISTED_FIELDS and key not in locked_fields
     }
+    if not settings.has_feature("jev"):
+        # Keep old drafts in storage for rollback, without activating them on a settings save or restart.
+        for key in _JEV_FIELDS:
+            updates.pop(key, None)
+        if updates.get("search_strategy") == "multi_jev":
+            updates.pop("search_strategy")
     # Existing fields retain the pre-JEV overlay contract. Validate only the
     # optional new service so an unused JEV draft cannot stop existing models.
     jev_updates = {key: value for key, value in updates.items() if key in _JEV_FIELDS}
@@ -457,7 +463,7 @@ async def apply_startup_overrides(session_factory: async_sessionmaker) -> None:
 
 def effective_model_config() -> dict:
     """当前生效的模型配置（读 settings 单例；密钥脱敏为 *_set 布尔）。"""
-    return {
+    config = {
         "llm_provider": _settings.llm_provider,
         "llm_responses_provider": _settings.llm_responses_provider,
         "llm_responses_endpoint": _settings.llm_responses_endpoint,
@@ -503,6 +509,10 @@ def effective_model_config() -> dict:
         "sources": dict(_MODEL_CONFIG_SOURCES),
         "locked_fields": sorted(_LOCKABLE_LLM_FIELDS) if _settings.lock_llm_config else [],
     }
+    if not _settings.has_feature("jev"):
+        config = {key: value for key, value in config.items() if not key.startswith("jev_")}
+        config["sources"] = {key: value for key, value in config["sources"].items() if key not in _JEV_FIELDS}
+    return config
 
 
 def effective_system_preferences() -> dict[str, str]:

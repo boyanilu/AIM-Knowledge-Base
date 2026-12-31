@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { FlaskConical, RotateCw, Save } from "lucide-react";
+import { RotateCw, Save } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
@@ -22,7 +22,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
 import { Spinner } from "@/components/ui/spinner";
 import { api, ApiError } from "@/lib/api";
-import { getEffectiveSearchStrategy, getSearchStrategiesDisabled, SEARCH_STRATEGIES } from "@/lib/retrieval-config";
+import { useJevConfig } from "./jev-config";
+import { getEffectiveSearchStrategy, getSearchStrategiesDisabled, getSearchStrategy, SEARCH_STRATEGIES } from "@/lib/retrieval-config";
 import type { ModelConfig, ModelConfigPatch } from "@/lib/types";
 import {
   Tooltip,
@@ -31,25 +32,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 
-const JEV_DEFAULT_MODEL = "jev-latest";
-const JEV_ENDPOINTS = {
-  "302": "https://api.302.ai/typesafeai/v1/systemone",
-  official: "https://api.typesafe.ai/v1/systemone",
-} as const;
-type JevProvider = keyof typeof JEV_ENDPOINTS | "custom";
-type SavedJevDraft = {
-  endpoint: string;
-  model: string;
-  timeout: number;
-  failurePolicy: ModelConfig["jev_failure_policy"];
-  strategy: ModelConfig["search_strategy"];
-};
-
-function providerForEndpoint(endpoint: string): JevProvider {
-  if (!endpoint.trim() || endpoint.trim() === JEV_ENDPOINTS["302"]) return "302";
-  if (endpoint.trim() === JEV_ENDPOINTS.official) return "official";
-  return "custom";
-}
+// Select the hook once at build time. Customer builds omit the scoring form and its provider presets.
+const useScoring = process.env.NEXT_PUBLIC_AIM_JEV === "0" ? () => null : useJevConfig;
 
 export function KnowledgeConfigForm() {
   const t = useTranslations("KnowledgeConfig");
@@ -65,64 +49,29 @@ export function KnowledgeConfigForm() {
   const [strategy, setStrategy] = React.useState<ModelConfig["search_strategy"]>("multi");
   const [topK, setTopK] = React.useState(8);
   const [language, setLanguage] = React.useState<ModelConfig["sag_language"]>("zh");
-  const [jevProvider, setJevProvider] = React.useState<JevProvider>("302");
-  const [jevEndpoint, setJevEndpoint] = React.useState<string>(JEV_ENDPOINTS["302"]);
-  const [savedJevEndpoint, setSavedJevEndpoint] = React.useState("");
-  const [jevModel, setJevModel] = React.useState(JEV_DEFAULT_MODEL);
-  const [jevKey, setJevKey] = React.useState("");
-  const [jevKeySet, setJevKeySet] = React.useState(false);
-  const [jevTimeout, setJevTimeout] = React.useState(30);
-  const [jevFailurePolicy, setJevFailurePolicy] =
-    React.useState<ModelConfig["jev_failure_policy"]>("error");
-  const [savedJevDraft, setSavedJevDraft] = React.useState<SavedJevDraft | null>(null);
-  const [testingJev, setTestingJev] = React.useState(false);
-  const [jevTestResult, setJevTestResult] = React.useState<{ ok: boolean; message: string } | null>(null);
-  let validEndpoint = false;
-  try {
-    const url = new URL(jevEndpoint.trim());
-    validEndpoint = ["http:", "https:"].includes(url.protocol) && !url.username && !url.password;
-  } catch { /* An empty or incomplete draft cannot enable JEV. */ }
-  const jevDraftReady = validEndpoint && Boolean(jevModel.trim());
-  const disabledStrategies = getSearchStrategiesDisabled(capabilities, strategies("unsupportedBackend"), jevDraftReady);
-  const jevStorageUnsupported = disabledStrategies.multi_jev?.reason === "vector_provider_lacks_lexical";
-  const jevUnsupported = jevStorageUnsupported || disabledStrategies.multi_jev?.reason === "unsupported_backend";
-  const strategyChanged = savedJevDraft !== null && strategy !== savedJevDraft.strategy;
-  const legacyVectorFallback = !strategyChanged && getEffectiveSearchStrategy(strategy, disabledStrategies) !== strategy;
+  const [savedStrategy, setSavedStrategy] = React.useState<ModelConfig["search_strategy"] | null>(null);
+  const strategyChanged = savedStrategy !== null && strategy !== savedStrategy;
   const vectorProvider = capabilities?.vector_provider;
   const storageName = vectorProvider ? ({
     lancedb: "LanceDB", es: "Elasticsearch", pgvector: "PostgreSQL (pgvector)", oceanbase: "OceanBase",
   }[vectorProvider] ?? vectorProvider) : null;
-  const invalidJevDraft = !jevUnsupported && (
-    (Boolean(jevEndpoint.trim()) && !jevDraftReady)
-    || !jevModel.trim()
-    || !Number.isFinite(jevTimeout) || jevTimeout < 0.1 || jevTimeout > 120
-    || (strategy === "multi_jev" && !jevDraftReady)
-  );
+  const scoring = useScoring({ capabilities, storageName, saving, strategy, savedStrategy });
+  const hydrateScoring = scoring?.hydrate;
+  const disabledStrategies = scoring?.disabledStrategies ?? getSearchStrategiesDisabled(capabilities, strategies);
+  const legacyVectorFallback = !strategyChanged && getEffectiveSearchStrategy(strategy, disabledStrategies) !== strategy;
 
   const hydrate = React.useCallback((config: ModelConfig) => {
-    const endpoint = config.jev_endpoint?.trim() || JEV_ENDPOINTS["302"];
-    const model = config.jev_model?.trim() || JEV_DEFAULT_MODEL;
-    const timeout = config.jev_ranking_timeout_seconds ?? 30;
-    const failurePolicy = config.jev_failure_policy ?? "error";
     setChunkMaxTokens(config.document_chunk_max_tokens ?? 1_000);
     setChunkMode(config.document_chunk_mode ?? "standard");
     setExtractConcurrency(config.document_extract_concurrency ?? 30);
-    setStrategy(config.search_strategy);
+    const selected = getSearchStrategy(config.search_strategy).value;
+    setStrategy(selected);
     setTopK(config.search_top_k);
     setLanguage(config.sag_language);
-    setJevProvider(providerForEndpoint(config.jev_endpoint ?? ""));
-    setJevEndpoint(endpoint);
-    setSavedJevEndpoint(config.jev_endpoint ?? "");
-    setJevModel(model);
-    setJevKey("");
-    setJevKeySet(config.jev_api_key_set ?? false);
-    setJevTimeout(timeout);
-    setJevFailurePolicy(failurePolicy);
-    // Display defaults are a preview; only edits or explicitly enabling JEV save them.
-    setSavedJevDraft({ endpoint, model, timeout, failurePolicy, strategy: config.search_strategy });
-    setJevTestResult(null);
+    setSavedStrategy(selected);
+    hydrateScoring?.(config);
     setLoaded(true);
-  }, []);
+  }, [hydrateScoring]);
 
   const load = React.useCallback(async () => {
     setLoadError(null);
@@ -137,49 +86,9 @@ export function KnowledgeConfigForm() {
     void load();
   }, [load]);
 
-  function selectJevProvider(provider: JevProvider) {
-    setJevProvider(provider);
-    setJevTestResult(null);
-    if (provider === "custom") return;
-    const endpoint = JEV_ENDPOINTS[provider];
-    if (endpoint !== jevEndpoint.trim()) setJevKey("");
-    setJevEndpoint(endpoint);
-    setJevModel(JEV_DEFAULT_MODEL);
-  }
-
-  function jevPatch(): ModelConfigPatch {
-    return {
-      jev_endpoint: jevEndpoint.trim() || null,
-      jev_model: jevModel.trim(),
-      jev_ranking_timeout_seconds: jevTimeout,
-      jev_failure_policy: jevFailurePolicy,
-      ...(jevKey.trim() ? { jev_api_key: jevKey.trim() } : {}),
-    };
-  }
-
-  async function testJev() {
-    setTestingJev(true);
-    setJevTestResult(null);
-    try {
-      setJevTestResult(await api.testJevModelConfig(jevPatch()));
-    } catch (error) {
-      setJevTestResult({ ok: false, message: error instanceof ApiError ? error.message : t("jevTestFailed") });
-    } finally {
-      setTestingJev(false);
-    }
-  }
-
   async function save() {
     setSaving(true);
     try {
-      const jevChanged = savedJevDraft !== null && (
-        jevEndpoint.trim() !== savedJevDraft.endpoint
-        || jevModel.trim() !== savedJevDraft.model
-        || jevTimeout !== savedJevDraft.timeout
-        || jevFailurePolicy !== savedJevDraft.failurePolicy
-        || Boolean(jevKey.trim())
-        || (strategy === "multi_jev" && savedJevDraft.strategy !== "multi_jev")
-      );
       const patch: ModelConfigPatch = {
         document_chunk_max_tokens: chunkMaxTokens,
         document_chunk_mode: chunkMode,
@@ -187,7 +96,7 @@ export function KnowledgeConfigForm() {
         ...(strategyChanged ? { search_strategy: strategy } : {}),
         search_top_k: topK,
         sag_language: language,
-        ...(!jevUnsupported && jevChanged ? jevPatch() : {}),
+        ...scoring?.patch,
       };
       const { config } = await api.saveModelConfig(patch);
       hydrate(config);
@@ -250,7 +159,7 @@ export function KnowledgeConfigForm() {
       <SettingsSection key="general" title={t("generalTitle")} description={t("generalDescription")}>
         <SettingsRow
           title={t("processingLanguage")}
-          description={<span id="kb-language-description">{t("processingLanguageDescription")}</span>}
+          description={<span id="kb-language-description">{t("processingLanguageDescription")}{scoring?.languageNote}</span>}
           layout="inline"
           contentClassName="w-full sm:w-40"
         >
@@ -408,89 +317,11 @@ export function KnowledgeConfigForm() {
             </Field>
           </div>
         </SettingsRow>
-        <SettingsRow title={t("jevTitle")} description={jevStorageUnsupported
-          ? t("jevStorageUnavailable", { provider: storageName ?? vectorProvider ?? "" })
-          : t("jevDescription")}>
-          {jevStorageUnsupported ? (
-            <div className="space-y-2 text-sm leading-6 text-muted-foreground">
-              <p>{savedJevDraft?.strategy === "multi_jev"
-                ? t("jevStorageSelectCompatible", { strategy: strategies("vectorLabel") })
-                : t("jevStorageUnchanged")}</p>
-              <p>{t("jevStorageNoChanges")}</p>
-            </div>
-          ) : <>
-          <fieldset disabled={jevUnsupported || saving || testingJev} className="grid min-w-0 gap-4 sm:grid-cols-2">
-            <Field className="sm:col-span-2">
-              <FieldLabel htmlFor="kb-jev-provider">{t("jevProvider")}</FieldLabel>
-              <Select value={jevProvider} onValueChange={(value) => selectJevProvider(value as JevProvider)}>
-                <SelectTrigger id="kb-jev-provider"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="302">302.AI</SelectItem>
-                  <SelectItem value="official">{t("jevProviderOfficial")}</SelectItem>
-                  <SelectItem value="custom">{t("jevProviderCustom")}</SelectItem>
-                </SelectContent>
-              </Select>
-              <FieldDescription>{t("jevProviderDescription")}</FieldDescription>
-            </Field>
-            <Field className="sm:col-span-2">
-              <FieldLabel htmlFor="kb-jev-endpoint">{t("jevEndpoint")}</FieldLabel>
-              <Input id="kb-jev-endpoint" type="url" placeholder="https://…" value={jevEndpoint}
-                readOnly={jevProvider !== "custom"}
-                onChange={(event) => { setJevEndpoint(event.target.value); setJevKey(""); setJevTestResult(null); }} />
-              <FieldDescription>{t("jevEndpointDescription")}</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="kb-jev-model">{t("jevModel")}</FieldLabel>
-              <Input id="kb-jev-model" value={jevModel}
-                onChange={(event) => { setJevModel(event.target.value); setJevTestResult(null); }} />
-              <FieldDescription>{t("jevModelDescription")}</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="kb-jev-api-key">{t("jevKey")}</FieldLabel>
-              <Input id="kb-jev-api-key" type="password" autoComplete="new-password" value={jevKey}
-                placeholder={jevKeySet && jevEndpoint.trim() === savedJevEndpoint ? t("jevKeyConfigured")
-                  : jevProvider === "custom" ? t("jevKeyOptional")
-                    : t("jevKeyProviderPlaceholder", { provider: jevProvider === "302" ? "302.AI" : "TypeSafe" })}
-                onChange={(event) => { setJevKey(event.target.value); setJevTestResult(null); }} />
-              {jevProvider !== "custom" && <FieldDescription>{t("jevKeyProviderDescription", { provider: jevProvider === "302" ? "302.AI" : "TypeSafe" })}</FieldDescription>}
-              <FieldDescription>{t("jevKeyDescription")}</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="kb-jev-timeout">{t("jevTimeout")}</FieldLabel>
-              <Input id="kb-jev-timeout" type="number" min={0.1} max={120} step={0.1} value={jevTimeout}
-                onChange={(event) => { setJevTimeout(Number(event.target.value)); setJevTestResult(null); }} />
-              <FieldDescription>{t("jevTimeoutDescription")}</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="kb-jev-failure-policy">{t("jevFailurePolicy")}</FieldLabel>
-              <Select value={jevFailurePolicy} onValueChange={(value) => {
-                setJevFailurePolicy(value as ModelConfig["jev_failure_policy"]); setJevTestResult(null);
-              }}>
-                <SelectTrigger id="kb-jev-failure-policy"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="error">{t("jevError")}</SelectItem>
-                  <SelectItem value="fallback_to_score">{t("jevFallback")}</SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
-          </fieldset>
-          {jevUnsupported && <p className="text-sm text-muted-foreground">{strategies("unsupportedBackend")}</p>}
-          {invalidJevDraft && <p role="alert" className="text-sm text-destructive">{t("jevInvalidDraft")}</p>}
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <Button type="button" variant="outline" size="sm" onClick={() => void testJev()}
-              disabled={jevUnsupported || !jevDraftReady || invalidJevDraft || saving || testingJev}>
-              {testingJev ? <Spinner /> : <FlaskConical />}
-              {testingJev ? t("jevTesting") : t("jevTest")}
-            </Button>
-            {jevTestResult && <p role={jevTestResult.ok ? "status" : "alert"}
-              className={jevTestResult.ok ? "text-sm text-muted-foreground" : "text-sm text-destructive"}>{jevTestResult.message}</p>}
-          </div>
-          </>}
-        </SettingsRow>
+        {scoring?.row}
       </SettingsSection>
 
       <div className="flex justify-end border-t pt-4">
-        <Button type="button" onClick={save} disabled={saving || testingJev || invalidJevDraft || (strategyChanged && Boolean(disabledStrategies[strategy]))}>
+        <Button type="button" onClick={save} disabled={saving || scoring?.blocked || (strategyChanged && Boolean(disabledStrategies[strategy]))}>
           {saving ? <Spinner /> : <Save />}
           {saving ? t("saving") : t("save")}
         </Button>

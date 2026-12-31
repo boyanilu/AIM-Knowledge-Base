@@ -297,6 +297,18 @@ describe('local KG tools', () => {
     expect(output[0]).toMatchObject({ type: 'text', text: expect.stringContaining('JEV scoring did not complete') })
   })
 
+  it('rejects hidden modes and omits old scoring diagnostics in a customer edition', async () => {
+    const api = gateway()
+    const tool = createSearchTool(managerWith(api), config, undefined, undefined, ['pcd'])
+    await expect(tool.execute({ query: 'q', strategy: 'multi_jev' }, exec)).rejects.toThrow(/invalid arguments.*multi_es_fast/)
+    expect(api.search).not.toHaveBeenCalled()
+    api.search.mockResolvedValue({ query: 'q', summary: '', images: [], evidences: [], stats: {
+      requested_strategy: 'multi_jev', fallback_used: true,
+    } })
+    const result = await tool.execute({ query: 'q' }, exec)
+    expect(result).not.toHaveProperty('retrieval')
+  })
+
   it('keeps ordered exact filters, pagination and source scope in a separate read-only tool', async () => {
     const api = gateway()
     const tool = createPcdTool(managerWith(api), config)

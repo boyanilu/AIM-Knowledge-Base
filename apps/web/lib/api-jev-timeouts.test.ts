@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "./api";
+import { api, testJevModelConfig } from "./api";
 
 const searchResult = {
   query: "slow query", sections: [], events: [], entities: [], relations: [], source_hits: [],
@@ -61,7 +61,7 @@ it("lets the first source provision remote indexes while keeping list requests s
 describe("JEV request deadlines", () => {
   it("allows a 35-second draft connection test when its ranking limit is longer", async () => {
     slowFetch(35_000, { ok: true, message: "Connected" });
-    const result = outcome(api.testJevModelConfig({ jev_ranking_timeout_seconds: 60 }));
+    const result = outcome(testJevModelConfig({ jev_ranking_timeout_seconds: 60 }));
     await vi.advanceTimersByTimeAsync(35_000);
     expect(await result).toEqual({ value: { ok: true, message: "Connected" }, error: undefined });
   });
@@ -69,7 +69,7 @@ describe("JEV request deadlines", () => {
   it("bounds the draft connection test by its ranking limit plus transport time", async () => {
     slowFetch(60_000, { ok: true });
     let settled = false;
-    const result = outcome(api.testJevModelConfig({ jev_ranking_timeout_seconds: 40 })).then(value => { settled = true; return value; });
+    const result = outcome(testJevModelConfig({ jev_ranking_timeout_seconds: 40 })).then(value => { settled = true; return value; });
     await vi.advanceTimersByTimeAsync(44_999);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
@@ -78,7 +78,7 @@ describe("JEV request deadlines", () => {
 
   it("does not guess a short draft deadline when the server must resolve its saved setting", async () => {
     slowFetch(35_000, { ok: true, message: "Connected" });
-    const result = outcome(api.testJevModelConfig({}));
+    const result = outcome(testJevModelConfig({}));
     await vi.advanceTimersByTimeAsync(35_000);
     expect(await result).toEqual({ value: { ok: true, message: "Connected" }, error: undefined });
   });
@@ -110,7 +110,7 @@ describe("JEV request deadlines", () => {
     slowFetch(60_000, { ok: true });
     const controller = new AbortController();
     let settled = false;
-    const result = outcome(api.testJevModelConfig({ jev_ranking_timeout_seconds: 60 }, controller.signal)).then(value => { settled = true; return value; });
+    const result = outcome(testJevModelConfig({ jev_ranking_timeout_seconds: 60 }, controller.signal)).then(value => { settled = true; return value; });
     controller.abort();
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).toBe(true);

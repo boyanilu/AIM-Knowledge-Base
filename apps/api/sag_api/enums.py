@@ -5,7 +5,8 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Literal
 
-SearchStrategy = Literal["vector", "multi", "multi_es_fast", "multi_jev"]
+CommonSearchStrategy = Literal["vector", "multi", "multi_es_fast"]
+SearchStrategy = Literal[CommonSearchStrategy, "multi_jev"]
 SEARCH_STRATEGIES = frozenset({"vector", "multi", "multi_es_fast", "multi_jev"})
 
 

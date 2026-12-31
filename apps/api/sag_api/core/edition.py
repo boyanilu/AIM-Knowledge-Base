@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import unquote
 
 from filelock import FileLock
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy.engine import make_url
 
 from sag_api.core.errors import ValidationError
@@ -34,7 +34,14 @@ class EditionProfile(BaseModel, frozen=True, extra="forbid"):
     web: _Label
     agent: _Label
     slogan: _Label
-    features: tuple[Literal["pcd"], ...] = Field(max_length=1)
+    features: tuple[Literal["pcd", "jev"], ...]
+
+    @field_validator("features")
+    @classmethod
+    def unique_features(cls, features):
+        if len(set(features)) != len(features):
+            raise ValueError("Duplicate edition feature")
+        return features
 
 
 def in_edition(path: str | Path) -> bool:

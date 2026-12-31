@@ -1,3 +1,10 @@
+// Use the build-time flag here so customer bundles omit the optional mode's identifiers.
+const SCORING_STRATEGIES = process.env.NEXT_PUBLIC_AIM_JEV === "0" ? [] : [{
+  value: "multi_jev",
+  labelKey: "multiJevLabel",
+  descriptionKey: "multiJevDescription",
+}] as const;
+
 export const SEARCH_STRATEGIES = [
   {
     value: "vector",
@@ -14,11 +21,7 @@ export const SEARCH_STRATEGIES = [
     labelKey: "multiLabel",
     descriptionKey: "multiDescription",
   },
-  {
-    value: "multi_jev",
-    labelKey: "multiJevLabel",
-    descriptionKey: "multiJevDescription",
-  },
+  ...SCORING_STRATEGIES,
 ] as const;
 
 export type SearchStrategy = (typeof SEARCH_STRATEGIES)[number]["value"];
@@ -65,6 +68,7 @@ export function getEffectiveSearchStrategy(
   strategy: SearchStrategy,
   disabled?: SearchStrategyDisabledMap,
 ): SearchStrategy {
+  if (!isSearchStrategy(strategy)) return DEFAULT_SEARCH_STRATEGY;
   if ((strategy === "multi" || strategy === "multi_es_fast")
     && disabled?.[strategy]?.reason === "vector_provider_lacks_lexical") {
     return "vector";
@@ -78,14 +82,17 @@ export function getSearchStrategiesDisabled(
     search_strategies?: readonly string[];
     search_strategies_disabled?: SearchStrategyDisabledMap;
   } | null | undefined,
-  unsupportedMessage: string,
+  translate: (key: "unsupportedBackend") => string,
   jevDraftReady = false,
 ): SearchStrategyDisabledMap {
   const disabled = { ...capabilities?.search_strategies_disabled };
+  if (process.env.NEXT_PUBLIC_AIM_JEV === "0") {
+    return Object.fromEntries(Object.entries(disabled).filter(([key]) => isSearchStrategy(key)));
+  }
   const supportsJev = capabilities?.search_strategies?.includes("multi_jev")
     || Object.hasOwn(disabled, "multi_jev");
   if (!supportsJev) {
-    disabled.multi_jev = { reason: "unsupported_backend", message: unsupportedMessage };
+    disabled.multi_jev = { reason: "unsupported_backend", message: translate("unsupportedBackend") };
   } else if (jevDraftReady && disabled.multi_jev?.reason === "jev_not_configured") {
     delete disabled.multi_jev;
   }

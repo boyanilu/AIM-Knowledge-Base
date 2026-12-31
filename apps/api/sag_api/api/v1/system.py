@@ -591,7 +591,6 @@ async def test_model_config(
     })
 
 
-@_model_config_router.post("/model-config/jev/test")
 async def test_jev_model_config(
     body: ModelConfigUpdate,
     _user: User = Depends(get_current_user),
@@ -606,5 +605,8 @@ async def test_jev_model_config(
     active = type(settings).model_validate({**settings.model_dump(), **updates})
     return probe_result("jev", (await probe_jev_connection(active)).model_dump())
 
+
+if settings.has_feature("jev"):
+    _model_config_router.post("/model-config/jev/test")(test_jev_model_config)
 
 router.include_router(_model_config_router)
