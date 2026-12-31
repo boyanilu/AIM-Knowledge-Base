@@ -9,10 +9,15 @@ from sqlalchemy import delete, select, update
 
 from sag_api.core import db
 from sag_api.core.config import Settings
+from sag_api.core.errors import ConflictError
 from sag_api.db.models import Document, Job, Source, UniverseOverview, User
 from sag_api.db.models.job import job_payload_matches
+from sag_api.db.models.pcd import PcdIndex
 from sag_api.enums import DocumentStatus, JobType
+from sag_api.parsing.pcd import Condition, Layer, Sheet
 from sag_api.sag.config_builder import build_metadata_config, create_metadata_engine
+from sag_api.schemas.pcd import PcdSearchRequest
+from sag_api.services import pcd_service
 from sag_api.services.source_snapshots import list_snapshots
 
 pytestmark = pytest.mark.skipif("SAG_E2E_METADATA_URL" not in os.environ, reason="requires disposable metadata service")
@@ -136,3 +141,37 @@ async def test_metadata_roundtrip_and_transaction_guards(metadata_pool):
         await session.execute(delete(Source).where(Source.id == source.id))
     async with sessions() as session:
         assert await session.get(Job, job.id) is None
+
+
+async def test_pcd_publication_inventory_validates_counts_and_grouped_pages(metadata_pool, monkeypatch):
+    await db.init_db()
+    async with db.session_factory(metadata_pool)() as session:
+        source = Source(name="PCD", sag_source_config_id=uuid4().hex)
+        session.add(source)
+        await session.flush()
+        doc = Document(
+            source_id=source.id, filename="pcd.pdf", storage_path="pcd.pdf",
+            status=DocumentStatus.READY, sag_source_id=uuid4().hex, published_operation_id=uuid4().hex,
+        )
+        session.add(doc)
+        await session.flush()
+        sheet = Sheet(
+            "abc", method="text", code="PCD-1-A", incomplete=True, rejected_rows=[2],
+            rows=[Condition(1, (Layer("A", 1400), Layer("B", 1500)), 2900, "A/B", None, False)],
+        )
+        index = await pcd_service.replace_pcd_index(session, source, doc, sheet)
+        query = PcdSearchRequest(source_ids=[source.id], group_by="material", page_size=1)
+        page = await pcd_service.search_pcd(session, query)
+        assert (page.indexed_documents, page.incomplete_documents, page.issues[0].rejected_rows) == (1, 1, [2])
+        assert (page.result_count, page.next_offset, page.hits[0].value) == (2, 1, "A")
+
+        read_page = pcd_service._parameter_page
+
+        async def change_before_page(*args):
+            await session.execute(update(PcdIndex).where(PcdIndex.id == index).values(incomplete=False))
+            return await read_page(*args)
+
+        monkeypatch.setattr(pcd_service, "_parameter_page", change_before_page)
+        with pytest.raises(ConflictError) as changed:
+            await pcd_service.search_pcd(session, query)
+        assert changed.value.retryable

@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -10,7 +11,7 @@ from sag_api.core import chatbot_runtime as rt
 from sag_api.core.chatbot_config import KEYLESS_API_KEY, Environment
 from sag_api.core.errors import ConfigurationError
 from sag_api.generation.chatbot import QueryLLM
-from sag_api.sag.query_adapters import ScopedAdapter
+from sag_api.sag.query_adapters import ScopedAdapter, share_query_embedding
 from sag_api.sag.search_reader import SearchReader
 from tests.document_requests import process_test_input
 
@@ -198,6 +199,94 @@ async def test_bad_query_vectors_rejected(isolate, vector):
         snapshot.adapters["embedding"] = Adapter()
         with pytest.raises(ConfigurationError):
             await ScopedAdapter(Adapter(), "embedding").generate("q")
+
+
+async def test_fast_search_shares_one_vector_per_adapter_and_call(isolate):
+    from sag_api.sag.dto import SearchOutcome
+
+    async def embed(text):
+        await asyncio.sleep(0)
+        return [1.0, 2.0, 3.0]
+
+    clients = [SimpleNamespace(generate=AsyncMock(side_effect=embed)) for _ in range(2)]
+    adapters = [ScopedAdapter(client, "embedding") for client in clients]
+
+    async def search(source_id, query, **kwargs):
+        vector = await adapters[int(source_id) % 2].generate(query)
+        assert vector == [1.0, 2.0, 3.0]
+        vector.clear()
+        return SearchOutcome(query=query, sections=[])
+
+    access = SimpleNamespace(
+        settings=isolate.stock, effective_search_strategy=AsyncMock(return_value="multi_es_fast"), search=search,
+    )
+    reader = SearchReader(access)
+    targets = [(str(i), None) for i in range(6)]
+    async with isolate.scope(query=True):
+        for _ in range(2):
+            outcome = await reader.search_many(targets, "same query", strategy="multi_es_fast")
+            assert not outcome.stats.get("partial")
+    assert [client.generate.await_count for client in clients] == [2, 2]
+
+
+async def test_shared_embedding_respects_text_snapshot_and_vector_generation(isolate):
+    configure(isolate)
+    original = SimpleNamespace(generate=AsyncMock(return_value=[1, 0, 0]))
+    override = SimpleNamespace(generate=AsyncMock(return_value=[0, 1, 0]), close=AsyncMock())
+    adapter = ScopedAdapter(original, "embedding")
+    async with isolate.scope(query=True) as snapshot:
+        snapshot.adapters["embedding"] = override
+        with share_query_embedding("q", enabled=True):
+            assert await adapter.generate("q") == await adapter.generate("q") == [0, 1, 0]
+            await adapter.generate("different")
+            async with isolate.scope(query=True, snapshot=isolate.snapshot()) as other:
+                other.adapters["embedding"] = SimpleNamespace(
+                    generate=AsyncMock(return_value=[0, 0, 1]), close=AsyncMock(),
+                )
+                assert await adapter.generate("q") == [0, 0, 1]
+            isolate.stock.active_vector_generation = "new"
+            assert await adapter.generate("q") == [1, 0, 0]
+    assert override.generate.await_count == 2
+    original.generate.assert_awaited_once_with("q")
+
+
+async def test_embedding_failure_and_wrong_width_are_not_shared(isolate):
+    client = SimpleNamespace(generate=AsyncMock(side_effect=[TimeoutError(), [1], [1, 2, 3]]))
+    adapter = ScopedAdapter(client, "embedding", dimensions=3)
+    async with isolate.scope(query=True):
+        with share_query_embedding("q", enabled=True):
+            with pytest.raises(TimeoutError):
+                await adapter.generate("q")
+            # The engine still validates each provider response.
+            assert await adapter.generate("q") == [1]
+            assert await adapter.generate("q") == await adapter.generate("q") == [1, 2, 3]
+    assert client.generate.await_count == 3
+
+
+@pytest.mark.parametrize("cancel_owner", [False, True])
+async def test_cancelled_embedding_does_not_cancel_siblings(isolate, cancel_owner):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def embed(_):
+        started.set()
+        await release.wait()
+        return [1, 2, 3]
+
+    client = SimpleNamespace(generate=AsyncMock(side_effect=embed))
+    adapter = ScopedAdapter(client, "embedding")
+    async with isolate.scope(query=True):
+        with share_query_embedding("q", enabled=True):
+            owner = asyncio.create_task(adapter.generate("q"))
+            await asyncio.wait_for(started.wait(), timeout=2)
+            waiter = asyncio.create_task(adapter.generate("q"))
+            await asyncio.sleep(0)
+            cancelled, remaining = (owner, waiter) if cancel_owner else (waiter, owner)
+            cancelled.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled
+            release.set()
+            assert await asyncio.wait_for(remaining, timeout=2) == [1, 2, 3]
+            assert client.generate.await_count == 1 + cancel_owner
 
 
 async def test_search_reader_scope_covers_raw_bulk_and_event_entries(isolate):
