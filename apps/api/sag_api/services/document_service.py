@@ -60,7 +60,7 @@ async def list_documents(session: AsyncSession, source_id: str) -> list[Document
             Document.source_id == source_id,
             Document.is_active.is_(True),
         )
-        .order_by(Document.created_at.desc())
+        .order_by(Document.created_at.desc(), Document.id.desc())
     )
     return list(rows.scalars().all())
 
