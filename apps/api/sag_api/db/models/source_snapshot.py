@@ -1,9 +1,9 @@
 """The source row is the publication pointer. A resource without a cache owner is disposable."""
 
-from sqlalchemy import JSON, BigInteger, ForeignKey, Index, String, Text
+from sqlalchemy import JSON, BigInteger, ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sag_api.db.base import Base, IDMixin, TimestampMixin
+from sag_api.db.base import Base, IDMixin, LongText, TimestampMixin
 
 
 class SourceSnapshot(IDMixin, TimestampMixin, Base):
@@ -12,7 +12,7 @@ class SourceSnapshot(IDMixin, TimestampMixin, Base):
 
     source_id: Mapped[str] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"))
     name: Mapped[str] = mapped_column(String(100))
-    note: Mapped[str] = mapped_column(Text, default="")
+    note: Mapped[str] = mapped_column(LongText, default="")
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     digest: Mapped[str] = mapped_column(String(128))
     summary: Mapped[dict] = mapped_column(JSON)

@@ -96,20 +96,35 @@ def _check_engine(directory: Path) -> None:
 
 
 def _check_paths(settings: Settings, root: Path) -> None:
+    if settings.edition_server_storage:
+        provider = settings.metadata_provider
+        valid_storage = (
+            provider is not None
+            and settings.sag_relational_provider == provider
+            and settings.sag_vector_provider == ("oceanbase" if provider == "oceanbase" else "lancedb")
+            and not any(root.glob("sag.db*"))
+            and not any((root / "engine").glob("sag.db*"))
+        )
+    else:
+        valid_storage = (
+            settings.database_url == "sqlite+aiosqlite:///./sag.db"
+            and settings.sag_vector_provider == "lancedb"
+            and settings.sag_relational_provider in (None, "sqlite")
+            and not (root / ".server-storage").exists()
+        )
     if (
-        settings.database_url != "sqlite+aiosqlite:///./sag.db"
+        not valid_storage
         or absolute_path(settings.data_dir) != root / "engine"
         or absolute_path(settings.upload_dir) != root / "uploads"
         or not settings.dsh_connection_file
         or absolute_path(settings.dsh_connection_file) != root / "connection.json"
-        or settings.sag_vector_provider != "lancedb"
-        or settings.sag_relational_provider not in (None, "sqlite")
         or settings.dsh_local_discovery
     ):
         raise RuntimeError("独立版本的数据库、存储或连接配置不一致，已停止启动。")
 
     for name in (
         ".edition",
+        ".server-storage",
         ".instance.lock",
         ".secret",
         ".env",
@@ -133,6 +148,8 @@ def _check_paths(settings: Settings, root: Path) -> None:
 def bind_edition(settings: Settings, profile: str | None) -> EditionProfile | None:
     """The launcher selects an empty or previously bound directory as the working directory."""
     if profile is None:
+        if settings.edition_server_storage:
+            raise RuntimeError("独立版本的服务端数据库需要版本配置文件。")
         _check_unbound(settings)
         return None
 
@@ -162,6 +179,16 @@ def bind_edition(settings: Settings, profile: str | None) -> EditionProfile | No
             stream.write(edition + "\n")
     if marker.read_text(encoding="utf-8").strip() != edition:
         raise RuntimeError("知识库版本标识不匹配，已停止启动。")
+    if settings.edition_server_storage:
+        binding = root / ".server-storage"
+        if not binding.exists():
+            if any(p.name not in {".edition", ".env"} for p in root.iterdir()):
+                raise RuntimeError("请为服务端数据库提供新的独立版本目录，不能接管旧目录。")
+            with binding.open("x", encoding="ascii") as stream:
+                stream.write(secrets.token_hex(16) + "\n")
+        identity = binding.read_text(encoding="ascii").strip()
+        if len(identity) != 32 or not all(c in "0123456789abcdef" for c in identity):
+            raise RuntimeError("服务端数据库的版本目录标记无效。")
     return data
 
 

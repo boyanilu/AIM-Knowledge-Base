@@ -1,5 +1,7 @@
 import hashlib
+import json
 import os
+import re
 import sys
 import tomllib
 from importlib.metadata import distribution
@@ -21,17 +23,27 @@ conda_bin = Path(sys.base_prefix) / "Library" / "bin"
 if sys.platform == "win32" and conda_bin.is_dir():
     os.environ["PATH"] = os.pathsep.join((str(conda_bin), os.environ.get("PATH", "")))
 
-# uv sync --frozen verifies the PyPI artifact hash. Reject a stale archive
-# or editable install even when it has the same version as the release.
+# uv sync --frozen checks the artifact hash. Require the installed distribution
+# to match the lock, including the exact repository commit for development builds.
 with (project_root / "uv.lock").open("rb") as lock_file:
     packages = tomllib.load(lock_file)["package"]
 engine_pin, = (pkg for pkg in packages if pkg["name"] == "aimlab-sag")
 engine_dist = distribution("aimlab-sag")
-if (
-    engine_pin["source"] != {"registry": "https://pypi.org/simple"}
-    or engine_dist.version != engine_pin["version"]
-    or engine_dist.read_text("direct_url.json") is not None
-):
+origin = engine_dist.read_text("direct_url.json")
+source = engine_pin["source"]
+matches_source = source == {"registry": "https://pypi.org/simple"} and origin is None
+if "url" in source and origin:
+    installed = json.loads(origin)
+    archive = installed.get("archive_info")
+    digest = engine_pin["sdist"]["hash"]
+    matches_source = (
+        re.fullmatch(r"https://github\.com/boyanilu/AIM-Knowledge-Engine/archive/[a-f0-9]{40}\.tar\.gz", source["url"])
+        and installed.get("url") == source["url"]
+        and isinstance(archive, dict)
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+        and archive.get("hashes", {}).get("sha256", digest[7:]) == digest[7:]
+    )
+if engine_dist.version != engine_pin["version"] or not matches_source:
     raise SystemExit(
         "The installed aimlab-sag version or source differs from apps/api/uv.lock. "
         "Run uv sync --frozen --extra desktop in apps/api before packaging."

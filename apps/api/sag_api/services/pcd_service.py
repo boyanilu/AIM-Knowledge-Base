@@ -445,6 +445,16 @@ async def _parameter_page(session: AsyncSession, match, query: PcdSearchRequest)
             raise ConflictError(
                 "同一控制项存在不同引用号，请补建 PCD 索引后复核。", code=ErrorCode.PCD_INDEX_REVIEW_REQUIRED
             )
+    def ordered(column):
+        # Keep page boundaries stable when the server locale sorts punctuation
+        # or mixed Chinese and Latin material names differently from SQLite.
+        if (
+            session.get_bind().dialect.name == "postgresql"
+            and query.group_by != "layer_count" and not query.group_by.endswith("_mm")
+        ):
+            return column.collate("C")
+        return column
+
     occurrences = _parameter_rows(match, query).cte("occurrences")
     values = occurrences.c
     total = await session.scalar(select(func.count(func.distinct(values.value))))
@@ -453,7 +463,7 @@ async def _parameter_page(session: AsyncSession, match, query: PcdSearchRequest)
             values.value, func.count(func.distinct(values.index_id)).label("docs"), func.count().label("rows"),
             func.min(values.index_id).label("sample_id"),
         )
-        .group_by(values.value).order_by(values.value).offset(query.offset).limit(query.page_size)
+        .group_by(values.value).order_by(ordered(values.value)).offset(query.offset).limit(query.page_size)
         .cte("value_page")
     )
     # The row number must come from the selected index and match the value.
@@ -466,7 +476,7 @@ async def _parameter_page(session: AsyncSession, match, query: PcdSearchRequest)
         match.join(page, page.c.sample_id == PcdIndex.id)
         .where(PcdCondition.row_no == sample_row)
         .add_columns(page.c.value, page.c.docs, page.c.rows)
-        .order_by(page.c.value)
+        .order_by(ordered(page.c.value))
     )
     results = (await session.execute(statement)).all()
     hits = [
@@ -539,11 +549,12 @@ async def search_pcd(
     else:
         # Under READ COMMITTED even a savepoint can see a new publication.
         # Replacements get new IDs. A failed validation can hide one in place.
-        indexes = _published(PcdIndex.id, PcdIndex.method, scope=scope).order_by(PcdIndex.id).subquery().c
-        inventory = select(func.aggregate_strings(indexes.id + ":" + indexes.method, ","))
-        before = await session.scalar(inventory)
+        # GROUP_CONCAT may truncate the inventory, hiding a concurrent change
+        # beyond the prefix. Compare only the two required fields, in order.
+        inventory = _published(PcdIndex.id, PcdIndex.method, scope=scope).order_by(PcdIndex.id)
+        before = (await session.execute(inventory)).all()
         result = await _read_search(session, query, scope)
-        if await session.scalar(inventory) != before:
+        if (await session.execute(inventory)).all() != before:
             raise ConflictError("PCD 已更新，请重新查询", code=ErrorCode.PCD_PUBLICATION_CHANGED, retryable=True)
 
     # Recheck the actual page after reading references and leaving the snapshot.
@@ -561,8 +572,8 @@ async def _read_search(session: AsyncSession, query: PcdSearchRequest, scope) ->
     indexed, incomplete = (
         await session.execute(
             _published(
-                func.count().filter(PcdIndex.method != "unreadable"),
-                func.count().filter(PcdIndex.incomplete),
+                func.count(case((PcdIndex.method != "unreadable", 1))),
+                func.count(case((PcdIndex.incomplete, 1))),
                 scope=scope,
             )
         )

@@ -14,7 +14,7 @@ Keep the same `DSH_HOME` and update any explicit package names in profile patche
 
 ## Compatibility
 
-`@aimlab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.6` uses [DSH 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2) for development and CI. Embedded mode uses [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) (`aimlab-sag==0.1.2`). The application and plugins have independent versions.
+`@aimlab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.6` uses [DSH 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2) for development and CI. Embedded mode uses [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) (`aimlab-sag==0.1.3`). The application and plugins have independent versions.
 
 | Package | `engines.dsh` | Host requirements |
 | --- | --- | --- |

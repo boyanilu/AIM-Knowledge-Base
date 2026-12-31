@@ -16,7 +16,9 @@ import certifi
 import pytest
 
 
-def _evaluate_spec(monkeypatch, tmp_path, *, engine_url=None, engine_version=None, litellm_files=None):
+def _evaluate_spec(
+    monkeypatch, tmp_path, *, engine_url="locked", engine_version=None, litellm_files=None, digest=None,
+):
     """Evaluate the production spec without collecting or freezing dependencies."""
     hooks = ModuleType("PyInstaller.utils.hooks")
     hooks.collect_all = lambda *_args, **_kwargs: ([], [], [])
@@ -40,15 +42,18 @@ def _evaluate_spec(monkeypatch, tmp_path, *, engine_url=None, engine_version=Non
 
     spec = Path(__file__).parents[1] / "packaging" / "sag-api.spec"
     # Certificate CI has no application dependencies. Give the real metadata
-    # reader a temporary distribution like a normal PyPI install.
+    # reader the same origin record as an isolated uv installation.
     lock = tomllib.loads((spec.parents[1] / "uv.lock").read_text(encoding="utf-8"))
     [engine] = [pkg for pkg in lock["package"] if pkg["name"] == "aimlab-sag"]
     version = engine_version or engine["version"]
     metadata = tmp_path / f"aimlab_sag-{version}.dist-info"
     metadata.mkdir()
     (metadata / "METADATA").write_text(f"Name: aimlab-sag\nVersion: {version}\n", encoding="utf-8")
+    if engine_url == "locked":
+        engine_url = engine["source"].get("url")
     if engine_url is not None:
-        (metadata / "direct_url.json").write_text(json.dumps({"url": engine_url}), encoding="utf-8")
+        origin = {"url": engine_url, "archive_info": {"hashes": {"sha256": digest}} if digest else {}}
+        (metadata / "direct_url.json").write_text(json.dumps(origin), encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
     runpy.run_path(str(spec), init_globals={
         "SPECPATH": str(spec.parent),
@@ -64,12 +69,18 @@ def desktop_analysis(monkeypatch, tmp_path):
     return _evaluate_spec(monkeypatch, tmp_path)
 
 
-def test_packaging_rejects_same_version_from_a_direct_url(monkeypatch, tmp_path):
+@pytest.mark.parametrize("url", [None, "https://example.invalid/other.tar.gz"])
+def test_packaging_rejects_same_version_from_another_source(monkeypatch, tmp_path, url):
     with pytest.raises(SystemExit, match="aimlab-sag version or source"):
-        _evaluate_spec(monkeypatch, tmp_path, engine_url="https://example.invalid/other.tar.gz")
+        _evaluate_spec(monkeypatch, tmp_path, engine_url=url)
 
 
-def test_packaging_rejects_wrong_engine_version_from_registry(monkeypatch, tmp_path):
+def test_packaging_rejects_inconsistent_archive_hash(monkeypatch, tmp_path):
+    with pytest.raises(SystemExit, match="aimlab-sag version or source"):
+        _evaluate_spec(monkeypatch, tmp_path, digest="0" * 64)
+
+
+def test_packaging_rejects_wrong_engine_version(monkeypatch, tmp_path):
     with pytest.raises(SystemExit, match="aimlab-sag version or source"):
         _evaluate_spec(monkeypatch, tmp_path, engine_version="0.1.0")
 

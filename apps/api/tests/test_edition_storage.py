@@ -107,6 +107,83 @@ def test_source_overrides_cannot_reopen_marked_storage(edition, tmp_path):
     assert shared.read_bytes() == b"foreign database"
 
 
+def test_server_edition_is_opt_in_and_cannot_adopt_local_files(edition):
+    settings, profile = edition
+    server = settings.model_copy(update={
+        "edition_server_storage": True,
+        "database_url": "dm+dmAsync://app@db/APP",
+        "sag_relational_provider": "dm",
+    })
+    with pytest.raises(RuntimeError, match="版本配置文件"):
+        bind_edition(server, None)
+    with pytest.raises(RuntimeError, match="配置不一致"):
+        bind_edition(server.model_copy(update={"sag_relational_provider": "opengauss"}), profile)
+    bind_edition(settings, profile)
+    local = Path("engine")
+    local.mkdir()
+    with pytest.raises(RuntimeError, match="旧目录"):
+        bind_edition(server, profile)
+    assert not Path(".server-storage").exists()
+    local.rmdir()
+    Path(".env").write_text("# private settings")
+    bind_edition(server, profile)
+    marker = Path(".server-storage")
+    identity = marker.read_text()
+    bind_edition(server, profile)
+    assert marker.read_text() == identity
+    with pytest.raises(RuntimeError, match="配置不一致"):
+        bind_edition(settings, profile)
+    marker.write_text("x")
+    with pytest.raises(RuntimeError, match="标记无效"):
+        bind_edition(server, profile)
+
+
+def test_server_ownership_is_checked_before_claim_and_on_each_reopen():
+    from sqlalchemy import create_engine, inspect
+
+    from sag_api.sag.edition_storage import _check_database
+
+    with create_engine("sqlite://").begin() as conn:
+        _check_database(conn, "first", "a", "metadata", False)
+        assert not inspect(conn).get_table_names()
+        _check_database(conn, "first", "a", "metadata", True)
+        _check_database(conn, "first", "a", "metadata", False)
+        for installation, name, purpose in (
+            ("second", "a", "metadata"), ("first", "b", "metadata"),
+            ("first", "a", "knowledge"), (None, None, "metadata"),
+        ):
+            with pytest.raises(RuntimeError):
+                _check_database(conn, installation, name, purpose, True)
+        _check_database(conn, "first", "a", "metadata", False)
+
+    with create_engine("sqlite://").begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE personal (id INTEGER)")
+        with pytest.raises(RuntimeError, match="不能自动接管"):
+            _check_database(conn, "first", "a", "metadata", True)
+        assert inspect(conn).get_table_names() == ["personal"]
+
+
+@pytest.mark.asyncio
+async def test_refused_server_claim_closes_the_pool_before_startup(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from sag_api import main
+    from sag_api.sag import edition_storage
+
+    dispose, migrate = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(main, "dispose_db", dispose)
+    monkeypatch.setattr(main, "init_db", migrate)
+    monkeypatch.setattr(main.settings, "sag_relational_provider", "dm")
+    monkeypatch.setattr(main, "require_storage_drivers", lambda *_: None)
+    monkeypatch.setattr(edition_storage, "check_server_storage", AsyncMock(side_effect=RuntimeError("ownership")))
+    app = main.create_app()
+    with pytest.raises(RuntimeError, match="ownership"):
+        async with app.router.lifespan_context(app):
+            pytest.fail("opened a foreign edition")
+    migrate.assert_not_awaited()
+    dispose.assert_awaited_once_with()
+
+
 async def _check_pcd(client, root: Path, source_id: str):
     """Check both the public surface and the physical tables of the running edition."""
     from sqlalchemy import inspect

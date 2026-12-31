@@ -383,7 +383,7 @@ cd apps/web && npm run build
 
 ### 直接使用 AIM Knowledge Engine
 
-[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) 沿用 SAG 算法，发行名为 `aimlab-sag`，Python 导入路径为 `aimlab.sag`。引擎从 `0.0.1` 开始独立编号，使用 MIT 许可，支持 Python 3.11 及以上版本。API、Windows 桌面后端和 DSH 内嵌运行时统一使用 [PyPI 上的 aimlab-sag 0.1.2](https://pypi.org/project/aimlab-sag/0.1.2/)。锁文件记录了 wheel 和源码包的 SHA-256 校验值。
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) 沿用 SAG 算法，发行名为 `aimlab-sag`，Python 导入路径为 `aimlab.sag`。引擎从 `0.0.1` 开始独立编号，使用 MIT 许可，支持 Python 3.11 及以上版本。API、Windows 桌面后端和 DSH 内嵌运行时统一使用 [aimlab-sag 0.1.3 的同一个提交](https://github.com/boyanilu/AIM-Knowledge-Engine/tree/e852159eb40c0e230da46912ec361a230983fb1e)。开发分支的锁文件固定了 GitHub 源码归档地址及其 SHA-256 校验值。
 
 在平台根目录使用以下命令安装锁定版本。切换现有环境时保留原有的 `--extra` 选项，例如 PostgreSQL 部署使用 `--extra postgres`。包名变更保留 `SAG_` 配置和存储格式，沿用相同模型和向量维度时无需重建索引。
 
@@ -500,10 +500,14 @@ JEV 精排仅在[通用版](docs/edition-implementation-plan.md)开放。未指�
 | 部署方式 | 关系型存储 | 向量存储 | 安装 extra |
 | --- | --- | --- | --- |
 | 本地默认 | SQLite | LanceDB | 无 |
+| 服务端（试用） | 达梦 DM8 | LanceDB | `aimlab-sag[dm]` |
+| 服务端（试用） | openGauss（PG 兼容模式） | LanceDB | `aimlab-sag[opengauss]` |
 | 单数据库 | PostgreSQL | pgvector | `aimlab-sag[postgres]` |
 | 分离部署（试用） | PostgreSQL | Elasticsearch 8.x | `aimlab-sag[postgres,es]` |
 | 分离部署（试用） | MySQL 或 OceanBase | Elasticsearch 8.x | `aimlab-sag[mysql,es]` |
 | 引擎单库（试用） | OceanBase | OceanBase vector | `aimlab-sag[mysql]` |
+
+平台元数据和知识数据都需要放在服务端时，见[达梦、openGauss 和 OceanBase 配置](docs/server-databases.md)。独立版本启动时加 `--server-storage`，为每个实例另设工作目录、元数据库和引擎库。
 
 Compose 示例、API 依赖、MySQL 与 OceanBase 的 TLS 参数、检索限制和备份方法见 [Elasticsearch 与 OceanBase 试用部署](docs/engine-backends.md#中文)。备份时需同时保存平台元数据、上传文件和所有向量世代。
 

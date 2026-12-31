@@ -1,5 +1,7 @@
 # Changelog
 
+Development builds pin `aimlab-sag==0.1.3` from a specific source revision. The [embedded setup](docs/embedded.md) can now install DM8, openGauss or OceanBase drivers in separate environments.
+
 ## @aimlab/dsh-kg 0.0.6
 
 - Embedded mode uses `aimlab-sag==0.1.2`. [Set up the new sidecar](docs/embedded.md) and point `pythonCommand` at its interpreter. Keep the existing data directory and embedding configuration.

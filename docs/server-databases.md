@@ -1,0 +1,99 @@
+# 服务端数据库配置
+
+AIM 默认使用 SQLite 和 LanceDB。下列组合支持把平台元数据与引擎关系表都放在服务端，原件、解析文件和工作目录仍需持久存储。一个 API 实例选择一行。并行部署时，每个实例使用自己的库、目录和端口。
+
+| 组合 | 平台元数据 | 引擎关系表 | 文本与图片向量 | API 依赖组 |
+| --- | --- | --- | --- | --- |
+| 达梦 | 独立元数据模式 | 独立引擎模式 | 本地 LanceDB | `dm` |
+| openGauss | 独立 PG 兼容库 | 另一 PG 兼容库 | 本地 LanceDB | `opengauss` |
+| OceanBase | MySQL 租户内的元数据库 | 同租户内的引擎库 | 引擎库的原生向量表 | `mysql` |
+
+每套产品版本都需要自己的一对库。先使用空库和空目录试用。改配置不会迁移原有数据。保留原模型、兼容的输入版本以及索引维度，才能复用已有向量。
+
+## 安装
+
+在 `apps/api` 运行 `uv sync --frozen --python 3.12 --extra dm --extra opengauss --extra mysql` 可同时安装三套驱动。只安装一套时保留对应的 `--extra`。开发环境同时加 `--extra dev`。再次同步时带上仍要使用的全部依赖组。使用 API Dockerfile 构建时，构建参数 `SAG_API_EXTRAS` 接受以逗号分隔的组名。
+
+先按[开发环境说明](../CONTRIBUTING.md#environment)准备依赖。开发分支的 `uv.lock` 锁定引擎源码提交及其 SHA-256。安装时需能访问该源码归档和 Python 包源。达梦需要适用于当前系统和 Python 的原生驱动，安装第三方组件前按实际用途核对许可。
+
+在精简版 Linux 系统中，达梦驱动可能在导入成功后首次连接时报 `-70089`。请核对动态链接器能否找到 `libcrypto.so` 和 `libssl.so`。本项目的 Debian API 镜像在启用 `dm` 时会安装 `libssl-dev` 以提供这两个链接。单独运行 API 或 DSH 内嵌引擎时也需要满足这一条件。
+
+## API 配置
+
+将下列一组变量放在 API 进程的私有环境或工作目录的 `.env`。值均为示例，请替换主机、账户、端口和口令。URL 中的用户名和口令须按 URL 编码，例如 `@` 写成 `%40`。单独的密码变量使用原值。不要把口令提交到仓库或放进前端变量。
+
+常规 API 还要指定独立的 `SAG_DATA_DIR`、`SAG_UPLOAD_DIR` 和 `SAG_SECRET_KEY`。面向多人使用时配置 `SAG_AUTH_MODE=password`。独立版本由启动器管理目录和实例密钥。容器内的 `127.0.0.1` 指向容器本身，连接同网络的数据库时改用其服务名。
+
+### 达梦 DM8 和 LanceDB
+
+使用区分大小写、UTF-8 的实例和两个独立普通用户。用户要能连接和管理自己模式内的表、索引、序列等对象。连接时会检查当前模式。未指定引擎模式时使用引擎用户名。通用 TLS 变量不适用于达梦，请使用达梦客户端的 SSL 配置。
+
+```dotenv
+SAG_DATABASE_URL=dm+dmAsync://AIM_META:replace_me@127.0.0.1:5236/AIM_META
+SAG_SAG_RELATIONAL_PROVIDER=dm
+SAG_SAG_DM_HOST=127.0.0.1
+SAG_SAG_DM_PORT=5236
+SAG_SAG_DM_USER=AIM_KB
+SAG_SAG_DM_PASSWORD=replace_me
+SAG_SAG_DM_DATABASE=AIM_KB
+SAG_SAG_VECTOR_PROVIDER=lancedb
+```
+
+### openGauss 和 LanceDB
+
+使用 openGauss 的 PG 兼容模式。创建两个 UTF-8 数据库，均在建库时设置 `DBCOMPATIBILITY = 'PG'`。为应用用户提供独立的可写默认模式。服务端类型或兼容模式不符时连接会失败。以下配置适用于 openGauss，未覆盖华为云 GaussDB 产品。
+
+```dotenv
+SAG_DATABASE_URL=opengauss+async_gaussdb://aim:replace_me@127.0.0.1:5432/aim_meta
+SAG_SAG_RELATIONAL_PROVIDER=opengauss
+SAG_SAG_OPENGAUSS_HOST=127.0.0.1
+SAG_SAG_OPENGAUSS_PORT=5432
+SAG_SAG_OPENGAUSS_USER=aim
+SAG_SAG_OPENGAUSS_PASSWORD=replace_me
+SAG_SAG_OPENGAUSS_DATABASE=aim_kb
+SAG_SAG_VECTOR_PROVIDER=lancedb
+```
+
+### OceanBase CE 和原生向量
+
+使用 MySQL 模式租户，两个数据库均使用 `utf8mb4` 和 `utf8mb4_bin`。向量默认沿用引擎关系库连接。为获得完整混合检索能力，请使用支持 NGRAM(2) 全文索引和 `LOB_INROW_THRESHOLD=16384` 的版本。引擎会检查 OceanBase 版本和七个全文索引。详见[能力检查与备份](engine-backends.md#中文)。
+
+```dotenv
+SAG_DATABASE_URL=oceanbase+aiomysql://aim%40tenant:replace_me@127.0.0.1:2881/aim_meta
+SAG_SAG_RELATIONAL_PROVIDER=oceanbase
+SAG_SAG_OCEANBASE_HOST=127.0.0.1
+SAG_SAG_OCEANBASE_PORT=2881
+SAG_SAG_OCEANBASE_USER=aim@tenant
+SAG_SAG_OCEANBASE_PASSWORD=replace_me
+SAG_SAG_OCEANBASE_DATABASE=aim_kb
+SAG_SAG_VECTOR_PROVIDER=oceanbase
+SAG_SAG_OCEANBASE_VECTOR_INDEX_TYPE=exact
+```
+
+- 小规格试用可选 `exact`，用原生向量列做精确余弦检索并跳过 HNSW 建索引。默认值 `hnsw` 用于资源足够的租户。带发布范围等过滤条件时仍使用精确计算。切换参数会保留已有索引。
+- 新建向量表会为事件、实体编号建立前缀索引，比较时检查完整编号。旧表的物理布局不变。要使用新布局，请在独立目标中重建向量。全量重建还需要创建和清理 `aim_vectors_*` 世代库的权限，并为新旧世代同时保留空间。
+- 跨多个信源检索时，`SAG_SEARCH_SOURCE_CONCURRENCY` 控制同时查询的信源数量，默认值为 4。经常同时检索 5 个信源时，可以对比 4 和 5，避免多等一轮。先核对连接池、租户负载和可用内存。在相同查询集上比较中位数、P95、超时和结果顺序，无需调低召回数量。
+- 首次创建表和索引可能需要数分钟。核对 `GET /api/v1/system/capabilities` 中的 `search_strategies` 和 `search_strategies_disabled`。JEV 还需要当前版本启用该功能并配置可用的精排服务。评测时核对实际执行的策略和回退状态。
+
+openGauss 和 OceanBase 的元数据库与引擎连接分别设置 TLS。按目标替换证书路径，并使用与证书匹配的主机名。可选配置示例为 `SAG_DATABASE_TLS={"mode":"verify-full","ca_file":"/etc/aim/meta-ca.pem"}`。引擎使用对应的 `SAG_SAG_OPENGAUSS_TLS` 或 `SAG_SAG_OCEANBASE_TLS`。独立部署 OceanBase 向量库时，另见[分离连接选项](engine-backends.md#settings)。
+
+## 独立版本
+
+在仓库根目录运行开发启动器，显式传入 `--server-storage`。每个后端使用不同的 `--data-home`，启动器会在其下追加版本 ID。省略该路径时服务端模式默认在 `.data/server-editions`，本地模式在 `.data/editions`。
+
+以版本 `b` 为例，在新的空目录 `D:/aim-trial/dm/b` 下创建两个独立的 UTF-8 文件。第一个是 `.edition`，内容仅为 `b`。第二个是 `.env`，包含上面的达梦配置和本版模型设置。不要使用已有本地库目录。准备好 Web 依赖后运行
+
+```powershell
+node scripts/edition.mjs dev b --server-storage --data-home D:/aim-trial/dm --api-port 18201 --web-port 18301
+```
+
+可以附加 `--dsh` 或 `--desktop` 使用对应的开发客户端。通过启动器调用 `env`、`aimkb` 或 `dsh-kg` 时传入相同的版本、目录和端口。启动器清除继承的数据库设置，API 从本版 `.env` 读取凭据。开发启动器使用源码环境中的可选驱动。默认分发的桌面安装包仍使用本地配置。
+
+首次启动会在目录写入 `.server-storage`，并在两套空库中记录目录标识、版本和用途。独立版本拒绝接管已有业务表但缺少标记的数据库，也会拒绝跨版本、跨用途或混用本地库。OceanBase 的基础向量和引擎关系表须使用同一连接目标。后续启动保留目录标记，勿复制同一目录并同时运行多个写入实例。
+
+## 验证与切换
+
+1. 在隔离的新实例中创建信源，导入带中文、图片和引用的样本。检查任务完成状态、权限、向量维度、图谱、命中片段、原文定位、重启后读取和删除。对启用 PCD 的版本再验证精确条件、排序、分页和引用。
+2. 使用受支持的导出、导入流程复制信源。复用向量时也要保证嵌入服务可用，导入后会发起一次测试检索。对需要保留的用户、历史对话、任务和系统配置逐项核对。知识包只覆盖其声明的内容。存储切换不会自动复制这些平台记录。
+3. 切换前暂停写入，同步备份平台元数据、引擎关系表、向量和图片索引的全部世代、原件、工作目录、标记和私有配置。先在副本中演练恢复。回滚时停止新服务，恢复同一时间点的整套数据、配置、依赖和代码。
+4. 集成测试仅指向可丢弃的回环地址。平台测试读取 `SAG_E2E_METADATA_URL`。引擎测试读取 `SAG_E2E_ENGINE_BACKENDS`（单选 `dm`、`opengauss` 或 `oceanbase`）、`SAG_E2E_ENGINE_DATABASE`、`SAG_E2E_ENGINE_USER`、`SAG_E2E_ENGINE_PASSWORD` 和对应的 `SAG_E2E_DM_PORT`、`SAG_E2E_OPENGAUSS_PORT` 或 `SAG_E2E_OCEANBASE_PORT`。在 `apps/api` 运行 `uv run --no-sync python -m pytest -q tests/integration/test_metadata_backends.py tests/integration/test_engine_backends.py`。测试会创建对象并写入、删除测试记录。

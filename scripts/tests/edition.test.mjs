@@ -40,6 +40,24 @@ test("one profile selects each origin, storage directory and local client", () =
   assert.deepEqual(editionPlan("a"), plans[1]);
 });
 
+test("server storage gets an isolated root and private configuration only in the API", () => {
+  const local = editionPlan("b");
+  const server = editionPlan("b", { "server-storage": true });
+  assert.notEqual(server.root, local.root);
+  assert.equal(server.root, path.resolve(path.dirname(script), "../.data/server-editions/b"));
+  assert.equal(server.apiEnv.SAG_EDITION_SERVER_STORAGE, "true");
+  assert.equal(local.apiEnv.SAG_EDITION_SERVER_STORAGE, "false");
+  assert.equal(local.apiEnv.SAG_DATABASE_URL, "sqlite+aiosqlite:///./sag.db");
+  const inherited = { SAG_DATABASE_URL: "foreign", SAG_SAG_DM_PASSWORD: "secret" };
+  for (const values of [server.apiEnv, server.clientEnv, server.webEnv]) {
+    const env = childEnv(values, inherited);
+    assert.equal(env.SAG_DATABASE_URL, undefined);
+    assert.equal(env.SAG_SAG_DM_PASSWORD, undefined);
+  }
+  assert.equal(server.clientEnv.SAG_EDITION_SERVER_STORAGE, undefined);
+  assert.equal(server.webEnv.SAG_EDITION_SERVER_STORAGE, undefined);
+});
+
 test("desktop and plugins use the selected public configuration and the same edition root", async () => {
   const plans = ["default", "a", "b"].map(id => editionPlan(id, { desktop: true, dsh: true }));
   assert.deepEqual(plans.map(plan => plan.id), ["default", "a", "b"]);
