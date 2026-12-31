@@ -16,7 +16,9 @@ const source = `[[1] 《指南》第一章](${first})`
 function request(name = 'kg_search', hrefs = [first, second]): GenerateOptions {
   const id = ToolCallId('call')
   const source = { provider: 'local', model: 'test' }
-  const text = hrefs.map(citationHref => renderCitation({ citationHref })).join('\n')
+  const text = name === 'kg_search_pcd'
+    ? JSON.stringify({ hits: hrefs.map((citation_href, i) => ({ citation_href, code: 'PCD-T1-B', page: 1, row_no: i + 4 })) })
+    : hrefs.map(citationHref => renderCitation({ citationHref })).join('\n')
   return {
     ...source, sessionId: SessionId('test'),
     messages: [
@@ -46,12 +48,37 @@ async function settle(text: string, options = request(), figures?: AnswerFigures
 }
 
 describe('KG citation links in a settled answer', () => {
+  it('repairs spaced PCD destinations in tables and sources without appending fallback rows', async () => {
+    const options = request('kg_search_pcd')
+    const expected = `| 原页 |\r\n| --- |\r\n| ${inline}[[2]](${second}) |\r\n\r\n- ${source}\r\n- [[2] 第 5 行](${second})`
+    const broken = expected.replaceAll('](./', '](. /')
+    expect(await settle(broken, options)).toBe(expected)
+    expect(await settle(expected, options)).toBe(expected)
+  })
+
+  it('uses the repaired target to complete repeated markers and leaves unavailable destinations alone', async () => {
+    const broken = source.replace('./', '. /')
+    const input = `正文 [1]\n\n- ${broken}`
+    expect(await settle(input, request('kg_read', [first]))).toBe(`正文 ${inline}\n\n- ${source}`)
+    for (const options of [request('kg_search', [second]), request('unrelated'), { ...request(), messages: [] }]) {
+      expect(await settle(input, options)).toBe(input)
+    }
+  })
+
+  it('does not rewrite quoted examples, code, math, images, bare paths or modified targets', async () => {
+    const path = first.replace('./', '. /')
+    const broken = `[原页](${path})`
+    const examples = [
+      `> ${broken}`, '`' + broken + '`', '```md\n' + broken + '\n```',
+      `$${broken}$`, `!${broken}`, `\\${broken}`, path, `[原页](${path}?view=pdf)`,
+    ].join('\n\n')
+    expect(await settle(`${examples}\n\n${broken}`)).toBe(`${examples}\n\n[原页](${first})`)
+  })
+
   it('adds current PCD examples only to a final answer without references', async () => {
     const options = request('kg_search_pcd')
     const result = options.messages[1]!
     if (result.role !== 'tool') throw new Error('expected tool result')
-    const hits = [first, second].map((citation_href, i) => ({ citation_href, code: 'PCD-T1-B', page: 1, row_no: i + 4 }))
-    options.messages[1] = { ...result, content: [{ type: 'text', text: JSON.stringify({ hits }) }] }
     const answer = await settle('共 12 行工况。', options)
     expect(answer).toContain(`[PCD-T1-B · 第 1 页 · 工况 4](${first})`)
     expect(answer).toContain(`[PCD-T1-B · 第 1 页 · 工况 5](${second})`)
