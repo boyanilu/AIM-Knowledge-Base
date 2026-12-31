@@ -33,7 +33,13 @@ _shared_query: ContextVar[_SharedQuery | None] = ContextVar("shared_query_embedd
 @contextmanager
 def share_query_embedding(query: str, *, enabled: bool):
     """Share a successful embedding only between sibling searches in this call."""
-    snapshot = _query_snapshot()
+    # The request captures its snapshot before the text and event readers
+    # enter query scope. Only generate() in that same query scope may reuse it.
+    snapshot = operation.get()
+    parent = _shared_query.get()
+    if enabled and parent is not None and parent.snapshot is snapshot and parent.text == query:
+        yield
+        return
     group = _SharedQuery(query, snapshot) if enabled and snapshot is not None else None
     token = _shared_query.set(group)
     try:

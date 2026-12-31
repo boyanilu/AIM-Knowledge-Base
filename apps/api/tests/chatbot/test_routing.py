@@ -229,6 +229,55 @@ async def test_fast_search_shares_one_vector_per_adapter_and_call(isolate):
     assert [client.generate.await_count for client in clients] == [2, 2]
 
 
+@pytest.mark.parametrize(("strategy", "calls"), [("multi_es_fast", 1), ("multi", 3)])
+async def test_global_search_shares_only_fast_chunk_and_event_embeddings(isolate, monkeypatch, strategy, calls):
+    from sag_api.api.v1 import search as search_api
+    from sag_api.sag.dto import SearchOutcome
+    from sag_api.schemas.search import GlobalSearchRequest
+
+    client = SimpleNamespace(generate=AsyncMock(return_value=[1, 2, 3]))
+    adapter = ScopedAdapter(client, "embedding")
+
+    @rt.query_operation
+    async def chunk(source_id, query, **kwargs):
+        assert await adapter.generate(query) == [1, 2, 3]
+        return SearchOutcome(query=query, sections=[])
+
+    access = SimpleNamespace(
+        settings=isolate.stock, effective_search_strategy=AsyncMock(return_value=strategy), search=chunk,
+    )
+    reader = SearchReader(access)
+    sources = [SimpleNamespace(sag_source_config_id=str(i)) for i in range(2)]
+
+    async def retrieve(manager, selected, query, **options):
+        targets = [(s.sag_source_config_id, s) for s in selected]
+        return await reader.search_many(targets, query, strategy=options["strategy"])
+
+    @rt.query_operation
+    async def events(manager, query, selected, **kwargs):
+        assert await adapter.generate(query) == [1, 2, 3]
+        return {}
+
+    monkeypatch.setattr(search_api, "retrieve_relevant_sections", retrieve)
+    monkeypatch.setattr(search_api, "recall_event_scores", events)
+    body = GlobalSearchRequest(query="title", strategy=strategy)
+    async with isolate.scope():
+        for _ in range(2):
+            outcome, _, _ = await search_api._retrieve_search_evidence(access, sources, body)
+            assert not outcome.stats.get("partial")
+    assert client.generate.await_count == 2 * calls
+
+
+async def test_request_embedding_is_unavailable_to_durable_operations(isolate):
+    client = SimpleNamespace(generate=AsyncMock(side_effect=[[1, 0], [0, 1]]))
+    adapter = ScopedAdapter(client, "embedding")
+    async with isolate.scope():
+        with share_query_embedding("q", enabled=True):
+            async with isolate.scope(query=True):
+                assert await adapter.generate("q") == [1, 0]
+            assert await adapter.generate("q") == [0, 1]
+
+
 async def test_shared_embedding_respects_text_snapshot_and_vector_generation(isolate):
     configure(isolate)
     original = SimpleNamespace(generate=AsyncMock(return_value=[1, 0, 0]))

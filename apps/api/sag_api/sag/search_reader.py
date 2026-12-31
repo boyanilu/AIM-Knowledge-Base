@@ -359,7 +359,7 @@ class SearchReader:
                     log.warning("fan-out 检索失败 %s：%s", scid, getattr(e, "message", None) or e)
                     return e
 
-        with share_query_embedding(query, enabled=strategy == "multi_es_fast" and len(targets) > 1):
+        with share_query_embedding(query, enabled=strategy == "multi_es_fast"):
             tasks = [asyncio.create_task(_one(scid, src)) for scid, src in targets]
             try:
                 results = await asyncio.gather(*tasks)
