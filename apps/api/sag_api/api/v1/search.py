@@ -320,7 +320,7 @@ async def _retrieve_search_evidence(
         event_scores = event_scores_from_evidence(outcome.sections)
         is_jev = True
     else:
-        with share_query_embedding(body.query, enabled=strategy == "multi_es_fast"):
+        with share_query_embedding(body.query, enabled=strategy in {"vector", "multi_es_fast"}):
             outcome, event_scores = await asyncio.gather(
                 retrieval,
                 recall_event_scores(
