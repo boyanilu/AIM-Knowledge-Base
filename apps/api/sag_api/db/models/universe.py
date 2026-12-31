@@ -5,17 +5,15 @@ from datetime import datetime
 from sqlalchemy import (
     JSON,
     Boolean,
-    Float,
     ForeignKey,
     Index,
     Integer,
     String,
-    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sag_api.db.base import Base, IDMixin, TimestampMixin, UTCDateTime
+from sag_api.db.base import Base, CoordinateJSON, Float64, IDMixin, LongText, TimestampMixin, UTCDateTime
 
 
 class UniverseOverview(IDMixin, TimestampMixin, Base):
@@ -38,10 +36,10 @@ class UniverseOverview(IDMixin, TimestampMixin, Base):
     entity_count: Mapped[int] = mapped_column(Integer, default=0)
     node_count: Mapped[int] = mapped_column(Integer, default=0)
     relation_count: Mapped[int] = mapped_column(Integer, default=0)
-    bounds: Mapped[dict] = mapped_column("bounds_json", JSON, default=dict)
+    bounds: Mapped[dict] = mapped_column("bounds_json", CoordinateJSON, default=dict)
     schema_version: Mapped[int] = mapped_column(Integer, default=2)
     as_of: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
-    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(LongText, nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
@@ -73,19 +71,19 @@ class UniversePartition(IDMixin, TimestampMixin, Base):
     kind: Mapped[str] = mapped_column(String(16))
     key: Mapped[str] = mapped_column(String(160))
     label: Mapped[str] = mapped_column(String(200))
-    x: Mapped[float] = mapped_column(Float)
-    y: Mapped[float] = mapped_column(Float)
-    z: Mapped[float] = mapped_column(Float, default=0.0)
-    radius: Mapped[float] = mapped_column(Float, default=120.0)
+    x: Mapped[float] = mapped_column(Float64)
+    y: Mapped[float] = mapped_column(Float64)
+    z: Mapped[float] = mapped_column(Float64, default=0.0)
+    radius: Mapped[float] = mapped_column(Float64, default=120.0)
     node_count: Mapped[int] = mapped_column(Integer, default=0)
     event_count: Mapped[int] = mapped_column(Integer, default=0)
     entity_count: Mapped[int] = mapped_column(Integer, default=0)
     relation_count: Mapped[int] = mapped_column(Integer, default=0)
-    density: Mapped[float] = mapped_column(Float, default=0.0)
+    density: Mapped[float] = mapped_column(Float64, default=0.0)
     seed: Mapped[int] = mapped_column(Integer, default=0)
     time_range: Mapped[dict] = mapped_column("time_range_json", JSON, default=dict)
     time_buckets: Mapped[list] = mapped_column("time_buckets_json", JSON, default=list)
-    importance: Mapped[float] = mapped_column(Float, default=0.0)
+    importance: Mapped[float] = mapped_column(Float64, default=0.0)
 
 
 class UniverseDirtySource(IDMixin, TimestampMixin, Base):
@@ -126,11 +124,11 @@ class ExplorationStep(IDMixin, TimestampMixin, Base):
     session_id: Mapped[str] = mapped_column(
         ForeignKey("exploration_sessions.id", ondelete="CASCADE"), index=True
     )
-    query: Mapped[str] = mapped_column(Text)
-    summary: Mapped[str] = mapped_column(Text, default="")
+    query: Mapped[str] = mapped_column(LongText)
+    summary: Mapped[str] = mapped_column(LongText, default="")
     source_ids: Mapped[list] = mapped_column("source_ids_json", JSON, default=list)
     event_refs: Mapped[list] = mapped_column("event_refs_json", JSON, default=list)
     entity_refs: Mapped[list] = mapped_column("entity_refs_json", JSON, default=list)
     relation_refs: Mapped[list] = mapped_column("relation_refs_json", JSON, default=list)
     evidence_refs: Mapped[list] = mapped_column("evidence_refs_json", JSON, default=list)
-    camera: Mapped[dict] = mapped_column("camera_json", JSON, default=dict)
+    camera: Mapped[dict] = mapped_column("camera_json", CoordinateJSON, default=dict)

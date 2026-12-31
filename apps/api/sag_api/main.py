@@ -45,8 +45,7 @@ async def lifespan(app: FastAPI):
             yield
 
 
-@asynccontextmanager
-async def _runtime(app: FastAPI):
+async def _prepare_storage(app: FastAPI):
     configure_logging("DEBUG" if settings.debug else "INFO")
     if settings.environment == "prod" and settings.secret_key in _INSECURE_SECRETS:
         raise RuntimeError(
@@ -56,6 +55,15 @@ async def _runtime(app: FastAPI):
     os.makedirs(settings.data_dir, exist_ok=True)
     long_path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
 
+    if (
+        not settings.database_url.startswith("sqlite")
+        or settings.sag_relational_provider in {"dm", "opengauss", "oceanbase", "mysql"}
+        or settings.sag_vector_provider == "oceanbase"
+    ):
+        from sag_api.core.db import engine
+        from sag_api.sag.edition_storage import check_server_storage
+
+        await check_server_storage(settings, engine)
     await init_db()
     if settings.edition is not None:
         from sqlalchemy import select
@@ -86,10 +94,18 @@ async def _runtime(app: FastAPI):
         log.warning("DSH 本机连接文件刷新失败：%s", error)
 
     # [storage-bootstrap] 旧数据确认重建与现有数据目录启动；保留活动目录解析
-    storage_bootstrap = bind_storage_bootstrap(app, settings, SessionLocal)
-    storage_status = await storage_bootstrap.inspect()
+    return bind_storage_bootstrap(app, settings, SessionLocal)
 
+
+@asynccontextmanager
+async def _runtime(app: FastAPI):
+    # The ownership check opens the metadata pool before migrations. Close it
+    # on failed startup too, while the asyncio loop is still running.
+    cleanups = [dispose_db]
     try:
+        storage_bootstrap = await _prepare_storage(app)
+        cleanups[:0] = [storage_bootstrap.wait, storage_bootstrap.stop_runtime]
+        storage_status = await storage_bootstrap.inspect()
         if storage_status.runtime_ready:
             await storage_bootstrap.install_runtime()
         else:
@@ -97,11 +113,7 @@ async def _runtime(app: FastAPI):
         yield
     finally:
         failures: list[BaseException] = []
-        for cleanup in (
-            storage_bootstrap.wait,  # [storage-bootstrap]
-            storage_bootstrap.stop_runtime,  # [storage-bootstrap]
-            dispose_db,
-        ):
+        for cleanup in cleanups:
             try:
                 await cleanup()
             except BaseException as error:

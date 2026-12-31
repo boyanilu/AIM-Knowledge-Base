@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from sqlalchemy import JSON, Boolean, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Integer, String
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sag_api.db.base import Base, IDMixin, TimestampMixin
+from sag_api.db.base import Base, IDMixin, LongText, TimestampMixin
 from sag_api.enums import ConnectorKind, SourceStatus, SourceType
 
 
@@ -15,7 +15,7 @@ class Source(IDMixin, TimestampMixin, Base):
     __tablename__ = "sources"
 
     name: Mapped[str] = mapped_column(String(200))
-    description: Mapped[str] = mapped_column(Text, default="")
+    description: Mapped[str] = mapped_column(LongText, default="")
     source_type: Mapped[SourceType] = mapped_column(
         SAEnum(SourceType, native_enum=False, length=16), default=SourceType.DOCUMENT
     )

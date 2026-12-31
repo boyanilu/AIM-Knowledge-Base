@@ -14,8 +14,8 @@ resolution-markers = [
 
 [[package]]
 name = "aimlab-sag"
-version = "0.1.2"
-source = { registry = "https://pypi.org/simple" }
+version = "0.1.3"
+source = { url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/e852159eb40c0e230da46912ec361a230983fb1e.tar.gz" }
 dependencies = [
     { name = "aiohttp" },
     { name = "aiosqlite" },
@@ -35,12 +35,16 @@ dependencies = [
     { name = "tokenizers" },
     { name = "tzdata" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ec/3b/1b1e02dfc030f8148f8bd5cb36b2fb443b34764245c46738640393b0e4b6/aimlab_sag-0.1.2.tar.gz", hash = "sha256:4d6a593fde1e74491f0445cd62d7359f375bed379c7345287dd523ca8244ff0c", size = 4023156, upload-time = "2026-12-30T23:55:02.255Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/59/c0/7778c91d8f4553e93bdc7f80ca7ae61b6f1b4c55d2f3dcd4f6c1ea8b7ee9/aimlab_sag-0.1.2-py3-none-any.whl", hash = "sha256:e4b2e9dcae03e91db40882c00df9d4125301aee6f78d0a8228b3aee303123b76", size = 3482368, upload-time = "2026-12-30T23:55:00.461Z" },
-]
+sdist = { hash = "sha256:7b366f290bbc71b5e7605559a06c7614692e4f6d5fa02f4ba26c89ba841d7cd5" }
 
 [package.optional-dependencies]
+dm = [
+    { name = "async-timeout" },
+    { name = "dmasync" },
+    { name = "dmpython" },
+    { name = "dmsqlalchemy" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
+]
 es = [
     { name = "elasticsearch" },
 ]
@@ -49,10 +53,86 @@ mysql = [
     { name = "cryptography" },
     { name = "pymysql" },
 ]
+opengauss = [
+    { name = "async-gaussdb" },
+]
 postgres = [
     { name = "asyncpg" },
     { name = "psycopg2-binary" },
 ]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", specifier = ">=3.14.3" },
+    { name = "aiomysql", marker = "extra == 'all'", specifier = ">=0.2" },
+    { name = "aiomysql", marker = "extra == 'dev'", specifier = ">=0.2" },
+    { name = "aiomysql", marker = "extra == 'mysql'", specifier = ">=0.2" },
+    { name = "aiosqlite", specifier = ">=0.19" },
+    { name = "async-gaussdb", marker = "extra == 'opengauss'", specifier = ">=0.30.4,<0.31" },
+    { name = "async-timeout", marker = "extra == 'dm'", specifier = ">=4,<6" },
+    { name = "asyncpg", marker = "extra == 'all'", specifier = ">=0.29" },
+    { name = "asyncpg", marker = "extra == 'dev'", specifier = ">=0.29" },
+    { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.29" },
+    { name = "cryptography", marker = "extra == 'all'", specifier = ">=50" },
+    { name = "cryptography", marker = "extra == 'dev'", specifier = ">=50" },
+    { name = "cryptography", marker = "extra == 'mysql'", specifier = ">=50" },
+    { name = "dashscope", marker = "extra == 'all'", specifier = ">=2.1.2,<3" },
+    { name = "dashscope", marker = "extra == 'dev'", specifier = ">=2.1.2,<3" },
+    { name = "dashscope", marker = "extra == 'multimodal'", specifier = ">=2.1.2,<3" },
+    { name = "dmasync", marker = "extra == 'dm'", specifier = "==1.0.0" },
+    { name = "dmpython", marker = "extra == 'dm'", specifier = ">=2.6.1,<3" },
+    { name = "dmsqlalchemy", marker = "extra == 'dm'", specifier = "==2.0.12" },
+    { name = "elasticsearch", marker = "extra == 'all'", specifier = ">=8,<9" },
+    { name = "elasticsearch", marker = "extra == 'dev'", specifier = ">=8,<9" },
+    { name = "elasticsearch", marker = "extra == 'es'", specifier = ">=8,<9" },
+    { name = "filelock", specifier = ">=3.16,<4" },
+    { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28,<1" },
+    { name = "json-repair", specifier = ">=0.58" },
+    { name = "jsonschema", specifier = ">=4" },
+    { name = "lancedb", specifier = ">=0.34" },
+    { name = "litellm", marker = "extra == 'all'", specifier = ">=1.40,<2" },
+    { name = "litellm", marker = "extra == 'litellm'", specifier = ">=1.40,<2" },
+    { name = "markitdown", extras = ["xlsx"], marker = "extra == 'all'", specifier = ">=0.1.5,<0.2" },
+    { name = "markitdown", extras = ["xlsx"], marker = "extra == 'dev'", specifier = ">=0.1.5,<0.2" },
+    { name = "markitdown", extras = ["xlsx"], marker = "extra == 'tables'", specifier = ">=0.1.5,<0.2" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = "==2.4.1" },
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "openai", specifier = ">=1.55.3" },
+    { name = "openpyxl", marker = "extra == 'all'", specifier = ">=3.1.5,<4" },
+    { name = "openpyxl", marker = "extra == 'dev'", specifier = ">=3.1.5,<4" },
+    { name = "openpyxl", marker = "extra == 'tables'", specifier = ">=3.1.5,<4" },
+    { name = "packaging", marker = "extra == 'dev'", specifier = ">=23" },
+    { name = "pandas", marker = "extra == 'all'", specifier = ">=2.2,<3" },
+    { name = "pandas", marker = "extra == 'dev'", specifier = ">=2.2,<3" },
+    { name = "pandas", marker = "extra == 'tables'", specifier = ">=2.2,<3" },
+    { name = "pillow", specifier = ">=10" },
+    { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=3.6" },
+    { name = "psycopg2-binary", marker = "extra == 'all'", specifier = ">=2.9" },
+    { name = "psycopg2-binary", marker = "extra == 'dev'", specifier = ">=2.9" },
+    { name = "psycopg2-binary", marker = "extra == 'postgres'", specifier = ">=2.9" },
+    { name = "pydantic", specifier = ">=2.5" },
+    { name = "pydantic-settings", specifier = ">=2.6" },
+    { name = "pymysql", marker = "extra == 'all'", specifier = ">=1.1" },
+    { name = "pymysql", marker = "extra == 'dev'", specifier = ">=1.1" },
+    { name = "pymysql", marker = "extra == 'mysql'", specifier = ">=1.1" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7" },
+    { name = "pyyaml", specifier = ">=6" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = "==0.16.4" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.16" },
+    { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'dm'", specifier = ">=2.0.23,<2.1" },
+    { name = "sumy", extras = ["chinese"], marker = "extra == 'all'", specifier = ">=0.12,<0.13" },
+    { name = "sumy", extras = ["chinese"], marker = "extra == 'dev'", specifier = ">=0.12,<0.13" },
+    { name = "sumy", extras = ["chinese"], marker = "extra == 'summary'", specifier = ">=0.12,<0.13" },
+    { name = "tiktoken", specifier = ">=0.5" },
+    { name = "tokenizers", specifier = ">=0.22,<1" },
+    { name = "tzdata" },
+    { name = "xlrd", marker = "extra == 'all'", specifier = ">=2.0.2,<3" },
+    { name = "xlrd", marker = "extra == 'dev'", specifier = ">=2.0.2,<3" },
+    { name = "xlrd", marker = "extra == 'tables'", specifier = ">=2.0.2,<3" },
+]
+provides-extras = ["all", "dev", "dm", "es", "litellm", "multimodal", "mysql", "opengauss", "postgres", "summary", "tables"]
 
 [[package]]
 name = "aiohappyeyeballs"
@@ -267,6 +347,47 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/3b/72/5562aabb8dd7181e8e860622a38bea08d17842b99ecd4c91f84ac95251b0/anyio-4.14.1.tar.gz", hash = "sha256:8d648a3544c1a700e3ff78615cd679e4c5c3f149904287e73687b2596963629e", size = 254831, upload-time = "2026-06-24T20:56:06.017Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b0/7b/90df4a0a816d98d6ea26f559d87836d494a2cf1fcf063be67df50a7bcc30/anyio-4.14.1-py3-none-any.whl", hash = "sha256:4e5533c5b8ff0a24f5d7a176cbe6877129cd183893f66b537f8f227d10527d72", size = 124875, upload-time = "2026-06-24T20:56:04.413Z" },
+]
+
+[[package]]
+name = "async-gaussdb"
+version = "0.30.4"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a1/fe/9d90e68b217a4a1b94f4de1cd84d4f35bf98512c28bed401fd5359f3e9c8/async_gaussdb-0.30.4.tar.gz", hash = "sha256:8f11572019c1948bb9e2ee5d0454876f1d46997662d4fcb2ffcc855ee748c728", size = 997818, upload-time = "2025-12-11T04:30:24.93Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/14/23/7803449868801cdb3d0abfe4a2506eebded8ccf90a125f56f3ab027fb465/async_gaussdb-0.30.4-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:bc70c4289097c691794c51ea68649e7ced5c2ce186e6fec342d9969a30677861", size = 650968, upload-time = "2025-12-11T04:29:29.351Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/af/9fa56891e8b95a3d68fe8c8626a673757af1cce2d1ef3eef34d352996476/async_gaussdb-0.30.4-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:734aed9051cdbbd8b31265644ff882ac88bf27803d484b67e01efe972f7f0b9b", size = 632292, upload-time = "2025-12-11T04:29:30.373Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/8b/b6b30a1ba8b866f1b31fe806fc0ff00031f55b4e09beead466b9ae658961/async_gaussdb-0.30.4-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:63a2c79d35fa2e1e48387c91f54ac218eba85adc5927ace0f1f104f570671ec5", size = 2967492, upload-time = "2025-12-11T04:29:31.455Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/b8/23b9b15c91a9e18d89ad0d928c66353133c27da1824ec2fedc7aadef5ff4/async_gaussdb-0.30.4-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:f459aada4c37a24f796e802d8fe41142b7191eec64914e964e6fbb878eea826b", size = 2982701, upload-time = "2025-12-11T04:29:33.236Z" },
+    { url = "https://files.pythonhosted.org/packages/55/0a/f1ba1eb8614ffbc2205a4cd3a0e1f0128ff193e9f27911efdb9bdc9e0e24/async_gaussdb-0.30.4-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:31235fac1a2f170092cb64ddeb841f6d9f12f30915a62caababc7a1cc06055b6", size = 2877309, upload-time = "2025-12-11T04:29:34.465Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/84/fa7b3c8d28c088f276c14561055263b5a805aba8a43cce0c946494598a16/async_gaussdb-0.30.4-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:845e02da78cdc9babe92b7c840864aec64a60ba7aa8a30d7d2f5a9efa63e6758", size = 2969613, upload-time = "2025-12-11T04:29:35.633Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/15/8b66221edf824b3579bb34c180e00ed75253fffc46785831853cc2ce2efd/async_gaussdb-0.30.4-cp311-cp311-win32.whl", hash = "sha256:ba407fba081345fb9207cfd050397905177d37bc2614a32eeb4f427388d348fb", size = 515983, upload-time = "2025-12-11T04:29:37.11Z" },
+    { url = "https://files.pythonhosted.org/packages/57/63/cb65638a75b45cd563b51217fcd929ebb593c91e1d280e9268f5c0f01c26/async_gaussdb-0.30.4-cp311-cp311-win_amd64.whl", hash = "sha256:17a878875e2ca61832e6a9b4d038f08c235894429cbeca509a027445ba828e3e", size = 574421, upload-time = "2025-12-11T04:29:38.218Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/52/12fd64ef4d766f82bc117464e245e712150812a53c4eea14e68f0a2959e9/async_gaussdb-0.30.4-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:0e75d0b0e5b6ff94446e67fb81ffb999206243d99afff7d7c9cf3b473d266192", size = 643849, upload-time = "2025-12-11T04:29:39.379Z" },
+    { url = "https://files.pythonhosted.org/packages/51/b5/6fdbd4ec6bd159b5feb396ffd5b08f935180af9fc86b4191047a8738b809/async_gaussdb-0.30.4-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:867b47d468001907af1b1de7b5dc076e60da7bb72e3ef6e127feb2c16be31a75", size = 623624, upload-time = "2025-12-11T04:29:40.36Z" },
+    { url = "https://files.pythonhosted.org/packages/33/8c/bcf6e4fd207bfc9716242d4f11d7f24916f8dff534c0f1304f1d2979bc91/async_gaussdb-0.30.4-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:2a2ac226f7ff184cd77ae5cd8d6f389aaa2578cac722d14f48d6cbcd52069655", size = 3318807, upload-time = "2025-12-11T04:29:41.813Z" },
+    { url = "https://files.pythonhosted.org/packages/74/6d/aee0907d743be10d03a2c13e3d144c8bf8a9eda99573ac3ab9cdc792fd13/async_gaussdb-0.30.4-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:cab9753b08877b72772dc9887cfc1a19afa530a5bb1803e358ea28545d591915", size = 3377036, upload-time = "2025-12-11T04:29:43.418Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/f9/dd5f968d811755fa9d0287f628f42a25f5b64bcead1b6d7fb0c8aee53094/async_gaussdb-0.30.4-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:7b655de13dc1d28722065abbcbf0d0b7a22042f6b77308f3153fdccf1c811dcd", size = 3248341, upload-time = "2025-12-11T04:29:44.711Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/82/de6cc8225003794275fd36f7910894ad336ca9b5a24a6060adbc8ad3a17e/async_gaussdb-0.30.4-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:e1cbe01e1df80415792ae37741f40b6d42ca6e12052223ec372b3d3cd3f2fcce", size = 3387494, upload-time = "2025-12-11T04:29:46.85Z" },
+    { url = "https://files.pythonhosted.org/packages/89/3b/8a2187e6ab364753d98707d05a3f3548a1fe100566ad6d3c986f23fa2e8a/async_gaussdb-0.30.4-cp312-cp312-win32.whl", hash = "sha256:44028d5fecb1f912e0b65ed1f679c07d02d9b0d9fd629192283ee69b211a9fd7", size = 501802, upload-time = "2025-12-11T04:29:48.015Z" },
+    { url = "https://files.pythonhosted.org/packages/04/83/ce7eadc1c433bb4db34fa25b2971cc8d662723d7275b0a622bb5a48a56cf/async_gaussdb-0.30.4-cp312-cp312-win_amd64.whl", hash = "sha256:33167f03ffc1d9a42416eb26bfa116798566fceb60b196b44103d7f80e7cca81", size = 564466, upload-time = "2025-12-11T04:29:49.42Z" },
+    { url = "https://files.pythonhosted.org/packages/0f/05/b36725148c55f5d6b28d09745773b18f1f5fa19540744d1d0b5b90beaf7c/async_gaussdb-0.30.4-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:adf508e601bd5cab9545ea6b974769131e264a3142d59f5341663ac60e4e488e", size = 642846, upload-time = "2025-12-11T04:29:50.84Z" },
+    { url = "https://files.pythonhosted.org/packages/df/2e/12c2748413a9e76ce385ffe8a71ec36da70a3eef0456f193a97894a5cce7/async_gaussdb-0.30.4-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:db5ee373de60d3d471140662796651c2bb5d5241685f5f35a5c1eefabcd55d03", size = 622349, upload-time = "2025-12-11T04:29:52.288Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/b3/d5ec6f370c699bea2bb170a1617d7d13114156cff639593d3b36fad74602/async_gaussdb-0.30.4-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:6b6feebe028dc848fe25a9b2fc62d1e604e8f3714c69d33ef839371a857a8807", size = 3311335, upload-time = "2025-12-11T04:29:53.271Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/d8/467d6449327fbaaba1e587fb1d9b1b359b7617d4ce532d4ed2c334a4ea0a/async_gaussdb-0.30.4-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:a7d0151fa03de653a2e8b0c9d7e4f028f3c08c73135e80275149902f31e807d6", size = 3365779, upload-time = "2025-12-11T04:29:54.535Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/5a/0b085217af2e953903b2eef6045c1c7b34fb134ec564c289aa35260a7c0f/async_gaussdb-0.30.4-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:76adff12536f85703ac1d85a38dc4b79ed8618267352f089c71bb04de6d03694", size = 3233085, upload-time = "2025-12-11T04:29:56.066Z" },
+    { url = "https://files.pythonhosted.org/packages/59/6a/b0e9c2a1ccfe8c34f21d9d1409ddd2ee09387a2fd8f374f83361f410a8b6/async_gaussdb-0.30.4-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:73bbb85f3df126b43dea270df2c404e3d1aa15d080895abe3038e1457d972535", size = 3375732, upload-time = "2025-12-11T04:29:57.687Z" },
+    { url = "https://files.pythonhosted.org/packages/41/af/0ed04b7a99302ac1564d7183ed3c35c0b18924a302eb9299e45c4dd4c7f3/async_gaussdb-0.30.4-cp313-cp313-win32.whl", hash = "sha256:56f1b582fa75803a8006b79fbcf0b7f79b58b30068eae73d684cdbc84d97f01b", size = 501187, upload-time = "2025-12-11T04:30:00.768Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/26/317ad59f952b72fe800feed6d3e4759ad1adec1dbb61d55e33622c191aa7/async_gaussdb-0.30.4-cp313-cp313-win_amd64.whl", hash = "sha256:3c1f5dfc0aed0ea7f0e13aff966b5e9d8256ef25794da3ffc0170b5717a97605", size = 567024, upload-time = "2025-12-11T04:30:01.791Z" },
+]
+
+[[package]]
+name = "async-timeout"
+version = "5.0.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a5/ae/136395dfbfe00dfc94da3f3e136d0b13f394cba8f4841120e34226265780/async_timeout-5.0.1.tar.gz", hash = "sha256:d9321a7a3d5a6a5e187e824d2fa0793ce379a202935782d555d6e9d2735677d3", size = 9274, upload-time = "2024-11-06T16:41:39.6Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fe/ba/e2081de779ca30d473f21f5b30e0e737c438205440784c7dfc81efc2b029/async_timeout-5.0.1-py3-none-any.whl", hash = "sha256:39e3809566ff85354557ec2398b55e096c8364bacac9405a7a1fa429e77fe76c", size = 6233, upload-time = "2024-11-06T16:41:37.9Z" },
 ]
 
 [[package]]
@@ -823,6 +944,51 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/fc/f8/98eea607f65de6527f8a2e8885fc8015d3e6f5775df186e443e0964a11c3/distro-1.9.0.tar.gz", hash = "sha256:2fa77c6fd8940f116ee1d6b94a2f90b13b5ea8d019b98bc8bafdcabcdd9bdbed", size = 60722, upload-time = "2023-12-24T09:54:32.31Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/12/b3/231ffd4ab1fc9d679809f356cebee130ac7daa00d6d6f3206dd4fd137e9e/distro-1.9.0-py3-none-any.whl", hash = "sha256:7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2", size = 20277, upload-time = "2023-12-24T09:54:30.421Z" },
+]
+
+[[package]]
+name = "dmasync"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "dmpython" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/24/72/fc11c9e63e882d9c6cd40968f7af53258300ba4a5e46e3f578b03f6c1005/dmasync-1.0.0-py3-none-any.whl", hash = "sha256:d0cd63700cdf55a3029d9e693fe207b88a1dcd553231f29cf6ec9676d62e9897", size = 12322, upload-time = "2025-12-30T03:04:24.619Z" },
+]
+
+[[package]]
+name = "dmpython"
+version = "2.6.1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c6/34/5095feb96a0ab197e82e1c395efc0574e91bba8572830aeeda3e4ceb9079/dmpython-2.6.1-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:3b70c55a8773e3c461ffd3cdc55c5eff44c4cff3a978e10f52f439c734c4dd19", size = 11480453, upload-time = "2026-10-19T01:19:28.439Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/17/80392580af4d8d5a9c61d0b6e85ba37a7f7059013ae3933a0f762e928752/dmpython-2.6.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:03c21ea904193e932e522003d1f0868fa2d27ad452177c209b483958f42855d0", size = 11683144, upload-time = "2026-10-19T01:20:17.451Z" },
+    { url = "https://files.pythonhosted.org/packages/40/7e/4f07a3e29cbe01c6c509a74a80f718753e1038dfb00788f7b99e3beb0851/dmpython-2.6.1-cp311-cp311-manylinux_2_12_x86_64.manylinux2010_x86_64.whl", hash = "sha256:4e7a6f1a99b637c23662728e9ff60e0384e2bbfda4aecbe44ec9815de1df4742", size = 11687132, upload-time = "2026-10-19T01:20:56.949Z" },
+    { url = "https://files.pythonhosted.org/packages/67/19/6ce8d1f39bb849094f9f0f3184c7e4012f7686d2fa5acd8cd3bba4136233/dmpython-2.6.1-cp311-cp311-win_amd64.whl", hash = "sha256:2363b00f5df3fa5c1f07bca14eae5ba3dc4127e2b3bed1197cd61e1f5cc4fdb4", size = 9224345, upload-time = "2026-10-19T01:21:23.238Z" },
+    { url = "https://files.pythonhosted.org/packages/84/c9/b69f60dc452ef546ff8e73d655a8f8989ce36872a7860320f5cf0892a7f3/dmpython-2.6.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:4a0bceb097c437c92942b10b96c9202f1ecbbeeb7d47e3641869da73521bb51c", size = 11203824, upload-time = "2026-10-19T01:19:44.75Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/ff/3118daa18879a63ce4acaf36fd1e5789cd2a63eaca1d19e2744b8bf521eb/dmpython-2.6.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:13d93ea66a1d9a739599e3054f98de9abd1311476cb59d195658293b22c3ed03", size = 11343703, upload-time = "2026-10-19T01:22:03.404Z" },
+    { url = "https://files.pythonhosted.org/packages/da/7d/846436e3590301da67394a46817f7ee4e5df0b59ca0e932c74ffa32a8524/dmpython-2.6.1-cp312-cp312-manylinux_2_12_x86_64.manylinux2010_x86_64.whl", hash = "sha256:98e060572b5847ddc713b55c0497b76cf4d75ae2126d98f174c4f19bd2458469", size = 11350855, upload-time = "2026-10-19T01:22:27.512Z" },
+    { url = "https://files.pythonhosted.org/packages/88/aa/509a6594b1e4064920eb84fcdd92c1cae1c3faf3c501a6efcb72fe560bd7/dmpython-2.6.1-cp312-cp312-win_amd64.whl", hash = "sha256:5c270dd51fb16c6e0c6a927018c207584ca6c15c9ac16461b71c795edb72291e", size = 9158537, upload-time = "2026-10-19T01:23:07.389Z" },
+    { url = "https://files.pythonhosted.org/packages/45/56/12de6c191321fde76d40f47604fafb1d559238c996b05d6f09c18405c5d7/dmpython-2.6.1-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:96958af6d4c7365b12235ac33b841d05cc61e2eb1047bed823e6a8ad0b17d515", size = 11203150, upload-time = "2026-10-19T01:20:02.685Z" },
+    { url = "https://files.pythonhosted.org/packages/73/c2/e184900605b805a61e59da75f31caeff7fb72ec4a0b06d54c2333cadd7d2/dmpython-2.6.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:45d7883ce2262ec27138f64a5e66e877b4330963e83b8d5440325b67c91eaf52", size = 11337431, upload-time = "2026-10-19T01:23:47.647Z" },
+    { url = "https://files.pythonhosted.org/packages/ce/b9/8a00142ac1b15348d1e17c0ab8a71914316e4f5245fe5e8f1dd61818dd64/dmpython-2.6.1-cp313-cp313-manylinux_2_12_x86_64.manylinux2010_x86_64.whl", hash = "sha256:a8538ea58c679acbb1da1e003b063c434115465f7c9fbeadda919615d42a0369", size = 11338927, upload-time = "2026-10-19T01:24:29.474Z" },
+    { url = "https://files.pythonhosted.org/packages/26/6c/8c49602bad4e444262b6675b2ebecca3e7b2a2132a776e0a389a43fa046b/dmpython-2.6.1-cp313-cp313-win_amd64.whl", hash = "sha256:4e8a78c8507279019342f582b18b3fa007cfec554e0056d0681c5a87b6a1f40b", size = 9158507, upload-time = "2026-10-19T01:24:46.407Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/b5/2289fb7d72d808e13b1fadf5afe0c661ffc2709d23ac54ade7b65d4a7210/dmpython-2.6.1-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:d6e11e8fde6f12b4c1558fc4be77831bc6516a3789a6c4dba53f1bf8e0fc7952", size = 11204903, upload-time = "2026-10-19T01:20:25.688Z" },
+    { url = "https://files.pythonhosted.org/packages/34/bf/44b6687478dc46e2d4f25aa19e094cd490aa0b9baa35a6d23e9ade4d9f47/dmpython-2.6.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:14153a9678c9227b00753a82e0f304be4497aeea2426a189e137a9aeebc03a9f", size = 11338461, upload-time = "2026-10-19T01:25:31.132Z" },
+    { url = "https://files.pythonhosted.org/packages/df/6b/7a8e06d3501ce0775c156374075bae525a27c13cd98bde6d0df52108b845/dmpython-2.6.1-cp314-cp314-win_amd64.whl", hash = "sha256:8d7822e0b27bd0ec0f4fc3a1a2d6f4866b5884aadd0671b010dd5a0d9c1686aa", size = 9158442, upload-time = "2026-10-19T01:26:15.651Z" },
+]
+
+[[package]]
+name = "dmsqlalchemy"
+version = "2.0.12"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "dmpython" },
+    { name = "sqlalchemy" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e2/aa/b5154b3d0555c9bde5cd1b494514793bc2755df327b03e050232e02b6f59/dmsqlalchemy-2.0.12-py3-none-any.whl", hash = "sha256:e20a9fa4120e681c9ff660ae8abdcd51ecb6e86fab6837924a5e86a8a94fdbb3", size = 59252, upload-time = "2026-04-27T06:32:58.27Z" },
 ]
 
 [[package]]
@@ -3647,11 +3813,17 @@ dev = [
     { name = "pytest-asyncio" },
     { name = "ruff" },
 ]
+dm = [
+    { name = "aimlab-sag", extra = ["dm"] },
+]
 es = [
     { name = "aimlab-sag", extra = ["es"] },
 ]
 mysql = [
     { name = "aimlab-sag", extra = ["mysql"] },
+]
+opengauss = [
+    { name = "aimlab-sag", extra = ["opengauss"] },
 ]
 postgres = [
     { name = "aimlab-sag", extra = ["postgres"] },
@@ -3660,10 +3832,12 @@ postgres = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aimlab-sag", specifier = "==0.1.2" },
-    { name = "aimlab-sag", extras = ["es"], marker = "extra == 'es'", specifier = "==0.1.2" },
-    { name = "aimlab-sag", extras = ["mysql"], marker = "extra == 'mysql'", specifier = "==0.1.2" },
-    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.1.2" },
+    { name = "aimlab-sag", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/e852159eb40c0e230da46912ec361a230983fb1e.tar.gz" },
+    { name = "aimlab-sag", extras = ["dm"], marker = "extra == 'dm'", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/e852159eb40c0e230da46912ec361a230983fb1e.tar.gz" },
+    { name = "aimlab-sag", extras = ["es"], marker = "extra == 'es'", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/e852159eb40c0e230da46912ec361a230983fb1e.tar.gz" },
+    { name = "aimlab-sag", extras = ["mysql"], marker = "extra == 'mysql'", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/e852159eb40c0e230da46912ec361a230983fb1e.tar.gz" },
+    { name = "aimlab-sag", extras = ["opengauss"], marker = "extra == 'opengauss'", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/e852159eb40c0e230da46912ec361a230983fb1e.tar.gz" },
+    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/e852159eb40c0e230da46912ec361a230983fb1e.tar.gz" },
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.13" },
     { name = "anyio", marker = "extra == 'dev'", specifier = ">=4.4" },
@@ -3701,7 +3875,7 @@ requires-dist = [
     { name = "tzdata", specifier = ">=2024.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
-provides-extras = ["postgres", "es", "mysql", "dev", "desktop"]
+provides-extras = ["postgres", "es", "mysql", "dm", "opengauss", "dev", "desktop"]
 
 [[package]]
 name = "setuptools"

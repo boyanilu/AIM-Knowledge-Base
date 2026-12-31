@@ -5,16 +5,17 @@ from __future__ import annotations
 import os
 from collections.abc import AsyncIterator
 
-from sqlalchemy import event
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.orm import Session, sessionmaker
 
 from sag_api.core.config import settings
-from sag_api.db.base import Base
+from sag_api.db.base import Base, CurrentTimestamp, new_id
 
 
 def _ensure_sqlite_dir(url: str) -> None:
@@ -26,14 +27,18 @@ def _ensure_sqlite_dir(url: str) -> None:
             os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
 
 
-_ensure_sqlite_dir(settings.database_url)
+def _create_engine() -> AsyncEngine:
+    _ensure_sqlite_dir(settings.database_url)
+    if settings.metadata_provider:
+        from sag_api.sag.config_builder import create_metadata_engine
 
-engine: AsyncEngine = create_async_engine(
-    settings.database_url,
-    echo=False,
-    future=True,
-    pool_pre_ping=True,
-)
+        return create_metadata_engine(settings)
+    if settings.database_tls is not None:
+        raise ValueError("SAG_DATABASE_TLS 只适用于 openGauss 或 OceanBase 元数据库")
+    return create_async_engine(settings.database_url, echo=False, future=True, pool_pre_ping=True)
+
+
+engine = _create_engine()
 
 # SQLite：外键约束 + 并发友好（WAL 读写并行，busy_timeout 让写入等待而非立即报锁；
 # 30s 上限覆盖 CI 慢盘下知识宇宙重建等跨事务写竞争）
@@ -48,7 +53,42 @@ if settings.database_url.startswith("sqlite"):
         cur.close()
 
 
-SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+def _batch_defaults(session: Session, _context, instances) -> None:
+    """Allow executemany for new documents and jobs on servers without batch RETURNING."""
+    if instances is not None or len(session.new) < 2:
+        return
+    from sag_api.db.models import Document, Job
+
+    rows = [row for row in session.new if isinstance(row, (Document, Job))]
+    if len(rows) < 2:
+        return
+    # Read the database clock once for the batch. Retain imported timestamps,
+    # explicit IDs, revisions and inactive documents, including false and zero.
+    now = session.connection().scalar(select(CurrentTimestamp()))
+    for row in rows:
+        if row.id is None:
+            row.id = new_id()
+        if row.created_at is None:
+            row.created_at = now
+        if row.updated_at is None:
+            row.updated_at = now
+        for column in row.__table__.columns:
+            if (
+                column.server_default is not None and column.default is not None
+                and column.default.is_scalar and getattr(row, column.key) is None
+            ):
+                setattr(row, column.key, column.default.arg)
+
+
+def session_factory(pool: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    if pool.dialect.name in {"dm", "mysql"}:
+        sync = sessionmaker()
+        event.listen(sync, "before_flush", _batch_defaults)
+        return async_sessionmaker(pool, expire_on_commit=False, sync_session_class=sync)
+    return async_sessionmaker(pool, expire_on_commit=False)
+
+
+SessionLocal = session_factory(engine)
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
@@ -127,6 +167,12 @@ async def _ensure_columns() -> None:
     from sqlalchemy import inspect as sa_inspect
 
     def _existing(sync_conn, table: str) -> set[str] | None:
+        if sync_conn.dialect.name == "mysql":
+            columns = sync_conn.scalars(text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = DATABASE() AND table_name = :table"
+            ), {"table": table})
+            return set(columns) or None
         insp = sa_inspect(sync_conn)
         if not insp.has_table(table):
             return None
@@ -139,6 +185,15 @@ async def _ensure_columns() -> None:
                 continue
             for col, ddl in cols.items():
                 if col not in existing:
+                    if conn.dialect.name == "dm":
+                        ddl = ddl.replace("BOOLEAN NOT NULL DEFAULT FALSE", "SMALLINT DEFAULT 0 NOT NULL")
+                    elif conn.dialect.name == "mysql":
+                        # OceanBase fills existing rows with the empty string for
+                        # NOT NULL text. An explicit LONGTEXT default fails (1067).
+                        if ddl == "TEXT NOT NULL DEFAULT ''":
+                            ddl = "LONGTEXT NOT NULL"
+                        elif ddl == "TEXT":
+                            ddl = "LONGTEXT"
                     await conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
 
@@ -152,9 +207,17 @@ async def _ensure_indexes() -> None:
         inspector = inspect(sync)
         for table, names in _INDEX_UPGRADES.items():
             if inspector.has_table(table):
+                # SQLAlchemy's MySQL parser skips the LOCAL / BLOCK_SIZE clauses
+                # in OceanBase DDL. Check the catalog before trying to add a key.
+                existing = None
+                if sync.dialect.name == "mysql":
+                    existing = set(sync.scalars(text(
+                        "SELECT index_name FROM information_schema.statistics "
+                        "WHERE table_schema = DATABASE() AND table_name = :table"
+                    ), {"table": table}))
                 for index in Base.metadata.tables[table].indexes:
-                    if index.name in names:
-                        index.create(sync, checkfirst=True)
+                    if index.name in names and (existing is None or index.name not in existing):
+                        index.create(sync, checkfirst=existing is None)
 
     async with engine.begin() as conn:
         await conn.run_sync(ensure)

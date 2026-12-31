@@ -43,7 +43,8 @@ export function editionPlan(id, options = {}) {
   // Next canonicalizes loopback redirects to localhost. Keep the browser,
   // CORS allowlist and CLI verification page on that same origin.
   const webUrl = `http://localhost:${webPort}`;
-  const home = options["data-home"] ?? path.join(repo, ".data/editions");
+  const serverStorage = !!options["server-storage"];
+  const home = options["data-home"] ?? path.join(repo, serverStorage ? ".data/server-editions" : ".data/editions");
   if (!home.trim()) throw new Error("Empty data home");
   const root = path.resolve(home, id);
   const connection = path.join(root, "connection.json");
@@ -66,7 +67,9 @@ export function editionPlan(id, options = {}) {
     apiEnv: {
       ...clientEnv,
       PYTHON_DOTENV_DISABLED: "1",
-      SAG_DATABASE_URL: "sqlite+aiosqlite:///./sag.db",
+      // Only the API reads this edition's .env. Never copy server credentials into the public plan.
+      SAG_EDITION_SERVER_STORAGE: String(serverStorage),
+      ...(serverStorage ? {} : { SAG_DATABASE_URL: "sqlite+aiosqlite:///./sag.db" }),
       SAG_DATA_DIR: path.join(root, "engine"),
       SAG_UPLOAD_DIR: path.join(root, "uploads"),
       SAG_DSH_LOCAL_DISCOVERY: "false",
@@ -347,7 +350,8 @@ async function dev(plan) {
     backend = start(python, ["-I", "-B", "-X", "utf8", "-m", "sag_api.desktop"], plan.root, {
       ...plan.apiEnv, SAG_DESKTOP_HOST: host, SAG_DESKTOP_CONTROL_TOKEN: control,
     });
-    const deadline = Date.now() + 120_000;
+    // First start can create several dozen tables and indexes on a remote server.
+    const deadline = Date.now() + (plan.apiEnv.SAG_EDITION_SERVER_STORAGE === "true" ? 600_000 : 120_000);
     while (!stopping) {
       const response = await fetch(`${plan.apiUrl}/api/v1/system/health`, {
         redirect: "error", signal: AbortSignal.timeout(1500),
@@ -414,6 +418,7 @@ if (import.meta.main ?? (process.argv[1] && path.resolve(process.argv[1]) === fi
       allowPositionals: true,
       options: {
         "web-port": { type: "string" }, "api-port": { type: "string" }, "data-home": { type: "string" },
+        "server-storage": { type: "boolean" },
         "desktop": { type: "boolean" }, "dsh": { type: "boolean" }, "dsh-port": { type: "string" },
       },
     });
@@ -422,7 +427,7 @@ if (import.meta.main ?? (process.argv[1] && path.resolve(process.argv[1]) === fi
     if (positionals.length !== 2 || (!client && (!["dev", "env", "build"].includes(command) || separator >= 0)) ||
         (values["dsh-port"] && (command !== "dev" || !values.dsh)) ||
         ((client || command === "env") && (values.desktop || values.dsh))) {
-      throw new Error("Usage: node scripts/edition.mjs <dev|build|env|aimkb|dsh-kg> <id> [--desktop] [--dsh] [--web-port N] [--api-port N] [--dsh-port N] [--data-home DIR] [-- CLIENT_ARGS]");
+      throw new Error("Usage: node scripts/edition.mjs <dev|build|env|aimkb|dsh-kg> <id> [--desktop] [--dsh] [--server-storage] [--web-port N] [--api-port N] [--dsh-port N] [--data-home DIR] [-- CLIENT_ARGS]");
     }
     const plan = editionPlan(id, values);
     if (client) runClient(plan, command, separator < 0 ? [] : args.slice(separator + 1));

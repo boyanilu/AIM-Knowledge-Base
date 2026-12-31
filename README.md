@@ -381,7 +381,7 @@ For Windows x64, open the [latest release](https://github.com/boyanilu/AIM-Knowl
 
 ### Use AIM Knowledge Engine directly
 
-[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API, Windows desktop backend and embedded DSH runtime use [aimlab-sag 0.1.2 from PyPI](https://pypi.org/project/aimlab-sag/0.1.2/). Their lock files record the SHA-256 hashes of the wheel and source distribution.
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API, Windows desktop backend and embedded DSH runtime use the same [aimlab-sag 0.1.3 commit](https://github.com/boyanilu/AIM-Knowledge-Engine/tree/e852159eb40c0e230da46912ec361a230983fb1e). The development lock files pin the GitHub source archive and its SHA-256 digest.
 
 From the platform root, install the locked version as shown below. Keep any extras your installation uses, including `--extra postgres` for PostgreSQL. The package rename preserves `SAG_` settings and storage formats. Existing indexes remain usable with the same model and vector dimensions.
 
@@ -498,10 +498,14 @@ Check `search_strategies` and `search_strategies_disabled` in `GET /api/v1/syste
 | Deployment | Relational storage | Vector storage | Package extra |
 | --- | --- | --- | --- |
 | Local default | SQLite | LanceDB | none |
+| Server (trial) | DM8 | LanceDB | `aimlab-sag[dm]` |
+| Server (trial) | openGauss in PG mode | LanceDB | `aimlab-sag[opengauss]` |
 | Single database | PostgreSQL | pgvector | `aimlab-sag[postgres]` |
 | Split storage (trial) | PostgreSQL | Elasticsearch 8.x | `aimlab-sag[postgres,es]` |
 | Split storage (trial) | MySQL or OceanBase | Elasticsearch 8.x | `aimlab-sag[mysql,es]` |
 | Single engine database (trial) | OceanBase | OceanBase vector | `aimlab-sag[mysql]` |
+
+For server-hosted AIM metadata and knowledge data, see [DM8, openGauss and OceanBase configuration](docs/server-databases.md). Install the corresponding API extra. Use a dedicated metadata database or schema and a separate one for the engine. Each running instance selects one backend pair. The edition launcher opts in with `--server-storage` and reads its private configuration from the edition directory.
 
 See [Elasticsearch and OceanBase trials](docs/engine-backends.md) for Compose examples, API drivers, MySQL and OceanBase TLS options, search limits and backups. Back up the API metadata, uploads and all vector generations together.
 

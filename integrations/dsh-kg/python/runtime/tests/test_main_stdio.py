@@ -24,14 +24,14 @@ async def test_sidecar_rejects_the_previous_engine_before_loading_its_api(monkey
     monkeypatch.setattr("importlib.metadata.version", lambda _name: "0.0.2")
     from dsh_kg_runtime.__main__ import async_main
 
-    with pytest.raises(RuntimeError, match=r"aimlab-sag==0\.1\.2 is required"):
+    with pytest.raises(RuntimeError, match=r"aimlab-sag==0\.1\.3 is required"):
         await async_main(["--env-file", "unused.env", "--namespace", "product-docs"])
 
 
 @pytest.mark.asyncio
 async def test_stdio_writes_only_json_rpc_to_stdout_and_closes_on_eof() -> None:
     pool = FakePool()
-    server = RuntimeServer(pool, FakeSearch(), FakeRead(), ("a",), engine_version="0.1.2")
+    server = RuntimeServer(pool, FakeSearch(), FakeRead(), ("a",), engine_version="0.1.3")
     reader = io.BytesIO(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1.0"}}\n')
     writer = io.BytesIO()
     diagnostics = io.StringIO()
@@ -40,14 +40,14 @@ async def test_stdio_writes_only_json_rpc_to_stdout_and_closes_on_eof() -> None:
 
     lines = writer.getvalue().splitlines()
     assert len(lines) == 1
-    assert json.loads(lines[0])["result"]["engineVersion"] == "0.1.2"
+    assert json.loads(lines[0])["result"]["engineVersion"] == "0.1.3"
     assert diagnostics.getvalue() == ""
     assert pool.closed == 1
 
 
 @pytest.mark.asyncio
 async def test_stdio_keeps_malformed_frame_diagnostics_off_stdout() -> None:
-    server = RuntimeServer(FakePool(), FakeSearch(), FakeRead(), ("a",), engine_version="0.1.2")
+    server = RuntimeServer(FakePool(), FakeSearch(), FakeRead(), ("a",), engine_version="0.1.3")
     writer = io.BytesIO()
     diagnostics = io.StringIO()
 

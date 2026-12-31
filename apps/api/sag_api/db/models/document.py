@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Index, Integer, String, Text, and_, case, select
+from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Index, Integer, String, and_, case, select
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, column_property, declared_attr, mapped_column
 
-from sag_api.db.base import Base, IDMixin, TimestampMixin
+from sag_api.db.base import Base, IDMixin, LongText, TimestampMixin
 from sag_api.db.models.job import Job
 from sag_api.enums import DocumentStatus, JobType
 
@@ -40,7 +40,7 @@ class Document(IDMixin, TimestampMixin, Base):
     failed_images: Mapped[int | None] = mapped_column(Integer, nullable=True)
     processing_run_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     token_usage: Mapped[int] = mapped_column(BigInteger, default=0)
-    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(LongText, nullable=True)
     # 失败归属：责任层（api/engine/llm/store）与链路环节（parse/chunk/extract/...），
     # 便于研发从导出日志直接定位。仅在 status=failed 时有值。
     error_layer: Mapped[str | None] = mapped_column(String(16), nullable=True)
@@ -62,7 +62,7 @@ class Document(IDMixin, TimestampMixin, Base):
     mineru_model: Mapped[str | None] = mapped_column(String(16), nullable=True)
     parser_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     fallback_from: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    fallback_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fallback_reason: Mapped[str | None] = mapped_column(LongText, nullable=True)
     extraction_model: Mapped[dict | None] = mapped_column(
         "extraction_model_json", JSON(none_as_null=True), nullable=True
     )
