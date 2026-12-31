@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, select, update
 
+from sag_api.api.v1.activity import list_activity
 from sag_api.core import db
 from sag_api.core.config import Settings
 from sag_api.core.errors import ConflictError
@@ -18,6 +19,7 @@ from sag_api.parsing.pcd import Condition, Layer, Sheet
 from sag_api.sag.config_builder import build_metadata_config, create_metadata_engine
 from sag_api.schemas.pcd import PcdSearchRequest
 from sag_api.services import pcd_service
+from sag_api.services.document_service import list_documents
 from sag_api.services.source_snapshots import list_snapshots
 from sag_api.services.universe_service import list_explorations
 
@@ -142,6 +144,26 @@ async def test_metadata_roundtrip_and_transaction_guards(metadata_pool):
         await session.execute(delete(Source).where(Source.id == source.id))
     async with sessions() as session:
         assert await session.get(Job, job.id) is None
+
+
+async def test_activity_and_documents_break_timestamp_ties_before_limiting(metadata_pool):
+    await db.init_db()
+    async with db.session_factory(metadata_pool)() as session:
+        source = Source(name="Batch upload", sag_source_config_id=uuid4().hex)
+        session.add(source)
+        await session.flush()
+        prefix = uuid4().hex[:31]
+        for suffix in "bdcfe":
+            session.add(Document(
+                id=prefix + suffix, source_id=source.id, filename=suffix, storage_path=suffix,
+                created_at=datetime(2026, 1, 1 if suffix == "f" else 2, tzinfo=UTC),
+                is_active=suffix != "e",
+            ))
+        await session.flush()
+        rows = await list_documents(session, source.id)
+        assert [row.filename for row in rows] == ["d", "c", "b", "f"]
+        recent = await list_activity(limit=2, source_ids=[source.id], session=session)
+        assert [item["id"] for item in recent] == [row.id for row in rows[:2]]
 
 
 async def test_exploration_list_counts_steps_without_grouping_json(metadata_pool):

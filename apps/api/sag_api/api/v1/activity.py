@@ -23,8 +23,13 @@ async def list_activity(
     normalized_source_ids = list(
         dict.fromkeys(source_id.strip() for source_id in source_ids or [] if source_id.strip())
     )
-    statement = select(Document, Source.name).join(Source, Source.id == Document.source_id).where(
-        Document.is_active.is_(True), Source.is_deleting.is_(False),
+    statement = (
+        select(
+            Document.id, Document.source_id, Document.filename, Source.name.label("source_name"),
+            Document.status, Document.created_at,
+        )
+        .join(Source, Source.id == Document.source_id)
+        .where(Document.is_active.is_(True), Source.is_deleting.is_(False))
     )
     if source_ids is not None:
         statement = statement.where(
@@ -32,22 +37,17 @@ async def list_activity(
             if normalized_source_ids
             else false()
         )
-    docs = (
-        await session.execute(
-            statement.order_by(Document.created_at.desc()).limit(limit)
-        )
-    ).all()
-    items: list[dict] = [
+    # Batch imports can share a timestamp. Match the document graph before applying the limit.
+    docs = await session.execute(statement.order_by(Document.created_at.desc(), Document.id.desc()).limit(limit))
+    return [
         {
             "type": "document",
             "id": d.id,
             "source_id": d.source_id,
             "title": d.filename,
-            "subtitle": source_name,
+            "subtitle": d.source_name,
             "status": d.status.value,
             "at": d.created_at.isoformat(),
         }
-        for d, source_name in docs
+        for d in docs
     ]
-    items.sort(key=lambda x: x["at"], reverse=True)
-    return items[:limit]
