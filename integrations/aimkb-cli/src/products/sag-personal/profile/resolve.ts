@@ -37,7 +37,7 @@ export interface ResolvedConnection {
 export function editionLauncher(connection: ResolvedConnection): string | undefined {
   if (!connection.edition) return;
   return "the original launcher (edition " + connection.edition.id + ", --api-port " +
-    new URL(connection.url).port + ", same --web-port and --data-home settings) followed by --";
+    (new URL(connection.url).port || "80") + ", same --web-port and --data-home settings) followed by --";
 }
 
 export function validateProfileName(name: string): string {

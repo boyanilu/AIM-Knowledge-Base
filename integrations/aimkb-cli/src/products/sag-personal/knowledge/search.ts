@@ -66,10 +66,10 @@ async function checkStrategy(context: SearchContext, strategy: ExtendedStrategy)
   }
 }
 
-// SDK 0.3.0 rejects these two values before transport. Give just this call
-// a dedicated fetch implementation: the SDK still normalizes the input,
-// supplies credentials and the retrieval deadline, and validates the response.
-function strategyClient(options: SagClientOptions, strategy: ExtendedStrategy) {
+// SDK 0.3.0 rejects extended strategies and counts UTF-16 units. Adapt
+// these fields only on the verified search endpoint. The SDK still supplies
+// credentials, normalizes scope and top-k, and validates the response.
+function searchClient(options: SagClientOptions, query: string, strategy?: ExtendedStrategy) {
   const endpoint = normalizeSagOrigin(options.origin) + normalizeApiBasePath(options.apiBasePath) + "/search";
   const send = options.fetchImplementation ?? fetch;
   return new SagClient({
@@ -79,10 +79,10 @@ function strategyClient(options: SagClientOptions, strategy: ExtendedStrategy) {
         throw new Error("Unexpected SDK search request");
       }
       const body: unknown = JSON.parse(init.body);
-      if (!isRecord(body) || body.save_exploration !== false || "strategy" in body) {
+      if (!isRecord(body) || body.save_exploration !== false || (strategy && "strategy" in body)) {
         throw new Error("Unexpected SDK search payload");
       }
-      return send(url, { ...init, body: JSON.stringify({ ...body, strategy }) });
+      return send(url, { ...init, body: JSON.stringify({ ...body, query, ...(strategy ? { strategy } : {}) }) });
     },
   });
 }
@@ -93,27 +93,31 @@ async function requestSearch(
   options: SearchOptions,
 ) {
   const { strategy } = options;
+  const normalized = query.trim();
+  const length = Array.from(normalized).length;
+  if (!length || length > 4000) {
+    throw new CliError("INVALID_ARGUMENT", length ? "Query must not exceed 4000 characters" : "Query is required", {
+      exitCode: exitCodes.invalidArgument,
+    });
+  }
+  const adaptLength = normalized.length > 4000;
   const input: SearchInput = {
-    query,
+    // One UTF-16 unit per code point for SDK validation only. searchClient
+    // always sends the full original text, including supplementary code points.
+    query: adaptLength ? normalized.replace(/[\u{10000}-\u{10ffff}]/gu, "?") : normalized,
     ...(options.sourceIds ? { source_ids: options.sourceIds } : {}),
     ...(options.topK !== undefined ? { top_k: options.topK } : {}),
     save_exploration: false,
   };
   const extended = strategy === "multi_es_fast" || strategy === "multi_jev";
-  let client = context.client;
   if (extended) {
-    // Validate before the optional capability read as well as the SDK search.
-    const length = query.trim().length;
-    if (!length || length > 4000) {
-      throw new CliError("INVALID_ARGUMENT", length ? "Query must not exceed 4000 characters" : "Query is required", {
-        exitCode: exitCodes.invalidArgument,
-      });
-    }
     await checkStrategy(context, strategy);
-    client = strategyClient(context.clientOptions, strategy);
   } else if (strategy !== undefined) {
     input.strategy = strategy;
   }
+  const client = extended || adaptLength
+    ? searchClient(context.clientOptions, normalized, extended ? strategy : undefined)
+    : context.client;
   try {
     return await client.search(input);
   } catch (error) {

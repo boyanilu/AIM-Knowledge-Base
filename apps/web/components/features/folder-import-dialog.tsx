@@ -177,6 +177,7 @@ export const FolderImportDialog = React.forwardRef<
   >(null);
   const [plan, setPlan] = React.useState<FolderImportPlan | null>(null);
   const [liveMessage, setLiveMessage] = React.useState(t("chooseFolder"));
+  const [emptySelection, setEmptySelection] = React.useState(false);
   const [progress, setProgress] =
     React.useState<FolderImportUploadProgress | null>(null);
   const [failures, setFailures] = React.useState<
@@ -225,15 +226,14 @@ export const FolderImportDialog = React.forwardRef<
     setProgress(null);
     setResult({ attempted: 0, succeeded: 0, failed: 0, cancelled: 0 });
     setStep("choose");
+    setEmptySelection(false);
     setLiveMessage(t("chooseFolder"));
   }
 
   function handleSelection(fileList: FileList | null) {
     const files = fileList ? Array.from(fileList) : [];
-    if (files.length === 0) {
-      setLiveMessage(t("emptyFolder"));
-      return;
-    }
+    setEmptySelection(files.length === 0);
+    if (files.length === 0) return;
 
     const startedAt = Date.now();
     const nextPlan = buildFolderImportPlan(
@@ -414,8 +414,12 @@ export const FolderImportDialog = React.forwardRef<
         </li>
       </ol>
 
-      <p className="sr-only" aria-live="polite" aria-atomic="true">
-        {liveMessage}
+      <p
+        className={emptySelection ? "text-sm text-muted-foreground" : "sr-only"}
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {emptySelection ? t("emptyFolder") : liveMessage}
       </p>
 
       <input
@@ -566,6 +570,7 @@ export const FolderImportDialog = React.forwardRef<
               type="button"
               size="sm"
               variant="outline"
+              disabled={!unresolved}
               onClick={() => decideAllConflicts("skip")}
             >
               {t("skipAll")}
@@ -574,6 +579,7 @@ export const FolderImportDialog = React.forwardRef<
               type="button"
               size="sm"
               variant="outline"
+              disabled={!unresolved}
               onClick={() => decideAllConflicts("upload")}
             >
               {t("addAllAnyway")}

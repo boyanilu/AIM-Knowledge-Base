@@ -87,6 +87,7 @@ _STATUS_TO_STAGE: dict[DocumentStatus, ErrorStage] = {
     DocumentStatus.LOADING: ErrorStage.PARSE,
     DocumentStatus.EXTRACTING: ErrorStage.EXTRACT,
 }
+_PROCESS_FENCE_TOKEN = 1
 _CONTROL_TRANSITION_STATES = {
     DocumentStatus.PAUSING,
     DocumentStatus.DELETING,
@@ -283,9 +284,10 @@ async def _job_lease(
             raise JobYielded(SOURCE_BUSY) from error
         try:
             yield lost
-        except asyncio.CancelledError:
-            # Lease cleanup writes through a separate session. Release any
-            # uncommitted SQLite writer before that session tries to DELETE.
+        except BaseException:
+            # A cooperative pause or lost claim can leave even a zero-row UPDATE
+            # holding SQLite's writer lock. Release it before the lease's separate
+            # session tries to DELETE. Completed checkpoints are already committed.
             await finish_io(session.rollback())
             raise
 
@@ -398,10 +400,14 @@ async def _process_document_unlocked(
     display = {
         "processing_run_id": run_id,
         "processing_stage": "queued",
-        "processed_chunks": 0 if request is not None else None,
+        # A bound request resumes the same operation. New inputs clear both
+        # counts when the replacement is created.
+        "processed_chunks": (document.processed_chunks or 0) if request is not None else None,
         "total_chunks": document.total_chunks if request is not None else None,
         "status": DocumentStatus.PENDING if document.status == DocumentStatus.FAILED else document.status,
     }
+    if request is not None and document.processed_chunks and document.total_chunks:
+        display["progress"] = extraction_display_percent(document.processed_chunks, document.total_chunks)
     if receipt == DocumentReceipt.EXTRACT_PREPARED:
         display.update(
             status=DocumentStatus.EXTRACTING, processing_stage="finalizing",
@@ -425,8 +431,7 @@ async def _process_document_unlocked(
             if stage == "waiting_extraction":
                 values.update(
                     progress=case((Document.progress < 20, 20), else_=Document.progress),
-                    processed_chunks=0,
-                    total_chunks=document.total_chunks,
+                    processed_chunks=case((Document.processed_chunks.is_(None), 0), else_=Document.processed_chunks),
                 )
             elif stage == "extracting":
                 values["progress"] = case(
@@ -452,8 +457,7 @@ async def _process_document_unlocked(
                 & or_(
                     Document.processed_chunks.is_(None),
                     Document.processed_chunks < completed,
-                    # A resumed run restarts at 0 and may not know the total yet;
-                    # the extraction start (0/N) must still fill it in.
+                    # A start event can fill in a total without increasing the count.
                     (Document.processed_chunks == completed)
                     & or_(Document.total_chunks.is_(None), Document.total_chunks != total),
                 )
@@ -477,6 +481,8 @@ async def _process_document_unlocked(
                         select(Document.id).where(
                             Document.id == document_id,
                             Document.control_revision == control_revision,
+                            Document.is_active.is_(True),
+                            Document.status.in_(active_states + [DocumentStatus.PAUSING]),
                         )
                     ),
                 )
@@ -502,15 +508,24 @@ async def _process_document_unlocked(
             await session.refresh(document)
             await session.refresh(source)
             await session.refresh(job)
-            if document.control_revision != control_revision or job.claim_revision != claim_revision:
+            if (
+                document.control_revision != control_revision or job.claim_revision != claim_revision
+                or not document.is_active or document.status not in active_states + [DocumentStatus.PAUSING]
+            ):
                 raise JobPaused()
         raise ValidationError("任务控制状态已变化，请重新执行恢复操作")
 
     async def on_parser_state(state: dict) -> None:
         await session.refresh(document)
-        if document.status in _CONTROL_TRANSITION_STATES | {DocumentStatus.PAUSED, DocumentStatus.READY}:
+        if lease_lost.is_set() or document.control_revision != control_revision:
             return
         if display_initialized and document.processing_run_id != run_id:
+            return
+        if document.status not in active_states:
+            # A remote task may have been accepted while pause was in flight.
+            # Persist its ID under the same claim without undoing pause intent.
+            if document.status == DocumentStatus.PAUSING and state.get("task_id"):
+                await save_parser_result(_parser_state_values(state), state=state)
             return
         await update_display(
             {
@@ -693,7 +708,7 @@ async def _process_document_unlocked(
                     idempotency_key=operation_id,
                     request_digest="0" * 64,
                     fence_scope=source.sag_source_config_id,
-                    fence_token=1,
+                    fence_token=_PROCESS_FENCE_TOKEN,
                     owner_id=job.id,
                     isolation="input",
                 ),
@@ -925,7 +940,9 @@ async def _delete_document_task_unlocked(
                     idempotency_key=operation_id,
                     request_digest=digest,
                     fence_scope=source.sag_source_config_id,
-                    fence_token=tokens.get(input_id, 0) + 1,
+                    # A historical publication can outlive its process Job.
+                    # Its original input fence can still exist in the engine.
+                    fence_token=tokens.get(input_id, _PROCESS_FENCE_TOKEN) + 1,
                     owner_id=job.id,
                     isolation="input",
                 ),

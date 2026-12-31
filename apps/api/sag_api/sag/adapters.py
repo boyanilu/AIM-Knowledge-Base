@@ -1,9 +1,23 @@
 """Private model adapters for platform processing, queries and maintenance."""
 
 from contextlib import aclosing
+from pathlib import Path
 
 from aimlab.sag import EngineConfig, EngineRuntime
 from aimlab.sag.core.adapters import AdapterRegistry
+from sqlalchemy.engine import Connection
+
+
+def check_workspace_schema(connection: Connection, root: Path) -> None:
+    """Reuse the engine contract while the startup probe holds its read snapshot."""
+    from aimlab.sag.storage import inspect_existing_relations, sqlite_has_content
+
+    result = inspect_existing_relations(connection, storage_mode="normal")
+    if result.schema_diffs:
+        raise ValueError(result.schema_diffs[0])
+    # SQLite can provision missing auxiliary tables when it opens an empty workspace.
+    if result.missing_tables and sqlite_has_content(root):
+        raise ValueError(f"Missing engine tables: {', '.join(result.missing_tables)}")
 
 
 def build_adapters() -> AdapterRegistry:

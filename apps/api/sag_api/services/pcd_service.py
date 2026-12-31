@@ -4,52 +4,86 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
+from contextlib import asynccontextmanager
 from io import BytesIO
+from typing import TYPE_CHECKING, Literal
+from weakref import WeakValueDictionary
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import case, delete, func, or_, select, union, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from sag_api.core.config import settings
+from sag_api.core.error_taxonomy import ErrorCode
 from sag_api.core.errors import ConflictError, NotFoundError, ValidationError
+from sag_api.core.logging import get_logger
 from sag_api.core.paths import long_path
 from sag_api.db.models import Document, Job, Source
-from sag_api.db.models.pcd import PcdCondition, PcdIndex, PcdReference
+from sag_api.db.models.pcd import PcdCondition, PcdIndex, PcdIndexProgress, PcdReference
+from sag_api.parsing.document_paths import is_parsed_only
+from sag_api.parsing.mineru_artifacts import rewrite_api_image_links
 from sag_api.parsing.pcd import Sheet, extract_sheet, identifier, microns, page_image
 from sag_api.schemas.pcd import (
+    PcdDocumentHit,
     PcdHit,
     PcdIndexRequest,
     PcdIndexResponse,
     PcdIssue,
     PcdLayer,
+    PcdRow,
     PcdSearchRequest,
     PcdSearchResponse,
+    PcdValueHit,
 )
 from sag_api.services.document_image_artifacts import publication_artifacts, read_publication_markdown
 from sag_api.services.source_version_files import publication_file_paths
+
+if TYPE_CHECKING:
+    from sag_api.sag import EngineManager
+
+log = get_logger("services.pcd")
+_build_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
 
 
 def _read_sheet(
     document: Document, path: str, parsed: str | None, digest: str | None, markdown_digest: str | None
 ) -> Sheet | None:
+    stage = "publication_paths"
     try:
         _, raw, text = publication_file_paths(settings.upload_dir, document.source_id, document.id, path, parsed, None)
         # Bound the work on unrelated PDFs. Scanned PCDs need the leading
         # MinerU table and a verified binding to the published Markdown.
         markdown = ""
         if text and text != raw and text.suffix.lower() in {".md", ".markdown"}:
-            try:
-                if long_path(text).stat().st_size <= 512 * 1024:
-                    markdown = read_publication_markdown(text, markdown_digest) or ""
-            except OSError:
-                pass
+            stage = "read_markdown"
+            for attempt in (1, 2):
+                try:
+                    if long_path(text).stat().st_size <= 512 * 1024:
+                        markdown = read_publication_markdown(text, markdown_digest) or ""
+                    break
+                except FileNotFoundError:
+                    break  # Text PDFs can be independently verified against the original.
+                except OSError as error:
+                    if attempt == 2:
+                        raise
+                    log.warning(
+                        "PCD 将重试 document_id=%s stage=%s reason=%s retryable=True",
+                        document.id, stage, type(error).__name__,
+                    )
+        stage = "read_pdf"
         return extract_sheet(str(raw), document.filename, markdown, digest)
-    except (OSError, ValidationError, ValueError):
+    except (OSError, ValidationError, ValueError) as error:
+        log.warning(
+            "PCD 未通过校验 document_id=%s stage=%s reason=%s retryable=%s",
+            document.id, stage, type(error).__name__, isinstance(error, OSError),
+        )
         return Sheet("", incomplete=True) if identifier(document.filename).startswith("PCD-") else None
 
 
 async def prepare_pcd_index(document: Document, job: Job) -> Sheet | None:
     """Perform PDF I/O outside the publication write transaction."""
-    if document.octx_installation_id or not document.filename.lower().endswith(".pdf"):
+    if is_parsed_only(document) or not document.filename.lower().endswith(".pdf"):
         return None
     payload = job.payload or {}
     path = (payload.get("input_artifact") or {}).get("path") or document.storage_path
@@ -60,7 +94,7 @@ async def prepare_pcd_index(document: Document, job: Job) -> Sheet | None:
     return await asyncio.to_thread(_read_sheet, document, path, parsed, digest, context.get("request_digest"))
 
 
-async def replace_pcd_index(session: AsyncSession, source: Source, document: Document, sheet: Sheet) -> None:
+async def replace_pcd_index(session: AsyncSession, source: Source, document: Document, sheet: Sheet) -> str:
     """Called only after the publication barrier succeeds, in the same transaction."""
     await session.execute(delete(PcdIndex).where(PcdIndex.document_id == document.id))
     number, _, revision = sheet.code.rpartition("-")
@@ -107,23 +141,54 @@ async def replace_pcd_index(session: AsyncSession, source: Source, document: Doc
     for item, value in sheet.references | {("", drawing) for drawing in sheet.drawings}:
         session.add(PcdReference(index_id=index.id, identifier=value, item=item))
     await session.flush()
+    return index.id
 
 
 async def index_pcd_batch(session: AsyncSession, request: PcdIndexRequest) -> PcdIndexResponse:
     """Rebuild a bounded batch from existing publications without reprocessing the source."""
+    if not request.build_id:
+        return await _index_batch(session, request)
+    # If the client timed out while this worker was still reading PDFs, wait
+    # for its commit before checking progress. The database owns the receipts.
+    lock = _build_locks.setdefault((request.source_id, request.build_id), asyncio.Lock())
+    async with lock:
+        return await _index_batch(session, request)
+
+
+def _published_pdf():
+    # A package can retain the original PDF's display name even when it
+    # contains only a Markdown snapshot. Keep this in sync with is_parsed_only.
+    return (
+        Document.has_publication
+        & Document.octx_installation_id.is_(None)
+        & func.lower(Document.filename).endswith(".pdf")
+        & or_(Document.octx_document_id.is_(None), func.lower(Document.storage_path).endswith(".pdf"))
+    )
+
+
+async def _index_batch(session: AsyncSession, request: PcdIndexRequest) -> PcdIndexResponse:
     source = await session.get(Source, request.source_id)
     if not source or source.is_deleting:
         raise NotFoundError("所选信源不可用")
     batch_size = 10
     statement = select(Document).where(
         Document.source_id == source.id,
-        Document.has_publication,
-        Document.octx_installation_id.is_(None),
-        func.lower(Document.filename).endswith(".pdf"),
+        _published_pdf(),
         Document.id > (request.after_id or ""),
     )
     documents = list(await session.scalars(statement.order_by(Document.id).limit(batch_size + 1)))
     batch = documents[:batch_size]
+    ids = [doc.id for doc in batch]
+    known = _published(
+        PcdIndex.document_id, PcdIndex.id, PcdIndex.method, PcdIndex.incomplete,
+        scope=_source_scope([source.id], include_hidden=True),
+    ).where(PcdIndex.document_id.in_(ids))
+    indexed = {row.document_id: row for row in await session.execute(known)}
+    progress = {}
+    if request.build_id:
+        saved = select(PcdIndexProgress).where(PcdIndexProgress.document_id.in_(ids))
+        progress = {row.document_id: row for row in await session.scalars(saved)}
+    indexed_count = incomplete_count = 0
     inputs = []
     for doc in batch:
         row = await publication_artifacts(session, source, None, doc.id)
@@ -133,29 +198,44 @@ async def index_pcd_batch(session: AsyncSession, request: PcdIndexRequest) -> Pc
             or row.published_operation_id != doc.published_operation_id
         ):
             raise ConflictError("无法确认已发布的文档，请重新建库")
-        inputs.append((doc, row.storage_path, row.parsed, row.original_sha256, row.digest))
-    known = _published(PcdIndex.document_id, scope=_source_scope([source.id], include_hidden=True))
-    indexed = set(await session.scalars(known.where(PcdIndex.document_id.in_([doc.id for doc in batch]))))
+        artifacts = (row.storage_path, row.parsed, row.original_sha256, row.digest)
+        build_key = None
+        if request.build_id:
+            identity = (
+                request.build_id, source.id, source.sag_source_config_id, doc.id, doc.filename,
+                doc.sag_source_id, doc.published_operation_id, *artifacts,
+            )
+            build_key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+            prior = progress.get(doc.id)
+            current = indexed.get(doc.id)
+            if prior and prior.build_key == build_key and prior.index_id == (current.id if current else None):
+                if not current:
+                    continue  # This published PDF was already checked and is not a PCD.
+                if current.method != "unreadable":
+                    indexed_count += 1
+                    incomplete_count += current.incomplete
+                    continue
+        inputs.append((doc, artifacts, build_key))
     await session.commit()
 
     sheets = []
-    for args in inputs:
-        doc = args[0]
-        sheet = await asyncio.to_thread(_read_sheet, *args)
+    for doc, artifacts, build_key in inputs:
+        sheet = await asyncio.to_thread(_read_sheet, doc, *artifacts)
         # A renamed PDF can lose its only PCD identifier when the published
         # Markdown no longer verifies. Retire its old rows, but skip ordinary PDFs.
         if sheet is None and doc.id in indexed:
             sheet = Sheet("", incomplete=True)
-        if sheet is not None:
-            sheets.append((doc, sheet))
-    for doc, sheet in sheets:
+        if sheet is not None or build_key:
+            sheets.append((doc, sheet, build_key))
+    for doc, sheet, build_key in sheets:
         # Acquire the SQLite writer / PostgreSQL row lock only after PDF I/O.
         # Keep the document timestamp and the publication itself unchanged.
         locked = await session.execute(
             update(Document)
             .where(
                 Document.id == doc.id,
-                Document.has_publication,
+                _published_pdf(),
+                Document.filename == doc.filename,
                 Document.storage_path == doc.storage_path,
                 Document.sag_source_id == doc.sag_source_id,
                 Document.published_operation_id == doc.published_operation_id,
@@ -172,12 +252,27 @@ async def index_pcd_batch(session: AsyncSession, request: PcdIndexRequest) -> Pc
         )
         if locked.rowcount != 1:
             raise ConflictError("文档已更新，请重新建库")
-        await replace_pcd_index(session, source, doc, sheet)
+        index_id = None
+        if sheet is not None:
+            indexed_count += bool(sheet.rows)
+            incomplete_count += sheet.incomplete
+            if sheet.method == "unreadable" and doc.id in indexed:
+                # Keep the previously validated rows until a successful retry.
+                # Hide them, including old preview links, while unverified.
+                await session.execute(
+                    update(PcdIndex).where(PcdIndex.id == indexed[doc.id].id)
+                    .values(method="unreadable", incomplete=True, rejected_rows=sheet.rejected_rows)
+                )
+                continue
+            index_id = await replace_pcd_index(session, source, doc, sheet)
+        if build_key:
+            await session.execute(delete(PcdIndexProgress).where(PcdIndexProgress.document_id == doc.id))
+            session.add(PcdIndexProgress(document_id=doc.id, build_key=build_key, index_id=index_id))
     await session.commit()
     return PcdIndexResponse(
         scanned=len(batch),
-        indexed=sum(bool(s.rows) for _, s in sheets),
-        incomplete=sum(s.incomplete for _, s in sheets),
+        indexed=indexed_count,
+        incomplete=incomplete_count,
         next_id=batch[-1].id if len(documents) > len(batch) else None,
     )
 
@@ -198,8 +293,7 @@ def _published(*columns, scope):
         .join(Document, Document.id == PcdIndex.document_id)
         .join(Source, Source.id == Document.source_id)
         .where(
-            Document.has_publication,
-            Document.octx_installation_id.is_(None),
+            _published_pdf(),
             scope,
             PcdIndex.source_id == Source.id,
             PcdIndex.config_id == Source.sag_source_config_id,
@@ -263,12 +357,8 @@ def _mm(um: int) -> str:
     return f"{um // 1000}.{um % 1000:03d}".rstrip("0").rstrip(".")
 
 
-def _hit(index: PcdIndex, row: PcdCondition, filename: str, source: str, refs: list[PcdReference]) -> PcdHit:
-    references = {r.item: r.identifier for r in refs if r.item}
-    if len(references) != sum(bool(r.item) for r in refs):
-        # Earlier indexes could contain two identifiers for the same control.
-        raise ConflictError(f"《{filename}》同一控制项存在不同引用号，请补建 PCD 索引后复核。")
-    return PcdHit(
+def _origin(index: PcdIndex, filename: str, source: str) -> dict:
+    return dict(
         index_id=index.id,
         source_id=index.source_id,
         source_name=source,
@@ -279,21 +369,158 @@ def _hit(index: PcdIndex, row: PcdCondition, filename: str, source: str, refs: l
         revision_state=index.revision_state,
         simulated=index.simulated,
         method=index.method,
-        outside_range=row.outside_range,
-        fastener=index.fastener,
-        device=index.device,
-        drawings=sorted(r.identifier for r in refs if not r.item),
-        references=references,
+    )
+
+
+def _location(row: PcdCondition) -> dict:
+    return dict(row_no=row.row_no, raw=row.raw, bbox=row.bbox, outside_range=row.outside_range)
+
+
+def _row(row: PcdCondition) -> PcdRow:
+    return PcdRow(
+        **_location(row),
         layers=[
             PcdLayer(side=side, material=material, thickness_mm=_mm(getattr(row, f"{side}_um")))
             for side in ("entry", "middle", "exit")
             if (material := getattr(row, side))
         ],
         total_mm=_mm(row.total_um),
-        row_no=row.row_no,
-        raw=row.raw,
-        bbox=row.bbox,
     )
+
+
+def _parameter_rows(match, query: PcdSearchRequest):
+    """One occurrence per (value, published index, physical row), even for repeated layers or references."""
+    field = query.group_by
+    keys = (PcdIndex.id.label("index_id"), PcdCondition.row_no)
+    if field in ("material", "thickness_mm"):
+        suffix = "_um" if field == "thickness_mm" else ""
+        columns = [getattr(PcdCondition, side + suffix) for side in ("entry", "middle", "exit")]
+        return union(*(
+            match.with_only_columns(*keys, column.label("value")).where(column.is_not(None))
+            for column in columns
+        ))
+    if field in ("drawing", "item", "ref"):
+        # Keep the filter's correlated EXISTS independent of the projected control.
+        ref = aliased(PcdReference)
+        match = match.join(ref, ref.index_id == PcdIndex.id)
+        if field == "drawing":
+            match = match.where(ref.item == "")
+            if query.drawing:
+                match = match.where(ref.identifier == query.drawing)
+        else:
+            match = match.where(ref.item != "")
+            if query.item:
+                match = match.where(ref.item == query.item)
+            if query.ref:
+                match = match.where(ref.identifier == query.ref)
+            elif query.identifier and field == "item":
+                # A generic identifier can also be a standard number. When
+                # that is the match, only return controls citing that number.
+                match = match.where(or_(
+                    ref.identifier == query.identifier,
+                    ~_reference(PcdReference.item != "", PcdReference.identifier == query.identifier),
+                ))
+        column = ref.item if field == "item" else ref.identifier
+        return match.with_only_columns(*keys, column.label("value")).distinct()
+    if field == "layer_count":
+        column = case((PcdCondition.middle.is_(None), 2), else_=3)
+    elif field in ("device", "fastener", "revision"):
+        column = getattr(PcdIndex, field)
+        match = match.where(column != "")
+    else:
+        column = getattr(PcdCondition, field.replace("_mm", "_um"))
+    return match.with_only_columns(*keys, column.label("value")).where(column.is_not(None))
+
+
+async def _parameter_page(session: AsyncSession, match, query: PcdSearchRequest):
+    if query.group_by in ("item", "ref"):
+        # Legacy indexes can contain ambiguous references. Check the full
+        # control before a ref filter or DISTINCT masks the conflict.
+        conflict = await session.scalar(
+            select(PcdReference.index_id)
+            .where(PcdReference.item != "", PcdReference.index_id.in_(match.with_only_columns(PcdIndex.id)))
+            .group_by(PcdReference.index_id, PcdReference.item).having(func.count() > 1).limit(1)
+        )
+        if conflict:
+            raise ConflictError(
+                "同一控制项存在不同引用号，请补建 PCD 索引后复核。", code=ErrorCode.PCD_INDEX_REVIEW_REQUIRED
+            )
+    occurrences = _parameter_rows(match, query).cte("occurrences")
+    values = occurrences.c
+    total = await session.scalar(select(func.count(func.distinct(values.value))))
+    page = (
+        select(
+            values.value, func.count(func.distinct(values.index_id)).label("docs"), func.count().label("rows"),
+            func.min(values.index_id).label("sample_id"),
+        )
+        .group_by(values.value).order_by(values.value).offset(query.offset).limit(query.page_size)
+        .cte("value_page")
+    )
+    # The row number must come from the selected index and match the value.
+    sample_row = (
+        select(func.min(values.row_no))
+        .where(values.index_id == page.c.sample_id, values.value == page.c.value)
+        .correlate(page).scalar_subquery()
+    )
+    statement = (
+        match.join(page, page.c.sample_id == PcdIndex.id)
+        .where(PcdCondition.row_no == sample_row)
+        .add_columns(page.c.value, page.c.docs, page.c.rows)
+        .order_by(page.c.value)
+    )
+    results = (await session.execute(statement)).all()
+    hits = [
+        PcdValueHit(
+            **_origin(index, filename, source), **_location(row),
+            value=_mm(value) if query.group_by.endswith("_mm") else str(value),
+            document_count=docs, row_count=rows,
+        )
+        for index, row, filename, source, value, docs, rows in results
+    ]
+    return total, hits
+
+
+async def _file_page(session: AsyncSession, match, query: PcdSearchRequest):
+    order = (PcdIndex.code, PcdIndex.document_id)
+    if query.group_by == "document":
+        # Page unique publications before loading their rows. Equal codes in
+        # different documents or sources must not collapse into one result.
+        page = (
+            match.with_only_columns(PcdIndex.id, *order).distinct().order_by(*order)
+            .offset(query.offset).limit(query.page_size).subquery()
+        )
+        statement = match.join(page, page.c.id == PcdIndex.id).order_by(*order, PcdCondition.row_no)
+    else:
+        statement = match.order_by(*order, PcdCondition.row_no).offset(query.offset).limit(query.page_size)
+    results = (await session.execute(statement)).all()
+    refs: dict[str, list[PcdReference]] = {r.id: [] for r, *_ in results}
+    if not refs:
+        return []
+    for ref in await session.scalars(
+        select(PcdReference).where(PcdReference.index_id.in_(list(refs))).order_by(PcdReference.item)
+    ):
+        refs[ref.index_id].append(ref)
+    hits = []
+    for index, row, filename, source in results:
+        if query.group_by == "document" and hits and hits[-1].index_id == index.id:
+            hits[-1].rows.append(_row(row))
+            continue
+        items = refs[index.id]
+        references = {r.item: r.identifier for r in items if r.item}
+        if len(references) != sum(bool(r.item) for r in items):
+            raise ConflictError(
+                f"《{filename}》同一控制项存在不同引用号，请补建 PCD 索引后复核。",
+                code=ErrorCode.PCD_INDEX_REVIEW_REQUIRED,
+            )
+        file = dict(
+            **_origin(index, filename, source), fastener=index.fastener, device=index.device,
+            drawings=sorted(r.identifier for r in items if not r.item), references=references,
+        )
+        if query.group_by == "document":
+            hits.append(PcdDocumentHit(**file, rows=[_row(row)]))
+        else:
+            hits.append(PcdHit(**file, **_row(row).model_dump()))
+    return hits
 
 
 async def search_pcd(
@@ -304,7 +531,33 @@ async def search_pcd(
         available = await session.scalar(select(func.count()).select_from(Source).where(scope))
         if available != len(set(query.source_ids)):
             raise NotFoundError("所选信息源已不可用，请重新选择")
-    # Unlike top-k search, count the entire qualified scope before pagination.
+    if session.get_bind().dialect.name == "sqlite":
+        # Legacy sqlite3 does not BEGIN for SELECT. A savepoint pins one read
+        # snapshot across counts and pages without committing the caller's work.
+        async with session.begin_nested():
+            result = await _read_search(session, query, scope)
+    else:
+        # Under READ COMMITTED even a savepoint can see a new publication.
+        # Replacements get new IDs. A failed validation can hide one in place.
+        indexes = _published(PcdIndex.id, PcdIndex.method, scope=scope).order_by(PcdIndex.id).subquery().c
+        inventory = select(func.aggregate_strings(indexes.id + ":" + indexes.method, ","))
+        before = await session.scalar(inventory)
+        result = await _read_search(session, query, scope)
+        if await session.scalar(inventory) != before:
+            raise ConflictError("PCD 已更新，请重新查询", code=ErrorCode.PCD_PUBLICATION_CHANGED, retryable=True)
+
+    # Recheck the actual page after reading references and leaving the snapshot.
+    page_ids = {hit.index_id for hit in result.hits}
+    if page_ids:
+        valid = await session.scalars(
+            _published(PcdIndex.id, scope=scope).where(PcdIndex.id.in_(page_ids), PcdIndex.method != "unreadable")
+        )
+        if set(valid) != page_ids:
+            raise ConflictError("PCD 已更新，请重新查询", code=ErrorCode.PCD_PUBLICATION_CHANGED, retryable=True)
+    return result
+
+
+async def _read_search(session: AsyncSession, query: PcdSearchRequest, scope) -> PcdSearchResponse:
     indexed, incomplete = (
         await session.execute(
             _published(
@@ -329,7 +582,7 @@ async def search_pcd(
     match = (
         _published(PcdIndex, PcdCondition, Document.filename, Source.name, scope=scope)
         .join(PcdCondition, PcdCondition.index_id == PcdIndex.id)
-        .where(*_predicates(query))
+        .where(PcdIndex.method != "unreadable", *_predicates(query))
     )
     documents, count = (
         await session.execute(
@@ -339,24 +592,11 @@ async def search_pcd(
             )
         )
     ).one()
-    results = (
-        await session.execute(
-            match.order_by(PcdIndex.code, PcdIndex.document_id, PcdCondition.row_no)
-            .offset(query.offset)
-            .limit(query.page_size)
-        )
-    ).all()
-    refs: dict[str, list[PcdReference]] = {r.id: [] for r, *_ in results}
-    if refs:
-        for ref in await session.scalars(
-            select(PcdReference).where(PcdReference.index_id.in_(list(refs))).order_by(PcdReference.item)
-        ):
-            refs[ref.index_id].append(ref)
-        # A publication can change while the references are loaded.
-        valid = await session.scalars(_published(PcdIndex.id, scope=scope).where(PcdIndex.id.in_(list(refs))))
-        if set(valid) != refs.keys():
-            raise ConflictError("PCD 已更新，请重新查询")
-    hits = [_hit(*result, refs[result[0].id]) for result in results]
+    if query.group_by in ("document", "row"):
+        total = documents if query.group_by == "document" else count
+        hits = await _file_page(session, match, query)
+    else:
+        total, hits = await _parameter_page(session, match, query)
     end = query.offset + len(hits)
     return PcdSearchResponse(
         indexed_documents=indexed,
@@ -364,13 +604,18 @@ async def search_pcd(
         issues=issues,
         document_count=documents,
         row_count=count,
+        group_by=query.group_by,
+        result_count=total,
         hits=hits,
-        next_offset=end if hits and end < count else None,
+        next_offset=end if hits and end < total else None,
     )
 
 
-def _first_page(source_id: str, document_id: str, path: str, digest: str) -> bytes:
+def _first_page(
+    source_id: str, document_id: str, path: str, digest: str, bbox: list[float] | None = None,
+) -> bytes:
     import pdfplumber
+    from PIL import ImageDraw
 
     _, raw, _ = publication_file_paths(settings.upload_dir, source_id, document_id, path, None, None)
     with long_path(raw).open("rb") as stream:
@@ -379,24 +624,74 @@ def _first_page(source_id: str, document_id: str, path: str, digest: str) -> byt
         stream.seek(0)
         with pdfplumber.open(stream, pages=[1]) as pdf:
             image = page_image(pdf.pages[0])
+            if bbox:
+                left, top, right, bottom = bbox
+                image = image.convert("RGB")
+                ImageDraw.Draw(image, "RGBA").rectangle(
+                    (left * image.width, top * image.height, right * image.width, bottom * image.height),
+                    fill=(252, 211, 77, 72), outline=(245, 158, 11, 220), width=3,
+                )
             buffer = BytesIO()
             image.save(buffer, format="PNG")
             return buffer.getvalue()
 
 
-async def pcd_page(session: AsyncSession, source_id: str, index_id: str) -> bytes:
-    scope = _source_scope([source_id], include_hidden=True)
-    query = _published(Document.id, Document.storage_path, PcdIndex.sha256, scope=scope).where(
-        PcdIndex.id == index_id, PcdIndex.method != "unreadable"
-    )
+@asynccontextmanager
+async def _cited_publication(
+    session: AsyncSession, source_id: str, index_id: str, row_no: int | None, *, include_hidden: bool,
+):
+    """Resolve old and new chat links by the indexed publication, never by filename."""
+    scope = _source_scope([source_id], include_hidden=include_hidden)
+    query = _published(
+        Document.id, Document.storage_path, PcdIndex.sha256, PcdIndex.input_id, PcdIndex.config_id, scope=scope,
+    ).where(PcdIndex.id == index_id, PcdIndex.method != "unreadable")
+    if row_no is not None:
+        query = (
+            query.join(PcdCondition, PcdCondition.index_id == PcdIndex.id)
+            .where(PcdCondition.row_no == row_no)
+            .add_columns(PcdCondition.bbox)
+        )
     record = (await session.execute(query)).one_or_none()
     if not record:
         raise NotFoundError("PCD 原件不可用")
     await session.commit()
     try:
-        image = await asyncio.to_thread(_first_page, source_id, *record)
+        yield record
     except (OSError, ValidationError) as error:
         raise NotFoundError("PCD 原件不可用") from error
     if (await session.execute(query)).one_or_none() != record:
-        raise ConflictError("PCD 已更新，请重新查询")
-    return image
+        raise ConflictError("PCD 已更新，请重新查询", code=ErrorCode.PCD_PUBLICATION_CHANGED, retryable=True)
+
+
+async def pcd_page(
+    session: AsyncSession, source_id: str, index_id: str, *, row_no: int | None = None, include_hidden: bool = False,
+) -> bytes:
+    async with _cited_publication(session, source_id, index_id, row_no, include_hidden=include_hidden) as record:
+        return await asyncio.to_thread(
+            _first_page, source_id, record.id, record.storage_path, record.sha256, record.bbox if row_no else None,
+        )
+
+
+def _cited_pdf(source_id: str, document_id: str, path: str, digest: str) -> bytes:
+    _, raw, _ = publication_file_paths(settings.upload_dir, source_id, document_id, path, None, None)
+    content = long_path(raw).read_bytes()
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise ConflictError("PCD 原件已变更，请重新建库")
+    return content
+
+
+async def pcd_document(
+    session: AsyncSession, source_id: str, index_id: str, row_no: int,
+    view: Literal["pdf", "markdown"], engine_manager: EngineManager,
+) -> bytes | str:
+    """Only the signed-in Web client can request a full file behind a row citation."""
+    async with _cited_publication(session, source_id, index_id, row_no, include_hidden=True) as record:
+        if view == "pdf":
+            return await asyncio.to_thread(_cited_pdf, source_id, record.id, record.storage_path, record.sha256)
+        source = await session.get(Source, source_id)
+        if source is None:
+            raise NotFoundError("PCD 信源不可用")
+        markdown = await engine_manager.get_document_markdown(record.config_id, record.input_id, source=source)
+        if not markdown:
+            return ""
+        return rewrite_api_image_links(markdown, source_id, record.input_id)

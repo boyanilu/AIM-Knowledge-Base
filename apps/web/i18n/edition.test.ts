@@ -41,8 +41,25 @@ it("blocks all exact search requests before reading credentials in an ordinary e
   const { api } = await import("@/lib/api");
   await expect(api.indexPcd("source", null)).rejects.toThrow("unavailable");
   await expect(api.searchPcd({ identifier: "sample" })).rejects.toThrow("unavailable");
-  await expect(api.pcdPage("source", "index")).rejects.toThrow("unavailable");
+  await expect(api.pcdPage("source", "index", 1)).rejects.toThrow("unavailable");
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("keeps only valid aircraft row locators in streamed and saved citations", async () => {
+  const pcd = { index_id: "sheet", filename: "test.pdf", code: "PCD-T1-FX5-B", page: 1, row_no: 3 };
+  const citation = { n: 4, source_id: "source", chunk_id: null, heading: "PCD", snippet: "row", score: 0, pcd };
+  const input = { citations: [citation, { ...citation, pcd: { ...pcd, index_id: "../bad" } }] };
+  expect((await import("@/lib/agent-run-activity")).citationsFromArtifacts(input)).toEqual([]);
+  vi.stubEnv("NEXT_PUBLIC_AIM_PCD", "1");
+  vi.resetModules();
+  const { citationsFromArtifacts } = await import("@/lib/agent-run-activity");
+  expect(citationsFromArtifacts(input)).toEqual([{ ...citation, kind: "internal" }]);
+  const citations = [true, false, "true"].map((simulated, n) => ({
+    ...citation, n: n + 1, pcd: { ...pcd, simulated },
+  }));
+  expect(citationsFromArtifacts({ citations }).map(item => item.pcd)).toStrictEqual([
+    { ...pcd, simulated: true }, pcd, pcd,
+  ]);
 });
 
 it("applies a selected profile to both languages and verifies the exact enabled features", async () => {

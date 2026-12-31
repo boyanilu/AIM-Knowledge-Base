@@ -105,10 +105,19 @@ async function applyLocal(ctx: Context, config: ResolvedLocalConfig, connection:
     // Each call still verifies the edition and authenticated capability.
     const selected = edition && await edition(AbortSignal.timeout(config.requestTimeoutMs)).catch(() => undefined)
     if (selected?.editionFeatures?.includes('pcd')) {
-      ctx.tools.register(createPcdTool(manager, config))
+      ctx.tools.register(createPcdTool(manager, config, cite))
       ctx.systemPrompt.section({
         name: 'tool:dsh-kg:pcd', order: 113,
-        text: 'For PCD identifiers and drilling/riveting conditions use kg_search_pcd. Cite file, revision, page and row number. Distinguish simulations from original files and flag incomplete indexes.',
+        text: [
+          'Use kg_search_pcd for PCD files and their drilling/riveting conditions. Resolve source_ids with kg_list_sources. Keep simulations and originals separate.',
+          'For CPS requirements use kg_search and kg_read on the specified standard itself, even for questions about fasteners or equipment.',
+          'Check the source filename, scope and clause. A reference list is not an inventory. Report conflicting language versions side by side without choosing a limit unless the source resolves it.',
+          'Default to one item per file with code, row_numbers and one original-page link. Filtering by a device still returns documents.',
+          'Use group_by=row only for explicit row details. For one parameter, group by that field even with row_no (e.g. device for 设备有哪些, total_mm for 第4行总厚度).',
+          'Report result_count distinct values, each with its own example. Never sum overlapping counts. Use document_count and row_count for overall totals.',
+          'Link each item with its exact citation_href pointing at row_no. File-level references are not row-specific. Flag incomplete indexes, OCR and outliers for review without ruling on validity.',
+          'Stop after one page unless the user requests more. Keep filters and grouping with next_offset.',
+        ].join(' '),
       })
     }
     yield () => undefined

@@ -23,7 +23,7 @@ type MdNode = {
   title?: string | null;
   alt?: string;
   children?: MdNode[];
-  data?: Record<string, unknown>;
+  data?: Record<string, unknown> & { hProperties?: Record<string, unknown> };
   position?: {
     start: { offset?: number };
     end: { offset?: number };
@@ -38,13 +38,8 @@ type HastNode = {
   children?: HastNode[];
 };
 
-function collectMinerUImageAnchors(content: string) {
-  const captions = /^<a id="(mineru-inline-p[1-9]\d*-img-([1-9]\d*))"><\/a>\r?\n\[IMG-\2\]\r?$/gm;
-  return new Set(Array.from(content.matchAll(captions), (match) => match[1]));
-}
-
 /** Normalize explicit LaTeX delimiters and fused display fences; never infer math from contents. */
-function normalizeExplicitMathDelimiters(content: string, imageAnchors?: ReadonlySet<string>): string {
+function normalizeExplicitMathDelimiters(content: string): string {
   let normalized = "";
   let codeFence: string | null = null;
   let inlineCodeTicks = 0;
@@ -171,11 +166,9 @@ function normalizeExplicitMathDelimiters(content: string, imageAnchors?: Readonl
       // MinerU 4.5 escapes the brackets in [IMG-n] as a Markdown link label.
       // Let Markdown unescape them instead of treating them as display math.
       if (content.startsWith("[\\[IMG-", index)) {
-        const link = /^\[\\\[IMG-([1-9]\d*)\\\]\]\(#(mineru-inline-p[1-9]\d*-img-\1)\)/.exec(content.slice(index));
+        const link = /^\[\\\[IMG-([1-9]\d*)\\\]\]\(#mineru-inline-p[1-9]\d*-img-\1\)/.exec(content.slice(index));
         if (link) {
-          // A search excerpt may contain the reference without the figure.
-          imageAnchors ??= collectMinerUImageAnchors(content);
-          normalized += imageAnchors.has(link[2]) ? link[0] : `\\[IMG-${link[1]}\\]`;
+          normalized += link[0];
           index += link[0].length;
           continue;
         }
@@ -252,41 +245,63 @@ function normalizeExplicitMathDelimiters(content: string, imageAnchors?: Readonl
   return normalized;
 }
 
-// Recognize only MinerU's standalone caption. Keep raw HTML disabled.
-function remarkMinerUImageAnchors() {
-  return (tree: MdNode) => {
-    for (const node of tree.children ?? []) {
-      if (node.type !== "paragraph" || node.children?.length !== 3) continue;
-      const [open, close, label] = node.children;
-      if (open.type !== "html" || close.type !== "html" || close.value !== "</a>" || label.type !== "text") continue;
-      const match = /^<a id="(mineru-inline-p[1-9]\d*-img-([1-9]\d*))">$/.exec(open.value ?? "");
-      if (!match || label.value?.trim() !== `[IMG-${match[2]}]`) continue;
-      node.data = { hProperties: { "data-mineru-image": match[1], tabIndex: -1 } };
-      node.children = [{ type: "text", value: label.value.trim() }];
-    }
-  };
+// Collect targets from the same parsed paragraphs that become visible captions.
+// Code blocks, inline code and other raw HTML never enter the index.
+function markMinerUImageAnchors(tree: MdNode) {
+  const targets = new Set<string>();
+  for (const node of tree.children ?? []) {
+    if (node.type !== "paragraph" || node.children?.length !== 3) continue;
+    const [open, close, label] = node.children;
+    if (open.type !== "html" || close.type !== "html" || close.value !== "</a>" || label.type !== "text") continue;
+    const match = /^<a id="(mineru-inline-p[1-9]\d*-img-([1-9]\d*))">$/.exec(open.value ?? "");
+    if (!match || label.value?.trim() !== `[IMG-${match[2]}]`) continue;
+    targets.add(`#${match[1]}`);
+    node.data = {
+      ...node.data,
+      hProperties: { ...node.data?.hProperties, "data-mineru-image": match[1], tabIndex: -1 },
+    };
+    node.children = [{ type: "text", value: label.value.trim() }];
+  }
+  return targets;
 }
 
-function remarkCitationLinks(validNumbers: ReadonlySet<string>) {
+const PCD_ROW_LIST = /\b(?:row_numbers|outside_range_rows)["']?\s*[=:：]\s*$/;
+
+function remarkCitationLinks(citations: ReadonlyMap<string, Citation>) {
   return () => {
-    const visit = (node: MdNode) => {
-      if (node.type === "link" || node.type === "code" || node.type === "inlineCode") return;
+    const visit = (node: MdNode, targets: ReadonlySet<string>) => {
+      if (node.type === "link") {
+        if (node.url && targets.has(node.url)) {
+          node.data = {
+            ...node.data,
+            hProperties: { ...node.data?.hProperties, "data-mineru-local": "true" },
+          };
+        }
+        return;
+      }
+      if (node.type === "code" || node.type === "inlineCode") return;
       if (!node.children) return;
       node.children = node.children.flatMap((child) => {
         if (child.type !== "text" || typeof child.value !== "string") {
-          visit(child);
+          visit(child, targets);
           return [child];
         }
 
         const parts: MdNode[] = [];
-        const re = /\[(\d+)\]/g;
+        // Raw TeX and unclosed streaming math are still text nodes. Consume
+        // root indices and escaped brackets without capturing them as citations.
+        const re = /\\(?:sqrt[ \t]*)?\[\d+\]|\[(\d+)\]/g;
         let last = 0;
         let match: RegExpExecArray | null;
         while ((match = re.exec(child.value))) {
           // A bracketed number is only interactive when the backend supplied
           // traceable metadata for that exact number. Never manufacture a
           // disabled "citation" control for model-invented references.
-          if (!validNumbers.has(match[1])) continue;
+          if (!match[1]) continue;
+          const citation = citations.get(match[1]);
+          if (!citation) continue;
+          // Streamed row lists arrive before the server marks them as inline code.
+          if (citation.pcd && PCD_ROW_LIST.test(child.value.slice(last, match.index))) continue;
           if (match.index > last) {
             parts.push({ type: "text", value: child.value.slice(last, match.index) });
           }
@@ -308,7 +323,7 @@ function remarkCitationLinks(validNumbers: ReadonlySet<string>) {
         return parts;
       });
     };
-    return visit;
+    return (tree: MdNode) => visit(tree, markMinerUImageAnchors(tree));
   };
 }
 
@@ -628,11 +643,17 @@ function MdImage(props: React.ImgHTMLAttributes<HTMLImageElement> & {
   );
 }
 
-function MdLink({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) {
+const MinerUDocumentTargets = React.createContext<ReadonlySet<string> | null>(null);
+
+function MdLink({
+  href, children, "data-mineru-local": localTarget, ...props
+}: React.AnchorHTMLAttributes<HTMLAnchorElement> & { "data-mineru-local"?: string }) {
   const t = useTranslations("Markdown");
+  const documentTargets = React.useContext(MinerUDocumentTargets);
   const { sourceIds, citationByNumber, imageSources, onCitationClick, streaming } = React.useContext(MarkdownLinkContext);
   const inlineImage = href?.match(/^#(mineru-inline-p[1-9]\d*-img-([1-9]\d*))$/);
   if (inlineImage && children === `[IMG-${inlineImage[2]}]`) {
+    if (!localTarget && !documentTargets?.has(inlineImage[1])) return <>{children}</>;
     return (
       <button
         type="button"
@@ -686,13 +707,18 @@ function MdLink({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnc
           if (citation) onCitationClick?.(citation);
         }}
         className={cn(
-          "relative -top-px mx-0.5 inline-flex size-[18px] items-center justify-center rounded-full bg-muted font-mono text-[10px] font-semibold leading-none text-muted-foreground no-underline outline-none transition-colors align-baseline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
-          citation ? "cursor-pointer hover:bg-muted-foreground/20 hover:text-foreground" : "cursor-default opacity-60",
+          "relative -top-px mx-0.5 inline-flex items-center justify-center font-semibold leading-none no-underline outline-none transition-colors align-baseline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
+          citation?.pcd
+            ? "h-6 cursor-pointer whitespace-nowrap rounded-md bg-blue-50 px-1.5 text-xs text-blue-700 hover:bg-blue-100 hover:underline dark:bg-blue-400/15 dark:text-blue-200 dark:hover:bg-blue-400/25"
+            : "size-[18px] rounded-full bg-muted font-mono text-[10px] text-muted-foreground",
+          !citation && "cursor-default opacity-60",
+          citation && !citation.pcd && "cursor-pointer hover:bg-muted-foreground/20 hover:text-foreground",
         )}
-        aria-label={citation ? t("openSource", { number: n }) : t("source", { number: n })}
+        aria-label={citation?.pcd ? `${t("pcdSource", { number: n })} · ${citation.heading}`
+          : citation ? t("openSource", { number: n }) : t("source", { number: n })}
         title={citation?.heading || t("source", { number: n })}
       >
-        {children}
+        {citation?.pcd ? t("pcdSource", { number: n }) : children}
       </button>
     );
   }
@@ -716,14 +742,12 @@ function MdLink({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnc
 
 export const MarkdownContent = React.memo(function MarkdownContent({
   content,
-  imageAnchors,
   citations,
   onCitationClick,
   highlightImageUrl,
   streaming = false,
 }: {
   content: string;
-  imageAnchors?: ReadonlySet<string>;
   citations?: Citation[];
   onCitationClick?: (citation: Citation, imageUrl?: string) => void;
   highlightImageUrl?: string;
@@ -736,13 +760,13 @@ export const MarkdownContent = React.memo(function MarkdownContent({
           (citation) => citation.kind !== "external"
             && Number.isInteger(citation.n)
             && citation.n > 0
-            && Boolean(citation.chunk_id && citation.source_id),
+            && Boolean(citation.source_id && (citation.chunk_id || citation.pcd)),
         )
         .map((citation) => [String(citation.n), citation]),
     );
   }, [citations]);
   const citationPlugin = React.useMemo(
-    () => remarkCitationLinks(new Set(citationByNumber.keys())),
+    () => remarkCitationLinks(citationByNumber),
     [citationByNumber],
   );
   const imageSources = React.useMemo(() => indexImageSources(citationByNumber.values()), [citationByNumber]);
@@ -764,7 +788,7 @@ export const MarkdownContent = React.memo(function MarkdownContent({
     () => ({ sourceIds: imageSources.size ? [] : citationSourceIds, citationByNumber, imageSources, highlightImageUrl, onCitationClick, streaming }),
     [citationSourceIds, citationByNumber, imageSources, highlightImageUrl, onCitationClick, streaming],
   );
-  const normalizedContent = normalizeExplicitMathDelimiters(content, imageAnchors);
+  const normalizedContent = normalizeExplicitMathDelimiters(content);
   return (
     <MarkdownLinkContext.Provider value={linkContext}>
       <div
@@ -775,7 +799,6 @@ export const MarkdownContent = React.memo(function MarkdownContent({
         remarkPlugins={[
           remarkGfm,
           remarkMath,
-          ...(content.includes("mineru-inline-p") ? [remarkMinerUImageAnchors] : []),
           ...(streaming ? [remarkStreamingImagePlaceholder(normalizedContent)] : []),
           citationPlugin,
         ]}
@@ -802,6 +825,22 @@ export const MarkdownContent = React.memo(function MarkdownContent({
   );
 });
 
+// Each block parses independently. Share its rendered captions with links
+// in the other blocks of this document without parsing the entire text again.
+function MinerUDocument({ children }: { children: React.ReactNode }) {
+  const root = React.useRef<HTMLDivElement>(null);
+  const [targets, setTargets] = React.useState<ReadonlySet<string> | null>(null);
+  React.useLayoutEffect(() => {
+    const captions = root.current?.querySelectorAll<HTMLElement>("[data-mineru-image]");
+    if (captions) setTargets(new Set(Array.from(captions, (node) => node.dataset.mineruImage!)));
+  }, [children]);
+  return (
+    <div className="contents" data-markdown-document="" ref={root}>
+      <MinerUDocumentTargets.Provider value={targets}>{children}</MinerUDocumentTargets.Provider>
+    </div>
+  );
+}
+
 /**
  * 大文档分块渲染：把整份内容切成若干块，每块独立 `MarkdownContent`，块容器加
  * `content-visibility:auto`（见 globals.css `.md-block`），让浏览器跳过屏幕外块的
@@ -818,22 +857,18 @@ export const ChunkedMarkdown = React.memo(function ChunkedMarkdown({
   highlightImageUrl?: string;
 }) {
   const blocks = React.useMemo(() => splitMarkdownBlocks(content), [content]);
-  const imageAnchors = React.useMemo(
-    () => blocks.length > 1 && content.includes("mineru-inline-p") ? collectMinerUImageAnchors(content) : undefined,
-    [blocks, content],
-  );
   if (blocks.length <= 1) {
     return <MarkdownContent content={content} highlightImageUrl={highlightImageUrl} />;
   }
   const rendered = blocks.map((block, index) => (
     // 索引作 key 安全：blocks 由 content 纯函数派生，同一 content 顺序稳定。
     <div key={index} className="md-block">
-      <MarkdownContent content={block} highlightImageUrl={highlightImageUrl} imageAnchors={imageAnchors} />
+      <MarkdownContent content={block} highlightImageUrl={highlightImageUrl} />
     </div>
   ));
   // Page and image numbers start over in each document, even in the same viewer.
-  return imageAnchors?.size
-    ? <div className="contents" data-markdown-document="">{rendered}</div>
+  return content.includes("mineru-inline-p")
+    ? <MinerUDocument>{rendered}</MinerUDocument>
     : <>{rendered}</>;
 });
 

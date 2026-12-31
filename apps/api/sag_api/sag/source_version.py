@@ -147,28 +147,35 @@ def _vector_reader(db, ids, dimensions: int):
         ))
         if len(rows) != len(keys):
             raise ValueError("Missing source version vectors")
-        return [None if role == OPTIONAL_HEADING and not rows[key] else list(unpack.unpack(rows[key])) for key in keys]
+
+        def decode(data: bytes) -> list[float] | None:
+            if role == OPTIONAL_HEADING and not data:
+                return None
+            # Route malformed rows through the same regeneration path as zero vectors.
+            return list(unpack.unpack(data)) if len(data) == unpack.size else []
+
+        return [decode(rows[key]) for key in keys]
 
     return read
 
 
-async def _verify_vectors(view: PublishedPartition, vector, partition) -> dict[str, int]:
-    # Project keys and routing, not the vectors themselves. A count alone can't
-    # distinguish a lost input from stale records elsewhere in the partition.
+async def _verify_vectors(view: PublishedPartition, vector, partition, dimensions: int) -> dict[str, int]:
     counts = dict.fromkeys(_ROLES, 0)
     for kind, roles in _ROLES.items():
         async for batch in view.id_batches(kind):
-            if await vector_batch(vector, roles, list(batch), partition) is None:
+            if await vector_batch(
+                vector, roles, list(batch), partition, dimensions=dimensions, verify_only=True,
+            ) is None:
                 raise ValueError(f"Missing or misrouted source version {kind} vectors")
             counts[kind] += len(batch)
     return counts
 
 
-async def _verify(resources, partition: str, inputs: Inputs, expected: dict[str, int] | None = None):
+async def _verify(resources, partition: str, inputs: Inputs, dimensions: int, expected: dict[str, int] | None = None):
     async with resources.relational.session_factory()() as session:
         view = PublishedPartition(session, partition, list(inputs))
         await view.validate(inputs)
-        counts = await _verify_vectors(view, resources.vector, partition)
+        counts = await _verify_vectors(view, resources.vector, partition, dimensions)
         if expected is not None:
             # A deleted association can make both itself and its entity vanish
             # from the visible queries. Check against the sealed graph inventory.
@@ -260,7 +267,7 @@ async def verify_partition(
             raise ValueError("Unexpected source version inputs")
         expected = manifest["counts"]
     async with manager.version_resources(source) as resources:
-        await _verify(resources, partition_id, inputs, expected)
+        await _verify(resources, partition_id, inputs, manager.settings.effective_embedding_schema_dimensions, expected)
 
 
 def _distinct_partition(source: Source, partition: str) -> bool:
@@ -295,7 +302,7 @@ async def materialize(
         )
         if any(counts.get(kind) != manifest["counts"][kind] for kind in _ROLES):
             raise ValueError("Incomplete source version vector installation")
-        await _verify(resources, target_config_id, inputs, manifest["counts"])
+        await _verify(resources, target_config_id, inputs, dimensions, manifest["counts"])
         return ids["articles"]
 
 

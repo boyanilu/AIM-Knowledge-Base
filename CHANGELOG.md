@@ -8,6 +8,45 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+## [0.0.11] - 2026-12-31
+
+### Upgrade notes
+
+- Finish pending imports where possible. Stop writers and back up your library, indexes, attachments and configuration together. Update the API and Web app together. For source installs, run `uv sync --frozen` in `apps/api` with your usual extras and `npm ci` in `apps/web` with npm 10 or 11 before rebuilding. This refreshes the SWC helpers used by Next.js (#117).
+- The API and embedded DSH runtime now use [aimlab-sag 0.1.2](https://pypi.org/project/aimlab-sag/0.1.2/). Existing healthy indexes can stay in place. A changed processing configuration may require restarting an unfinished job. Reimport affected workbooks from the originals to recover previously omitted cells. Restore the matching backup and software versions if you need to roll back.
+- **PCD search now returns one result per file by default.** Clients that expect one result per condition must send `"group_by": "row"` or use `--group-by row` in the CLI. Keep the same filters and grouping when following `next_offset`. Install `aimlab-aimkb-cli-0.11.1.tgz` for the new options (#125) and fixes to source and identifier handling. Run `aimkb --json version` to confirm the update.
+- Keep your existing DSH profile and [update the packages you use](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.11/integrations/dsh-kg/docs/releasing.md). The brand plugin 0.1.4 and no-web-search preset 1.0.3 require DSH `>=0.4.0-rc.1 <1.0.0-0`. The KG plugin 0.0.6 also supports DSH 0.3 hosts from `0.3.0-rc.1` with Cordis 4.2 or 4.3 (#124).
+- Install this release's KG archive even if you already installed a development build of 0.0.6. For embedded mode, rerun [setup-runtime](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.11/integrations/dsh-kg/packages/dsh-kg/docs/embedded.md) and use the printed interpreter path. Keep the old runtime for rollback.
+
+### Changed
+
+- Conversations move to the top on a new exchange. Renaming keeps their position. You can remove a saved failed or cancelled answer while keeping the original question and other replies. OpenAI-compatible streaming delivers just the final answer after tool use, so the first text can arrive later.
+- Diagnostics report the application, API package and engine versions separately. Retired `SAG_DOCUMENT_EVENT_ENTITY_ATTEMPTS` and `SAG_DOCUMENT_STRICT_FILTERING` settings now produce a warning.
+- In the aircraft edition, [PCD search](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.11/docs/pcd-search.md) keeps all matching rows from a file on the same page. Filters still have to match a single row. Web, chat, the CLI and local DSH can also list individual conditions or distinct parameter values with counts and an example source (#125).
+- In the aircraft edition, opening a PCD citation in Web chat shows the cited row in the document sidebar. Use **Full PDF** to browse or download the original, **Locate row** to return to the citation, or **Markdown** to read the parsed document. Markdown highlights a row only when its full contents match exactly once. PCD search still opens the original page in a dialog (#127).
+- DSH can keep several [edition-specific brand plugins](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.11/integrations/dsh-brand/README.md) installed together. Enable one and start a new conversation to use its rocket design, aircraft manufacturing or general Q&A skill. Switching brands keeps the current knowledge base connection and permissions (#124, #125).
+- The [local startup guide](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.11/docs/quickstart.md) covers the edition launcher, separate API and Web startup, data locations and troubleshooting (#120, #123).
+- Public Windows builds now use the default AIM name and icon while retaining the existing application ID and data directory. This patch ships source, the CLI and three DSH packages. The Windows installer and desktop update channel stay unchanged (#122).
+
+### Fixed
+
+- Startup verifies the actual backup and published data before a workspace switch. The settings page stays available to repair a vector dimension mismatch.
+- Imports preserve CSV text and spreadsheet row locations. Excel text codes retain leading zeros. Empty cells stay empty and literal values such as `NA` or `NaN` remain visible.
+- Folder imports keep relative paths on the client for review. Each upload sends the selected file's name and contents. Bulk choices preserve individual decisions.
+- A cancelled or superseded job can no longer publish over a newer result. When the original file is missing or unreadable, retrying preserves the document's failure details. The job pauses for confirmation only after it can read the input.
+- Resuming a knowledge bundle preserves the selected overwrite targets, original images, body text and keyword data.
+- Search and chat respect the selected sources across pages, retries and late image uploads. Formula rendering preserves root indices.
+- Graph and timeline views keep the current filters and page counts when requests overlap. Expansion and snapshot notices stay above the navigation controls. Cancelling a page request clears its loading message.
+- Precise search keeps eligible results in the model's order, including when the model gives ranks without scores. Document filters work across more than 1,000 published inputs.
+- When a compatible chat stream ends early, the conversation keeps the partial answer and reports the interruption. Unfinished tool requests no longer run.
+- A rejected message keeps its draft text and images. Retrying the same draft reuses each available upload and resends only missing images. A temporary attachment check failure leaves the draft intact.
+- The floating assistant's hidden toolbar no longer blocks the conversation list. You can move the pointer to a command without losing the toolbar. Buttons and keyboard shortcuts keep the requested panel open when entering Explore.
+- PCD indexing reuses verified work after timeouts and hides unchecked rows until validation succeeds. A search now asks for a retry if a publication changes between counting and reading a page.
+- PCD chat labels citations from simulated records and identifies the affected sources when the answer omits the label. Review notes distinguish out-of-range rows from citation numbers.
+- PCD chat checks which equipment, fastener or material layer a number belongs to so that a repeated value cannot silently narrow the results. CLI users can pass `--identifier` for a document number or repeat `--source-id` for ambiguous source IDs.
+- Desktop builds verify the selected edition before assembling resources. Connection changes and update retries retain the last usable state.
+- A single PCD keyword can trigger exact search in aircraft chat. Questions about a CPS standard alone search the standard text. Chat and local DSH link PCD results to the original page and highlight the matching row when coordinates are available (#118, #121, #125).
+
 ## [0.0.10] - 2026-12-29
 
 ### Upgrade notes

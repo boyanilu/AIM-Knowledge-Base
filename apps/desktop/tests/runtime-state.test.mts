@@ -6,6 +6,20 @@ import test from "node:test";
 
 import { resolveStableWebPort } from "../src/runtime-state.ts";
 
+test("checks port 65535 on first launch and never probes outside the port range", async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "sag-runtime-state-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const probes: number[] = [];
+  const busy = async (port: number) => { probes.push(port); return false; };
+  await assert.rejects(resolveStableWebPort(dir, 65536, busy), /between/);
+  await assert.rejects(resolveStableWebPort(dir, 65535, busy), /No available local port/);
+  assert.deepEqual(probes, [65535]);
+  assert.equal(await resolveStableWebPort(dir, 65535, async port => port === 65535), 65535);
+  await assert.rejects(resolveStableWebPort(dir, 0, busy), /between/);
+  const fallback = mkdtempSync(path.join(dir, "fallback-"));
+  assert.equal(await resolveStableWebPort(fallback, 65534, async port => port === 65535), 65535);
+});
+
 test("reuses the persisted web port when the preferred port becomes free later", async (t) => {
   const userDataDir = mkdtempSync(path.join(tmpdir(), "sag-runtime-state-"));
   t.after(() => rmSync(userDataDir, { recursive: true, force: true }));

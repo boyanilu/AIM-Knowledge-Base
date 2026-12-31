@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   buildFolderImportPlan,
@@ -19,6 +19,45 @@ function file(path: string, content: string, options?: { name?: string; size?: n
 }
 
 describe("buildFolderImportPlan", () => {
+  it("allows any non-empty file when extensions are unrestricted", () => {
+    expect(buildFolderImportPlan([], [], [], 1024).items).toEqual([]);
+    const files = [file("readme", "text"), file("empty.txt", ""), file("ok.txt", "ok")];
+    const unrestricted = buildFolderImportPlan(files, [], [], 1024);
+    expect(uploadableFolderImportItems(unrestricted).map((row) => row.name)).toEqual(["readme", "ok.txt"]);
+    expect(unrestricted.items[1]).toMatchObject({ selected: false, rejectReason: "empty_file" });
+    const restricted = buildFolderImportPlan(files, [], [".txt"], 1024);
+    expect(restricted.items.map((row) => row.rejectReason)).toEqual(["unsupported_type", "empty_file", undefined]);
+    expect(uploadableFolderImportItems(restricted).map((row) => row.name)).toEqual(["ok.txt"]);
+  });
+
+  it("compares names, paths and extensions independently of the browser locale", () => {
+    const lower = String.prototype.toLocaleLowerCase;
+    const turkish = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (this: string) {
+      return lower.call(this, "tr-TR");
+    });
+    try {
+      const plan = buildFolderImportPlan(
+        [file("INDEX.TXT", "one"), file("A/I.TIF", "two"), file("a/i.tif", "three")],
+        ["index.txt"], [".txt", ".tif"], 1024,
+      );
+      expect(plan.items.map((row) => row.duplicateWith)).toEqual(["existing", "folder", "folder"]);
+      expect(plan.items[0].name).toBe("INDEX.TXT");
+    } finally {
+      turkish.mockRestore();
+    }
+  });
+
+  it("only applies the bulk action to selected undecided conflicts", () => {
+    const names = ["a.md", "b.md", "c.md"];
+    const plan = buildFolderImportPlan(names.map((name) => file(name, "x")), names, [".md"], 1024);
+    const skipped = resolveFolderImportItem(plan, plan.items[0].id, "skip");
+    const selected = setFolderImportItemSelected(skipped, plan.items[2].id, false);
+    const resolved = resolveAllFolderImportConflicts(selected, "upload");
+    expect(resolved.items.map((row) => row.decision)).toEqual(["skip", "upload", "undecided"]);
+    expect(uploadableFolderImportItems(resolved).map((row) => row.name)).toEqual(["b.md"]);
+    expect(resolveAllFolderImportConflicts(resolved, "skip")).toBe(resolved);
+  });
+
   it("requires an explicit decision for existing and in-folder duplicate names", () => {
     const plan = buildFolderImportPlan(
       [file("notes/Plan.md", "a"), file("backup/plan.MD", "b"), file("new.txt", "c")],

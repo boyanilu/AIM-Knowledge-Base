@@ -5,7 +5,7 @@
 Local development uses Python 3.12 with uv and Node.js 24 with npm.
 
 - In `apps/api`, run `uv sync --frozen --extra dev --python 3.12`. If `.env` is missing, copy [`.env.example`](apps/api/.env.example) to `.env` before starting the server with `uv run --no-sync uvicorn sag_api.main:app --reload --host 0.0.0.0 --port 8000`.
-- In `apps/web`, run `npm ci` and `npm run dev`. For [desktop development](apps/desktop/README.md), also run `npm ci` in `apps/desktop`.
+- In `apps/web`, run `npm ci` and `npm run dev` with npm 10 or 11. For [desktop development](apps/desktop/README.md), also run `npm ci` in `apps/desktop`.
 - For DSH, see the [plugin toolchain and build instructions](integrations/dsh-kg/docs/releasing.md#verify-and-pack).
 
 ## Engine worktrees

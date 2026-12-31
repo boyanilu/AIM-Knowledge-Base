@@ -16,9 +16,13 @@ from octx import open_octx, validate_octx, vector_profile_fingerprint
 
 from sag_api.sag.octx_vector_protocol import (
     ROLE_TARGETS,
+    embedding_identity,
+    exchange_input_hash,
     input_sha256,
     normalize_embedding_model_name,
     render_recipe_input,
+    valid_arrow_vectors,
+    vector_identities_compatible,
     vector_profile,
     vector_profile_from_identity,
 )
@@ -69,10 +73,7 @@ def _relation_payload(connection: sqlite3.Connection, record_id: str) -> dict[st
     ).fetchone()
     if row is None:
         raise ValueError(f"OCTX vector references unknown event-entity relation: {record_id}")
-    relation = dict(json.loads(row[0]))
-    relation["event"] = _payload(connection, "event", event_id)
-    relation["entity"] = _payload(connection, "entity", entity_id)
-    return relation
+    return dict(json.loads(row[0]))
 
 
 def _input_record(connection: sqlite3.Connection, role: str, record_id: str) -> dict[str, Any]:
@@ -104,14 +105,21 @@ def _extract_payload(package: Any, logical_path: str, output_path: Path) -> None
 
 def _verified_rows(
     connection: sqlite3.Connection, role: str, profile: dict[str, Any], batch: Any,
+    *, local_identity: dict[str, Any] | None = None,
 ) -> Iterator[tuple[str, str, int]]:
     """Use the same record binding check for the preview and the on-disk reuse index."""
     record_ids = batch.column("record_id").to_pylist()
     hashes = batch.column("input_sha256").to_pylist()
+    valid = valid_arrow_vectors(batch.column("vector"), int(profile["dimensions"]))
     for row_index, (record_id, raw_hash) in enumerate(zip(record_ids, hashes, strict=True)):
-        rendered = render_recipe_input(profile["recipe"], _input_record(connection, role, record_id))
+        if not valid[row_index]:
+            continue
+        record = _input_record(connection, role, record_id)
+        rendered = render_recipe_input(profile["recipe"], record)
         if input_sha256(rendered) != raw_hash:
             raise ValueError("Vector input does not match the structured record")
+        if exchange_input_hash(role, record, identity=local_identity) != raw_hash:
+            continue
         yield record_id, raw_hash, row_index
 
 
@@ -121,11 +129,13 @@ def _index_role(
     role: str,
     profile: dict[str, Any],
     arrow_path: Path,
+    local_identity: dict[str, Any] | None = None,
 ) -> bool:
     import pyarrow as pa
     import pyarrow.ipc as ipc
 
     connection.execute("DELETE FROM vector_reuse_locations WHERE role = ?", (role,))
+    populated = False
     try:
         with pa.memory_map(str(arrow_path), "r") as source:
             reader = ipc.open_file(source)
@@ -137,7 +147,10 @@ def _index_role(
                 return False
             for batch_index in range(reader.num_record_batches):
                 batch = reader.get_batch(batch_index)
-                for record_id, expected_hash, row_index in _verified_rows(connection, role, profile, batch):
+                for record_id, expected_hash, row_index in _verified_rows(
+                    connection, role, profile, batch, local_identity=local_identity,
+                ):
+                    populated = True
                     connection.execute(
                         """
                         INSERT INTO vector_reuse_locations(
@@ -148,7 +161,7 @@ def _index_role(
                     )
     except (OSError, ValueError, sqlite3.IntegrityError):
         return False
-    return True
+    return populated
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +207,10 @@ def _profile_matches_local(
             return False
         if local_profile.get("reuse_policy", "compatible") != "compatible" or not local_profile.get("fingerprint"):
             return False
-        return _compatibility_key(profile) == _compatibility_key(local_profile)
+        return (
+            vector_identities_compatible(profile, local_profile)
+            and _compatibility_key(profile) == _compatibility_key(local_profile)
+        )
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -262,7 +278,7 @@ def inspect_vector_reuse_counts(
                     try:
                         counts[role] = sum(
                             1 for batch in package.iter_vector_batches(ROLE_TARGETS[role])
-                            for _ in _verified_rows(connection, role, profile, batch)
+                            for _ in _verified_rows(connection, role, profile, batch, local_identity=local_identity)
                         )
                     except ValueError:
                         # _index_role rejects the entire role on a binding mismatch.
@@ -329,6 +345,7 @@ def prepare_vector_reuse(
                     role=role,
                     profile=dict(profile),
                     arrow_path=output_path,
+                    local_identity=local_identity or embedding_identity(embedding_client),
                 )
             except (KeyError, OSError, ValueError):
                 role_valid = False
@@ -370,7 +387,9 @@ class ArrowVectorReuseReader:
     def __exit__(self, *_args: object) -> None:
         self.close()
 
-    def get_many(self, role: str, record_ids: Sequence[str]) -> dict[str, list[float]]:
+    def get_many(
+        self, role: str, record_ids: Sequence[str], *, texts: Sequence[str] | None = None,
+    ) -> dict[str, list[float]]:
         if not record_ids:
             return {}
         locations: list[tuple[str, int, int]] = []
@@ -381,19 +400,25 @@ class ArrowVectorReuseReader:
             if source_row is None:
                 return {}
             arrow_path = str(source_row[0])
+            # The plan validates the archive. Check again against the actual
+            # stored text after import, e.g. a title shortened by the database.
+            expected = None if texts is None else {
+                key: input_sha256(text) for key, text in zip(record_ids, texts, strict=True)
+            }
             for offset in range(0, len(record_ids), 900):
                 part = list(record_ids[offset : offset + 900])
                 placeholders = ",".join("?" for _ in part)
                 locations.extend(
                     (str(record_id), int(batch_index), int(row_index))
-                    for record_id, batch_index, row_index in connection.execute(
+                    for record_id, batch_index, row_index, digest in connection.execute(
                         f"""
-                        SELECT record_id, batch_index, row_index
+                        SELECT record_id, batch_index, row_index, input_sha256
                         FROM vector_reuse_locations
                         WHERE role = ? AND record_id IN ({placeholders})
                         """,  # noqa: S608
                         (role, *part),
                     )
+                    if expected is None or digest == expected[record_id]
                 )
         grouped: dict[int, list[tuple[str, int]]] = {}
         for record_id, batch_index, row_index in locations:

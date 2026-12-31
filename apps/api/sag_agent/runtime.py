@@ -46,6 +46,12 @@ class RunStoreError(AgentRuntimeError):
     pass
 
 
+class _IncompleteResponse(AgentRuntimeError):
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"Model response incomplete ({reason})")
+
+
 @dataclass(slots=True)
 class RunContext:
     run_id: str
@@ -160,9 +166,9 @@ class _ApprovalGate:
 
 _EVENTS_DONE = object()
 _TERMINAL_EVENTS = {
-    EventType.RUN_COMPLETED,
-    EventType.RUN_FAILED,
-    EventType.RUN_CANCELLED,
+    EventType.RUN_COMPLETED: RunStatus.COMPLETED,
+    EventType.RUN_FAILED: RunStatus.FAILED,
+    EventType.RUN_CANCELLED: RunStatus.CANCELLED,
 }
 log = logging.getLogger("sag_agent.runtime")
 
@@ -179,6 +185,8 @@ class RunHandle:
         self._task: asyncio.Task[None] | None = None
         self._status = RunStatus.QUEUED
         self._consumer_started = False
+        self._store_created = False
+        self._notifying = False
 
     @property
     def status(self) -> RunStatus:
@@ -191,10 +199,16 @@ class RunHandle:
     def cancel(self) -> None:
         if self.done:
             return
-        self.context.cancellation.cancel()
-        self._gate.cancel_all()
-        if self._task is not None:
-            asyncio.get_running_loop().call_soon(self._task.cancel)
+        if self.status not in _TERMINAL_EVENTS.values():
+            self.context.cancellation.cancel()
+            self._gate.cancel_all()
+        # Let a just-created task enter _drive before interrupting it. Recheck
+        # the state in case a terminal event was committed in the meantime.
+        asyncio.get_running_loop().call_soon(self._interrupt)
+
+    def _interrupt(self) -> None:
+        if self._task and (self.status not in _TERMINAL_EVENTS.values() or self._notifying):
+            self._task.cancel()
 
     def approve(self, tool_call_id: str) -> bool:
         approved = self._gate.resolve(tool_call_id, approved=True)
@@ -370,10 +384,12 @@ class AgentRuntime:
         try:
             try:
                 await self.store.create(ctx.run_id)
+                handle._store_created = True
             except Exception as exc:
                 raise RunStoreError(f"failed to create run in store: {exc}") from exc
             await self._emit(handle, EventType.RUN_STARTED, payload={"agent": agent.name})
             output = await self._execute_loop(agent, handle, tools)
+            ctx.cancellation.raise_if_cancelled()
             result = RunResult(
                 run_id=ctx.run_id,
                 status=RunStatus.COMPLETED,
@@ -416,10 +432,13 @@ class AgentRuntime:
                     if isinstance(exc, MaxTurnsExceeded)
                     else "run_store_error"
                     if isinstance(exc, RunStoreError)
+                    else "incomplete_response"
+                    if isinstance(exc, _IncompleteResponse)
                     else "run_failed"
                 ),
                 message=str(exc) or exc.__class__.__name__,
                 retryable=not isinstance(exc, (ValueError, TypeError, MaxTurnsExceeded)),
+                details={"finish_reason": exc.reason} if isinstance(exc, _IncompleteResponse) else {},
             )
             # A failed run is a terminal event, even on an already successful HTTP stream.
             log.error(
@@ -444,7 +463,8 @@ class AgentRuntime:
         finally:
             result = replace(result, metadata=dict(ctx.metadata))
             try:
-                await self.store.finish(result)
+                if handle._store_created:
+                    await self.store.finish(result)
             except Exception as exc:
                 message = f"failed to finish run in store: {exc}"
                 ctx.metadata.setdefault("store_errors", []).append(message)
@@ -562,11 +582,14 @@ class AgentRuntime:
         started = time.perf_counter()
         content: list[str] = []
         calls: dict[str, ToolCall] = {}
+        finish_reason = None
         ctx.usage = ctx.usage.plus(Usage(requests=1))
         async for chunk in agent.model.stream_turn(request, ctx.cancellation):
             ctx.cancellation.raise_if_cancelled()
             if chunk.usage is not None:
                 ctx.usage = ctx.usage.plus(chunk.usage)
+            if chunk.finish_reason is not None:
+                finish_reason = chunk.finish_reason
             if chunk.text_delta:
                 content.append(chunk.text_delta)
                 await self._emit(
@@ -579,6 +602,15 @@ class AgentRuntime:
                 call_id = call.id or f"call-{turn}-{len(calls) + 1}"
                 calls[call_id] = call if call.id else replace(call, id=call_id)
 
+        # Native providers may signal success by ending their iterator. Protocol
+        # adapters requiring a terminal frame report its absence explicitly.
+        ctx.cancellation.raise_if_cancelled()
+        if finish_reason not in (None, "stop", "tool_calls"):
+            raise _IncompleteResponse(finish_reason)
+        if finish_reason == "tool_calls" and not calls:
+            raise _IncompleteResponse("missing_tool_calls")
+        if not calls and not any(part.strip() for part in content):
+            raise _IncompleteResponse("empty_response")
         duration_ms = int((time.perf_counter() - started) * 1000)
         assistant = AgentMessage(
             role="assistant",
@@ -873,6 +905,13 @@ class AgentRuntime:
             handle._status = RunStatus.RUNNING
         elif event_type == EventType.TOOL_APPROVAL_REQUIRED:
             handle._status = RunStatus.WAITING_APPROVAL
+        elif event_type in _TERMINAL_EVENTS:
+            handle._status = _TERMINAL_EVENTS[event_type]
+        if not handle._store_created:
+            # A rejected ID belongs to another run. Only this handle should
+            # observe the failed creation, never that run's store or subscribers.
+            handle._push(event)
+            return event
         store_error: Exception | None = None
         try:
             await self.store.append(event)
@@ -884,9 +923,15 @@ class AgentRuntime:
             try:
                 value = listener(event)
                 if inspect.isawaitable(value):
+                    handle._notifying = True
                     await value
+            except asyncio.CancelledError:
+                if event_type not in _TERMINAL_EVENTS:
+                    raise
             except Exception as exc:  # noqa: BLE001
                 ctx.metadata.setdefault("listener_errors", []).append(str(exc))
+            finally:
+                handle._notifying = False
         if (
             store_error is not None
             and self.config.fail_on_store_error

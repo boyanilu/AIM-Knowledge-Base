@@ -2,10 +2,10 @@
 
 [English](README.en.md) · [检索与文档操作](docs/aimkb-personal-agent.zh-CN.md)
 
-Codex 和 Claude Code 可在终端调用 `aimkb` 并读取 JSON 结果。使用 Node.js 24 和 npm，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 选择包含 `aimlab-aimkb-cli-*.tgz` 的版本。若全局安装过 `@aim-lab/aimkb-cli`，请先运行 `npm uninstall -g @aim-lab/aimkb-cli`，避免两个包争用 `aimkb` 命令。下载后在文件所在目录运行该版本说明中的安装命令。以 CLI 0.11.0 为例。
+Codex 和 Claude Code 可在终端调用 `aimkb` 并读取 JSON 结果。使用 Node.js 24 和 npm，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 选择包含 `aimlab-aimkb-cli-*.tgz` 的版本。若全局安装过 `@aim-lab/aimkb-cli`，请先运行 `npm uninstall -g @aim-lab/aimkb-cli`，避免两个包争用 `aimkb` 命令。下载后在文件所在目录运行该版本说明中的安装命令。以 CLI 0.11.1 为例。
 
 ```sh
-npm install -g --ignore-scripts ./aimlab-aimkb-cli-0.11.0.tgz
+npm install -g --ignore-scripts ./aimlab-aimkb-cli-0.11.1.tgz
 aimkb --json version
 aimkb --json auth status
 ```
@@ -55,7 +55,11 @@ node scripts/edition.mjs aimkb b -- --json pcd search PCD-T1-FX5-RI-07-001 --sou
 node scripts/edition.mjs aimkb b -- pcd search --device R-020-L01 --layer-count 2 --entry M1-T8 --entry-mm 1.80 --exit M2-T3 --exit-mm 1.6 --source ID
 ```
 
-后两条是 B 版的虚构查询示例。将 `ID` 换为可见信源的 ID。设备授权模式必须指定 `--source`，本机用户名登录时可省略以查询全部可见信源。用 `--offset` 传入上页的 `next_offset` 继续查询。核对文件、页码、行号和模拟标记后再使用结果。运行 `pcd search --help` 查看筛选项。
+后两条是 B 版的虚构查询示例。将 `ID` 换为可见信源的 ID。设备授权模式必须指定信源，本机用户名登录时可省略以查询全部可见信源。
+
+`--source ID1 ID2` 会将后续连续参数都当作信源。请用 `--identifier PCD-X-07`、`--device R-020-L01` 或 `--ref CPS2003` 传入筛选条件。文号也可放在 `--source` 之前，或用 `--source ID -- PCD-X-07`。若把这些常见编号直接接在信源 ID 后面，CLI 会在请求前提示改写。若编号就是信源 ID，可逐个指定，如 `--source-id ID1 --source-id CPS2003`。使用 `--source` 传入多个 ID 且未指定完整编号时，CLI 会向标准错误输出提示，JSON 仍写入标准输出。
+
+默认按文件分页。加 `--group-by row` 查看工况明细，或加 `--group-by total_mm` 列出不同的总厚度。保持分组和筛选条件，用 `--offset` 传入上页的 `next_offset` 继续查询。核对文件、页码、行号和模拟标记后再使用结果。运行 `pcd search --help` 查看筛选项。
 
 启动时若指定了 `--data-home`、`--api-port` 或 `--web-port`，调用 CLI 时也在双横线前加上相同参数。版本模式会校验本机连接和服务端功能，拒绝切换到其他 URL、profile 或临时令牌。
 

@@ -7,7 +7,7 @@ interface LocalLifecycle {
   confirmSwitch(active: boolean | null): Promise<boolean>;
 }
 export type WorkspaceDestination = "knowledge" | "host-login";
-export interface OpenWorkspace { profile: WorkspaceProfile; url: string }
+export interface OpenWorkspace { profile: WorkspaceProfile; url: string; generation: number }
 export function trustedFrame(event: { sender: unknown; senderFrame: unknown }, contents: { mainFrame: unknown } | null): boolean {
   return contents !== null && event.sender === contents && event.senderFrame === contents.mainFrame;
 }
@@ -16,6 +16,9 @@ export function trustedFrame(event: { sender: unknown; senderFrame: unknown }, c
 export class WorkspaceController {
   active: WorkspaceProfile | undefined;
   private pending = false;
+  private revision = 0;
+  get generation(): number { return this.revision; }
+  invalidate(): number { return ++this.revision; }
   private readonly profiles: WorkspaceProfiles;
   private readonly local: LocalLifecycle;
   constructor(profiles: WorkspaceProfiles, local: LocalLifecycle) { this.profiles = profiles; this.local = local; }
@@ -36,21 +39,32 @@ export class WorkspaceController {
       if (destination === "host-login" && (profile.kind !== "remote-web" || profile.deployment !== "fnos")) {
         throw new Error("仅 fnOS 连接支持登录 NAS 宿主");
       }
+      // Only an admitted request may supersede the previous window or host login.
+      const generation = this.invalidate();
       if (this.active?.kind === "local-managed" && profile.kind !== "local-managed") {
         const active = await this.local.inspectLocal().catch(() => null);
+        if (generation !== this.generation) return null;
         if (active !== false && !await this.local.confirmSwitch(active)) return null;
+        if (generation !== this.generation) return null;
         profile = unchangedProfile();
         await this.local.stopLocal();
         this.active = undefined;
+        if (generation !== this.generation) return null;
       }
       profile = unchangedProfile();
       const url = profile.kind === "local-managed" ? await this.local.startLocal()
         : destination === "host-login" ? `${profile.webOrigin}/` : `${profile.webOrigin}${profile.appPrefix}/chat`;
-      this.active = profile; this.profiles.activate(id);
-      return { profile, url };
+      // The previously active remote can be closed while local startup is in flight.
+      if (generation !== this.generation) {
+        if (profile.kind === "local-managed") await this.local.stopLocal();
+        return null;
+      }
+      this.profiles.activate(id); this.active = profile;
+      return { profile, url, generation };
     } finally { this.pending = false; }
   }
   async close(): Promise<void> {
+    this.invalidate();
     if (this.active?.kind === "local-managed") await this.local.stopLocal();
     this.active = undefined;
   }

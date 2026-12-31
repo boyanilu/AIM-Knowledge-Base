@@ -5,7 +5,7 @@ import { app, autoUpdater as nativeUpdater, type BrowserWindow, dialog, shell } 
 import log from "electron-log/main";
 import { autoUpdater, type ProgressInfo, type UpdateInfo } from "electron-updater";
 
-import { DESKTOP_CHANNELS, type UpdateState } from "./channels";
+import { DESKTOP_CHANNELS, type InstallResult, type UpdateState } from "./channels";
 import { desktopConfig } from "./config";
 import { describeUpdaterError } from "./updater-error";
 
@@ -13,7 +13,7 @@ export interface UpdaterController {
   check(): Promise<{ supported: boolean }>;
   getState(): UpdateState;
   download(version: string): Promise<{ started: boolean }>;
-  install(version: string): Promise<{ started: boolean }>;
+  install(version: string): Promise<InstallResult>;
   dispose(): void;
 }
 
@@ -75,11 +75,14 @@ export function createUpdaterController(
 
   const pendingUpdate = () => downloadPending || installPending
     || currentState.status === "downloading" || currentState.status === "downloaded"
-    || (currentState.status === "error" && currentState.operation !== "check");
+    || (currentState.status === "error" && currentState.operation === "install");
+  const retryDownload = () => currentState.status === "error" && currentState.operation === "download";
 
   const fail = (error: unknown, operation: "check" | "download" | "install") => {
     const message = error instanceof Error ? error.message : String(error);
     log.error(`Update ${operation} failed`, error);
+    // Keep the failed package actionable while a background recheck is offline.
+    if (operation === "check" && retryDownload()) return;
     publish({ status: "error", message, operation, version: consentVersion });
     if (operation === "install") {
       installPending = false;
@@ -96,7 +99,7 @@ export function createUpdaterController(
     if (!supported) return { supported: false };
     if (checkPending || pendingUpdate()) return { supported: true };
     checkPending = true;
-    publish({ status: "checking" });
+    if (!retryDownload()) publish({ status: "checking" });
     try {
       await autoUpdater.checkForUpdates();
     } catch (error) {
@@ -114,13 +117,19 @@ export function createUpdaterController(
     autoUpdater.autoInstallOnAppQuit = false;
 
     autoUpdater.on("checking-for-update", () => {
-      if (!pendingUpdate()) publish({ status: "checking" });
+      if (!pendingUpdate() && !retryDownload()) publish({ status: "checking" });
     });
     autoUpdater.on("update-available", (info: UpdateInfo) => {
-      if (!pendingUpdate()) publish({ status: "available", version: info.version });
+      if (!pendingUpdate()) {
+        consentVersion = undefined;
+        publish({ status: "available", version: info.version });
+      }
     });
     autoUpdater.on("update-not-available", () => {
-      if (!pendingUpdate()) publish({ status: "not-available" });
+      if (!pendingUpdate()) {
+        consentVersion = undefined;
+        publish({ status: "not-available" });
+      }
     });
     autoUpdater.on("download-progress", (progress: ProgressInfo) => {
       if (downloadPending && currentState.status === "downloading" && consentVersion) {
@@ -170,12 +179,12 @@ export function createUpdaterController(
         downloadPending = false;
       }
     },
-    install: async (version) => {
+    install: async (version): Promise<InstallResult> => {
       const canInstall = currentState.status === "downloaded"
         || (currentState.status === "error" && currentState.operation === "install");
       if (!supported || downloadPending || installPending || preparingInstall || !canInstall
         || !("version" in currentState) || version !== currentState.version || version !== consentVersion) {
-        return { started: false };
+        return { started: false, reason: "unavailable" };
       }
       installPending = true;
       const previousListeners = new Set(nativeUpdater.listeners("update-downloaded"));
@@ -187,19 +196,20 @@ export function createUpdaterController(
         // Recover only after that cleanup finishes, and never invoke the installer.
         if (!installPending) {
           lifecycle.onInstallError?.();
-          return { started: false };
+          return { started: false, reason: "failed" };
         }
         if (!prepared) {
           installPending = false;
-          return { started: false };
+          publish({ status: "downloaded", version });
+          return { started: false, reason: "cancelled" };
         }
         log.info("Applying explicitly requested update via quitAndInstall(false, true)");
         autoUpdater.quitAndInstall(false, true);
-        return { started: installPending };
+        return installPending ? { started: true } : { started: false, reason: "failed" };
       } catch (error) {
         preparingInstall = false;
         fail(error, "install");
-        return { started: false };
+        return { started: false, reason: "failed" };
       } finally {
         // MacUpdater leaves its Squirrel install callback registered after a
         // signature/network error. Remove only listeners added by this attempt

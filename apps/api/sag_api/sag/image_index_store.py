@@ -197,4 +197,9 @@ def deletion_indexes(
         if not _postgres(settings):
             return
     for local in _local_generations(data_dir, generation):
+        # Do not open LanceDB just to scan a generation that was never created.
+        try:
+            _lancedb_dir(data_dir, local).stat()
+        except FileNotFoundError:
+            continue
         yield image_index(data_dir=data_dir, generation=local)

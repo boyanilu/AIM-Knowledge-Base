@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sag_api.sag.octx_vector_protocol import ROLE_STORAGE
+from sag_api.sag.octx_vector_protocol import ROLE_STORAGE, valid_arrow_vectors
 
 # Optional even on a fully published native chunk. An empty BLOB represents
 # an intentionally absent heading, not a zero vector or a content embedding.
@@ -10,8 +10,8 @@ OPTIONAL_HEADING = "chunk.heading"
 Payload = list[tuple[str, str, bytes | memoryview]]
 
 
-async def vector_batch(vector, roles, ids, partition, *, dimensions: int | None = None) -> Payload | None:
-    """Read one complete batch. Verification only needs IDs with required vectors."""
+async def vector_batch(vector, roles, ids, partition, *, dimensions: int, verify_only: bool = False) -> Payload | None:
+    """Validate a complete page and optionally retain its float32 buffers for the archive."""
     import pyarrow as pa
     import pyarrow.compute as pc
 
@@ -22,7 +22,7 @@ async def vector_batch(vector, roles, ids, partition, *, dimensions: int | None 
     required = [field for role, field in fields.items() if role != OPTIONAL_HEADING]
     batches = [
         batch async for batch in vector.read_vector_batches(
-            collection, list(fields.values()) if dimensions is not None else [],
+            collection, list(fields.values()),
             ids=ids, data_source_id=partition, required_fields=required, batch_size=len(ids),
         )
     ]
@@ -34,9 +34,6 @@ async def vector_batch(vector, roles, ids, partition, *, dimensions: int | None 
         return None
     if any(value != partition for value in rows["data_source_id"].to_pylist()):
         raise ValueError("Unexpected vector partition")
-    if dimensions is None:
-        return []
-
     result: Payload = []
     for role, field in fields.items():
         column = rows[field].combine_chunks()
@@ -44,15 +41,23 @@ async def vector_batch(vector, roles, ids, partition, *, dimensions: int | None 
             return None
         if pa.types.is_list(column.type) and pa.types.is_float32(column.type.value_type):
             # A server projection may have no populated optional heading in this batch.
-            column = pc.cast(column, pa.list_(pa.float32(), dimensions))
+            try:
+                column = pc.cast(column, pa.list_(pa.float32(), dimensions))
+            except pa.ArrowInvalid:
+                return None
         if not (
             pa.types.is_fixed_size_list(column.type) and column.type.list_size == dimensions
             and pa.types.is_float32(column.type.value_type)
         ):
-            raise ValueError("Invalid source version vector schema")
+            return None
+        valid = valid_arrow_vectors(column, dimensions)
+        if role == OPTIONAL_HEADING:
+            valid |= column.is_null().to_numpy(zero_copy_only=False)
+        if not valid.all():
+            return None
+        if verify_only:
+            continue
         values = column.flatten()  # Omits optional null lists. Arrow stores float32 little endian.
-        if values.null_count or (len(values) and not pc.all(pc.is_finite(values)).as_py()):
-            raise ValueError("Invalid source version vector")
         data = memoryview(values.buffers()[1]) if len(values) else memoryview(b"")
         offset = values.offset * 4
         for key, present in zip(keys, column.is_valid().to_pylist(), strict=True):

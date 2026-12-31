@@ -2,8 +2,10 @@
 
 import * as React from "react";
 import { useTranslations } from "next-intl";
+import { SearchDraftContext } from "./search-draft";
 
 import { api, ApiError } from "@/lib/api";
+import { SOURCE_PROVISIONED_EVENT } from "@/lib/document-events";
 import { editionStorageKey } from "@/lib/edition";
 import { isSourceDeleting } from "@/lib/source-activity";
 import { getEffectiveSearchStrategy, type SearchStrategy } from "@/lib/retrieval-config";
@@ -58,6 +60,7 @@ interface SearchWorkspaceState extends SearchLifecycleState {
   imageAttachment: SearchImageAttachment | null;
   scoped: SearchScope[];
   sources: Source[];
+  sourceStatus: "idle" | "loading" | "ready" | "failed";
   strategy: SearchStrategy;
   activity: ActivityItem[] | null;
   history: string[];
@@ -67,6 +70,7 @@ interface SearchWorkspaceState extends SearchLifecycleState {
 
 interface SearchWorkspaceContextValue extends SearchWorkspaceState {
   defaultStrategy: SearchStrategy;
+  consumeRecoveredDraft: () => boolean;
   canLoadMore: boolean;
   setQuery: (query: string) => void;
   setImageAttachment: (attachment: SearchImageAttachment | null) => void;
@@ -74,7 +78,7 @@ interface SearchWorkspaceContextValue extends SearchWorkspaceState {
   setScope: (scope: SearchScope[]) => void;
   toggleSource: (source: Source) => void;
   removeSource: (sourceId: string) => void;
-  ensureSources: () => Promise<Source[]>;
+  ensureSources: (refresh?: boolean) => Promise<Source[]>;
   ensureActivity: (sourceIds?: string[]) => Promise<ActivityItem[]>;
   run: (options?: SearchRunOptions) => Promise<SearchResponse | null>;
   removeHistory: (query: string) => void;
@@ -169,11 +173,13 @@ function rememberSearch(query: string, current: string[]): string[] {
 }
 
 export function SearchProvider({
+  draftOwner = "",
   defaultStrategy: savedStrategy,
   disabledMap,
   children,
 }: {
   defaultStrategy: SearchStrategy;
+  draftOwner?: string;
   /**
    * 后端 capabilities.search_strategies_disabled;某个策略被下线后,
    * 若当前选中的正好落在这里,就静默回退到 defaultStrategy。
@@ -185,34 +191,54 @@ export function SearchProvider({
 }) {
   const t = useTranslations("Search");
   const defaultStrategy = getEffectiveSearchStrategy(savedStrategy, disabledMap);
-  const [state, setState] = React.useState<SearchWorkspaceState>({
-    query: "",
-    imageAttachment: null,
-    scoped: [],
-    sources: [],
-    result: null,
-    busy: false,
-    phase: "idle",
-    summaryStreaming: false,
-    error: "",
-    committedSearchKey: "",
-    lastQuery: "",
-    strategy: defaultStrategy,
-    lastStrategy: defaultStrategy,
-    topK: DEFAULT_SEARCH_TOP_K,
-    hasMore: false,
-    activity: null,
-    history: [],
-    contentView: "activity",
-    contentPreference: "activity",
+  const draft = React.useContext(SearchDraftContext);
+  const owner = editionStorageKey(draftOwner);
+  const recoveredRoute = React.useRef(draft?.current?.owner === owner ? draft.current.route : null);
+  const consumeRecoveredDraft = React.useCallback(() => {
+    const sameRoute = recoveredRoute.current === window.location.href;
+    recoveredRoute.current = null;
+    return sameRoute;
+  }, []);
+  const [state, setState] = React.useState<SearchWorkspaceState>(() => {
+    const saved = draft?.current?.owner === owner ? draft.current : null;
+    return {
+      query: saved?.query ?? "",
+      imageAttachment: saved?.imageAttachment ?? null,
+      scoped: saved?.scoped ?? [],
+      sources: [],
+      sourceStatus: "idle",
+      result: null,
+      busy: false,
+      phase: "idle",
+      summaryStreaming: false,
+      error: "",
+      committedSearchKey: "",
+      lastQuery: "",
+      strategy: defaultStrategy,
+      lastStrategy: defaultStrategy,
+      topK: DEFAULT_SEARCH_TOP_K,
+      hasMore: false,
+      activity: null,
+      history: [],
+      contentView: "activity",
+      contentPreference: "activity",
+    };
   });
+  React.useEffect(() => {
+    if (draft) {
+      draft.current = {
+        owner, route: window.location.href,
+        query: state.query, imageAttachment: state.imageAttachment, scoped: state.scoped,
+      };
+    }
+  }, [draft, owner, state.imageAttachment, state.query, state.scoped]);
   const stateRef = React.useRef(state);
   stateRef.current = state;
   const explicitVectorRef = React.useRef(false);
   const requestIdRef = React.useRef(0);
   const abortRef = React.useRef<AbortController | null>(null);
   const activeRequestRef = React.useRef<ActiveSearchRequest | null>(null);
-  const sourcesLoadedRef = React.useRef(false);
+  const sourcesRef = React.useRef<Source[] | null>(null);
   const sourcesPromiseRef = React.useRef<Promise<Source[]> | null>(null);
   const activityPromiseRef = React.useRef<{
     key: string;
@@ -320,23 +346,48 @@ export function SearchProvider({
     [clear],
   );
 
-  const ensureSources = React.useCallback(async () => {
-    if (sourcesLoadedRef.current) return stateRef.current.sources;
-    if (!sourcesPromiseRef.current) {
-      sourcesPromiseRef.current = api
-        .listSources()
-        .then((allSources) => {
-          const sources = allSources.filter((source) => !isSourceDeleting(source));
-          sourcesLoadedRef.current = true;
-          setState((current) => ({ ...current, sources }));
-          return sources;
-        })
-        .finally(() => {
-          sourcesPromiseRef.current = null;
-        });
-    }
-    return sourcesPromiseRef.current;
+  const ensureSources = React.useCallback(async (refresh = false) => {
+    if (sourcesPromiseRef.current) return sourcesPromiseRef.current;
+    if (!refresh && sourcesRef.current) return sourcesRef.current;
+    setState((current) => ({ ...current, sourceStatus: "loading" }));
+    const pending = api.listSources().then((allSources) => {
+      const sources = allSources.filter((source) => !isSourceDeleting(source));
+      if (sourcesPromiseRef.current === pending) {
+        sourcesRef.current = sources;
+        setState((current) => ({
+          ...current,
+          sources,
+          sourceStatus: "ready",
+          scoped: current.scoped.map((scope) => {
+            const source = sources.find((item) => item.id === scope.id);
+            return source ? { id: source.id, name: source.name } : scope;
+          }),
+        }));
+      }
+      return sources;
+    }).catch(() => {
+      if (sourcesPromiseRef.current === pending) {
+        sourcesRef.current = null;
+        setState((current) => ({ ...current, sourceStatus: "failed" }));
+      }
+      return [];
+    }).finally(() => {
+      if (sourcesPromiseRef.current === pending) sourcesPromiseRef.current = null;
+    });
+    sourcesPromiseRef.current = pending;
+    return pending;
   }, []);
+
+  React.useEffect(() => {
+    const invalidate = () => {
+      if (!sourcesRef.current && !sourcesPromiseRef.current) return;
+      sourcesPromiseRef.current = null;
+      sourcesRef.current = null;
+      void ensureSources();
+    };
+    window.addEventListener(SOURCE_PROVISIONED_EVENT, invalidate);
+    return () => window.removeEventListener(SOURCE_PROVISIONED_EVENT, invalidate);
+  }, [ensureSources]);
 
   const ensureActivity = React.useCallback(async (sourceIds?: string[]) => {
     const normalizedSourceIds = [...new Set(
@@ -560,24 +611,30 @@ export function SearchProvider({
   }, [disabledMap, defaultStrategy]);
 
   const setScope = React.useCallback((scoped: SearchScope[]) => {
-    setState((current) => ({ ...current, scoped }));
-  }, []);
+    const previous = stateRef.current.scoped;
+    if (previous.length === scoped.length && previous.every((item) => scoped.some((next) => next.id === item.id))) {
+      setState((current) => ({ ...current, scoped }));
+      return;
+    }
+    cancel();
+    dispatchUniverseReset("search-clear");
+    setState((current) => ({
+      ...current, scoped, result: null, busy: false, phase: "idle", summaryStreaming: false,
+      error: "", committedSearchKey: "", lastQuery: "", topK: DEFAULT_SEARCH_TOP_K,
+      hasMore: false, contentView: current.contentPreference,
+    }));
+  }, [cancel]);
 
   const toggleSource = React.useCallback((source: Source) => {
-    setState((current) => ({
-      ...current,
-      scoped: current.scoped.some((item) => item.id === source.id)
-        ? current.scoped.filter((item) => item.id !== source.id)
-        : [...current.scoped, { id: source.id, name: source.name }],
-    }));
-  }, []);
+    const { scoped } = stateRef.current;
+    setScope(scoped.some((item) => item.id === source.id)
+      ? scoped.filter((item) => item.id !== source.id)
+      : [...scoped, { id: source.id, name: source.name }]);
+  }, [setScope]);
 
   const removeSource = React.useCallback((sourceId: string) => {
-    setState((current) => ({
-      ...current,
-      scoped: current.scoped.filter((item) => item.id !== sourceId),
-    }));
-  }, []);
+    setScope(stateRef.current.scoped.filter((item) => item.id !== sourceId));
+  }, [setScope]);
 
   const removeHistory = React.useCallback((query: string) => {
     const history = stateRef.current.history.filter((item) => item !== query);
@@ -629,6 +686,7 @@ export function SearchProvider({
     () => ({
       ...state,
       defaultStrategy,
+      consumeRecoveredDraft,
       canLoadMore,
       setQuery,
       setImageAttachment,
@@ -650,6 +708,7 @@ export function SearchProvider({
       cancel,
       canLoadMore,
       clear,
+      consumeRecoveredDraft,
       defaultStrategy,
       ensureActivity,
       ensureSources,

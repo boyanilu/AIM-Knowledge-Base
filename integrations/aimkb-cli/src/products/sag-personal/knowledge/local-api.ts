@@ -63,6 +63,21 @@ export async function searchPcdJson(options: SagClientOptions, filters: Record<s
   return authenticatedJson(options, origin + base + "/manufacturing/pcd/search", JSON.stringify(filters));
 }
 
+async function pcdConflict(response: Response): Promise<SagSdkError> {
+  const payload = await response.json().catch((cause: unknown) => {
+    if (cause instanceof SyntaxError) return null;
+    throw cause;
+  });
+  const code = payload?.error?.code;
+  const known = code === "pcd_index_review_required" || code === "pcd_publication_changed";
+  const message = code === "pcd_index_review_required"
+    ? "Duplicate PCD control items. Review the document and rebuild its index before searching again."
+    : code === "pcd_publication_changed"
+      ? "The PCD publication changed. Rerun the search against the current publication."
+      : "PCD conflict. Check for a publication change or an index that needs rebuilding before searching again.";
+  return new SagSdkError("DOCUMENT_NOT_READY", message, { status: 409, ...(known ? { problemCode: code } : {}) });
+}
+
 function authenticatedJson(options: SagClientOptions, url: string, body?: string) {
   return requestAuthenticated(options, url, "application/json", async response => {
     const value: unknown = await response.json();
@@ -112,6 +127,9 @@ async function requestAuthenticated<T>(
       signal,
     });
     if (!response.ok) {
+      if (response.status === 409 && body !== undefined && url.endsWith("/manufacturing/pcd/search")) {
+        throw await pcdConflict(response);
+      }
       if (body !== undefined && (response.status === 400 || response.status === 422)) {
         throw new SagSdkError("INVALID_ARGUMENT", "Check the search filters and source IDs", { status: response.status });
       }

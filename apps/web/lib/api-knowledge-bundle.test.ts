@@ -81,6 +81,18 @@ describe("knowledge bundle import decision API", () => {
     expect(JSON.parse(String(options?.body))).toEqual({ action: "update", decision_token: "token-1" });
   });
 
+  it("forwards individual choices, including an explicit new source, on update", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(knowledgeBundleTransfer("decision_required", "token-1")))
+      .mockResolvedValueOnce(jsonResponse(knowledgeBundleTransfer("queued")));
+    vi.stubGlobal("fetch", fetchMock);
+    const targets = { a: "local-a", b: null };
+    await api.decideKnowledgeBundleImport("import-1", { action: "overwrite", target_source_ids: targets });
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+      action: "update", decision_token: "token-1", target_source_ids: targets,
+    });
+  });
+
   it("maps create_new to the new action", async () => {
     const fetchMock = vi
       .fn()

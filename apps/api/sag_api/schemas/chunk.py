@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -51,6 +51,7 @@ class GrepMatchOut(BaseModel):
     snippet: str
     source_id: str | None = None
     source_name: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class GrepResponse(BaseModel):
@@ -70,6 +71,7 @@ class ReadResponse(BaseModel):
 
 class EntityContextOut(BaseModel):
     entity_id: str
+    match_type: Literal["exact", "substring"]
     name: str
     type: str
     description: str

@@ -47,6 +47,7 @@ class FailedImportOut(BaseModel):
 class KnowledgeBundleImportDecision(BaseModel):
     action: Literal["new", "update", "cancel"]
     decision_token: str = Field(min_length=1)
+    target_source_ids: dict[str, str | None] | None = None
     reset_vectors: bool = False
     resume: bool = True
 

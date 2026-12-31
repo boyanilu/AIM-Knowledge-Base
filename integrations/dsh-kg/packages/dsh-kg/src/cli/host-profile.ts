@@ -13,7 +13,7 @@ export interface CliHostInstallation {
   readonly version: string
 }
 
-/** Resolve the host from the selected profile, or its real CLI on PATH/DSH_BIN. */
+/** Resolve the host from DSH_BIN, the desktop runtime, the selected profile or PATH. */
 export function resolveCliHostInstallation(dir: string, env: NodeJS.ProcessEnv = process.env): CliHostInstallation {
   const from = (anchor: string): CliHostInstallation => {
     const filename = createRequire(anchor).resolve('@deepseek-ai/dsh/package.json')
@@ -33,6 +33,12 @@ export function resolveCliHostInstallation(dir: string, env: NodeJS.ProcessEnv =
       if (existsSync(binary)) return from(realpathSync(binary))
     }
     throw new Error('dsh-kg: DSH_BIN does not locate an installed dsh CLI')
+  }
+  // Desktop runs plugin commands under Electron. Its bundled DSH can differ
+  // from the standalone CLI on PATH, even when both use the same profile.
+  if (env.DSH_DESKTOP_NODE_EXECUTABLE === process.execPath &&
+      'resourcesPath' in process && typeof process.resourcesPath === 'string') {
+    return from(join(process.resourcesPath, 'app.asar', 'dsh', 'package.json'))
   }
   try { return from(join(dir, 'package.json')) } catch { /* The host may supply modules only during boot. */ }
   for (const binary of binaries(process.platform === 'win32' ? 'dsh.cmd' : 'dsh')) {

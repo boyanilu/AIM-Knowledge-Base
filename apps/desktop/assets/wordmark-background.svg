@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 304" fill="none">
+  <defs>
+    <linearGradient id="trail" x1="262" y1="255" x2="405" y2="118" gradientUnits="userSpaceOnUse">
+      <stop stop-color="white" stop-opacity="0"/>
+      <stop offset="1" stop-color="white"/>
+    </linearGradient>
+  </defs>
+  <g stroke="#99d5ff" stroke-opacity=".27" transform="rotate(-24 488 350)">
+    <circle cx="488" cy="350" r="180"/>
+    <circle cx="488" cy="350" r="188" stroke-opacity=".65"/>
+    <ellipse cx="488" cy="350" rx="142" ry="180"/>
+    <ellipse cx="488" cy="350" rx="59" ry="180"/>
+    <ellipse cx="488" cy="350" rx="180" ry="152"/>
+    <ellipse cx="488" cy="350" rx="180" ry="91"/>
+  </g>
+  <g stroke="#a9ddff" stroke-opacity=".44">
+    <path d="M170 304Q443 205 465 -14"/>
+    <path d="M235 304Q314 157 514 118"/>
+    <path d="M275 15v8m-4-4h8m55 44v6m-3-3h6m-38 103v8m-4-4h8"/>
+  </g>
+  <circle cx="379" cy="166" r="3" fill="#e2f7ff"/>
+  <circle cx="445" cy="34" r="1.5" fill="white"/>
+  <path d="M233 277Q354 216 408 119" stroke="url(#trail)" stroke-width="2"/>
+  <g transform="translate(422 91) rotate(27)">
+    <path fill="#acdafa" d="M-7 5l-6 12v10l7-4zM7 5l6 12v10l-7-4z"/>
+    <path fill="white" d="M0-39C-4-32-6-26-6-18v40H6v-40c0-8-2-14-6-21Z"/>
+    <path stroke="#0057a8" stroke-width="2" d="M-6-11H6M-6 15H6"/>
+    <path fill="#f6515b" d="M-6-18H6v4H-6z"/>
+    <path fill="white" d="M-4 24H4L0 44Z"/>
+  </g>
+</svg>

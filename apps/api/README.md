@@ -20,6 +20,6 @@ sag 的后端服务：FastAPI + `aimlab-sag`。
 
 ## 运行
 
-按[本地启动命令](../../docs/startup.md#api-后端8000)启动 API。首次运行先按该页顶部的说明安装依赖。已有的 `apps/api/.env` 包含当前实例的数据目录和连接设置，请保留它。
+首次运行先[安装依赖](../../docs/quickstart.md#首次安装依赖)，再按[后端启动命令](../../docs/quickstart.md#终端-1-启动-api-后端)单独运行 API。已有的 `apps/api/.env` 包含当前实例的数据目录和连接设置，请保留它。
 
 启动后打开[就绪检查](http://127.0.0.1:8000/api/v1/system/ready)或[交互式接口文档](http://127.0.0.1:8000/docs)。在使用 POSIX shell 的开发环境中，也可以从仓库根目录运行 `make api`，该命令监听所有本机网卡。

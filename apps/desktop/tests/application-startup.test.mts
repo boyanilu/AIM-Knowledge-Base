@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
 
-const defaultTitle = "火箭结构设计知识库";
+const defaultTitle = JSON.parse(fs.readFileSync(new URL("../../../editions/default/profile.json", import.meta.url), "utf8")).web;
 
 test("local startup pages use one knowledge-base title before a profile is selected", () => {
   const splash = fs.readFileSync(new URL("../assets/splash.html", import.meta.url), "utf8");
@@ -18,6 +18,7 @@ test("local startup pages use one knowledge-base title before a profile is selec
   for (const page of [splash, manager]) {
     assert.ok(page.includes(`<title>${defaultTitle}`));
     assert.ok(page.includes(`id="product">${defaultTitle}<`));
+    assert.doesNotMatch(page, /商火|火箭|飞机制造|北航|shanghuo|beihang/i);
   }
   assert.doesNotMatch(splash, /knowledge base|智能体/i);
 });
@@ -56,23 +57,32 @@ for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${sc
   }
   const handlers = new Map<string, unknown>(); const scheduled: Array<() => void> = [];
   const windows: Window[] = []; let checks = 0; let localStarts = 0;
+  const stopping = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const starting = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+  const cleared: string[] = [];
   let menu: Array<{ label?: string; submenu?: Array<{ label?: string; click?: () => void }> }> = [];
   class Window extends EventEmitter {
     file = "";
-    pageIcon?: string;
+    pageBrand?: { product: string; icon: string; localOnly: string };
     url = "";
-    webContents = { on() {}, setWindowOpenHandler() {}, send() {} };
+    destroyed = false;
+    title = "";
+    webContents = { on() {}, setWindowOpenHandler() {}, send() {}, mainFrame: { url: "" }, getURL: () => this.file };
     readonly options: { title?: string; icon?: string; webPreferences?: { additionalArguments?: string[]; preload?: string } };
     constructor(options: typeof this.options = {}) { super(); this.options = options; windows.push(this); }
-    async loadFile(file: string, options?: { query: { icon: string } }) {
+    async loadFile(file: string, options?: { query: Window["pageBrand"] }) {
       this.file = file;
-      this.pageIcon = options?.query.icon;
+      this.webContents.mainFrame.url = file;
+      this.pageBrand = options?.query;
     }
     async loadURL(url: string) { this.url = url; }
-    isDestroyed() { return false; }
+    isDestroyed() { return this.destroyed; }
+    destroy() { this.destroyed = true; this.emit("closed"); }
     close() {}
     show() {}
-    setTitle() {}
+    focus() {}
+    reload() {}
+    setTitle(title: string) { this.title = title; }
   }
   const paths = new Map<string, string>();
   const productName = process.platform === "win32" ? "AIM Knowledge Base-b" : "SAG-b";
@@ -87,7 +97,8 @@ for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${sc
   const logger = { initialize() {}, info() {}, error() {}, transports: { file: { maxSize: 0 } } };
   const electron = { app, BrowserWindow: Window, autoUpdater: nativeUpdater,
     ipcMain: { handle: (name: string, handler: unknown) => handlers.set(name, handler), removeHandler: (name: string) => handlers.delete(name) },
-    Menu: { setApplicationMenu() {}, buildFromTemplate: (items: typeof menu) => { menu = items; return []; } }, dialog: {}, shell: {}, session: {} };
+    Menu: { setApplicationMenu() {}, buildFromTemplate: (items: typeof menu) => { menu = items; return []; } }, dialog: {}, shell: {},
+    session: { fromPartition: (id: string) => ({ clearStorageData: async () => { cleared.push(id); } }) } };
   const timer = (callback: () => void) => { scheduled.push(callback); return { unref() {} }; };
   const updaterExports: Record<string, unknown> = {};
   runInNewContext(fs.readFileSync(path.join(output, "updater.js"), "utf8"), {
@@ -99,11 +110,16 @@ for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${sc
   runInNewContext(fs.readFileSync(path.join(output, "main.js"), "utf8"), {
     exports: {}, process: { resourcesPath, platform: process.platform }, __dirname: output, URL,
     require: (id: string) => id === "electron" ? electron : id === "electron-log/main" ? logger
-      : id === "../package.json" ? { aimEdition, productName } : id === "./updater" ? updaterExports : id === "./runtime" ? {
-        startPackagedRuntime() { localStarts++; return Promise.resolve({ webUrl: "http://127.0.0.1:3000",
-          apiUrl: "http://127.0.0.1:49152", failure: new Promise(() => {}), stop: async () => {}, inspectActivity: async () => false }); },
+      : id === "../package.json" ? { aimEdition, productName, description: defaultTitle } : id === "./updater" ? updaterExports : id === "./runtime" ? {
+        async startPackagedRuntime() {
+          localStarts++;
+          if (scenario === "nas") { starting.resolve(); await ready.promise; }
+          return { webUrl: "http://127.0.0.1:3000",
+            apiUrl: "http://127.0.0.1:49152", failure: new Promise(() => {}),
+            stop: async () => { stopping.resolve(); await resume.promise; }, inspectActivity: async () => false };
+        },
       } : id === "./fnos-host-context" ? { FnOsHostContext: class {
-        ready = async () => true; close() {} hide() {}
+        ready = async () => true; close() {} closeProfile() {} hide() {}
       } } : loadCompiled(id),
   });
   for (let attempt = 0; attempt < 30 && !windows.some(window => window.url); attempt++) {
@@ -135,6 +151,52 @@ for (const scenario of ["fresh", "unset", "nas", "edition"] as const) test(`${sc
   assert.ok(windows.some(window => window.file.endsWith("workspaces.html")), "connection settings remain an optional menu action");
   for (const window of windows) {
     assert.equal(window.options.icon, path.join(directory, "assets", "aim.png"));
-    if (aimEdition && window.file) assert.equal(window.pageIcon, pathToFileURL(brandIcon).href);
+    if (window.file) {
+      assert.equal(window.pageBrand?.product, aimEdition ? "飞机制造工艺知识库" : defaultTitle);
+      assert.equal(window.pageBrand?.localOnly, aimEdition ? "1" : "0");
+      assert.equal(window.pageBrand?.icon, aimEdition ? pathToFileURL(brandIcon).href : "");
+    }
   }
+  const sender = windows.find(window => window.file.endsWith("workspaces.html"))!.webContents;
+  const invoke = (channel: string, value: unknown) => {
+    const handler = handlers.get(channel);
+    assert.ok(typeof handler === "function", channel);
+    return handler({ sender, senderFrame: sender.mainFrame }, value);
+  };
+  if (scenario === "fresh") await t.test("menu retry preserves a switch and a rejected edit leaves its window intact", async () => {
+    const input = { name: "Demo", webUrl: "https://demo.example", deployment: "standard" };
+    const remote = await invoke("workspace:save", input);
+    const opening = invoke("workspace:open", remote.id);
+    await stopping.promise;
+    menu.find(item => item.label === "工作区")!.submenu![1].click!();
+    resume.resolve();
+    assert.equal((await opening).opened, true);
+    assert.equal(main?.destroyed, true);
+    const current = windows.find(window => !window.destroyed && window.url)!;
+    assert.equal(current.url, input.webUrl + "/chat");
+    const before = profiles.read();
+    assert.equal(before.activeId, remote.id);
+
+    await assert.rejects(invoke("workspace:save", { ...input, id: remote.id, webUrl: input.webUrl + "/?lang=zh" }), /查询参数/);
+    assert.deepEqual(profiles.read(), before);
+    assert.equal(current.destroyed, false);
+    await invoke("workspace:save", { ...input, id: remote.id, name: "Renamed" });
+    assert.equal(current.destroyed, false);
+    assert.match(current.title, /Renamed/);
+    assert.deepEqual(cleared, []);
+    await invoke("workspace:save", { ...input, id: remote.id, webUrl: "https://new.example" });
+    assert.equal(current.destroyed, true);
+    assert.deepEqual(cleared, [remote.partition]);
+  });
+  if (scenario === "nas") await t.test("removing the old remote during startup leaves no orphan local service or window", async () => {
+    const opening = invoke("workspace:open", "local");
+    await starting.promise;
+    await invoke("workspace:remove", profiles.read().activeId);
+    ready.resolve();
+    await stopping.promise;
+    resume.resolve();
+    assert.equal((await opening).opened, false);
+    assert.equal(profiles.read().activeId, null);
+    assert.equal(windows.some(window => !window.destroyed && window.url), false);
+  });
 });

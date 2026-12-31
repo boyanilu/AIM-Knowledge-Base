@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from aimlab.sag.pipeline import chunk_embedding_inputs, event_embedding_inputs, relation_embedding_input
+from aimlab.sag.storage import valid_cosine_vector
 from aimlab.sag.vector_rebuild import VectorRebuildReader, VectorRebuildRecord
 
 logger = logging.getLogger(__name__)
@@ -29,12 +30,14 @@ def _effective_reuse_batch_size(
     return min(configured, memory_limited)
 
 
-async def _generate(client: Any, texts: list[str]) -> list[list[float]]:
+async def _generate(client: Any, texts: list[str], dimensions: int | None = None) -> list[list[float]]:
     if not texts:
         return []
     vectors = await client.batch_generate(texts)
     if len(vectors) != len(texts):
         raise RuntimeError(f"embedding batch size mismatch: expected={len(texts)} actual={len(vectors)}")
+    if not all(valid_cosine_vector(vector, dimensions) for vector in vectors):
+        raise ValueError("Embedding provider returned an invalid cosine vector")
     return vectors
 
 
@@ -60,17 +63,30 @@ async def _vectors_for_role(
     plan_path: str | Path | None = None,
     reuse_reader: Any = None,
     native_vectors: NativeVectorReader | None = None,
+    dimensions: int | None = None,
 ) -> Sequence[list[float] | None]:
+    dimensions = dimensions or getattr(embedding_client, "dimensions", None) or None
     if native_vectors is not None:
-        # Local versions are already verified and keyed by relational IDs.
-        # Never mix a partial read with a new batch from the embedding provider.
-        return await native_vectors(role, records)
+        # A sealed legacy snapshot may predate validation at float32 precision.
+        vectors = await native_vectors(role, records)
+        if len(vectors) != len(records):
+            raise ValueError("Incomplete source version vector batch")
+        missing = [
+            index for index, vector in enumerate(vectors)
+            if not (role == "chunk.heading" and vector is None) and not valid_cosine_vector(vector, dimensions)
+        ]
+        if missing:
+            generated = await _generate(embedding_client, [texts[index] for index in missing], dimensions)
+            for index, value in zip(missing, generated, strict=True):
+                vectors[index] = value
+        return vectors
     record_ids = [_exchange_record_id(role, record) for record in records]
     if all(record_id is not None for record_id in record_ids):
+        keys = [str(record_id) for record_id in record_ids]
         reused_by_id: dict[str, list[float]] = {}
         if reuse_reader is not None:
             try:
-                reused_by_id = reuse_reader.get_many(role, [str(record_id) for record_id in record_ids])
+                reused_by_id = reuse_reader.get_many(role, keys, texts=texts)
             except (OSError, RuntimeError, ValueError, sqlite3.DatabaseError) as error:
                 logger.warning(
                     "OCTX vector reuse failed; rebuilding role=%s error=%s",
@@ -82,7 +98,7 @@ async def _vectors_for_role(
 
             try:
                 with ArrowVectorReuseReader(plan_path) as reader:
-                    reused_by_id = reader.get_many(role, [str(record_id) for record_id in record_ids])
+                    reused_by_id = reader.get_many(role, keys, texts=texts)
             except (OSError, RuntimeError, ValueError, sqlite3.DatabaseError) as error:
                 logger.warning(
                     "OCTX vector reuse failed; rebuilding role=%s error=%s",
@@ -90,19 +106,20 @@ async def _vectors_for_role(
                     error,
                 )
 
-        if len(reused_by_id) == len(record_ids):
-            return [reused_by_id[str(record_id)] for record_id in record_ids]
+        reused_by_id = {
+            key: vector for key, vector in reused_by_id.items() if valid_cosine_vector(vector, dimensions)
+        }
+        if all(key in reused_by_id for key in keys):
+            return [reused_by_id[key] for key in keys]
         if reused_by_id:
-            missing_indices = [
-                index for index, record_id in enumerate(record_ids) if str(record_id) not in reused_by_id
-            ]
-            generated = await _generate(embedding_client, [texts[index] for index in missing_indices])
+            missing_indices = [index for index, key in enumerate(keys) if key not in reused_by_id]
+            generated = await _generate(embedding_client, [texts[index] for index in missing_indices], dimensions)
             generated_by_index = dict(zip(missing_indices, generated, strict=True))
             return [
-                reused_by_id[str(record_id)] if index not in generated_by_index else generated_by_index[index]
-                for index, record_id in enumerate(record_ids)
+                reused_by_id[key] if index not in generated_by_index else generated_by_index[index]
+                for index, key in enumerate(keys)
             ]
-    return await _generate(embedding_client, texts)
+    return await _generate(embedding_client, texts, dimensions)
 
 
 async def _write(
@@ -177,26 +194,17 @@ async def rebuild_vectors(
     if reuse_batch_size < 1:
         raise ValueError("OCTX reused vector batch size must be positive")
 
-    def native_recipe(record: VectorRebuildRecord) -> bool:
-        return document_ids is not None and not record.extra_data.get("octx")
-
     def chunk_inputs(record: VectorRebuildRecord) -> tuple[str, str]:
         heading, content = record.payload["heading"], record.payload["content"]
-        if native_recipe(record):
-            return chunk_embedding_inputs(heading, content)
-        return heading or content or "", f"{heading or ''}\n\n{content or ''}"
+        return chunk_embedding_inputs(heading, content)
 
     def event_inputs(record: VectorRebuildRecord) -> tuple[str, str]:
         title, content = record.payload["title"], record.payload["content"]
-        if native_recipe(record):
-            return event_embedding_inputs(title, content)
-        return title, f"{title}\n\n{content or ''}"
+        return event_embedding_inputs(title, content)
 
     def relation_input(record: VectorRebuildRecord) -> str:
         payload = record.payload
-        if native_recipe(record):
-            return relation_embedding_input(payload["description"], payload["event_id"], payload["entity_id"])
-        return payload["description"] or f"{record.event_title}\n\n{record.entity_name}"
+        return relation_embedding_input(payload["description"], payload["event_id"], payload["entity_id"])
 
     # 0.8.2 无全局客户端/会话工厂:必须由调用方(engine_manager)注入引擎级资源。
     if embedding_client is None or vector_store is None or session_factory is None:
@@ -233,10 +241,9 @@ async def rebuild_vectors(
         counts.setdefault(kind, 0)
 
     async def persist_checkpoint() -> None:
-        if on_checkpoint is None:
-            return
         checkpoint["counts"] = dict(counts)
-        await on_checkpoint(checkpoint)
+        if on_checkpoint is not None:
+            await on_checkpoint(checkpoint)
 
     # 复用批量只能基于**当前配置**的维度估算。引擎资源对象
     # （LimitedEmbeddingAdapter）不暴露 dimensions，因此优先使用调用方注入的身份；
@@ -261,16 +268,34 @@ async def rebuild_vectors(
         checkpoint["current_mode"] = "generate" if not reusable else "mixed"
         return batch_size
 
+    async def checkpoint_valid(kind: str, last_id: str) -> bool:
+        """A resumable ZIP can outlive individual rows and predate cosine validation."""
+        from sag_api.sag.octx_vector_protocol import ROLE_STORAGE
+
+        remaining = counts[kind]
+        if not last_id or remaining <= 0:
+            return False
+        collection = reader.collection(kind)
+        fields = [field for index, field in ROLE_STORAGE.values() if index == collection]
+        async for page in reader.batches(kind, batch_size=64):
+            keys = [record.id for record in page[:remaining]]
+            rows = await vector_store.get_many(collection, keys)
+            if {row.id for row in rows} != set(keys) or any(
+                row.payload.get("data_source_id") != source_config_id
+                or any(not valid_cosine_vector(row.vectors.get(field), dimensions or None) for field in fields)
+                for row in rows
+            ):
+                return False
+            remaining -= len(keys)
+            if not remaining:
+                return keys[-1] == last_id
+        return False
+
     async def batches(kind: str, *, size: int):
         cursor = reader.checkpoint_key(kind)
         last_id = str(checkpoint.get(cursor) or "")
         if verify_checkpoint and (last_id or counts[kind]):
-            # A saved cursor outlives the worker and may outlive the backing index.
-            # Replay just this collection if its last acknowledged row is gone.
-            rows = await vector_store.get_many(reader.collection(kind), [last_id]) if last_id else []
-            if not counts[kind] or not any(
-                row.id == last_id and row.payload.get("data_source_id") == source_config_id for row in rows
-            ):
+            if not await checkpoint_valid(kind, last_id):
                 checkpoint.pop(cursor, None)
                 counts[kind] = 0
                 reused.pop(kind, None)
@@ -303,13 +328,14 @@ async def rebuild_vectors(
                 embedding,
                 reuse_reader=reuse_reader,
                 native_vectors=native_vectors,
+                dimensions=dimensions,
             )
             # Native untitled chunks share their existing body vector. A snapshot
             # reader must still restore the original heading field, including nulls.
             heading_indices = [
                 index
                 for index, record in enumerate(records)
-                if native_vectors is not None or not native_recipe(record) or record.payload["heading"]
+                if native_vectors is not None or document_ids is None or record.payload["heading"]
             ]
             heading_vectors = list(content_vectors)
             if heading_indices:
@@ -320,6 +346,7 @@ async def rebuild_vectors(
                     embedding,
                     reuse_reader=reuse_reader,
                     native_vectors=native_vectors,
+                    dimensions=dimensions,
                 )
                 for index, vector in zip(heading_indices, generated, strict=True):
                     heading_vectors[index] = vector
@@ -347,6 +374,7 @@ async def rebuild_vectors(
                 embedding,
                 reuse_reader=reuse_reader,
                 native_vectors=native_vectors,
+                dimensions=dimensions,
             )
             content_vectors = await _vectors_for_role(
                 "event.content",
@@ -355,6 +383,7 @@ async def rebuild_vectors(
                 embedding,
                 reuse_reader=reuse_reader,
                 native_vectors=native_vectors,
+                dimensions=dimensions,
             )
             documents = [
                 {**record.payload, "title_vector": title_vector, "content_vector": content_vector}
@@ -374,6 +403,7 @@ async def rebuild_vectors(
                     embedding,
                     reuse_reader=reuse_reader,
                     native_vectors=native_vectors,
+                    dimensions=dimensions,
                 )
                 documents = [
                     {**record.payload, "vector": vector} for record, vector in zip(records, vectors, strict=True)

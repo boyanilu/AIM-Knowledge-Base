@@ -12,6 +12,7 @@ import {
   Download,
   Eye,
   FileText,
+  ScanLine,
   PackageOpen,
   X,
 } from "lucide-react";
@@ -22,7 +23,8 @@ import { editionFetch } from "@/lib/edition";
 import type { Citation, CitationEventRef, Doc } from "@/lib/types";
 import { formatBytes, formatDate, formatTokenCount, relativeTime } from "@/lib/format";
 import { documentParserStatus } from "@/lib/document-parser-status";
-import { cleanCitationText, stripCitationTransportTokens } from "@/lib/citation-presentation";
+import { citationOrigin, cleanCitationText, stripCitationTransportTokens } from "@/lib/citation-presentation";
+import { DOCUMENT_CHANGED_EVENT } from "@/lib/document-events";
 import { cn } from "@/lib/utils";
 import { ChunkedMarkdown, ChunkedRawText } from "@/components/features/markdown-content";
 import { FormulaImages } from "@/components/features/formula-images";
@@ -30,6 +32,7 @@ import { useApp } from "@/components/features/app-shell";
 import { DocumentProcessingBadge, DocumentProcessingProgress } from "@/components/features/document-processing-progress";
 import { useDocumentDetail } from "@/components/features/use-document-detail";
 import { ModelNames } from "@/components/features/model-names";
+import { PcdPageImage, type PcdPreviewTarget } from "@/components/features/pcd-original";
 import { Button } from "@/components/ui/button";
 import type { ImperativePanelHandle } from "react-resizable-panels";
 
@@ -64,10 +67,13 @@ export type DetailTarget =
     }
   | { kind: "document"; sourceId: string; documentId: string; title?: string };
 
+type PcdTarget = { kind: "pcd"; sourceId: string; pcd: NonNullable<Citation["pcd"]>; snippet: string };
+type PanelTarget = DetailTarget | PcdTarget;
+
 interface PanelCtx {
-  target: DetailTarget | null;
+  target: PanelTarget | null;
   maximized: boolean;
-  open: (target: DetailTarget) => void;
+  open: (target: PanelTarget) => void;
   close: () => void;
   toggleMaximize: () => void;
   /** 详情 ResizablePanel 的命令句柄（放大/还原经官方 resize API） */
@@ -85,21 +91,29 @@ const Ctx = React.createContext<PanelCtx>({
 
 const DEFAULT_PANEL_SIZE = 34;
 
-function chunkKey(target: Extract<DetailTarget, { kind: "chunk" }>) {
-  const { sourceId, chunkId, imageUrl, savedExcerpt } = target;
-  return JSON.stringify([
-    sourceId, chunkId, imageUrl, savedExcerpt?.sessionId, savedExcerpt?.threadId,
-    savedExcerpt?.messageId, savedExcerpt?.citation.n,
-  ]);
+type ChunkTarget = Extract<DetailTarget, { kind: "chunk" }>;
+
+function chunkViewKey({ sourceId, chunkId, imageUrl }: ChunkTarget) {
+  return JSON.stringify([sourceId, chunkId, imageUrl]);
 }
 
-function sameTarget(a: DetailTarget, b: DetailTarget): boolean {
+function pcdKey({ sourceId, pcd }: PcdTarget) {
+  return JSON.stringify([sourceId, pcd.index_id, pcd.row_no]);
+}
+
+function sameTarget(a: PanelTarget, b: PanelTarget): boolean {
   if (a.kind !== b.kind) return false;
+  if (a.kind === "pcd" && b.kind === "pcd") return pcdKey(a) === pcdKey(b);
   if (a.kind === "document" && b.kind === "document") {
     return a.sourceId === b.sourceId && a.documentId === b.documentId;
   }
   if (a.kind === "chunk" && b.kind === "chunk") {
-    return chunkKey(a) === chunkKey(b);
+    // Only a repeat click on the same citation closes the shared reading view.
+    const left = a.savedExcerpt;
+    const right = b.savedExcerpt;
+    return chunkViewKey(a) === chunkViewKey(b)
+      && left?.sessionId === right?.sessionId && left?.threadId === right?.threadId
+      && left?.messageId === right?.messageId && left?.citation.n === right?.citation.n;
   }
   return false;
 }
@@ -110,7 +124,7 @@ export function useDetailPanel() {
 
 export function DetailPanelProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const [target, setTarget] = React.useState<DetailTarget | null>(null);
+  const [target, setTarget] = React.useState<PanelTarget | null>(null);
   const [maximized, setMaximized] = React.useState(false);
 
   const panelRef = React.useRef<ImperativePanelHandle | null>(null);
@@ -119,7 +133,7 @@ export function DetailPanelProvider({ children }: { children: React.ReactNode })
   }, []);
   // 同一目标二次点击 = 关闭（toggle）。用户预期：点开某文档后再点同一个文档
   // 应该收起面板；否则会以为"点没反应"。不同目标点击 = 切换目标，就地更新。
-  const open = React.useCallback((t: DetailTarget) => {
+  const open = React.useCallback((t: PanelTarget) => {
     setTarget((prev) => {
       if (prev && sameTarget(prev, t)) {
         resetPanelSize();
@@ -204,14 +218,35 @@ function RenderModeToggle({
   );
 }
 
-function TextBody({ text, mode, imageUrl }: { text: string; mode: "md" | "raw"; imageUrl?: string }) {
+function TextBody({
+  text, mode, imageUrl, pcdRow,
+}: { text: string; mode: "md" | "raw"; imageUrl?: string; pcdRow?: string }) {
+  const body = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!pcdRow || mode !== "md" || !body.current) return;
+    // Row numbers can recur on later pages. Only mark a unique match of the complete indexed row.
+    const normalize = (value: string) => value.normalize("NFKC").replace(/\s+/g, " ").trim();
+    const expected = normalize(pcdRow);
+    const matches = Array.from(body.current.querySelectorAll<HTMLTableRowElement>("tbody tr")).filter((row) =>
+      normalize(Array.from(row.cells, (cell) => cell.textContent).join(" ")) === expected,
+    );
+    if (!expected || matches.length !== 1) return;
+    const row = matches[0];
+    row.dataset.pcdMatch = "";
+    row.scrollIntoView({ block: "center", inline: "nearest" });
+    return () => { delete row.dataset.pcdMatch; };
+  }, [text, mode, pcdRow]);
   // 纵向滚动由外层 DetailPanelOutlet/DetailPanelSheet 承担，避免"面板滚动条 + TextBody
   // 滚动条"双层套嵌导致的宽度抖动。但内部宽内容（大代码块/表格/长 URL）如果没有单独的
   // 横向出口，会顶穿容器；外层 overflow-x-hidden 会把它们裁掉表现为"右半边被截断"。
   // 这里仅开启 overflow-x-auto —— 只作用于宽元素的横向溢出，与外层纵向滚动互不干扰。
   // 外壳样式两种模式共用；md / raw 只换内层渲染器（ChunkedMarkdown / ChunkedRawText）。
   return (
-    <div className="w-full min-w-0 max-w-full overflow-x-auto rounded-md border bg-muted/30 p-4">
+    <div
+      ref={body}
+      className={cn("w-full min-w-0 max-w-full overflow-x-auto rounded-md border bg-muted/30",
+        pcdRow ? "pcd-markdown p-2" : "p-4")}
+    >
       {mode === "md" ? (
         <ChunkedMarkdown content={text} highlightImageUrl={imageUrl} />
       ) : (
@@ -221,24 +256,19 @@ function TextBody({ text, mode, imageUrl }: { text: string; mode: "md" | "raw"; 
   );
 }
 
-export function ChunkView({
-  target,
-}: {
-  target: Extract<DetailTarget, { kind: "chunk" }>;
-}) {
+export function ChunkView({ target }: { target: ChunkTarget }) {
+  return <ChunkReader key={chunkViewKey(target)} target={target} />;
+}
+
+function ChunkReader({ target }: { target: ChunkTarget }) {
+  const { sourceId, chunkId, imageUrl } = target;
   const t = useTranslations("DetailPanel");
   const tRef = React.useRef(t);
   tRef.current = t;
   const locale = useLocale();
   const { timezone } = useApp();
-  const [content, setContent] = React.useState<string | null>(null);
-  const [meta, setMeta] = React.useState<{
-    heading: string;
-    sourceName: string;
-    formulas?: { labels: string[]; revision: string };
-  } | null>(null);
+  const [result, setResult] = React.useState<Awaited<ReturnType<typeof api.getChunk>> | Error | null>(null);
   const [mode, setMode] = React.useState<"md" | "raw">("md");
-  const [error, setError] = React.useState<Error | null>(null);
   const citationEvent = React.useMemo(
     () =>
       (target.eventRefs ?? []).find((event) => cleanCitationText(event.title)),
@@ -252,39 +282,41 @@ export function ChunkView({
     : "";
 
   React.useEffect(() => {
-    let alive = true;
-    setContent(null);
-    setMeta(null);
-    if (target.imageUrl) setMode("md");
-    setError(null);
-    api
-      .getChunk(target.sourceId, target.chunkId, target.imageUrl)
-      .then((c) => {
-        if (!alive) return;
-        setContent(c.content);
-        setMeta({
-          heading: c.heading || target.heading || tRef.current("chunk.fallbackHeading"),
-          sourceName: c.source_name,
-          formulas: c.formulas,
-        });
-      })
-      .catch((e) => {
-        if (!alive) return;
-        setError(e instanceof ApiError ? e : new Error(tRef.current("chunk.loadFailed")));
-      });
-    return () => {
-      alive = false;
+    let latest = 0;
+    const read = async () => {
+      const request = ++latest;
+      try {
+        const chunk = await api.getChunk(sourceId, chunkId, imageUrl);
+        if (request === latest) setResult(chunk);
+      } catch (e) {
+        if (request === latest) setResult(e instanceof ApiError ? e : new Error(tRef.current("chunk.loadFailed")));
+      }
     };
-    // 只依赖真正会变的字段，target 本身每次点击都是新对象引用；t 是每次渲染新引用（tRef 兜底）。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target.sourceId, target.chunkId, target.heading, target.imageUrl]);
+    // A chunk URL has no document ID. Recheck this source on document
+    // changes and when returning from a different tab or window.
+    const onChanged = (event: Event) => {
+      if ((event as CustomEvent<{ sourceId: string }>).detail?.sourceId !== sourceId) return;
+      // A different document in this source may have changed. Keep the reader
+      // mounted until the response confirms a new revision or a missing chunk.
+      void read();
+    };
+    void read();
+    window.addEventListener(DOCUMENT_CHANGED_EVENT, onChanged);
+    window.addEventListener("focus", read);
+    return () => {
+      latest++;
+      window.removeEventListener(DOCUMENT_CHANGED_EVENT, onChanged);
+      window.removeEventListener("focus", read);
+    };
+  }, [sourceId, chunkId, imageUrl]);
 
-  if (error) {
+  if (result instanceof Error) {
+    const error = result;
     const missing = error instanceof ApiError && error.status === 404;
     const saved = target.savedExcerpt?.citation;
     const excerpt = stripCitationTransportTokens(saved?.snippet);
-    if (saved && excerpt && !target.imageUrl && missing && error.code === "not_found" && !error.retryable) {
-      const origin = [saved.source_name, saved.heading].map(cleanCitationText).filter(Boolean).join(" · ");
+    if (saved && excerpt && !imageUrl && missing && error.code === "not_found" && !error.retryable) {
+      const origin = citationOrigin(saved);
       return (
         <section role="status" className="flex min-w-0 flex-col gap-3 break-words">
           <h3 className="font-display text-base font-medium">{t("chunk.savedExcerpt", { number: saved.n })}</h3>
@@ -298,11 +330,11 @@ export function ChunkView({
     }
     return (
       <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-        {missing && target.imageUrl ? t("chunk.imageExpired") : error.message}
+        {missing && imageUrl ? t("chunk.imageExpired") : error.message}
       </p>
     );
   }
-  if (content === null) {
+  if (result === null) {
     return (
       <div className="flex flex-col gap-2">
         <Skeleton className="h-5 w-2/3" />
@@ -310,27 +342,28 @@ export function ChunkView({
       </div>
     );
   }
-  const formulas = meta?.formulas ? (
+  const heading = result.heading || target.heading || t("chunk.fallbackHeading");
+  const sourceName = result.source_name ?? target.sourceName ?? t("chunk.source");
+  const formulas = result.formulas ? (
     <FormulaImages
-      key={[target.sourceId, target.chunkId, meta.formulas.revision].join("/")}
-      sourceId={target.sourceId}
-      chunkId={target.chunkId}
-      labels={meta.formulas.labels}
-      revision={meta.formulas.revision}
+      key={result.formulas.revision}
+      sourceId={sourceId}
+      chunkId={chunkId}
+      labels={result.formulas.labels}
+      revision={result.formulas.revision}
     />
   ) : null;
-  if (!target.imageUrl && citationEvent && eventTitle) {
-    const evidenceHeading = meta?.heading || target.heading || t("chunk.fallbackHeading");
-    const evidenceSource = meta?.sourceName ?? target.sourceName ?? t("chunk.source");
-    return (
-      <div className="flex min-w-0 flex-col gap-5">
+  const hasEvent = !imageUrl && Boolean(eventTitle);
+  return (
+    <div className={cn("flex min-w-0 flex-col", hasEvent ? "gap-5" : "gap-3")}>
+      {hasEvent && (
         <section className="rounded-lg border border-amber-500/20 bg-amber-500/[0.07] p-3.5 shadow-sm dark:border-amber-300/20 dark:bg-amber-300/[0.07]">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             <Link
-              href={`/knowledge/${target.sourceId}`}
+              href={`/knowledge/${sourceId}`}
               className="min-w-0 truncate hover:text-foreground"
             >
-              {evidenceSource}
+              {sourceName}
             </Link>
             {eventCategory && (
               <span className="rounded bg-background/70 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-200">
@@ -353,57 +386,62 @@ export function ChunkView({
             </div>
           )}
         </section>
-
-        <section className="rounded-lg border bg-background/75 p-3.5 shadow-sm">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <h4 className="text-xs font-medium text-muted-foreground">
-                {t("chunk.sourceEvidence")}
-              </h4>
-              {evidenceHeading && (
-                <p className="mt-1 truncate text-sm font-medium text-foreground">
-                  {evidenceHeading}
-                </p>
-              )}
-            </div>
-            <RenderModeToggle mode={mode} onChange={setMode} />
+      )}
+      <section className={hasEvent ? "rounded-lg border bg-background/75 p-3.5 shadow-sm" : "flex min-w-0 flex-col gap-3"}>
+        <div className={cn("flex justify-between", hasEvent ? "items-center gap-3" : "items-start gap-2")}>
+          <div className="min-w-0">
+            {hasEvent ? (
+              <>
+                <h4 className="text-xs font-medium text-muted-foreground">
+                  {t("chunk.sourceEvidence")}
+                </h4>
+                <p className="mt-1 truncate text-sm font-medium text-foreground">{heading}</p>
+              </>
+            ) : (
+              <>
+                <h3 className="font-display text-base font-medium">{heading}</h3>
+                <Link
+                  href={`/knowledge/${sourceId}`}
+                  className="mt-0.5 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  {t("chunk.from", { source: sourceName })}
+                  <ArrowUpRight className="size-3" />
+                </Link>
+              </>
+            )}
           </div>
-          {formulas}
-          <div className="mt-3">
-            <TextBody text={stripCitationTransportTokens(content)} mode={mode} />
-          </div>
-        </section>
-      </div>
-    );
-  }
-  return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h3 className="font-display text-base font-medium">{meta?.heading}</h3>
-          <Link
-            href={`/knowledge/${target.sourceId}`}
-            className="mt-0.5 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-          >
-            {t("chunk.from", { source: meta?.sourceName ?? target.sourceName ?? t("chunk.source") })}
-            <ArrowUpRight className="size-3" />
-          </Link>
+          <RenderModeToggle mode={mode} onChange={setMode} />
         </div>
-        <RenderModeToggle mode={mode} onChange={setMode} />
-      </div>
-      {formulas}
-      <TextBody text={content} mode={mode} imageUrl={target.imageUrl} />
+        {formulas}
+        <div className={hasEvent ? "mt-3" : undefined}>
+          <TextBody
+            text={hasEvent ? stripCitationTransportTokens(result.content) : result.content}
+            mode={mode}
+            imageUrl={imageUrl ? result.image_url || imageUrl : undefined}
+          />
+        </div>
+      </section>
     </div>
   );
 }
 
 function OriginalDocumentPreview({
-  doc,
-  onShowParsed,
+  file, onShowParsed, locator,
 }: {
-  doc: Doc;
-  onShowParsed: () => void;
+  file: Doc | PcdPreviewTarget;
+  onShowParsed?: () => void;
+  locator?: React.ReactNode;
 }) {
+  const { filename } = file;
+  const isPcd = "index_id" in file;
+  const available = isPcd ? true : file.original_file_available;
+  const contentType = isPcd ? "application/pdf" : file.content_type;
+  const previewUrl = isPcd
+    ? api.pcdDocumentUrl(file.source_id, file.index_id, file.row_no, "pdf")
+    : api.documentPreviewUrl(file.source_id, file.id);
+  const fileUrl = isPcd ? previewUrl : api.documentFileUrl(file.source_id, file.id);
+  const pcd = useTranslations("Pcd");
+  const unavailable = isPcd ? pcd("unavailable") : undefined;
   const locale = useLocale();
   const t = useTranslations("DetailPanel");
   const tRef = React.useRef(t);
@@ -417,15 +455,14 @@ function OriginalDocumentPreview({
   >({ phase: "loading" });
 
   const [textMode, setTextMode] = React.useState<"md" | "raw">("md");
-  const fileUrl = api.documentFileUrl(doc.source_id, doc.id);
-  const previewUrl = api.documentPreviewUrl(doc.source_id, doc.id);
 
   React.useEffect(() => {
     const tr = tRef.current;
     let alive = true;
+    const controller = new AbortController();
     let objectUrl: string | null = null;
     setState({ phase: "loading" });
-    if (doc.original_file_available === false) {
+    if (available === false) {
       setState({ phase: "none" });
       return () => {
         alive = false;
@@ -434,19 +471,19 @@ function OriginalDocumentPreview({
     (async () => {
       try {
         const res = await editionFetch(previewUrl, {
+          signal: controller.signal,
           headers: {
             Authorization: `Bearer ${getToken() ?? ""}`,
             "Accept-Language": locale,
           },
         });
-        if (!res.ok) throw new Error(tr("original.unavailable", { status: res.status }));
-        const ct = (res.headers.get("content-type") || doc.content_type || "").toLowerCase();
-        if (ct.includes("pdf")) {
-          objectUrl = URL.createObjectURL(await res.blob());
-          if (alive) setState({ phase: "blob", url: objectUrl, kind: "pdf" });
-        } else if (ct.startsWith("image/")) {
-          objectUrl = URL.createObjectURL(await res.blob());
-          if (alive) setState({ phase: "blob", url: objectUrl, kind: "image" });
+        if (!res.ok) throw new Error(unavailable ?? tr("original.unavailable", { status: res.status }));
+        const ct = (res.headers.get("content-type") || contentType || "").toLowerCase();
+        if (ct.includes("pdf") || ct.startsWith("image/")) {
+          const blob = await res.blob();
+          if (!alive) return;
+          objectUrl = URL.createObjectURL(blob);
+          setState({ phase: "blob", url: objectUrl, kind: ct.includes("pdf") ? "pdf" : "image" });
         } else if (
           ct.startsWith("text/") ||
           ct.includes("markdown") ||
@@ -464,11 +501,12 @@ function OriginalDocumentPreview({
     })();
     return () => {
       alive = false;
+      controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [doc.content_type, doc.id, doc.original_file_available, doc.source_id, locale, previewUrl]);
+  }, [contentType, available, locale, previewUrl, unavailable]);
 
-  if (doc.original_file_available === false) {
+  if (available === false) {
     return (
       <div className="grid min-h-56 flex-1 place-items-center rounded-xl border border-dashed bg-muted/20 p-5">
         <div className="flex max-w-md flex-col items-center text-center">
@@ -501,7 +539,7 @@ function OriginalDocumentPreview({
       const url = URL.createObjectURL(await res.blob());
       const a = document.createElement("a");
       a.href = url;
-      a.download = doc.filename;
+      a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
     } catch {
@@ -512,7 +550,7 @@ function OriginalDocumentPreview({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-muted-foreground">{t("original.title")}</span>
+        {locator ?? <span className="text-xs font-medium text-muted-foreground">{t("original.title")}</span>}
         <span className="flex items-center gap-1.5">
           {state.phase === "text" && <RenderModeToggle mode={textMode} onChange={setTextMode} />}
           <Button variant="ghost" size="sm" className="h-7 gap-1.5 px-2 text-xs" onClick={download}>
@@ -542,12 +580,16 @@ function OriginalDocumentPreview({
         </div>
       )}
       {state.phase === "blob" && state.kind === "pdf" && (
-        <iframe title={doc.filename} src={state.url} className="min-h-0 flex-1 rounded-md border" />
+        <iframe
+          title={filename}
+          src={isPcd ? state.url + "#page=1&navpanes=0&toolbar=0&view=FitH" : state.url}
+          className="min-h-0 flex-1 rounded-md border"
+        />
       )}
       {state.phase === "blob" && state.kind === "image" && (
         <div className="min-h-0 flex-1 overflow-auto rounded-md border bg-muted/30 p-2">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={state.url} alt={doc.filename} className="mx-auto max-w-full" />
+          <img src={state.url} alt={filename} className="mx-auto max-w-full" />
         </div>
       )}
     </div>
@@ -560,18 +602,23 @@ type ParsedPreviewState =
   | { phase: "none"; message: string }
   | { phase: "error"; message: string };
 
-function ParsedDocumentPreview({ doc }: { doc: Doc }) {
+function ParsedDocumentPreview({ file }: { file: Doc | PcdPreviewTarget }) {
+  const doc = "index_id" in file ? undefined : file;
+  const parsedUrl = "index_id" in file
+    ? api.pcdDocumentUrl(file.source_id, file.index_id, file.row_no, "markdown")
+    : api.documentParsedUrl(file.source_id, file.id);
+  const pcd = useTranslations("Pcd");
+  const unavailable = doc ? undefined : pcd("unavailable");
   const locale = useLocale();
   const t = useTranslations("DetailPanel");
   const tRef = React.useRef(t);
   tRef.current = t;
   const [state, setState] = React.useState<ParsedPreviewState>({ phase: "loading" });
   const [textMode, setTextMode] = React.useState<"md" | "raw">("md");
-  const parsedUrl = api.documentParsedUrl(doc.source_id, doc.id);
 
   React.useEffect(() => {
     const tr = tRef.current;
-    if (!doc.has_publication) {
+    if (doc?.has_publication === false) {
       setState({
         phase: "none",
         message:
@@ -593,6 +640,7 @@ function ParsedDocumentPreview({ doc }: { doc: Doc }) {
       signal: controller.signal,
     })
       .then(async (res) => {
+        if (!res.ok && unavailable) throw new Error(unavailable);
         if (res.status === 404) {
           if (alive) {
             setState({ phase: "none", message: tr("parsed.notFound") });
@@ -624,7 +672,7 @@ function ParsedDocumentPreview({ doc }: { doc: Doc }) {
       alive = false;
       controller.abort();
     };
-  }, [doc.error, doc.has_publication, doc.status, doc.updated_at, locale, parsedUrl]);
+  }, [doc?.error, doc?.has_publication, doc?.status, doc?.updated_at, locale, parsedUrl, unavailable]);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
@@ -652,7 +700,7 @@ function ParsedDocumentPreview({ doc }: { doc: Doc }) {
           {state.truncated && (
             <p className="text-xs text-muted-foreground">{t("parsed.truncated")}</p>
           )}
-          <TextBody text={state.text} mode={textMode} />
+          <TextBody text={state.text} mode={textMode} pcdRow={"index_id" in file ? file.raw : undefined} />
         </div>
       )}
     </div>
@@ -684,14 +732,14 @@ export function DocumentPreview({ doc }: { doc: Doc }) {
         forceMount
         className="mt-2 min-h-0 min-w-0 flex-1 data-[state=active]:flex data-[state=active]:flex-col data-[state=inactive]:hidden"
       >
-        <ParsedDocumentPreview doc={doc} />
+        <ParsedDocumentPreview file={doc} />
       </TabsContent>
       <TabsContent
         value="original"
         forceMount
         className="mt-2 min-h-0 min-w-0 flex-1 data-[state=active]:flex data-[state=active]:flex-col data-[state=inactive]:hidden"
       >
-        <OriginalDocumentPreview doc={doc} onShowParsed={() => setPreviewMode("parsed")} />
+        <OriginalDocumentPreview file={doc} onShowParsed={() => setPreviewMode("parsed")} />
       </TabsContent>
     </Tabs>
   );
@@ -780,9 +828,63 @@ export function DocumentDetailContent({
 
 // ── 面板外壳 ─────────────────────────────────────────────────────────
 
-function PanelBody({ target }: { target: DetailTarget }) {
+function PcdDocumentPreview({ hit }: { hit: PcdPreviewTarget }) {
+  const t = useTranslations("Pcd");
+  const [fullPdf, setFullPdf] = React.useState(false);
+  const location = t("location", { page: hit.page, row: hit.row_no });
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+      <div className="flex shrink-0 flex-col gap-1.5">
+        <h3 className="break-all font-display text-base font-medium" title={hit.filename}>{hit.code}</h3>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          <span className="inline-flex shrink-0 items-center gap-1 font-medium text-primary">
+            <ScanLine className="size-3.5" />{location}
+          </span>
+          <span className="break-words text-muted-foreground">{hit.raw}</span>
+        </div>
+      </div>
+      <Tabs defaultValue="pdf" className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <TabsList className="grid w-full shrink-0 grid-cols-2">
+          <TabsTrigger value="pdf">{t("pdf")}</TabsTrigger>
+          <TabsTrigger value="markdown">Markdown</TabsTrigger>
+        </TabsList>
+        <TabsContent value="pdf" className="min-h-0 min-w-0 flex-1 data-[state=active]:flex data-[state=active]:flex-col">
+          {fullPdf ? (
+            <OriginalDocumentPreview
+              file={hit}
+              locator={
+                <Button variant="ghost" size="sm" className="h-7 gap-1.5 px-2 text-xs" onClick={() => setFullPdf(false)}>
+                  <ScanLine />{t("locateRow")}
+                </Button>
+              }
+            />
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col gap-2">
+              <div className="flex items-center justify-between gap-1">
+                <span className="truncate text-xs text-muted-foreground" title={hit.filename}>{hit.filename}</span>
+                <Button variant="ghost" size="sm" className="h-7 shrink-0 gap-1.5 px-2 text-xs" onClick={() => setFullPdf(true)}>
+                  <FileText />{t("fullPdf")}
+                </Button>
+              </div>
+              <PcdPageImage hit={hit} compact />
+            </div>
+          )}
+        </TabsContent>
+        <TabsContent value="markdown" className="min-h-0 min-w-0 flex-1 data-[state=active]:flex data-[state=active]:flex-col">
+          <ParsedDocumentPreview file={hit} />
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+function PanelBody({ target }: { target: PanelTarget }) {
+  if (target.kind === "pcd") {
+    const hit = { ...target.pcd, source_id: target.sourceId, raw: target.snippet };
+    return <PcdDocumentPreview key={pcdKey(target)} hit={hit} />;
+  }
   return target.kind === "chunk" ? (
-    <ChunkView key={chunkKey(target)} target={target} />
+    <ChunkView target={target} />
   ) : (
     <DocumentDetailContent sourceId={target.sourceId} documentId={target.documentId} />
   );

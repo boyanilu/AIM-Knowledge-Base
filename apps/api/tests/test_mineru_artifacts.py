@@ -12,17 +12,57 @@ import pytest
 
 from sag_api.core.config import Settings
 from sag_api.parsing import service
-from sag_api.parsing.formulas import display_formulas, formula_image_path, formula_labels
+from sag_api.parsing.formulas import display_formulas, formula_excerpt, formula_image_path, formula_labels
 from sag_api.parsing.mineru import _markdown_from_zip
 from sag_api.parsing.mineru_artifacts import (
     MinerUResult,
     assets_dir_for,
+    markdown_image_paths,
     result_from_zip,
     rewrite_image_links,
     write_assets,
 )
 
 PNG = b"\x89PNG\r\n\x1a\nfake-image"
+
+
+@pytest.mark.parametrize("marker", ["~", "`"])
+def test_image_inputs_and_formulas_share_fence_boundaries(tmp_path, marker):
+    opened = f"{marker * 3}md\r\n![sample](images/example.png)\r\n$$example$$\r\n"
+    tail = "\r\n![plot](images/real.png)\r\n$$z$$\r\n"
+    other = "~~~" if marker == "`" else "```"
+    for closing in (marker * 3, "  " + marker * 5 + "  ", marker * 2, marker * 3 + "md", other, ""):
+        text = opened + closing + tail
+        closed = closing.strip() in {marker * 3, marker * 5}
+        refs = list(markdown_image_paths(text, tmp_path / "original.md"))
+        assert {ref.relative.as_posix() for ref in refs} == ({"images/real.png"} if closed else set())
+        assert display_formulas(text) == (["z"] if closed else [])
+
+
+def test_formula_window_drops_clipped_pairs_and_preserves_repeated_ordinals():
+    text = "$$x$$\n~~~md\n$$example$$\n~~~~\n$$first$$\n$$x$$\n$$last$$"
+    excerpt, indices = formula_excerpt(text, text.index("first"), text.index("last"))
+    assert display_formulas(excerpt) == ["x"]
+    assert indices == (3,)
+    # Stripping the opening fence can make code look like an equation in an excerpt.
+    _, indices = formula_excerpt(text, text.index("$$example"), text.index("~~~~"))
+    assert indices == (None,)
+
+
+def test_repeated_formula_cannot_borrow_a_crop_from_a_partial_fallback(tmp_path):
+    formulas = ["a", "b", "a"]
+    blocks = [
+        {"type": "equation", "content": value, "image_path": f"images/{index}.jpg"}
+        for index, value in enumerate(formulas, 1)
+    ]
+    (tmp_path / "content_list.json").write_text(json.dumps([*blocks[:2], {**blocks[-1], "image_path": ""}]))
+    fallback = tmp_path / "middle.json"
+    fallback.write_text(json.dumps({"pages": [{"blocks": blocks[:2]}]}))
+    assert formula_image_path(tmp_path, formulas, 1) == "1.jpg"
+    assert formula_image_path(tmp_path, formulas, 3) is None
+    assert formula_image_path(tmp_path, ["b", "a"], 2) is None
+    fallback.write_text(json.dumps({"pages": [{"blocks": blocks}]}))
+    assert formula_image_path(tmp_path, formulas, 3) == "3.jpg"
 
 
 def test_formula_crops_follow_the_cited_sequence_not_the_first_ocr_match(tmp_path):

@@ -139,7 +139,7 @@ def _dsh_capability_descriptor(state: dsh_integration_service.DshIntegrationStat
     """Project persisted source selection without exposing the connector credential."""
     capabilities = list(DSH_CAPABILITIES)
     if settings.has_feature("pcd"):
-        capabilities.append("knowledge.search.pcd")
+        capabilities.extend(("knowledge.search.pcd", "knowledge.citation_preview.pcd"))
     if is_image_embedding_enabled(settings):
         capabilities.append("knowledge.search.image")
     return DshCapabilityDescriptor(
@@ -187,6 +187,7 @@ async def _capabilities(*, current: bool = False) -> dict:
         "vector_provider": settings.sag_vector_provider,
         "language": settings.sag_language,
         "search_strategy": settings.search_strategy,
+        "search_source_candidate_limit": settings.search_source_candidate_limit,
         "search_strategies": strategy_report["enabled"],
         "search_strategies_disabled": strategy_report["disabled"],
         "timezone": settings.timezone,
@@ -284,6 +285,8 @@ async def ready(request: Request) -> JSONResponse:
         if coordinator is not None:
             content["phase"] = coordinator.public_status()["phase"]
         return JSONResponse(status_code=503, content=content)
+    if not getattr(coordinator, "vector_indexes_ready", True):
+        return JSONResponse(status_code=503, content={"status": "unavailable", "db": True, "phase": "vector_schema"})
     return JSONResponse(content={"status": "ready", "db": True})
 
 

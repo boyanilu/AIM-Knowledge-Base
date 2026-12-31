@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.10-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.11-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="许可" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -220,19 +220,19 @@ Agent 会在本轮知识范围内检索、流式生成回答，并附上可点�
 
 ### 在 DeepSeek Harness 中使用 KG
 
-通过 `@aimlab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.5** 已在 **DeepSeek Harness 0.3.0-rc.4** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
+通过 `@aimlab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.6** 已在 **DeepSeek Harness 0.4.0-rc.2** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
 
 启动知识库，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载对应安装包，或按[打包说明](integrations/dsh-kg/docs/releasing.md)自行构建。若 Web 已安装 `@aim-lab/dsh-kg`，请先执行 `dsh plugin --profile web remove @aim-lab/dsh-kg`。在[使用中的各个 profile](integrations/dsh-kg/docs/usage.zh.md#安装并启动) 安装新包，然后重启 DSH。安装历史版本时请使用对应发行说明中的文件名。
 
 ```sh
-dsh plugin --profile web add ./aimlab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.6.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 可以在 dsh 中提问“在 KG 中查找上传限制，并给出原文依据。”连接方式和插件能力详见[插件使用指南](integrations/dsh-kg/docs/usage.zh.md)。
 
-可按需安装 [Web 品牌插件](integrations/dsh-brand/README.md)和[无联网搜索预设](integrations/dsh-no-web-search-preset/README.md)。该预设禁用内置的 `web_search` 和 `web_fetch`，保留原有的默认预设。
+DSH 0.4 可同时安装[不同甲方的品牌插件](integrations/dsh-brand/README.md#同时安装多个甲方的界面)，在「插件 → 已安装」中只启用所需的一个。切换品牌会保留当前知识库连接和会话。可选的[无联网搜索预设](integrations/dsh-no-web-search-preset/README.md)禁用内置的 `web_search` 和 `web_fetch`，保留原有的默认预设。
 
 ### 作为模型被调用（OpenAI 兼容）
 
@@ -245,7 +245,9 @@ curl -s http://localhost:8000/api/v1/openai/<AGENT_ID>/chat/completions \
   -d '{"messages":[{"role":"user","content":"这份资料讲了什么？"}]}'
 ```
 
-返回标准 `chat.completion`，并额外提供 `sag.citations` 引用字段；标准客户端会忽略未知字段。设置 `"stream": true` 后以 SSE 分块返回。
+返回标准 `chat.completion` 和额外的 `sag.citations` 引用字段。默认关闭联网。设置 `"web_enabled": true` 后，本轮可用已配置的联网和外部工具。与旧版 `knowledge_only` 同时传入时，以 `web_enabled` 为准。
+
+设置 `"stream": true` 后，SSE 先返回助手角色，待回答定稿后再发送正文，省去中间调用工具时的前言。达到输出上限时保留已生成的文字，并返回 `finish_reason: "length"`。取消或异常中断时返回错误，保留可用的片段。
 
 ### 作为 Dify 外部知识库
 
@@ -271,7 +273,7 @@ curl -fsS http://localhost:8000/api/v1/system/ready
 curl -fsS http://localhost:8000/
 ```
 
-如果修改过 API 端口，请相应调整地址。等就绪接口返回 `ready`，核对根路径的版本号，再打开已有文档并试查一次。可在 **设置 → 诊断 → 最近错误** 查看失败记录。提问账号可以在回答下方选择 **导出本轮问答诊断**。文件包含问答原文和提示词预览，分享前请[检查敏感信息](docs/startup.md#查看错误日志)。
+如果修改过 API 端口，请相应调整地址。等就绪接口返回 `ready`，核对根路径的版本号，再打开已有文档并试查一次。可在 **设置 → 诊断 → 最近错误** 查看失败记录。提问账号可以在回答下方选择 **导出本轮问答诊断**。文件包含问答原文和提示词预览，分享前请[检查敏感信息](docs/quickstart.md#查看错误日志)。
 
 默认持久化方式：
 
@@ -343,9 +345,9 @@ docs/assets/readme/         README 配图与示意图
 
 ### 本地开发
 
-从同一份代码运行[火箭版或飞机制造工艺版](setup.md)。两版使用独立的数据库、原件、索引和登录状态，可以并行启动。
+Windows 用户可按 [PowerShell 快速启动指南](docs/quickstart.md)用 Node 统一启动，也可在两个终端分别运行旧版 API 和 Web。指南还包含本机 MinerU、端口配置和日志排查。
 
-Windows 用户可直接查看 [PowerShell 启动命令速查](docs/startup.md)，其中包含 API、Web 和可选的 MinerU 服务。
+火箭版、飞机制造工艺版和通用版可从同一份代码并行启动，各自使用独立的数据库、原件、索引和登录状态。[本机启动指南](setup.md)介绍版本选择、启动参数和桌面端、DSH、CLI 的配置。
 
 使用 Bash 时，从仓库根目录分别启动后端和前端。
 
@@ -381,7 +383,7 @@ cd apps/web && npm run build
 
 ### 直接使用 AIM Knowledge Engine
 
-[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) 沿用 SAG 算法，发行名为 `aimlab-sag`，Python 导入路径为 `aimlab.sag`。引擎从 `0.0.1` 开始独立编号，使用 MIT 许可，支持 Python 3.11 及以上版本。API、Windows 桌面后端和 DSH 内嵌运行时统一使用 [PyPI 上的 aimlab-sag 0.1.1](https://pypi.org/project/aimlab-sag/0.1.1/)。锁文件记录了 wheel 和源码包的 SHA-256 校验值。
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) 沿用 SAG 算法，发行名为 `aimlab-sag`，Python 导入路径为 `aimlab.sag`。引擎从 `0.0.1` 开始独立编号，使用 MIT 许可，支持 Python 3.11 及以上版本。API、Windows 桌面后端和 DSH 内嵌运行时统一使用 [PyPI 上的 aimlab-sag 0.1.2](https://pypi.org/project/aimlab-sag/0.1.2/)。锁文件记录了 wheel 和源码包的 SHA-256 校验值。
 
 在平台根目录使用以下命令安装锁定版本。切换现有环境时保留原有的 `--extra` 选项，例如 PostgreSQL 部署使用 `--extra postgres`。包名变更保留 `SAG_` 配置和存储格式，沿用相同模型和向量维度时无需重建索引。
 

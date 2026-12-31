@@ -107,9 +107,10 @@ async def _previous_source_stats(session: AsyncSession, user_id: str) -> dict[st
     rows = list(
         (
             await session.execute(
-                select(UniversePartition).where(
+                select(UniversePartition).join(Source, Source.id == UniversePartition.source_id).where(
                     UniversePartition.overview_id == active.id,
                     UniversePartition.kind == "source",
+                    UniversePartition.sag_source_config_id == Source.sag_source_config_id,
                 )
             )
         ).scalars()
@@ -259,6 +260,7 @@ async def rebuild_universe_overview(
                 overview_id=overview_id,
                 user_id=user_id,
                 source_id=source.id,
+                sag_source_config_id=source.sag_source_config_id,
                 kind="source",
                 key=source.id,
                 label=source.name,
@@ -363,6 +365,22 @@ async def rebuild_universe_overview(
     return overview
 
 
+async def _mark_universe_dirty(session: AsyncSession, user_id: str, source_id: str, reason: str) -> None:
+    # A rebuild may clear the previous revision outside the scheduler lock.
+    # Update in the database so a concurrent delete either loses its revision
+    # match or completes first and leaves us to create a new marker.
+    changed = await session.execute(
+        update(UniverseDirtySource)
+        .where(
+            UniverseDirtySource.user_id == user_id,
+            UniverseDirtySource.source_id == source_id,
+        )
+        .values(reason=reason[:64], revision=UniverseDirtySource.revision + 1, updated_at=datetime.now(UTC))
+    )
+    if changed.rowcount == 0:
+        session.add(UniverseDirtySource(user_id=user_id, source_id=source_id, reason=reason[:64], revision=1))
+
+
 async def _prepare_universe_refresh(
     session: AsyncSession,
     *,
@@ -373,30 +391,7 @@ async def _prepare_universe_refresh(
 ) -> tuple[Job, bool]:
     """Prepare at most one queued refresh for a user while the caller holds the lock."""
     if mark_dirty and source_id is not None:
-        # A rebuild may clear the previous revision outside the scheduler lock.
-        # Update in the database so a concurrent delete either loses its revision
-        # match or completes first and leaves us to create a new marker.
-        changed = await session.execute(
-            update(UniverseDirtySource)
-            .where(
-                UniverseDirtySource.user_id == user_id,
-                UniverseDirtySource.source_id == source_id,
-            )
-            .values(
-                reason=reason[:64],
-                revision=UniverseDirtySource.revision + 1,
-                updated_at=datetime.now(UTC),
-            )
-        )
-        if changed.rowcount == 0:
-            session.add(
-                UniverseDirtySource(
-                    user_id=user_id,
-                    source_id=source_id,
-                    reason=reason[:64],
-                    revision=1,
-                )
-            )
+        await _mark_universe_dirty(session, user_id, source_id, reason)
 
     queued_jobs = list(
         (
@@ -460,7 +455,8 @@ async def enqueue_universe_rebuild(
 async def universe_refresh_transaction(
     session: AsyncSession,
     *,
-    source_id: str | None,
+    source_id: str | None = None,
+    published_source_ids: tuple[str, ...] = (),
     reason: str,
 ):
     """Commit a change and its queued refreshes together, taking the schedule lock before writing."""
@@ -481,6 +477,13 @@ async def universe_refresh_transaction(
                 if created:
                     created_jobs.append(job)
             yield scheduled_jobs, created_jobs
+            # A multi-source import can also create sources. Wait until they exist
+            # before inserting foreign keys, keeping all markers in the same commit.
+            if published_source_ids:
+                await session.flush()
+                for user in users:
+                    for published_id in published_source_ids:
+                        await _mark_universe_dirty(session, user.id, published_id, reason)
             await session.commit()
         except (Exception, asyncio.CancelledError):
             # 删除任务用另一条连接释放租约，取消时也要先释放本事务的写锁。

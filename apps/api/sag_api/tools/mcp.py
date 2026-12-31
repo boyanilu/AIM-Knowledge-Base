@@ -25,6 +25,7 @@ from mcp.client.streamable_http import streamablehttp_client
 
 from sag_api.core.error_taxonomy import ErrorCode
 from sag_api.core.logging import get_logger
+from sag_api.parsing.markdown_links import iter_http_urls
 from sag_api.tools.base import Tool, ToolContext, ToolMeta, ToolResult
 
 log = get_logger("mcp.client")
@@ -56,7 +57,6 @@ class MCPToolsBundle:
     warnings: list[dict[str, str]] = field(default_factory=list)
 
 
-_URL_PATTERN = re.compile(r"https?://[^\s<>\"'`，。；：！？、（）【】《》]+", re.IGNORECASE)
 _JSON_FENCE_PATTERN = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
 _URL_KEYS = frozenset(
     {
@@ -74,7 +74,6 @@ _TITLE_KEYS = ("title", "name", "label", "headline")
 _SOURCE_KEYS = ("source", "publisher", "site", "domain", "provider")
 _SNIPPET_KEYS = ("snippet", "description", "summary", "excerpt", "content")
 _SNIPPET_MAX_LENGTH = 320
-_URL_TRAILING_PUNCTUATION = ".,;:!?)]}，。；：！？、"
 
 
 def _namespace(label: str) -> str:
@@ -101,11 +100,8 @@ def _plain_value(value: Any) -> Any:
     return value
 
 
-def _clean_url(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    url = value.rstrip(_URL_TRAILING_PUNCTUATION)
-    if not url or any(character.isspace() for character in url):
+def _clean_url(url: Any) -> str | None:
+    if not isinstance(url, str) or not url or any(character.isspace() for character in url):
         return None
     try:
         parsed = urlsplit(url)
@@ -208,7 +204,7 @@ def _external_references(result: Any) -> list[dict[str, str]]:
                 walk(item)
             return
         if isinstance(value, str):
-            for match in _URL_PATTERN.findall(value):
+            for match in iter_http_urls(value):
                 add(match)
 
     structured_values = [

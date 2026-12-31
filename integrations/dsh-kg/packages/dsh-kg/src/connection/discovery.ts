@@ -116,7 +116,7 @@ function connectionEndpoint(url: string): string {
   return parsed.toString()
 }
 
-async function fetchWithTimeout(fetch: DiscoveryFetch, url: string, signal: AbortSignal): Promise<DiscoveryHttpResponse> {
+async function fetchJsonWithTimeout(fetch: DiscoveryFetch, url: string, signal: AbortSignal): Promise<unknown> {
   abortIfNeeded(signal)
   const controller = new AbortController()
   let rejectCallerAbort!: (reason?: unknown) => void
@@ -134,10 +134,31 @@ async function fetchWithTimeout(fetch: DiscoveryFetch, url: string, signal: Abor
       reject(error)
     }, LOOPBACK_TIMEOUT_MS)
   })
+  async function readJson() {
+    let response: DiscoveryHttpResponse
+    try {
+      response = await fetch(url, { signal: controller.signal })
+    } catch {
+      abortIfNeeded(controller.signal)
+      throw new Error('connection failed')
+    }
+    abortIfNeeded(controller.signal)
+    if (!response.ok) {
+      const error = new Error(`HTTP ${response.status}`)
+      controller.abort(error)
+      throw error
+    }
+    try {
+      return await response.json()
+    } catch (error) {
+      abortIfNeeded(controller.signal)
+      throw new Error(error instanceof SyntaxError ? 'invalid JSON response' : 'response body read failed')
+    }
+  }
   try {
-    const response = await Promise.race([fetch(url, { signal: controller.signal }), timeout, callerAbort])
+    const value = await Promise.race([readJson(), timeout, callerAbort])
     abortIfNeeded(signal)
-    return response
+    return value
   } finally {
     if (timer !== undefined) clearTimeout(timer)
     signal.removeEventListener('abort', abortFromCaller)
@@ -172,9 +193,8 @@ export async function discoverConnection(options: DiscoverConnectionOptions, sig
     let candidate = safeLoopbackCandidate(url)
     try {
       candidate = connectionEndpoint(url)
-      const response = await fetchWithTimeout(options.fetch, candidate, signal)
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      return { source: 'loopback', descriptor: parseConnectionDescriptor(await response.json()), diagnostics }
+      const value = await fetchJsonWithTimeout(options.fetch, candidate, signal)
+      return { source: 'loopback', descriptor: parseConnectionDescriptor(value), diagnostics }
     } catch (error) {
       if (signal.aborted) throw error
       diagnostics.push(loopbackDiagnostic(candidate, error))
@@ -186,7 +206,9 @@ export async function discoverConnection(options: DiscoverConnectionOptions, sig
 async function readEditionJson(fs: DiscoverConnectionOptions['fs'], path: string, signal: AbortSignal) {
   abortIfNeeded(signal)
   const target = await fs.resolve(path, { signal })
-  const data: unknown = JSON.parse(await fs.readText(target, signal))
+  const text = await fs.readText(target, signal)
+  abortIfNeeded(signal)
+  const data: unknown = JSON.parse(text)
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid edition file')
   return data as Record<string, unknown>
 }
@@ -212,27 +234,39 @@ export function editionDiscovery(env: NodeJS.ProcessEnv, fs: DiscoverConnectionO
       if (typeof exported !== 'string' || !/^[a-f0-9]{32}$/u.test(exported)) throw new Error('Invalid instance ID')
       instanceId = exported
       descriptor = parseConnectionDescriptor(fields)
-      if (descriptor.apiUrl !== `${origin}/api/v1` || descriptor.mcpUrl !== `${origin}/mcp/`) throw new Error('Unexpected endpoint')
+      const expected = new URL(origin).origin
+      if (descriptor.apiUrl !== `${expected}/api/v1` || descriptor.mcpUrl !== `${expected}/mcp/`) throw new Error('Unexpected endpoint')
     } catch {
       abortIfNeeded(signal)
       throw new Error(`dsh-kg: check the connection file and restart edition ${id}`)
     }
-    const response = await fetchWithTimeout(request, `${descriptor.apiUrl}/system/health`, signal)
-    const health = await response.json()
-    if (!response.ok || !health || typeof health !== 'object' || !('edition' in health)
+    let health: unknown
+    try {
+      health = await fetchJsonWithTimeout(request, `${descriptor.apiUrl}/system/health`, signal)
+    } catch (error) {
+      abortIfNeeded(signal)
+      throw new Error(`dsh-kg: cannot verify edition ${id} health check: ${message(error)}`)
+    }
+    if (!health || typeof health !== 'object' || !('edition' in health)
       || health.edition !== id || !('status' in health) || health.status !== 'ok'
       || !('instanceId' in health) || health.instanceId !== instanceId) {
-      throw new Error(`dsh-kg: cannot verify edition ${id}`)
+      throw new Error(`dsh-kg: cannot verify edition ${id} health response or instance`)
     }
     const result = { source: 'file', descriptor, diagnostics: [] } as const
     if (!profile) return { ...result, editionFeatures: [] }
-    const selected = await readEditionJson(fs, profile, signal)
+    let selected: Record<string, unknown>
+    try {
+      selected = await readEditionJson(fs, profile, signal)
+    } catch {
+      abortIfNeeded(signal)
+      throw new Error(`dsh-kg: cannot read edition ${id} profile`)
+    }
     const features = selected.features
     if (selected.id !== id || !Array.isArray(features) || !('features' in health)
       || !Array.isArray(health.features) || health.features.length !== features.length
       || new Set(health.features).size !== features.length
       || !health.features.every(feature => typeof feature === 'string' && features.includes(feature))) {
-      throw new Error('dsh-kg: edition features do not match')
+      throw new Error(`dsh-kg: edition ${id} features do not match the health response`)
     }
     return { ...result, editionFeatures: health.features }
   }

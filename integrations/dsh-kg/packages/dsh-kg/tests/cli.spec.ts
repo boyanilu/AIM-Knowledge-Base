@@ -93,6 +93,49 @@ describe('dsh-kg CLI', () => {
       expect(transport).not.toHaveBeenCalled()
     })
 
+    it('distinguishes discovery errors, help and confirmed feature absence without querying', async () => {
+      vi.stubEnv('AIM_EDITION_ID', 'b')
+      const { deps, runtime } = dependencies()
+      const command = ['pcd', '--source-id', 'S1']
+      const unavailable = { createRuntime: async () => { throw new Error('incomplete edition configuration') } }
+      expect(await runCli(['pcd', '-h'], output().io, unavailable)).toBe(0)
+      expect(await runCli(command, output().io, unavailable)).toBe(1)
+      for (const reason of ['connection failed', 'edition b features do not match']) {
+        runtime.discovery.discover.mockRejectedValue(new Error(reason))
+        const capture = output()
+        expect(await runCli(command, capture.io, deps)).toBe(1)
+        expect(capture.stderr.join('')).toContain('dsh-kg doctor')
+        expect(capture.stderr.join('')).toContain(reason)
+        expect(capture.stderr.join('')).not.toContain('未提供此操作')
+        expect(await runCli(['pcd', '-h'], capture.io, deps)).toBe(0)
+        expect(capture.stdout.join('')).toContain('用法')
+      }
+      runtime.discovery.discover.mockResolvedValue({ source: 'file', descriptor, diagnostics: [] })
+      expect(await runCli(command, output().io, deps)).toBe(1)
+      runtime.discovery.discover.mockResolvedValue({ source: 'file', descriptor, diagnostics: [], editionFeatures: [] })
+      const capture = output()
+      expect(await runCli(['pcd', '-h'], capture.io, deps)).toBe(0)
+      expect(capture.stdout.join('')).not.toContain('pcd')
+      expect(await runCli(command, capture.io, deps)).toBe(2)
+      expect(capture.stderr.join('')).toContain('未提供此操作')
+      expect(runtime.inspect).not.toHaveBeenCalled()
+    })
+
+    it('cancels the active discovery request at the CLI deadline for help and doctor', async () => {
+      vi.stubEnv('AIM_EDITION_ID', 'b')
+      const { deps, runtime } = dependencies()
+      const requests: AbortSignal[] = []
+      runtime.discovery.discover.mockImplementation(signal => new Promise((_resolve, reject) => {
+        requests.push(signal)
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      }))
+      const capture = output()
+      const bounded = { ...deps, requestTimeoutMs: 40 }
+      expect(await runCli(['pcd', '-h'], capture.io, bounded)).toBe(0)
+      expect(await runCli(['doctor'], capture.io, bounded)).toBe(1)
+      expect(requests.map(signal => signal.aborted)).toEqual([true, true])
+    })
+
     it('uses the scoped search endpoint, rejects malformed scopes and refuses foreign rows', async () => {
       vi.stubEnv('AIM_EDITION_ID', 'b')
       const { deps, runtime } = dependencies({ discovered: descriptor })
@@ -102,8 +145,10 @@ describe('dsh-kg CLI', () => {
       })
       const capture = output()
       const result = (source_id: string) => Response.json({
-        document_count: 1, row_count: 1, indexed_documents: 1, incomplete_documents: 0, issues: [],
-        hits: [{ source_id, filename: 'x.pdf', row_no: 1, simulated: true, raw: 'raw OCR', index_id: 'internal' }], next_offset: null,
+        document_count: 1, row_count: 2, indexed_documents: 1, incomplete_documents: 0, issues: [],
+        group_by: 'document', result_count: 1, next_offset: null,
+        hits: [{ source_id, filename: 'x.pdf', simulated: true, index_id: 'internal',
+          rows: [{ row_no: 2, outside_range: false, raw: 'raw OCR' }, { row_no: 5, outside_range: true, citation_href: 'untrusted' }] }],
       })
       const transport = vi.fn().mockResolvedValueOnce(result('S1')).mockResolvedValueOnce(result('other'))
       vi.stubGlobal('fetch', transport)
@@ -125,9 +170,12 @@ describe('dsh-kg CLI', () => {
       expect(address).toBe(descriptor.apiUrl + '/manufacturing/pcd/search')
       expect(init).toMatchObject({ method: 'POST', redirect: 'error', headers: { Authorization: 'Bearer ' + descriptor.accessToken } })
       expect(JSON.parse(init.body)).toEqual({ source_ids: ['S1', 'S2'], device: '002', entry_mm: '1.20', layer_count: 2, page_size: 10 })
-      expect(JSON.parse(capture.stdout[0]!)).toMatchObject({ hits: [{ source_id: 'S1', row_no: 1, simulated: true }] })
+      expect(JSON.parse(capture.stdout[0]!)).toMatchObject({
+        hits: [{ source_id: 'S1', row_no: 2, row_numbers: [2, 5], outside_range_rows: [5], simulated: true }],
+      })
+      expect(await runCli([...search, '--group-by', 'unknown'], capture.io, deps)).toBe(1)
       expect(await runCli(search, capture.io, deps)).toBe(1)
-      expect([...capture.stdout, ...capture.stderr].join('')).not.toMatch(/raw OCR|internal|other|never-print-this-token/u)
+      expect([...capture.stdout, ...capture.stderr].join('')).not.toMatch(/raw OCR|untrusted|internal|other|never-print-this-token/u)
       expect(runtime.store.save).not.toHaveBeenCalled()
     })
   })

@@ -9,7 +9,6 @@ from pathlib import Path
 
 from aimlab.sag import EngineConfig, document_configuration_digest
 from aimlab.sag.exceptions import ServiceUnavailableError as EngineUnavailable
-from aimlab.sag.pipeline import ChunkOptions
 
 from sag_api.core.config import Settings
 from sag_api.core.errors import ServiceUnavailableError
@@ -17,8 +16,9 @@ from sag_api.core.paths import checked_image_stat, long_path, resolved_path
 from sag_api.core.responses import Config as ResponsesConfig
 from sag_api.parsing.mineru_artifacts import markdown_image_paths
 from sag_api.parsing.service import document_parser_identity
+from sag_api.parsing.text import decode_markdown_bytes
 from sag_api.sag.adapters import build_adapters
-from sag_api.sag.incremental_processor import document_extraction_options
+from sag_api.sag.incremental_processor import document_chunk_options, document_extraction_options
 
 
 def configured_extraction_model(settings: Settings) -> dict[str, str]:
@@ -43,7 +43,7 @@ def _input_identity(path: str, upload_dir: str) -> dict:
     identity = {"format": original.suffix.lower(), "sha256": _file_digest(original)}
     if original.suffix.lower() not in {".md", ".markdown"}:
         return identity
-    content = long_path(original).read_text(encoding="utf-8-sig")
+    content = decode_markdown_bytes(long_path(original).read_bytes())
     root = resolved_path(original).parent
     images = {}
     paths = markdown_image_paths(content, original, shared=root.parent == resolved_path(upload_dir))
@@ -84,7 +84,7 @@ async def document_processing_identity(
     try:
         configuration_digest = await document_configuration_digest(
             config, source_config_id,
-            chunking=ChunkOptions(strategy="standard", max_tokens=settings.document_chunk_max_tokens),
+            chunking=document_chunk_options(path, settings.document_chunk_mode, settings.document_chunk_max_tokens),
             extraction=extraction, adapters=build_adapters(),
             additional_inputs={
                 "extra_body": settings.llm_extra_body,

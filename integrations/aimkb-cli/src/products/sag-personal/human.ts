@@ -136,14 +136,25 @@ function renderPcd(data: PcdResult, quiet: boolean) {
     data.document_count + " matched documents · " + data.row_count + " rows · " +
     data.indexed_documents + " indexed · " + data.incomplete_documents + " need review",
   ];
+  if (!quiet && data.group_by !== "document" && data.group_by !== "row")
+    lines.push(data.result_count + " distinct values · " + data.group_by);
   for (const hit of data.hits) {
+    const rows = "rows" in hit ? hit.rows : [hit];
     const warnings = [hit.simulated && "simulated", hit.method === "ocr" && "OCR",
-      hit.outside_range && "outside stated range"].filter(Boolean);
-    lines.push(hit.code + " · " + hit.revision_state + " · p." + hit.page + " row " + hit.row_no +
-      (warnings.length ? " [" + warnings.join(", ") + "]" : ""));
+      rows.some(row => row.outside_range) && "outside stated range"].filter(Boolean);
+    const location = hit.code + " · " + hit.revision_state + " · p." + hit.page +
+      (rows.length > 1 ? " rows " : " row ") + rows.map(row => row.row_no).join(", ") +
+      (warnings.length ? " [" + warnings.join(", ") + "]" : "");
+    if ("value" in hit) {
+      const value = hit.value + (data.group_by.endsWith("_mm") ? " mm" : "");
+      lines.push(quiet ? value : value + " · " + hit.document_count + " documents · " +
+        hit.row_count + " rows · example: " + location);
+      continue;
+    }
+    lines.push(location);
     if (!quiet) {
-      lines.push("  " + hit.source_name + " / " + hit.filename + " · " + hit.fastener + " · " + hit.device,
-        "  " + hit.layers.map(layer => layer.material + " " + layer.thickness_mm + " mm").join(" → ") +
+      lines.push("  " + hit.source_name + " / " + hit.filename + " · " + hit.fastener + " · " + hit.device);
+      if ("layers" in hit) lines.push("  " + hit.layers.map(layer => layer.material + " " + layer.thickness_mm + " mm").join(" → ") +
         " = " + hit.total_mm + " mm");
     }
   }
@@ -199,7 +210,8 @@ function renderEntityContext(value: Record<string, unknown>): string {
   const type = typeof value.type === "string" ? value.type : "";
   const source = typeof value.source_name === "string" ? value.source_name : "";
   const context = typeof value.context === "string" ? value.context : "";
-  return `Entity: ${name}${type ? ` (${type})` : ""}\nSource: ${source}\n\n${context}\n`;
+  const match = value.match_type === "substring" ? " [substring match]" : "";
+  return `Entity: ${name}${type ? ` (${type})` : ""}${match}\nSource: ${source}\n\n${context}\n`;
 }
 
 function renderTask(value: Record<string, unknown>): string {

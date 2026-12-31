@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { checkKnowledgeArchive, editionHome } from "./edition.mjs";
+import { readSkill, skillPath } from "./edition-skill.mjs";
 import { stageBrand, verifyBrand } from "./pack.mjs";
 
 test("the bundle renders only its selected copy and icon, including literal JS replacement text", () => {
@@ -23,7 +25,34 @@ test("the bundle renders only its selected copy and icon, including literal JS r
   verifyBrand(stage, file);
   assert.deepEqual(readFileSync(join(stage, "icon.png")), icon);
   assert.doesNotMatch(readFileSync(join(stage, "client.js"), "utf8"), /火箭|结构设计/);
-  assert.equal(JSON.parse(readFileSync(join(stage, "locale", "zh.json"), "utf8")).meta.title, agent + "界面");
+  assert.equal(JSON.parse(readFileSync(join(stage, "package.json"), "utf8")).name, "@aimlab/dsh-brand-sample");
+  assert.equal(JSON.parse(readFileSync(join(stage, "locale", "zh.json"), "utf8")).meta.title, agent + "界面 · sample");
+  assert.deepEqual(readSkill(join(stage, skillPath)), readSkill(join(import.meta.dirname, "../../..", skillPath)));
+});
+
+test("each brand includes only its own instructions and skips a different pinned edition", async () => {
+  using temp = mkdtempDisposableSync(join(tmpdir(), "dsh-skills-"));
+  const repo = join(import.meta.dirname, "../../..");
+  const shared = readSkill(join(repo, skillPath));
+  const previous = process.env.AIM_EDITION_ID;
+  try {
+    for (const [id, other] of [["a", "b"], ["b", "a"]]) {
+      const stage = join(temp.path, id);
+      mkdirSync(stage);
+      stageBrand(stage, join(repo, "editions", id, "profile.json"), id);
+      const custom = readSkill(join(repo, "editions", id, skillPath));
+      const skill = readSkill(join(stage, skillPath));
+      assert.equal(skill.description, custom.description);
+      assert.equal(skill.content, custom.content + "\n\n" + shared.content);
+      assert.doesNotMatch(skill.description + skill.content, id === "a" ? /kg_search_pcd|\bCPS\b|钻铆/ : /火箭|rocket/i);
+      const brand = await import(pathToFileURL(join(stage, "index.js")));
+      process.env.AIM_EDITION_ID = other;
+      brand.apply({ inject: () => assert.fail("mismatched brand attempted to register a skill") });
+    }
+  } finally {
+    if (previous === undefined) delete process.env.AIM_EDITION_ID;
+    else process.env.AIM_EDITION_ID = previous;
+  }
 });
 
 test("a mismatched marker, connection file or DSH home fails before installing plugins", () => {

@@ -38,13 +38,16 @@ function sameText(left: string, right: string): boolean {
   return left.localeCompare(right, undefined, { sensitivity: "accent" }) === 0;
 }
 
-function internalMeta(citation: Citation): string {
+export function citationOrigin(
+  citation: Pick<Citation, "source_name" | "heading">,
+  formatHeading: (heading: string) => string = (heading) => heading,
+): string {
   const source = cleanCitationText(citation.source_name);
   const heading = cleanCitationText(citation.heading);
   const parts: string[] = [];
   if (source) parts.push(source);
   if (heading && (!source || !sameText(source, heading))) {
-    parts.push(clientErrorMessage("citationSection", { heading }));
+    parts.push(formatHeading(heading));
   }
   return parts.join(" · ");
 }
@@ -96,6 +99,15 @@ export function citationCopy(citation: Citation, fallbackIndex: number): Citatio
     };
   }
 
+  if (citation.pcd) {
+    return {
+      mode: "source_only",
+      title: citation.heading,
+      body: [citation.source_name, citation.snippet].filter(Boolean).join(" · "),
+      meta: "",
+    };
+  }
+
   const event = citation.event_refs?.[0];
   const eventTitle = cleanCitationText(event?.title);
   if (eventTitle) {
@@ -112,6 +124,6 @@ export function citationCopy(citation: Citation, fallbackIndex: number): Citatio
     mode: "source_only",
     title: clientErrorMessage("knowledgeSource", { index: number }),
     body: "",
-    meta: internalMeta(citation),
+    meta: citationOrigin(citation, (heading) => clientErrorMessage("citationSection", { heading })),
   };
 }

@@ -18,7 +18,7 @@ from sag_api.core.errors import ConflictError, NotFoundError, ValidationError
 from sag_api.core.paths import long_path, resolved_path, source_location, storage_id
 from sag_api.db.models import Document, Job, OctxInstallation, Source
 from sag_api.enums import DocumentStatus, OctxInstallationStatus
-from sag_api.parsing.document_paths import is_publication_directory, original_name
+from sag_api.parsing.document_paths import is_parsed_only, is_publication_directory, original_name
 from sag_api.parsing.formulas import display_formulas, formula_image_path, formula_labels
 from sag_api.parsing.image_captions import image_captions
 from sag_api.parsing.mineru_artifacts import (
@@ -193,25 +193,35 @@ def _image_chunk_markdown(
 async def image_chunk_content(
     session: AsyncSession, source: Source, engine: EngineManager, chunk: ChunkInfo,
     target: CitationTarget | None, image_url: str,
-) -> str:
-    """Validate the same local resource as the image route before displaying it in a chunk."""
+) -> tuple[str, str]:
+    """Return the verified Markdown and image URL so the reader can highlight the restored asset."""
     parts = parse_source_asset_url(image_url)
     # Retained text may still be read. The asset endpoint only serves active
     # publications; never borrow a matching identifier from a different partition.
     if (
         target is None or not target.document.has_publication or not parts or not parts[1]
-        or parts[:2] != (source.id, chunk.publication_id) or source_asset_url(*parts) != image_url
+        or not chunk.publication_id or parts[0] != source.id or source_asset_url(*parts) != image_url
+        or parts[1] not in (chunk.publication_id, chunk.archived_publication_id)
     ):
         raise NotFoundError("图片与引用的文档版本不符")
-    _, publication, assets_dir, image_path = parts
+    _, requested, assets_dir, image_path = parts
     info = target.descriptor()
     storage_path = target.document.storage_path
+    current_target = and_(Document.id == info.document_id, Document.has_publication)
+    if chunk.archived_publication_id:
+        # A newly published snapshot can invalidate the old ID without changing this file.
+        current_target = and_(
+            current_target, Source.active_snapshot_id == source.active_snapshot_id,
+            Source.snapshot_revision == source.snapshot_revision, Source.hidden.is_(False),
+        )
     artifacts = await published_image_assets(
-        session, source, publication, upload_dir=settings.upload_dir, engine_manager=engine,
+        session, source, chunk.publication_id, upload_dir=settings.upload_dir, engine_manager=engine,
     )
     expected = artifacts.expected_assets_dir
     if not expected or assets_dir not in (expected, legacy_asset_name(expected)):
         raise NotFoundError("引用的图片资源不存在或已过期")
+    if requested != chunk.publication_id:
+        image_url = source_asset_url(source.id, chunk.publication_id, expected, image_path)
     content = _image_chunk_markdown(chunk, source.id, expected, image_path, image_url)
 
     def check_file() -> None:
@@ -226,10 +236,10 @@ async def image_chunk_content(
         await asyncio.to_thread(check_file)
     except OSError as exc:
         raise NotFoundError("引用的图片资源不可用") from exc
-    current = await _target(session, source.id, and_(Document.id == info.document_id, Document.has_publication))
+    current = await _target(session, source.id, current_target)
     if current.descriptor().revision != info.revision or current.document.storage_path != storage_path:
         raise NotFoundError("引用的图片版本已变更")
-    return content
+    return content, image_url
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,7 +346,7 @@ def locate_chunk(markdown: str, chunk: ChunkInfo | None) -> CitationLocation:
 
 def _original(doc: Document) -> Path | None:
     """Only committed upload and reprocess inputs can be original files."""
-    if doc.octx_installation_id or not doc.storage_path:
+    if is_parsed_only(doc) or not doc.storage_path:
         return None
     try:
         root, path = source_location(settings.upload_dir, doc.source_id, doc.storage_path)

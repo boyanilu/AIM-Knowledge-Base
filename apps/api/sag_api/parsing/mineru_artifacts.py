@@ -43,15 +43,17 @@ STRUCTURED_CONTENT_FILE = "structured_content.json"
 _MARKDOWN_NAMES = {"full.md", "full.markdown", "markdown.md"}
 _IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg")
 _TITLE_BLOCK_TYPES = {"title", "doc_title", "paragraph_title"}
+# A label can contain escaped punctuation and bracketed units such as [kN].
+MARKDOWN_LINK_LABEL = r"(?:[^\[\]\\\n]|\\[^\n]|\[(?:[^\[\]\\\n]|\\[^\n])*\])*"
 # Skip examples before looking for Markdown images and HTML table images.
 _IMAGE_EXAMPLE = re.compile(
-    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[ \t\r]*$|\Z)"
+    r"^ {0,3}(?P<fence>(?P<marker>[`~])(?P=marker){2,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)(?P=marker)*[ \t\r]*$|\Z)"
     r"|(?P<ticks>`+)[^`\n]*?(?P=ticks)|<!--.*?-->|<(?P<code>pre|code|script|style)\b[^>]*>.*?</(?P=code)>",
     re.IGNORECASE | re.MULTILINE | re.DOTALL,
 )
 _IMAGE_START = re.compile(
     _IMAGE_EXAMPLE.pattern
-    + r"|(?<!\\)!(?P<gap>\s*)\[(?P<alt>(?:[^\[\]\\\n]|\\[^\n]|\[[^\[\]\n]*\])*)\](?P<split>\s*)\((?P<leading>\s*)"
+    + rf"|(?<!\\)!(?P<gap>\s*)\[(?P<alt>{MARKDOWN_LINK_LABEL})\](?P<split>\s*)\((?P<leading>\s*)"
     r"""|(?P<html><img\b(?:[^'">]|"[^"]*"|'[^']*')*>)""",
     _IMAGE_EXAMPLE.flags,
 )

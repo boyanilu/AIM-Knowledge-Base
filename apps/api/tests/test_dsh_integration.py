@@ -720,7 +720,7 @@ async def test_connector_token_calls_approved_knowledge_apis(
 ):
     from sag_api.enums import JobType
     from sag_api.jobs.tasks import TASK_HANDLERS
-    from sag_api.sag.dto import ChunkInfo
+    from sag_api.sag.dto import ChunkInfo, RetrievedSection, SearchOutcome
 
     async def unrelated_document_processing(_session, _job, **_kwargs):
         return None
@@ -792,7 +792,18 @@ async def test_connector_token_calls_approved_knowledge_apis(
                 rank=1,
             )
 
+        # Keep publication filtering, fan-out and response mapping real.
+        # A live embedding call would fail in the offline test environment.
+        async def fake_search(source_config_id, query, *, source, source_ids, **_options):
+            assert source.id == source_id
+            assert source_ids == ("dsh-published",)
+            return SearchOutcome(query=query, sections=[RetrievedSection(
+                source_config_id=source_config_id, source_id="dsh-published",
+                chunk_id="chunk-for-dsh", content="connector readable content", score=1.0,
+            )])
+
         monkeypatch.setattr(app.state.engine_manager, "get_chunk", fake_get_chunk)
+        monkeypatch.setattr(app.state.engine_manager, "search", fake_search)
         read = await client.get(
             f"/api/v1/sources/{source_id}/chunks/chunk-for-dsh",
             headers=connector_headers,
@@ -829,6 +840,9 @@ async def test_connector_token_calls_approved_knowledge_apis(
     assert read.status_code == 200
     assert read.json()["content"] == "connector readable content"
     assert searched.status_code == 200
+    assert [(s["source_id"], s["chunk_id"]) for s in searched.json()["sections"]] == [
+        (source_id, "chunk-for-dsh"),
+    ]
     assert deleted.status_code == 202
     assert deleted.json()["type"] == "delete_document"
     assert deleted.json()["status"] == "succeeded"  # This input had never started processing.

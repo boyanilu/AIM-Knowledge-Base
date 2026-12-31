@@ -12,11 +12,12 @@ import { waitForHttp } from "../dist/managed-process.js";
 import { desktopEdition, runtimeEnvironment, verifyEdition } from "../dist/edition.js";
 import { desktopApiEnvironment, editionProfileEnvironment, editionStorage, storageBootstrapPolicy, windowsProfileEnvironment, windowsStorage } from "../dist/runtime-policy.js";
 import { resolveApiPort } from "../dist/runtime-ports.js";
+import { readBackendPackage } from "./backend-package.mjs";
 
 if (process.platform !== "win32") throw new Error("Run this check on Windows after package:win.");
-const resources = path.resolve(process.argv[2] ?? "release/win-unpacked", "resources");
-const manifest = JSON.parse(await readFile(path.join(resources, "runtime-manifest.json"), "utf8"));
+const { resources, manifest, profile: expected } = await readBackendPackage(process.argv.slice(2));
 const edition = desktopEdition(true, resources, manifest.edition);
+if (expected) assert.deepEqual(edition.features, expected.features, "Unexpected features in the Windows package");
 const executable = path.join(resources, "backend/sag-api/sag-api.exe");
 await access(executable);
 const internal = path.join(path.dirname(executable), "_internal");

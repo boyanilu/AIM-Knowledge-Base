@@ -203,14 +203,22 @@ function buildExclusive(build) {
   const dir = path.join(repo, "output/editions");
   localDirectory(dir);
   const lock = path.join(dir, ".build.lock");
+  const lockOwner = () => {
+    try { return readFileSync(lock, "utf8").trim(); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+  };
   try {
     writeFileSync(lock, String(process.pid), { flag: "wx" });
   } catch (error) {
-    if (error.code === "EEXIST") throw new Error("An edition build owns " + lock + ". Run builds in sequence.");
+    if (error.code === "EEXIST") {
+      const owner = lockOwner();
+      throw new Error(`Edition build lock ${lock} (PID ${/^\d+$/.test(owner) ? owner : "unknown"}). `
+        + "Run builds in sequence. Remove this lock only after confirming the build and its child processes have exited.");
+    }
     throw error;
   }
   try { build(); }
-  finally { unlinkSync(lock); }
+  finally { if (lockOwner() === String(process.pid)) unlinkSync(lock); }
 }
 
 function desktopNeedsBuild() {
@@ -260,7 +268,7 @@ async function dev(plan) {
   const python = path.join(api, ".venv", windows ? "Scripts/python.exe" : "bin/python");
   const next = path.join(web, "node_modules/next/dist/bin/next");
   for (const number of [plan.apiPort, plan.webPort, plan.dshPort].filter(Boolean)) await checkPort(number);
-  if (!existsSync(python) || !existsSync(next)) throw new Error("Install API and Web dependencies first (docs/startup.md)");
+  if (!existsSync(python) || !existsSync(next)) throw new Error("Install API and Web dependencies first (docs/quickstart.md)");
   let electron;
   if (plan.desktop) {
     electron = createRequire(path.join(desktop, "package.json"))("electron");
@@ -275,6 +283,21 @@ async function dev(plan) {
   let backend;
   let verified = false;
   let stopping = false;
+  const interruptDrain = new AbortController();
+  let terminating = false;
+  function terminateChildren() {
+    const signal = terminating ? "SIGKILL" : "SIGTERM";
+    terminating = true;
+    for (const child of children.toReversed()) {
+      if (!child.pid || child.exitCode !== null || child.signalCode) continue;
+      if (windows) {
+        spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true });
+      } else {
+        try { process.kill(-child.pid, signal); }
+        catch (error) { if (error.code !== "ESRCH") child.kill(signal); }
+      }
+    }
+  }
   async function stop(code = 0) {
     if (stopping) return;
     stopping = true;
@@ -284,20 +307,12 @@ async function dev(plan) {
     if (verified && backend.exitCode === null && !backend.signalCode) {
       await fetch(`${plan.apiUrl}/_desktop/shutdown`, {
         method: "POST", headers: { "x-sag-desktop-token": control },
-        redirect: "error", signal: AbortSignal.timeout(3000),
+        redirect: "error", signal: AbortSignal.any([interruptDrain.signal, AbortSignal.timeout(3000)]),
       }).catch(() => null);
       const deadline = Date.now() + 30_000;
-      while (backend.exitCode === null && !backend.signalCode && Date.now() < deadline) await delay(100);
+      while (!terminating && backend.exitCode === null && !backend.signalCode && Date.now() < deadline) await delay(100);
     }
-    for (const child of children.reverse()) {
-      if (!child.pid || child.exitCode !== null || child.signalCode) continue;
-      if (windows) {
-        spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true });
-      } else {
-        try { process.kill(-child.pid, "SIGTERM"); }
-        catch (error) { if (error.code !== "ESRCH") child.kill("SIGTERM"); }
-      }
-    }
+    if (!terminating) terminateChildren();
     // A parent using child_process.fork can keep its IPC channel open after
     // Electron has closed. The launcher owns no more work at that point.
     process.channel?.unref();
@@ -316,8 +331,16 @@ async function dev(plan) {
     });
     return child;
   }
-  process.once("SIGINT", () => stop());
-  process.once("SIGTERM", () => stop());
+  // Detached process groups will outlive us if a second interrupt exits the
+  // launcher during the API drain. Keep handling signals through child exit.
+  function interrupt() {
+    if (!stopping) return void stop();
+    interruptDrain.abort();
+    if (!windows && !terminating) setTimeout(terminateChildren, 2000).unref();
+    terminateChildren();
+  }
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
   if (process.send) process.once("disconnect", () => stop());
   try {
     for (const model of models) start("ollama", ["serve"], repo, model.env);
@@ -372,7 +395,7 @@ const clients = {
 
 function runClient(plan, command, args) {
   const entry = path.join(repo, clients[command]);
-  if (!existsSync(entry)) throw new Error(`Build ${command} first (docs/startup.md)`);
+  if (!existsSync(entry)) throw new Error(`Build ${command} first (docs/quickstart.md)`);
   if (!existsSync(plan.clientEnv.SAG_DSH_CONNECTION_FILE)) throw new Error(`Start edition ${plan.id} first`);
   const result = spawnSync(process.execPath, [entry, ...args], {
     env: childEnv(plan.clientEnv), stdio: "inherit", windowsHide: true,
@@ -381,7 +404,8 @@ function runClient(plan, command, args) {
   process.exitCode = result.status ?? 1;
 }
 
-if (import.meta.main) {
+// import.meta.main is unavailable in some supported Node 22 and 24 releases.
+if (import.meta.main ?? (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))) {
   try {
     const args = process.argv.slice(2);
     const separator = args.indexOf("--");

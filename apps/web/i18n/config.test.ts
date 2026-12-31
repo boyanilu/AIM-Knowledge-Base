@@ -34,9 +34,13 @@ describe("locale configuration", () => {
     expect(localeDocumentTag("en-US")).toBe("en-US");
   });
 
-  it("keeps legacy product names out of localized interface text", () => {
-    const forbidden = /\bSAG|\bAIM|DeepSeek\s*Harness|Zleap/i;
-    expect(JSON.stringify(chineseMessages)).not.toMatch(forbidden);
-    expect(JSON.stringify(englishMessages)).not.toMatch(forbidden);
+  it("keeps branding in the product name and out of shared interface text", () => {
+    for (const messages of [chineseMessages, englishMessages]) {
+      const { productName, ...metadata } = messages.Metadata;
+      expect(productName).toBe("AIM 知识库");
+      expect(JSON.stringify({ ...messages, Metadata: metadata })).not.toMatch(
+        /\bSAG|\bAIM|DeepSeek\s*Harness|Zleap|商火|火箭结构设计知识库|飞机制造工艺知识库|北航/i,
+      );
+    }
   });
 });

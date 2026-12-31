@@ -32,14 +32,14 @@ function manager(overrides: Partial<KgConnectionManagerDeps> = {}) {
 describe('KgConnectionManager', () => {
   it('does not expose optional search capabilities through saved or unselected connections', async () => {
     const setup = manager({ inspect: async () => ({
-      ...healthy, capabilities: { schemaVersion: 1, capabilities: ['knowledge.search', 'knowledge.search.pcd'] },
+      ...healthy, capabilities: { schemaVersion: 1, capabilities: ['knowledge.search', 'knowledge.search.pcd', 'knowledge.citation_preview.pcd'] },
     }) })
     setup.store.load.mockResolvedValueOnce(descriptor)
     const check = async () => (await setup.instance.doctor(new AbortController().signal)).capabilities?.capabilities
     expect(await check()).toEqual(['knowledge.search'])
     expect(await check()).toEqual(['knowledge.search'])
     setup.discover.mockResolvedValue({ source: 'file', descriptor, diagnostics: [], editionFeatures: ['pcd'] })
-    expect(await check()).toEqual(['knowledge.search', 'knowledge.search.pcd'])
+    expect(await check()).toEqual(['knowledge.search', 'knowledge.search.pcd', 'knowledge.citation_preview.pcd'])
   })
   it('loads and validates a saved connection without discovery', async () => {
     const setup = manager()

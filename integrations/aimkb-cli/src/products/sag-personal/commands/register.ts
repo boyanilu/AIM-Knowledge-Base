@@ -14,7 +14,7 @@ import { renderPersonalHuman, type SearchDisplayOptions } from "../human.js";
 import { documentStatus, getDocument, listDocuments, selectDocumentSource } from "../knowledge/document.js";
 import { milliseconds } from "../knowledge/jobs.js";
 import { getEntityContext, grep, outline, read } from "../knowledge/operations.js";
-import { pcdFilters, searchPcd } from "../knowledge/pcd.js";
+import { pcdFilters, pcdGroups, searchPcd } from "../knowledge/pcd.js";
 import { selectedEdition } from "../profile/discovery.js";
 import { readImage } from "../knowledge/read-image.js";
 import { MAX_IMAGE_MIB } from "../knowledge/local-api.js";
@@ -682,7 +682,10 @@ export function registerPersonalSagCommands(
   if (edition?.features.includes("pcd")) {
     program.command("pcd").description("Production control documents")
       .command("search [identifier]").description("Match complete identifiers and ordered layers on the same row")
-      .option("--source <source-id...>", "Restrict to these sources (required for device sessions)")
+      .option("--identifier <id>", "Document number. Put a positional number before --source or after --")
+      .option("--source <source-id...>", "Consumes all following IDs. Mark filters with --identifier, --device or --ref")
+      .option("--source-id <id>", "One literal source ID, repeat for number-like IDs. Device sessions require a source",
+        (id: string, previous: string[] = []) => [...previous, id])
       .option("--fastener <id>").option("--device <id>").option("--drawing <id>")
       .option("--ref <id>", "Referenced identifier").option("--item <id>", "Control item")
       .option("--revision <id>").option("--row-no <number>", "First-page row number (1-999)")
@@ -691,9 +694,13 @@ export function registerPersonalSagCommands(
       .option("--entry <material>").option("--entry-mm <mm>")
       .option("--middle <material>").option("--middle-mm <mm>")
       .option("--exit <material>").option("--exit-mm <mm>").option("--total-mm <mm>")
+      .addOption(new Option("--group-by <unit>", "Page by document (default), row or distinct parameter").choices(pcdGroups))
       .option("--page-size <number>", "Results per page (1-100)").option("--offset <number>", "Previous next_offset")
       .action(async (identifier: string | undefined, options: Record<string, string | string[]>) => {
         const filters = pcdFilters(identifier, options);
+        if (!filters.identifier && Array.isArray(options.source) && options.source.length > 1) {
+          runtime.writeStderr("Using all values after --source as source IDs. Use --identifier, --device or --ref for filters.\n");
+        }
         emit(program, runtime, await searchPcd(await personalContext(program, runtime), filters));
       });
   }

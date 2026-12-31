@@ -1,10 +1,11 @@
 """Durable public deletion binding and completion before business file cleanup."""
 
+import asyncio
 from uuid import uuid4
 
 import pytest
 from aimlab.sag.operations import DeleteSourceRequest
-from sqlalchemy import delete
+from sqlalchemy import delete, func, select
 
 from sag_api.core.db import SessionLocal, init_db
 from sag_api.core.errors import ApiError
@@ -92,7 +93,7 @@ async def test_delete_binds_every_public_request_before_calls_and_replays_after_
         assert all(set(binding) == {"published-input", "candidate-input"} for binding in visible_bindings)
         bound = dict(job.payload["delete_requests"])
         assert bound["candidate-input"]["context"]["fence_token"] == 8
-        assert bound["published-input"]["context"]["fence_token"] == 1
+        assert bound["published-input"]["context"]["fence_token"] == 2
         fail_once = False
         await _delete_document_task_unlocked(session, job, engine_manager=engine)
         assert await session.get(Document, document_id) is None
@@ -132,8 +133,6 @@ async def test_delete_keeps_files_until_every_receipt_is_qualified(deleting_docu
 
 @pytest.mark.parametrize("status", [JobStatus.PAUSED, JobStatus.FAILED])
 async def test_document_delete_management_resumes_the_same_bound_cleanup(deleting_document, status):
-    from sqlalchemy import func, select
-
     from sag_api.api.v1.documents import list_
     from sag_api.core.errors import NotFoundError
     from sag_api.jobs.scheduling import MANUAL_RECOVERY, set_scheduler
@@ -183,6 +182,134 @@ async def test_document_delete_management_resumes_the_same_bound_cleanup(deletin
     assert dispatches == [job_id, job_id]
 
 
+@pytest.mark.parametrize("read_before_binding", [False, True])
+async def test_deletion_collects_request_bound_after_initial_read(
+    admitted_document_task, monkeypatch, read_before_binding,
+):
+    from aimlab.sag.db.models import SourceChunk
+
+    from sag_api.jobs import tasks
+    from sag_api.jobs.control import JobPaused
+    from sag_api.sag.incremental_processor import IncrementalDocumentProcessor
+    from sag_api.services.document_service import delete_document
+
+    session, manager, _, _, source, document, job, raw = admitted_document_task
+    sid, config_id, did, jid = source.id, source.sag_source_config_id, document.id, job.id
+    initial_read, indexed = asyncio.Event(), asyncio.Event()
+    build = IncrementalDocumentProcessor.build_request
+    process = IncrementalDocumentProcessor.process
+    deletion = None
+
+    async def remove():
+        async with SessionLocal() as control:
+            execute = control.execute
+
+            async def before_document_transition(statement, *args, **kwargs):
+                if getattr(statement, "is_update", False) and statement.table.name == "documents":
+                    initial_read.set()
+                    await indexed.wait()
+                return await execute(statement, *args, **kwargs)
+
+            monkeypatch.setattr(control, "execute", before_document_transition)
+            return await delete_document(control, await control.get(Source, sid), did)
+
+    async def start_delete():
+        nonlocal deletion
+        deletion = asyncio.create_task(remove())
+        await initial_read.wait()
+
+    async def build_before_binding(*args, **kwargs):
+        request = await build(*args, **kwargs)
+        if read_before_binding:
+            await start_delete()
+        return request
+
+    async def delete_after_indexing(processor, request, *, on_stage, **kwargs):
+        async def stage(value):
+            if value == "extracting":
+                if not read_before_binding:
+                    await start_delete()
+                indexed.set()
+                await deletion
+            await on_stage(value)
+
+        return await process(processor, request, on_stage=stage, **kwargs)
+
+    monkeypatch.setattr(IncrementalDocumentProcessor, "build_request", build_before_binding)
+    monkeypatch.setattr(IncrementalDocumentProcessor, "process", delete_after_indexing)
+    try:
+        async with asyncio.timeout(90):
+            with pytest.raises(JobPaused):
+                await tasks.process_document(session, job, engine_manager=manager)
+    finally:
+        indexed.set()
+        if deletion is not None:
+            await deletion
+    cleanup_id = deletion.result().id
+    engine_sessions = await manager.get_sag_session_factory(config_id)
+    async with SessionLocal() as reader:
+        payload = (await reader.get(Job, jid)).payload
+        input_id = payload["process_request"]["source"]["descriptor"]["source_id"]
+        cleanup = await reader.get(Job, cleanup_id)
+        assert payload["pause_requested"] and cleanup.payload["derived_source_ids"] == [input_id]
+        count = select(func.count(SourceChunk.id)).where(SourceChunk.source_id == input_id)
+        async with engine_sessions() as engine_session:
+            assert await engine_session.scalar(count) > 0
+        await tasks.delete_document_task(reader, cleanup, engine_manager=manager)
+        assert cleanup.status == JobStatus.SUCCEEDED and set(cleanup.payload["delete_requests"]) == {input_id}
+        assert await reader.get(Document, did) is None and not raw.exists()
+        async with engine_sessions() as engine_session:
+            assert await engine_session.scalar(count) == 0
+        assert not await manager.get_document_markdown(config_id, input_id)
+        assert not await manager.grep_chunks(config_id, "Acme", source_ids=(input_id,))
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_delete_covers_all_replaced_publications_even_without_original_job(admitted_document_task, legacy):
+    from aimlab.sag.db.models import SourceChunk
+
+    from sag_api.jobs import tasks
+    from sag_api.services.document_service import delete_document, qualify_historical_publications, reprocess_document
+    from tests.document_requests import RecordingQueue
+
+    session, manager, _, _, source, document, job, raw = admitted_document_task
+    await tasks.process_document(session, job, engine_manager=manager)
+    await session.refresh(document)
+    inputs = [document.sag_source_id]
+    if legacy:
+        document.control_revision = 0
+        document.published_operation_id = None
+        await session.delete(job)
+        await session.commit()
+        await qualify_historical_publications(session)
+        await session.commit()
+        await session.refresh(document)
+    for _ in range(2):
+        candidate = await reprocess_document(
+            session, source, document.id, job_queue=RecordingQueue(), engine_manager=manager,
+        )
+        assert inputs[-1] in candidate.payload["derived_source_ids"]
+        candidate.status = JobStatus.RUNNING
+        await session.commit()
+        await tasks.process_document(session, candidate, engine_manager=manager)
+        await session.refresh(document)
+        assert document.status == DocumentStatus.READY
+        inputs.append(document.sag_source_id)
+
+    assert len(set(inputs)) == 3
+    for input_id in inputs:
+        assert await manager.get_document_markdown(source.sag_source_config_id, input_id)
+    cleanup = await delete_document(session, source, document.id)
+    await tasks.delete_document_task(session, cleanup, engine_manager=manager)
+    assert cleanup.status == JobStatus.SUCCEEDED and set(cleanup.payload["delete_requests"]) == set(inputs)
+    assert not raw.exists()
+    for input_id in inputs:
+        assert not await manager.get_document_markdown(source.sag_source_config_id, input_id)
+    engine_sessions = await manager.get_sag_session_factory(source.sag_source_config_id)
+    async with engine_sessions() as reader:
+        assert not list(await reader.scalars(select(SourceChunk.id).where(SourceChunk.source_id.in_(inputs))))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("lost_response", [False, True])
 async def test_actual_public_delete_preserves_peer_and_shared_entity(
@@ -191,7 +318,6 @@ async def test_actual_public_delete_preserves_peer_and_shared_entity(
     from aimlab.sag import DataEngine
     from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
     from aimlab.sag.pipeline import SearchOptions, SearchRequest, SearchScope
-    from sqlalchemy import select
 
     from sag_api.jobs import tasks
     from sag_api.services.document_service import delete_document

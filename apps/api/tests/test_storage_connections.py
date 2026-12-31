@@ -9,8 +9,14 @@ from sag_api.core.config import Settings
 from sag_api.sag.config_builder import build_engine_config, require_storage_drivers
 
 
+def test_es_normalizes_only_the_scheme():
+    hosts = ["Http://ES1:9200/Case"]
+    assert Settings(_env_file=None, sag_es_hosts=hosts).sag_es_hosts == ["http://ES1:9200/Case"]
+    assert hosts == ["Http://ES1:9200/Case"]
+
+
 def test_es_connection_survives_generation_switch(monkeypatch):
-    monkeypatch.setenv("SAG_SAG_ES_HOSTS", "https://es1:9200, https://es2:9200")
+    monkeypatch.setenv("SAG_SAG_ES_HOSTS", "HTTPS://es1:9200, hTtPs://ES2:9200/Path")
     settings = Settings(
         _env_file=None,
         sag_vector_provider="es",
@@ -21,7 +27,7 @@ def test_es_connection_survives_generation_switch(monkeypatch):
         sag_es_client_key="client.key",
     )
     base = build_engine_config(settings).vector
-    assert base.hosts == ["https://es1:9200", "https://es2:9200"]
+    assert base.hosts == ["https://es1:9200", "https://ES2:9200/Path"]
     assert (base.username, base.password) == ("reader", "test-secret")
     assert base.verify_certs and base.ca_certs == "ca.pem"
     assert (base.client_cert, base.client_key) == ("client.pem", "client.key")

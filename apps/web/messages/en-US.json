@@ -1,6 +1,6 @@
 {
   "Metadata": {
-    "productName": "火箭结构设计知识库",
+    "productName": "AIM 知识库",
     "versionLabel": "{name} version {version}",
     "description": "Upload knowledge, create assistants, and chat with citations · Open-source knowledge assistant platform"
   },
@@ -323,6 +323,7 @@
     "imageSourceUnavailable": "Image source unavailable",
     "imageUnavailable": "🖼 Image{alt, select, other {: {alt}}} (see original file)",
     "openSource": "Open source {number}",
+    "pcdSource": "Original [{number}]",
     "source": "Source {number}"
   },
   "SourceForm": {
@@ -445,6 +446,8 @@
   },
   "UploadZone": {
     "unsupportedType": "{name}: Unsupported file type",
+    "emptyFile": "{name} is empty",
+    "missingName": "A file name is missing",
     "fileTooLarge": "{name}: exceeds the {maxMb, number} MB file limit",
     "fileFailed": "{name}: {error}",
     "uploadFailed": "Upload failed",
@@ -480,8 +483,8 @@
     "conflictsResolved": "All conflicts have a decision.",
     "skip": "Skip",
     "addAnyway": "Add anyway",
-    "skipAll": "Skip all",
-    "addAllAnyway": "Add all anyway",
+    "skipAll": "Skip remaining selected conflicts",
+    "addAllAnyway": "Add remaining selected conflicts",
     "finalConfirmation": "Final confirmation",
     "confirmDescription": "Only these {count, plural, one {# confirmed file} other {# confirmed files}} will be uploaded.",
     "uploadCount": "Upload {count, plural, one {# file} other {# files}}",
@@ -503,6 +506,7 @@
     "rejection": {
       "unsupported_type": "Unsupported file type",
       "file_too_large": "File is too large",
+      "empty_file": "File is empty",
       "missing_name": "File name is missing"
     }
   },
@@ -685,6 +689,8 @@
     "resumeHint": "This ZIP matches a previous upload. Saved segments will be skipped. Uncheck to start over.",
     "restartHint": "This import will start from the beginning.",
     "resumeAction": "Select “{action}” to match the previous import and resume.",
+    "resumeTargets": "Select the same targets as before to resume. Changing a target starts the import over.",
+    "previousTarget": " (previous choice)",
     "resumeWithReset": "Select “Reset vectors” to match the previous import and resume.",
     "resumeWithoutReset": "Clear “Reset vectors” to resume the previous import.",
     "resumeImport": "Resume import",
@@ -753,6 +759,8 @@
     "resetVectors": "Reset vectors",
     "resetVectorsHint": "Regenerate all text, graph and eligible image vectors for every imported source using the current model.",
     "conflictTitle": "{count, plural, one {# source conflicts with existing content} other {# sources conflict with existing content}}",
+    "chooseConflictTargets": "Some matches are ambiguous. Choose a local source or create a new one for each entry before selecting the overwrite option. Each local source can be used once.",
+    "chooseConflictTarget": "Choose a local source or create a new one",
     "conflictDescription": "The following {count, plural, one {# existing source} other {# existing sources}} will be overwritten; the remaining sources in this bundle will be created as new.",
     "decisionLegend": "Choose how to import",
     "createNew": "Create as a new source",
@@ -1675,6 +1683,17 @@
   "Pcd": {
     "title": "PCD exact search",
     "modeHint": "Match complete IDs and layers within one product row.",
+    "groupBy": "Show results by",
+    "documents": "PCD document",
+    "rowDetails": "Condition details",
+    "distinctValues": "Distinct parameter values",
+    "revisionValue": "Revision",
+    "layerThickness": "Layer thickness (mm)",
+    "matchedRows": "{count, plural, one {# matching row} other {# matching rows}}",
+    "reviewRange": "Some rows exceed the stated range",
+    "valueCount": "{field} · {count, plural, one {# distinct value} other {# distinct values}}",
+    "example": "Example source",
+    "noValues": "No values were recorded for this parameter in the matching rows.",
     "back": "Back to general search",
     "source": "Source",
     "visible": "All visible sources",
@@ -1717,6 +1736,9 @@
     "refs": "Drawings and control references",
     "refHint": "These references are recorded in the PCD. Check the applicable standard for requirements.",
     "location": "Page {page} · Row {row}",
+    "pdf": "Original PDF",
+    "locateRow": "Locate row",
+    "fullPdf": "Full PDF",
     "loading": "Loading…",
     "failed": "Search failed. Please try again.",
     "unavailable": "Original page unavailable. Search again or check the file.",
@@ -1729,8 +1751,10 @@
     "build": "Index existing files",
     "buildHint": "Select one source above to rebuild the PCD index from published PDFs and their parsed content. Use MinerU to parse scanned PDFs before indexing.",
     "index": "Build index",
+    "retryIndex": "Check progress and retry",
+    "restartIndex": "Rebuild from scratch",
     "indexing": "Indexing… Checked {scanned, number} PDFs.",
-    "built": "Checked {scanned, number} PDFs. Indexed {indexed, number} PCDs. {incomplete, number} files need review.",
+    "built": "Checked {scanned, number} PDFs. Indexed {indexed, number} PCDs. {incomplete, number} files need review. Search again to see the latest results.",
     "invalid": "Check IDs and thicknesses. Use positive values with up to three decimal places. The sum of all layers must equal the total.",
     "previous": "Previous",
     "next": "Next"
@@ -1794,6 +1818,7 @@
     "graphView": "Graph view",
     "viewToggleHint": "Currently in {current}; click to switch to {next}",
     "loadMoreFailed": "Failed to load more results: {error}",
+    "sourceUnavailable": "Could not confirm the source {name}. Retry or remove it to change the search scope.",
     "retry": "Retry",
     "loading": "Loading…",
     "showMoreResults": "Show more results",
@@ -1895,8 +1920,8 @@
       "download": "Download",
       "downloadFailed": "Download failed",
       "unsupported": "Preview is not supported for this file type. Download it to view the file.",
-      "octxTitle": "This document was imported from an OCTX package",
-      "octxDescription": "The package contains parsed content but not the original PDF bytes, so the original file cannot be previewed or downloaded.",
+      "octxTitle": "Only parsed content is available",
+      "octxDescription": "The imported package did not include the original file. You can read the parsed content, but the original cannot be previewed or downloaded.",
       "viewParsed": "View parsed content"
     },
     "parsed": {
@@ -2129,6 +2154,7 @@
       "noEventEntities": "No related entities have been extracted for this event yet."
     },
     "accumulation": {
+      "snapshotChanged": "The source has changed. Your graph is still here. Expand the node again to load the latest connections.",
       "noNewEvidence": "This evidence is already present in the current graph; no new events were added."
     },
     "timeline": {
@@ -2365,6 +2391,8 @@
     "requested": "Requested: {mode}",
     "actual": "Actual: {mode}",
     "coarse": "Coarse ranking",
+    "partialVector": "Some sources used vector search.",
+    "llmFallback": "LLM reranking did not complete for some sources. Their results use coarse ranking.",
     "jevFallback": "JEV reranking did not complete; these results include coarse ranking.",
     "partial": "Partial results: some sources did not complete."
   },

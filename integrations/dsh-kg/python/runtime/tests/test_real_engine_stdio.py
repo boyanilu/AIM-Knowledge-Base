@@ -91,7 +91,7 @@ async def send(process, request_id, method, params, diagnostics=None):
 
 @pytest.mark.asyncio
 async def test_aimlab_sidecar_starts_searches_reads_cancels_and_restarts(tmp_path):
-    assert importlib.metadata.version("aimlab-sag") == "0.1.1"
+    assert importlib.metadata.version("aimlab-sag") == "0.1.2"
     provider = LocalProvider()
     application = web.Application()
     application.router.add_post("/v1/embeddings", provider.embeddings)
@@ -142,8 +142,9 @@ async def test_aimlab_sidecar_starts_searches_reads_cancels_and_restarts(tmp_pat
             ready = await send(process, 1, "initialize", {"protocolVersion": "1.0"}, diagnostics)
             assert ready["result"] == {
                 "engineDistribution": "aimlab-sag",
-                "protocolVersion": "1.0", "engineVersion": "0.1.1", "health": "available",
+                "protocolVersion": "1.0", "engineVersion": "0.1.2", "health": "available",
                 "evidenceRead": True, "namespaces": ["product-docs"],
+                "searchLimits": {"queryChars": 4000, "namespaces": 100},
             }
             for mode in ("fast", "precise"):
                 found = await send(process, 2, "search", {"query": "DW-2412P30 上传限制", "namespaces": ["product-docs"], "mode": mode, "limit": 5})

@@ -27,10 +27,10 @@ from sag_api.core.errors import (
     ValidationError,
 )
 from sag_api.core.paths import long_path
-from sag_api.parsing.text import TextDecodingError, read_text_file
+from sag_api.parsing.text import read_csv_utf8
 
-#: 本地适配规则版本。CSV 编码规范化规则、格式路由和异常映射的语义变更都要提升它，
-#: 否则旧缓存会被当成本次结果继续复用。
+#: 格式路由和异常映射变化时提升适配版本。CSV 解码版本由解析服务统一追加，
+#: 保持 AnyDoc 和 MarkItDown 的 CSV 缓存同步失效，同时保留其他格式的缓存。
 ADAPTER_VERSION = "v2"
 #: 转换提供者标识；同时用于缓存签名与解析状态。
 PROVIDER = "anydoc"
@@ -99,17 +99,8 @@ def _convert_text_sync(path: str) -> str:
     不修改上传原文件，也不对内容做整段 strip —— 否则会改变 AnyDoc 的
     表头/字段切分。解码不可靠或存在替换字符时直接失败，避免把乱码写进缓存。
     """
-    try:
-        decoded = read_text_file(path)
-    except TextDecodingError as exc:
-        raise ValidationError(f"CSV 文本编码识别失败：{exc}") from exc
-    if decoded.replacement_count:
-        raise ValidationError(
-            f"CSV 文本编码识别不可靠（{decoded.encoding} 解码出现 "
-            f"{decoded.replacement_count} 个替换字符），请用 UTF-8 重新导出后再上传"
-        )
+    data = read_csv_utf8(path)
     anydoc = _load_anydoc()
-    data = decoded.text.encode("utf-8")
     markdown = _call_with_classified_errors(
         anydoc, lambda: anydoc.to_markdown_bytes(data, "csv", ocr="reject")
     )

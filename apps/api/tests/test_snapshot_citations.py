@@ -16,20 +16,30 @@ from sag_api.core.errors import ConflictError, NotFoundError
 from sag_api.db.models import Document, Job, Source
 from sag_api.enums import DocumentStatus, JobStatus, SourceStatus
 from sag_api.jobs import source_versions, tasks
+from sag_api.parsing.mineru_artifacts import source_asset_url
 from sag_api.sag import source_version
 from sag_api.schemas.source_snapshot import SnapshotCreate, SnapshotRestore
 from sag_api.services import snapshot_citations, source_snapshots, source_version_files
-from sag_api.services.citation_preview import citation_chunk, citation_preview
+from sag_api.services.citation_preview import citation_chunk, citation_preview, image_chunk_content
+from sag_api.services.document_image_artifacts import published_asset_image
 from tests.test_document_durable_processing import admitted_document_task as admitted_document_task
+from tests.test_image_vectors import _make_png
 
 
 @pytest.fixture
-async def restored(admitted_document_task, tmp_path, monkeypatch):
+async def restored(admitted_document_task, tmp_path, monkeypatch, request):
     session, manager, _, _, source, doc, job, raw = admitted_document_task
     monkeypatch.setattr(settings, "upload_dir", str(tmp_path / "uploads"))
     directory = source_version_files.source_upload_dir(source.id)
     directory.mkdir(parents=True)
     doc.storage_path = str(raw.rename(directory / f"{doc.id}_{raw.name}"))
+    if getattr(request, "param", None) == "image":
+        raw = Path(doc.storage_path)
+        assets = raw.with_suffix(".assets")
+        (assets / "images").mkdir(parents=True)
+        for name in ("plot.png", "other.png"):
+            (assets / "images" / name).write_bytes(_make_png(200, 200))
+        raw.write_text(raw.read_text() + f"\n\n![Report]({assets.name}/images/plot.png)")
     await session.commit()
     await tasks.process_document(session, job, engine_manager=manager)
     await session.refresh(doc)
@@ -86,6 +96,65 @@ async def _unavailable(restored):
     session, manager, source, _, original, _ = restored
     with pytest.raises(NotFoundError):
         await get_chunk(source.id, original.chunk_id, session=session, engine_manager=manager)
+
+
+@pytest.mark.parametrize("restored", ["image"], indirect=True)
+async def test_old_image_link_is_rebound_only_after_archive_and_chunk_checks(restored):
+    session, manager, source, live, original, _ = restored
+    assets = Path(live.storage_path).with_suffix(".assets").name
+    old = source_asset_url(source.id, original.publication_id, assets, "plot.png")
+    current = source_asset_url(source.id, live.sag_source_id, assets, "plot.png")
+
+    async def read(url):
+        return await get_chunk(source.id, original.chunk_id, session=session, engine_manager=manager, image_url=url)
+
+    payload = await read(old)
+    assert current in payload["content"] and old not in payload["content"]
+    assert payload["image_url"] == current
+    assert payload == await read(current)
+    assert "archived_publication_id" not in payload
+    file = Path(await published_asset_image(
+        session, source, live.sag_source_id, assets, "plot.png", upload_dir=settings.upload_dir, engine_manager=manager,
+    ))
+    assert file.read_bytes() == _make_png(200, 200)
+    for url in (
+        source_asset_url(source.id, "unrelated", assets, "plot.png"),
+        source_asset_url(source.id, original.publication_id, assets, "other.png"),
+        source_asset_url(source.id, original.publication_id, "other.assets", "plot.png"),
+        source_asset_url("other", original.publication_id, assets, "plot.png"),
+    ):
+        with pytest.raises(NotFoundError):
+            await read(url)
+    file.write_bytes(_make_png(200, 199))
+    with pytest.raises(NotFoundError):
+        await read(old)
+    file.write_bytes(_make_png(200, 200))
+    chunk, target = await citation_chunk(session, source, original.chunk_id, manager)
+    async with SessionLocal.begin() as other:
+        await other.execute(update(Source).where(Source.id == source.id).values(active_snapshot_id=None))
+    with pytest.raises(NotFoundError):
+        await image_chunk_content(session, source, manager, chunk, target, old)
+
+
+async def test_pending_create_keeps_references_until_active_snapshot_changes(restored):
+    session, manager, source, _, original, _ = restored
+    revision, active = source.snapshot_revision, source.active_snapshot_id
+    pending = await source_snapshots.queue_snapshot(
+        session, source.id, SnapshotCreate(expected_revision=revision), AsyncMock(),
+    )
+    task = await session.get(Job, pending.id)
+    for status in (JobStatus.QUEUED, JobStatus.RUNNING):
+        task.status = status
+        await session.commit()
+        payload = await get_chunk(source.id, original.chunk_id, session=session, engine_manager=manager)
+        assert payload["content"] == original.content
+        assert source.active_snapshot_id == active and source.snapshot_revision == revision
+    task.started_at = datetime.now(UTC)
+    await session.commit()
+    await source_versions.run_snapshot(session, task, engine_manager=manager, job_queue=AsyncMock())
+    await session.refresh(source)
+    assert source.active_snapshot_id == pending.snapshot_id
+    await _unavailable(restored)
 
 
 async def test_current_hits_skip_archive_and_unknown_ids_skip_seal_and_graph_scan(restored, monkeypatch):

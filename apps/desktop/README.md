@@ -56,7 +56,7 @@ Windows 上按顺序构建客户版。每次构建会刷新 Web 构建缓存，�
 node scripts/edition.mjs build a --desktop
 node scripts/edition.mjs build b --desktop
 cd apps/desktop
-npm run test:windows-backend -- release/b/win-unpacked
+npm run test:windows-backend -- release/b/win-unpacked --edition b
 npm run test:packaged-web -- release/b/win-unpacked
 ```
 
@@ -119,6 +119,7 @@ npm run dist:win
 $env:SAG_UPDATE_GITHUB_REPOSITORY = "boyanilu/AIM-Knowledge-Base"
 $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
 npm run dist:win
+npm run test:packaged-web -- release/win-unpacked --public
 $version = node -p "require('./package.json').version"
 node ../../scripts/desktop-update-feed.mjs --verify "v$version" release
 ```
@@ -135,11 +136,11 @@ node ../../scripts/desktop-update-feed.mjs --verify "v$version" release
 | `SAG_DESKTOP_PYTHON` | `apps/api/.venv` 中的 Python | 构建 sidecar 使用的解释器 |
 | `SAG_PYTHON_DIST_DIR` | API 默认冻结产物目录 | 复用 CI 中已构建的 sidecar |
 
-桌面端和网页端共用[版本配置](../../editions)的 `web` 名称。A 版和未选版显示「火箭结构设计知识库」，B 版显示「飞机制造工艺知识库」，通用版 `default` 显示「AIM 知识库」。版本号只在网页工作台侧栏显示。智能体名称由 [DSH 品牌插件](../../integrations/dsh-brand/README.md)单独设置。
+GitHub 的 Windows 安装包从[默认版配置](../../editions/default/profile.json)读取「AIM 知识库」和欢迎语，登录页和侧栏使用[默认版图标](../../editions/default/icon.png)。安装向导、快捷方式、启动页和工作区连接窗口显示相同的名称。公共包不含甲方徽标，保留远程工作区、原有本机知识库和公共更新通道。
 
-各版的系统任务栏、应用和安装器统一使用[蓝色 AIM 图标](assets/aim.png)。窗口内的启动页、工作区和侧栏显示所选版本的公司图标。未提供 `icon.png` 时，启动页和工作区使用[商火标志](assets/shanghuo.png)。各版保留独立的应用 ID、快捷方式名称和数据目录。
+发布公共包时不要指定版本 ID。Windows 仍使用 `io.github.boyanilu.aimkb`、`AIM Knowledge Base.exe` 和原有的 `AIM Knowledge Base` 用户目录。显式选择 `default` 会生成独立安装包，使用单独的数据目录并关闭公共更新。两者外观相同，升级时请核对安装包文件名。
 
-Windows 桌面和开始菜单快捷方式在知识库名后附加版本 ID，例如「火箭结构设计知识库 (a)」。未选版仅显示知识库名。修改显示名称不会改变应用标识、安装目录或数据目录。
+各版的系统任务栏、应用和安装器统一使用[蓝色 AIM 图标](assets/aim.png)。指定版本的桌面和网页读取所选配置，快捷方式在知识库名后附加版本 ID，例如「火箭结构设计知识库 (a)」。普通独立 Web 部署保留原有显示名称。智能体名称由 [DSH 品牌插件](../../integrations/dsh-brand/README.md)单独设置。
 
 本机窗口通过受限的 preload 获取实际 API 地址。已有服务占用首选 API 端口时，主进程将空闲端口同时传给窗口、API 和 DSH。远程工作区继续使用各自的服务器和独立会话。
 

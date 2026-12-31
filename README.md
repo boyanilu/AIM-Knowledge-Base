@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.10-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.11-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -220,19 +220,19 @@ To connect directly to the backend, open **Settings → Integrations → Knowled
 
 ### Use KG in DeepSeek Harness
 
-Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aimlab/dsh-kg`. The plugin has its own version. Plugin **0.0.5** was tested with **DeepSeek Harness 0.3.0-rc.4**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
+Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aimlab/dsh-kg`. The plugin has its own version. Plugin **0.0.6** was tested with **DeepSeek Harness 0.4.0-rc.2**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
 
 Start KG. Download the matching archive from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it locally](integrations/dsh-kg/docs/releasing.md). If your Web profile contains `@aim-lab/dsh-kg`, run `dsh plugin --profile web remove @aim-lab/dsh-kg` first. Install the new archive in each [active profile](integrations/dsh-kg/docs/usage.md#install-and-start) and restart DSH. For older releases, use the filename in that release's notes.
 
 ```sh
-dsh plugin --profile web add ./aimlab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.6.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 Ask dsh: “Search KG for the upload limit and cite the original text.” See the [plugin usage guide](integrations/dsh-kg/docs/usage.md) for connection options and supported capabilities.
 
-The [Web branding plugin](integrations/dsh-brand/README.md) and [no-web-search preset](integrations/dsh-no-web-search-preset/README.md) are optional. The preset disables the built-in `web_search` and `web_fetch` tools and leaves the default preset unchanged.
+On DSH 0.4, install [multiple customer branding plugins](integrations/dsh-brand/README.md) together and enable one at a time under **Plugins → Installed**. Switching brands keeps the current KG connection and chats. The optional [no-web-search preset](integrations/dsh-no-web-search-preset/README.md) disables the built-in `web_search` and `web_fetch` tools and leaves the default preset unchanged.
 
 ### Use SAG as a model (OpenAI-compatible)
 
@@ -245,7 +245,9 @@ curl -s http://localhost:8000/api/v1/openai/<AGENT_ID>/chat/completions \
   -d '{"messages":[{"role":"user","content":"What is this material about?"}]}'
 ```
 
-The response is a standard `chat.completion` with an additional `sag.citations` field; standard clients ignore unknown fields. Set `"stream": true` to receive SSE chunks.
+The response is a standard `chat.completion` with an additional `sag.citations` field. Web access is off by default. Set `"web_enabled": true` to allow configured web and external tools for this request. This setting takes precedence over the legacy `knowledge_only` flag.
+
+Set `"stream": true` to receive SSE chunks. The stream sends the assistant role first and waits for the final answer before sending text, so intermediate tool messages stay out of the answer. A truncated answer retains its text with `finish_reason: "length"`. A cancelled or interrupted run returns an error with any available partial text.
 
 ### Use SAG as a Dify external knowledge base
 
@@ -269,7 +271,7 @@ curl -fsS http://localhost:8000/api/v1/system/ready
 curl -fsS http://localhost:8000/
 ```
 
-Adjust the API port if needed. Wait for `ready`, verify the version at the root URL, open an existing document and run a known search. Review failures under **Settings → Diagnostics → Recent errors**. The account that asked a question can select **Export diagnostics for this turn** below the answer. [Check the file before sharing it](docs/startup.md#查看错误日志) because it contains the question, answer and prompt preview.
+Adjust the API port if needed. Wait for `ready`, verify the version at the root URL, open an existing document and run a known search. Review failures under **Settings → Diagnostics → Recent errors**. The account that asked a question can select **Export diagnostics for this turn** below the answer. [Check the file before sharing it](docs/quickstart.md#查看错误日志) because it contains the question, answer and prompt preview.
 
 Default persistence:
 
@@ -341,9 +343,9 @@ The central dependency rule is simple: application code reaches the engine throu
 
 ### Local development
 
-Run the [rocket and aircraft manufacturing editions (Chinese)](setup.md) from the same checkout. Each process has its own databases, uploads, indexes and login state.
+On Windows, use the [PowerShell quick start (Chinese)](docs/quickstart.md) to launch an edition with Node or run the legacy API and Web app in separate terminals. The guide also covers local MinerU, port changes and troubleshooting.
 
-On Windows, see the [PowerShell startup commands (in Chinese)](docs/startup.md) for the API, Web app and optional MinerU service.
+The rocket design, aircraft manufacturing and general editions can run side by side with separate databases, uploads, indexes and sign-ins. See the [setup guide (Chinese)](setup.md) for launcher options, desktop, DSH and CLI configuration.
 
 In Bash, start the backend and frontend in separate terminals from the repository root.
 
@@ -379,7 +381,7 @@ For Windows x64, open the [latest release](https://github.com/boyanilu/AIM-Knowl
 
 ### Use AIM Knowledge Engine directly
 
-[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API, Windows desktop backend and embedded DSH runtime use [aimlab-sag 0.1.1 from PyPI](https://pypi.org/project/aimlab-sag/0.1.1/). Their lock files record the SHA-256 hashes of the wheel and source distribution.
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API, Windows desktop backend and embedded DSH runtime use [aimlab-sag 0.1.2 from PyPI](https://pypi.org/project/aimlab-sag/0.1.2/). Their lock files record the SHA-256 hashes of the wheel and source distribution.
 
 From the platform root, install the locked version as shown below. Keep any extras your installation uses, including `--extra postgres` for PostgreSQL. The package rename preserves `SAG_` settings and storage formats. Existing indexes remain usable with the same model and vector dimensions.
 

@@ -8,7 +8,7 @@ The default `local` mode connects to a running KG application. It uses KG REST o
 
 ## Compatibility
 
-Plugin **0.0.5** was tested with DeepSeek Harness **0.3.0-rc.4**. The host range is `>=0.3.0-rc.1 <1.0.0-0`. Once you install this plugin, a later DSH 0.x release or prerelease alone does not require reinstallation.
+Plugin **0.0.6** was tested with DeepSeek Harness **0.4.0-rc.2**. The host range is `>=0.3.0-rc.1 <1.0.0-0`. Once you install this plugin, a later DSH 0.x release or prerelease alone does not require reinstallation.
 
 Prepare Node.js 24.22.3 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must include **Settings → Integrations → Agent plugin** and the connector API.
 
@@ -17,20 +17,20 @@ Prepare Node.js 24.22.3 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must 
 Start KG first. If you need to install dsh, run the following command.
 
 ```sh
-npm install --global @deepseek-ai/dsh@0.3.0-rc.4
+npm install --global @deepseek-ai/dsh@0.4.0-rc.2
 ```
 
 When moving from `@aim-lab/dsh-kg`, run `dsh plugin --profile web remove @aim-lab/dsh-kg` before installing the new archive. Keep the same `DSH_HOME` and change any explicit package names in `cordis.patch.yml` to `@aimlab/dsh-kg`. Repeat for each active profile. For Desktop, use its bundled CLI and replace `web` with `desktop`.
 
 ```sh
-dsh plugin --profile web add ./aimlab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.6.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 Once `doctor` reports `KG 已连接`, use KG in the dsh conversation. Local discovery usually connects automatically without manual credentials.
 
-For DSH Desktop, open the app once to initialize its profile, then quit it completely, including the tray process. Use the CLI bundled with the app to run `dsh plugin --profile desktop add ./aimlab-dsh-kg-0.0.5.tgz` and reopen the app. Keep the archive in a stable location. The Web and Desktop profiles have separate plugin lists.
+For DSH Desktop, open the app once to initialize its profile, then quit it completely, including the tray process. Use the CLI bundled with the app to run `dsh plugin --profile desktop add ./aimlab-dsh-kg-0.0.6.tgz` and reopen the app. Keep the archive in a stable location. The Web and Desktop profiles have separate plugin lists.
 
 ## Save a connection
 
@@ -68,7 +68,7 @@ Use the same profile and `DSH_HOME` throughout. For a custom profile, replace `w
 
 ### Headless limitations
 
-The default Headless profile in DSH `0.3.0-rc.3` disables the `credentials` service required by local mode. In that case, the session has no KG tools even if `doctor` connects successfully. If this profile may use DSH credentials, enable the existing entry in `$DSH_HOME/profiles/headless/cordis.patch.yml`. The plugin leaves this choice to you.
+The default Headless profile in DSH `0.4.0-rc.2` disables the `credentials` service required by local mode. In that case, the session has no KG tools even if `doctor` connects successfully. If this profile may use DSH credentials, enable the existing entry in `$DSH_HOME/profiles/headless/cordis.patch.yml`. The plugin leaves this choice to you.
 
 ```yaml
 - id: credentials
@@ -136,11 +136,11 @@ The Web agent can select a strategy through a persona or global JEV settings. As
 
 | `kg_search` argument | Selection |
 | --- | --- |
-| `query` | Required and nonblank for text search. The local API accepts up to 4,000 characters. Include the subject, conditions, proper names and exact identifiers. Distinctive wording from a hit can guide follow-up searches. |
+| `query` | Required and nonblank for text search. Local and embedded modes accept up to 4,000 Unicode code points. Include the subject, conditions, proper names and exact identifiers. Distinctive wording from a hit can guide follow-up searches. |
 | `image_index` (local) | One-based image number in the current user message. The plugin uses the original user text and ignores `query`. Use a separate text search for rewritten terms. |
 | `source_ids` (local) | Pass a nonempty array of KB IDs. Resolve names with `kg_list_sources`. Put book titles in `query`. If omitted, the server selects visible sources within the same cap. |
 | `strategy` (local) | Prefer `vector` for semantic Q&A. Use `multi_es_fast` for lexical entity matching and multi-hop events without LLM reranking, `multi` for relationship expansion with LLM reranking, or `multi_jev` for configured JEV scoring. Both `multi_es_fast` and `multi_jev` require lexical search support. |
-| `namespaces` (embedded) | Array of configured namespace IDs. Omit to search all configured namespaces. |
+| `namespaces` (embedded) | Array of up to 100 configured namespace IDs. Omit to search all configured namespaces. If you have more than 100, specify a smaller set per search. |
 | `mode` (embedded) | Omit to use `defaultMode`, normally `fast` for vector search. `precise` uses full expansion on backends with BM25, such as LanceDB. On plain pgvector both modes use vector search. Keep the original storage mode. Vector search uses chunks in `normal` and returns source chunks linked to matching events in `lite`. |
 | `limit` | Maximum evidence items per request. Local accepts integers 1 through 50 and defaults to the server's `top_k`. Embedded accepts positive integers, capped at `maxResults` (default 20). Omitting it uses that cap. |
 
@@ -197,6 +197,8 @@ Replace `<evidence_ref>` and `<imageUrl>` with the exact values from the corresp
 
 ### Installation paths
 
+An [edition-specific brand](../../dsh-brand/README.md#按甲方加载问答技能) registers its own `kg-knowledge-qa` skill. Enable one brand at a time and start a new conversation after switching. The KG connection and tool permissions stay unchanged. A project copy with the same name takes precedence. Follow the manual steps below for the standalone generic skill.
+
 dsh discovers `<name>/SKILL.md` bundles in `<project>/.dsh/skills`, `~/.dsh/skills` (`$DSH_HOME/skills`), and `~/.agents/skills`.
 
 From the repository root, install it into the current project:
@@ -221,7 +223,7 @@ dsh uses the registered tools to carry out these tasks. Document deletion prompt
 
 ## Embedded mode
 
-Advanced deployments can let dsh manage a Python sidecar running exactly `aimlab-sag==0.1.1`. This mode registers only `kg_search` and `kg_read` for the configured namespaces.
+Advanced deployments can let dsh manage a Python sidecar running exactly `aimlab-sag==0.1.2`. This mode registers only `kg_search` and `kg_read` for the configured namespaces.
 
 Prepare Python 3.11+, uv, the engine environment and namespace configuration using the [embedded guide](../packages/dsh-kg/docs/embedded.md). When upgrading an existing sidecar, rerun `setup-runtime.mjs` and use the returned interpreter for `pythonCommand`. Keep the same `DATA_DIR`, embedding model and dimensions.
 
@@ -236,7 +238,7 @@ To develop or debug plugin changes, build a local package from the plugin worksp
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.6.tgz
 ```
 
 Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that profile.

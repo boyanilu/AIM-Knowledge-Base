@@ -634,6 +634,106 @@ async def test_outline_rejects_unqualified_legacy_input(publication_evidence, en
 
 
 @pytest.mark.asyncio
+async def test_outline_keeps_all_chunks_across_batch_and_distinguishes_same_name(publication_body):
+    from aimlab.sag.db.models import SourceChunk
+
+    from sag_api.api.v1.knowledge import outline
+
+    manager, source, document = publication_body
+    partition = source.sag_source_config_id
+    factory = await manager.get_sag_session_factory(partition)
+
+    def chunk(rank):
+        raw = {0: "# Details\nparent", 300: "## Details\nchild"}.get(rank, "continuation")
+        return SourceChunk(
+            id=f"part-{rank}", data_source_id=partition, source_type="ARTICLE", source_id=document.sag_source_id,
+            article_id=document.sag_source_id, content=raw, raw_content=raw, heading="Details", rank=rank,
+        )
+
+    async with factory.begin() as session:
+        article = await session.get(Article, document.sag_source_id)
+        article.content = "# Details\nparent\n\n## Details\nchild"
+        session.add_all([chunk(rank) for rank in range(300)])
+    for count in (300, 301):
+        if count == 301:
+            async with factory.begin() as session:
+                session.add(chunk(300))
+        async with SessionLocal() as session:
+            response = await outline(source.id, document.id, _user=None, session=session, engine_manager=manager)
+        assert [row.chunk_id for row in response.outline] == [f"part-{i}" for i in range(count)]
+        assert response.outline[299].path == ["Details"]
+        if count == 301:
+            assert response.outline[300].path == ["Details", "Details"]
+    limited = await manager.list_chunk_headings(partition, source=source, doc_sag_id=document.sag_source_id, limit=1)
+    assert [row["chunk_id"] for row in limited] == ["part-0"]
+
+
+@pytest.mark.asyncio
+async def test_entity_routes_filter_before_limiting_and_label_substring_matches(publication_evidence):
+    import httpx
+    from aimlab.sag.db.models import Entity, EventEntity, SourceEvent
+    from fastapi import FastAPI
+    from sqlalchemy import select
+
+    from sag_api.api.v1.knowledge import router
+    from sag_api.client_access.allowlist import client_allowed
+    from sag_api.core.deps import get_current_user, get_engine_manager
+
+    manager, source, document, original, *_ = publication_evidence
+    partition = source.sag_source_config_id
+    factory = await manager.get_sag_session_factory(partition)
+    async with factory.begin() as session:
+        kind = (await session.get(Entity, original)).entity_type_id
+        event = await session.scalar(select(SourceEvent.id).where(SourceEvent.source_id == document.sag_source_id))
+        names = [f"A-{i:03}-CAD" for i in range(200)] + ["CAD", "CAD/CAM"]
+        session.add_all([
+            Entity(id=f"item-{i}", name=name, normalized_name=name.casefold(), type="person",
+                   entity_type_id=kind, data_source_id=partition)
+            for i, name in enumerate(names)
+        ])
+        await session.flush()
+        session.add_all([
+            EventEntity(id=uuid4().hex, event_id=event, entity_id=f"item-{i}") for i in range(len(names))
+        ])
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: None
+    app.dependency_overrides[get_engine_manager] = lambda: manager
+    path = f"/sources/{source.id}/entities"
+    assert client_allowed("GET", "/client/v1/api" + path + "/context")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+        for suffix, params, name, kind in [
+            ("/cad/context", {}, "CAD", "exact"),
+            ("/context", {"name": "CAD/CAM"}, "CAD/CAM", "exact"),
+            ("/context", {"name": "CAM"}, "CAD/CAM", "substring"),
+        ]:
+            result = await client.get(path + suffix, params=params)
+            assert result.status_code == 200, result.text
+            assert (result.json()["name"], result.json()["match_type"]) == (name, kind)
+
+
+@pytest.mark.asyncio
+async def test_agent_entity_prefers_an_exact_name_in_later_sources_and_labels_fallback(monkeypatch):
+    from types import SimpleNamespace
+
+    from sag_api.services import insight_service
+    from sag_api.tools.base import ToolContext
+    from sag_api.tools.builtin import GetEntityTool
+
+    async def lookup(_manager, source, _name):
+        return SimpleNamespace(id=source.id, name=source.name, type="tool"), [source.name]
+
+    monkeypatch.setattr(insight_service, "find_entity_context", lookup)
+    sources = [SimpleNamespace(id="first", name="A-CAD"), SimpleNamespace(id="second", name="CAD")]
+    ctx = ToolContext(engine_manager=SimpleNamespace(), sources=sources)
+    result = await GetEntityTool().invoke({"name": "cad"}, ctx)
+    assert result.data["source_id"] == "second" and result.data["match_type"] == "exact"
+    ctx.sources = sources[:1]
+    result = await GetEntityTool().invoke({"name": "cad"}, ctx)
+    assert result.data["match_type"] == "substring" and "部分名称匹配" in result.content
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("publication", ["published", "none"])
 async def test_entity_heat_scope_precedes_limit(publication_evidence, publication):
     from sag_api.services.insight_service import list_entities

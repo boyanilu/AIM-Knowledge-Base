@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal
 from sag_api.core.errors import ValidationError
-from sag_api.db.models import Message
+from sag_api.db.models import Message, Thread
 from sag_api.enums import MessageRole
 from sag_api.services import agent_domain
 from sag_api.services.agent_domain import _encode_message_cursor, _history, list_messages_page
@@ -161,6 +161,7 @@ async def message_session():
     engine = create_async_engine("sqlite+aiosqlite://")
     try:
         async with engine.begin() as connection:
+            await connection.run_sync(Thread.__table__.create)
             await connection.run_sync(Message.__table__.create)
         async with AsyncSession(engine, expire_on_commit=False) as session:
             yield session

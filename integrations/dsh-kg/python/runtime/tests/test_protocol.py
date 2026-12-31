@@ -8,6 +8,7 @@ from dsh_kg_runtime.protocol import (
     CancelRequest,
     InitializeRequest,
     ReadRequest,
+    SearchParams,
     SearchRequest,
     decode_request,
     encode_response,
@@ -40,6 +41,16 @@ def test_decode_request_discriminates_supported_methods() -> None:
 def test_decode_request_rejects_invalid_or_unknown_fields(payload: bytes) -> None:
     with pytest.raises((ValidationError, ValueError)):
         decode_request(payload)
+
+
+def test_search_boundaries_match_engine_code_points_and_namespace_count() -> None:
+    query = "x" * 3999 + "🔧"
+    namespaces = tuple(f"n{i}" for i in range(100))
+    valid = SearchParams(query=query, namespaces=namespaces, mode="fast", limit=1)
+    assert valid.query == query and valid.namespaces == namespaces
+    for changes in ({"query": query + "x"}, {"query": " "}, {"namespaces": (*namespaces, "extra")}):
+        with pytest.raises(ValidationError):
+            SearchParams.model_validate({**valid.model_dump(), **changes})
 
 
 def test_frame_budget_is_checked_before_json_parsing() -> None:

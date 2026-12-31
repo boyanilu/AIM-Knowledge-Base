@@ -26,12 +26,13 @@ function request(name = 'kg_search', hrefs = [first, second]): GenerateOptions {
   }
 }
 
-async function settle(text: string, options = request(), figures?: AnswerFigures) {
+async function settle(text: string, options = request(), figures?: AnswerFigures, kind: 'tool-calls' | 'stop' = 'stop') {
   const delta = { type: 'text-delta', index: 0, text } as const
   const end = { type: 'block-end', index: 0, block: { type: 'text', text } } as const
   async function* stream(): AsyncIterable<StreamChunk> {
     yield delta
     yield end
+    yield { type: 'finish', reason: { kind } }
   }
   const assembler = new BlockAssembler()
   for await (const chunk of linkCitations(options, stream, figures)) {
@@ -45,6 +46,28 @@ async function settle(text: string, options = request(), figures?: AnswerFigures
 }
 
 describe('KG citation links in a settled answer', () => {
+  it('adds current PCD examples only to a final answer without references', async () => {
+    const options = request('kg_search_pcd')
+    const result = options.messages[1]!
+    if (result.role !== 'tool') throw new Error('expected tool result')
+    const hits = [first, second].map((citation_href, i) => ({ citation_href, code: 'PCD-T1-B', page: 1, row_no: i + 4 }))
+    options.messages[1] = { ...result, content: [{ type: 'text', text: JSON.stringify({ hits }) }] }
+    const answer = await settle('共 12 行工况。', options)
+    expect(answer).toContain(`[PCD-T1-B · 第 1 页 · 工况 4](${first})`)
+    expect(answer).toContain(`[PCD-T1-B · 第 1 页 · 工况 5](${second})`)
+    expect(await settle(answer, options)).toBe(answer)
+    const partial = `| [第 5 行](${second}) |`
+    expect(await settle(partial, options)).toBe(partial)
+    expect(await settle('继续查询。', options, undefined, 'tool-calls')).toBe('继续查询。')
+    options.messages.push(options.messages[0]!, {
+      ...result, content: [{ type: 'text', text: '{"hits":[]}' }],
+    })
+    expect(await settle('无命中。', options)).toBe('无命中。')
+    options.messages.splice(2)
+    options.messages.push({ role: 'user', content: [{ type: 'text', text: '另外一个问题' }] })
+    expect(await settle('无命中。', options)).toBe('无命中。')
+  })
+
   it('links the entire plain source entry using the repeated inline link', async () => {
     const body = `结论一。${inline}\n\n结论二。${inline}\n\n**出处：**\n\n`
     const result = await settle(body + '- [1] 《指南》第一章\n- [3] 未提供链接')

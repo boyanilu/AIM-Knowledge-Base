@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import closing
 from pathlib import Path
 
-import lancedb
+from sqlalchemy import create_engine
+from sqlalchemy.pool import NullPool
 
 from sag_api.core.config import Settings
 from sag_api.core.paths import long_path, sqlite_file_uri
+from sag_api.sag.adapters import check_workspace_schema
+from sag_api.sag.vector_schema import has_relational_content, inspect_lancedb
 from sag_api.upgrades.types import StorageLayout, StorageProbe, StorageVersion
 
 
@@ -31,14 +33,18 @@ def _relational_probe(db_path: Path) -> tuple[dict[str, set[str]], str | None]:
     uri = sqlite_file_uri(db_path) + "?mode=ro"
     if signature is not None:
         uri += "&immutable=1"
-    with closing(sqlite3.connect(uri, uri=True)) as db:
-        db.execute("BEGIN")
+    engine = create_engine("sqlite://", creator=lambda: sqlite3.connect(uri, uri=True), poolclass=NullPool)
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN")
+        db = connection.connection.driver_connection
         tables = {str(row[0]) for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         columns = {table: _table_columns(db, table) for table in tables}
         schema_version: str | None = None
         if "sag_schema_meta" in tables:
-            row = db.execute("SELECT schema_version FROM sag_schema_meta ORDER BY id LIMIT 1").fetchone()
+            row = db.execute("SELECT schema_version FROM sag_schema_meta WHERE id=1").fetchone()
             schema_version = str(row[0]) if row else None
+            if "data_source" in tables and "data_source_id" in columns.get("article", set()):
+                check_workspace_schema(connection, db_path.parent)
     if signature is not None and _standalone_signature(db_path) != signature:
         raise sqlite3.OperationalError("engine database changed during storage inspection")
     return columns, schema_version
@@ -47,10 +53,8 @@ def _relational_probe(db_path: Path) -> tuple[dict[str, set[str]], str | None]:
 def _vector_tables(lance_path: Path) -> set[str]:
     if not lance_path.is_dir():
         return set()
-    database = lancedb.connect(lance_path)
-    result = database.list_tables()
-    names = getattr(result, "tables", result)
-    return {str(getattr(item, "name", item)) for item in names}
+    # Listing through LanceDB can create a manifest in a legacy workspace.
+    return {entry.stem for entry in lance_path.iterdir() if entry.suffix == ".lance" and entry.is_dir()}
 
 
 def detect_storage(layout: StorageLayout, settings: Settings) -> StorageProbe:
@@ -81,6 +85,13 @@ def detect_storage(layout: StorageLayout, settings: Settings) -> StorageProbe:
 
             lance_path = layout.engine / "vector-generations" / generation_name(settings.active_vector_generation)
         vectors = _vector_tables(lance_path)
+        widths: frozenset[int] = frozenset()
+        if "sag_schema_meta" in columns:
+            widths = inspect_lancedb(
+                (str(layout.engine),), settings.active_vector_generation, main_only=True,
+            ).dimensions
+            if not widths and has_relational_content((str(layout.engine),)):
+                raise ValueError("Missing engine vector indexes for existing content")
     except Exception as error:
         return StorageProbe(StorageVersion.UNKNOWN, f"storage cannot be inspected: {error}")
 
@@ -92,6 +103,7 @@ def detect_storage(layout: StorageLayout, settings: Settings) -> StorageProbe:
             columns,
             vectors,
             schema_version,
+            widths,
         )
     if (
         "source_config" in columns

@@ -250,16 +250,44 @@ window.__ModuleLoader__.load({
     `
 
     function FormulaCrop({ sessionId, citationRef, index, t }) {
-      const [status, setStatus] = React.useState('loading')
-      const url = new URL('api/aim-kg/citation', document.baseURI)
-      url.search = new URLSearchParams({ sessionId, ref: citationRef, view: 'formula', index: String(index) }).toString()
-      if (status === 'failed') return h('div', { role: 'alert', className: 'aim-kg-crop' },
-        t('formulaFailed'), h('button', { type: 'button', onClick: () => setStatus('loading') }, t('retry')))
+      const [attempt, setAttempt] = React.useState(0)
+      const [preview, setPreview] = React.useState(null)
+      React.useEffect(() => {
+        const controller = new AbortController()
+        const { signal } = controller
+        let imageUrl
+        async function load() {
+          const url = new URL('api/aim-kg/citation', document.baseURI)
+          url.search = new URLSearchParams({ sessionId, ref: citationRef, view: 'formula', index: String(index) }).toString()
+          const response = await fetch(url, { signal, redirect: 'error', cache: 'no-store' })
+          if (!response.ok) {
+            const result = await response.json().catch(() => null)
+            const message = typeof result?.message === 'string' ? result.message.trim() : ''
+            if (!signal.aborted) setPreview({ error: message })
+            return
+          }
+          const image = await response.blob()
+          if (signal.aborted) return
+          imageUrl = URL.createObjectURL(image)
+          setPreview({ src: imageUrl })
+        }
+        load().catch(() => {
+          if (!signal.aborted) setPreview({ error: '' })
+        })
+        return () => {
+          controller.abort()
+          if (imageUrl) URL.revokeObjectURL(imageUrl)
+        }
+      }, [sessionId, citationRef, index, attempt])
+      if (preview && !preview.src) return h('div', { role: 'alert', className: 'aim-kg-crop' },
+        preview.error || t('formulaFailed'), h('button', { type: 'button', onClick: () => {
+          setPreview(null)
+          setAttempt(attempt + 1)
+        } }, t('retry')))
       return h('div', { className: 'aim-kg-crop' },
-        status === 'loading' && h('span', { role: 'status' }, t('formulaLoading')),
-        h('img', {
-          src: url.href, alt: t('formulaAlt', { index }),
-          onLoad: () => setStatus('loaded'), onError: () => setStatus('failed'),
+        !preview && h('span', { role: 'status' }, t('formulaLoading')),
+        preview && h('img', {
+          src: preview.src, alt: t('formulaAlt', { index }), onError: () => setPreview({ error: '' }),
         }),
       )
     }
@@ -317,7 +345,7 @@ window.__ModuleLoader__.load({
         action('source', h(IconCodeOutlineRegular, { size: 15 })),
         hasOriginalMarkdown && action('original', h(FileTypeIcon, { kind: 'markdown', size: 15 })),
         hasPdf && action('pdf', h(FileTypeIcon, { kind: 'pdf', size: 15 })),
-        citation.formulaLabels?.length > 0 && h(FormulaImages, { sessionId, citation, t }),
+        citation.formulaLabels?.length > 0 && h(FormulaImages, { key: sessionId + ':' + citation.ref, sessionId, citation, t }),
         error && h('div', { role: 'alert' }, error),
       )
     }

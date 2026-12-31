@@ -15,6 +15,7 @@ import type { DiscoveryResult } from './connection/discovery.js'
 import type { KgConnectionDescriptor } from './connection/types.js'
 import { createCliRuntime, type CliRuntime } from './cli/runtime.js'
 import { parsePcdArgs, PCD_USAGE } from './cli/pcd.js'
+import { publicPcdResult } from './local/pcd.js'
 
 export type { CliRuntime } from './cli/runtime.js'
 
@@ -57,7 +58,9 @@ function usage(io: CliIo, message?: string): number {
 }
 
 function parse(argv: readonly string[], io: CliIo): ParsedCommand | number {
-  if (process.env.AIM_EDITION_ID !== undefined && argv[0] === 'pcd') return { kind: 'pcd' }
+  if (process.env.AIM_EDITION_ID !== undefined && argv[0] === 'pcd') {
+    return { kind: argv.length === 2 && ['--help', '-h'].includes(argv[1]!) ? 'help' : 'pcd' }
+  }
   let result: ReturnType<typeof parseArgs>
   try {
     result = parseArgs({
@@ -225,20 +228,30 @@ async function runDoctor(runtime: CliRuntime, io: CliIo, requestTimeoutMs?: numb
 }
 
 /** A command is available only when this edition and connector agree on it. */
-async function editionCommand(argv: readonly string[], runtime: CliRuntime, io: CliIo, timeout = 30_000): Promise<number> {
+async function editionCommand(args: readonly string[] | undefined, runtime: CliRuntime, io: CliIo, timeout = 30_000): Promise<number> {
   const signal = AbortSignal.timeout(timeout)
   // Help and unavailable commands never need the connector credential.
-  const selected = await runtime.discovery.discover(signal).catch(() => undefined)
-  if (!selected?.editionFeatures?.includes('pcd')) {
-    if (argv[0] === 'pcd') return usage(io, '当前连接未提供此操作。')
-    io.stdout(EDITION_HELP)
+  const help = args === undefined
+  let selected: DiscoveryResult
+  try {
+    selected = await runtime.discovery.discover(signal)
+    if (!selected.descriptor || !Array.isArray(selected.editionFeatures)) {
+      throw new Error('未找到当前版本的连接或功能信息')
+    }
+  } catch (error) {
+    if (help) {
+      io.stdout(EDITION_HELP)
+      return 0
+    }
+    throw new Error(`请检查当前版本的连接并运行 dsh-kg doctor。 ${redactedMessage(error)}`)
+  }
+  const available = selected.editionFeatures.includes('pcd')
+  if (help) {
+    io.stdout(EDITION_HELP + (available ? PCD_USAGE : ''))
     return 0
   }
-  if (argv[0] !== 'pcd' || (argv.length === 2 && ['--help', '-h'].includes(argv[1]!))) {
-    io.stdout(EDITION_HELP + PCD_USAGE)
-    return 0
-  }
-  const request = parsePcdArgs(argv.slice(1))
+  if (!available) return usage(io, '当前连接未提供此操作。')
+  const request = parsePcdArgs(args)
   const report = await setupManager(runtime, async () => selected, timeout).ensureConnected(signal)
   if (report.status !== 'ready') {
     diagnostic(report, io)
@@ -248,7 +261,7 @@ async function editionCommand(argv: readonly string[], runtime: CliRuntime, io: 
     return usage(io, '当前连接未提供此操作。')
   }
   const response = await report.gateway.searchPcd(request, signal)
-  io.stdout(JSON.stringify(response) + '\n')
+  io.stdout(JSON.stringify(await publicPcdResult(response)) + '\n')
   return 0
 }
 
@@ -278,8 +291,12 @@ export async function runCli(argv: readonly string[], io: CliIo, dependencies: C
     }
     if (command.kind === 'setup') code = await runSetup(command, runtime, io, dependencies, secret => { secrets = [...secrets, secret] })
     else if (command.kind === 'doctor') code = await runDoctor(runtime, io, dependencies.requestTimeoutMs)
-    else code = await editionCommand(argv, runtime, io, dependencies.requestTimeoutMs)
+    else code = await editionCommand(command.kind === 'help' ? undefined : argv.slice(1), runtime, io, dependencies.requestTimeoutMs)
   } catch (error) {
+    if (command.kind === 'help' && runtime === undefined) {
+      io.stdout(EDITION_HELP)
+      return 0
+    }
     io.stderr(`dsh-kg 失败：${redactedMessage(error, secrets)}\n`)
     code = 1
   } finally {

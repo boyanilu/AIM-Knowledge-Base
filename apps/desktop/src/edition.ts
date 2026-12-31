@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export type EditionStamp = { id: string; fingerprint: string };
 export type DesktopEdition = {
@@ -19,7 +20,15 @@ export function createEditionDirectory(directory: string): void {
     parent = path.dirname(parent);
   }
   if (path.relative(parent, realpathSync(parent))) throw new Error("桌面版本目录不能重定向");
-  mkdirSync(directory, { recursive: true });
+  if (!statSync(parent).isDirectory()) throw new Error(`桌面版本目录被文件占用，请检查路径 ${parent}`);
+  try {
+    mkdirSync(directory, { recursive: true });
+  } catch (error) {
+    if (["EEXIST", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+      throw new Error(`无法创建桌面版本目录，请检查路径是否被文件占用 ${directory}`);
+    }
+    throw error;
+  }
 }
 
 /** Installed applications get the identity from the packaged code, never from the shell. */
@@ -43,7 +52,7 @@ export function desktopEdition(
   if (packaged && createHash("sha256").update(bytes).update(icon ? readFileSync(icon) : "")
     .digest("hex") !== stamp?.fingerprint) throw new Error("桌面版本资源不匹配，请重新安装");
   const profile = JSON.parse(bytes.toString("utf8"));
-  if (profile?.id !== id || typeof profile.web !== "string" || !profile.web.trim() ||
+  if (profile?.id !== id || typeof profile.web !== "string" || !/\P{White_Space}/u.test(profile.web) ||
       !Array.isArray(profile.features)) throw new Error("桌面版本配置无效");
   return { id, file, icon, web: profile.web, features: profile.features };
 }
@@ -76,11 +85,35 @@ export function runtimeEnvironment(edition?: DesktopEdition, env = process.env):
 export async function verifyEdition(
   apiUrl: string, edition: DesktopEdition, connectionFile: string | undefined, signal: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(apiUrl + "/api/v1/system/health", {
-    credentials: "omit", cache: "no-store", redirect: "error",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
-  });
-  const health = response.ok ? await response.json() as Record<string, unknown> : null;
+  // The launcher already checked readiness, but its connection can briefly
+  // drop. Retry only transport failures within the same five-second budget.
+  const probe = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+  let response: Response;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      probe.throwIfAborted();
+      response = await fetch(apiUrl + "/api/v1/system/health", {
+        credentials: "omit", cache: "no-store", redirect: "error", signal: probe,
+      });
+      break;
+    } catch {
+      signal.throwIfAborted();
+      if (probe.aborted || attempt >= 2) throw new Error("无法连接本机服务核验版本，请确认服务已启动后重试");
+      await delay(150, undefined, { signal: probe }).catch(() => {});
+    }
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`本机服务健康检查失败（HTTP ${response.status}），请检查服务状态`);
+  }
+  let health: Record<string, unknown>;
+  try { health = await response.json() as Record<string, unknown>; }
+  catch {
+    signal.throwIfAborted();
+    if (probe.aborted) throw new Error("本机服务健康检查超时，请重试");
+    throw new Error("本机服务健康检查响应格式异常，请检查服务是否正确启动");
+  }
+  signal.throwIfAborted();
   if (health?.status !== "ok" || health.edition !== edition.id ||
       JSON.stringify(health.features) !== JSON.stringify(edition.features)) {
     throw new Error("本机服务的版本或功能与桌面端不匹配，已停止连接");

@@ -8,7 +8,7 @@ import pytest
 from aimlab.sag.core.adapters import AdapterRegistry, Capability
 
 from sag_api.core.config import Settings
-from sag_api.core.errors import ServiceUnavailableError
+from sag_api.core.errors import ConfigurationError, ServiceUnavailableError
 from sag_api.sag.engine_manager import EngineManager
 
 
@@ -70,6 +70,24 @@ async def test_oceanbase_cold_search_has_a_bounded_wait_for_capabilities(monkeyp
     monkeypatch.setattr(manager._access, "slot", blocked_slot)
     with pytest.raises(ServiceUnavailableError, match="检索存储初始化超时"):
         await asyncio.wait_for(manager.search("src", "query", strategy="multi"), timeout=3)
+
+
+@pytest.mark.parametrize("inputs", [(), ("published",)])
+async def test_oceanbase_missing_jev_endpoint_precedes_cold_storage(monkeypatch, inputs):
+    settings = Settings(_env_file=None, sag_vector_provider="oceanbase", jev_endpoint=None)
+    manager = EngineManager(settings)
+    slot = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(manager._access, "slot", slot)
+    with pytest.raises(ConfigurationError) as error:
+        await manager.search_many(
+            [("src", None)], "q", strategy="multi_jev", source_ids_by_config={"src": inputs},
+        )
+    assert error.value.code == "jev_not_configured"
+    slot.assert_not_awaited()
+    settings.jev_endpoint = "https://jev.example/score"
+    with pytest.raises(ServiceUnavailableError, match="检索存储初始化超时"):
+        await manager.search("src", "q", strategy="multi_jev", source_ids=("published",))
+    slot.assert_awaited_once()
 
 
 @pytest.mark.parametrize("mode", ["multi_jev", "multi_es_fast"])

@@ -227,6 +227,164 @@ afterEach(() => {
 });
 
 describe("conversation runtime", () => {
+  it.each([false, true])("retries the linked question even when turns interleave (paged=%s)", async (paged) => {
+    const transport = new FakeTransport();
+    const stream = vi.spyOn(transport, "stream");
+    const original: Message = {
+      ...message("one", "question one"), role: "user", source_scope: [{ id: "A", name: "A" }],
+    };
+    const recent: Message[] = [
+      { ...message("two", "question two"), role: "user", source_scope: [{ id: "B", name: "B" }] },
+      { ...message("answer", "answer one"), reply_to_id: original.id },
+    ];
+    if (paged) {
+      transport.historyPages.push(
+        { items: recent, has_more: true, next_cursor: "older" },
+        { items: [message("other", "earlier")], has_more: true, next_cursor: "oldest" },
+        page([original]),
+      );
+    } else {
+      transport.historyPages.push(page([original, ...recent]));
+    }
+    const conversations = runtime(transport);
+    const id = conversations.forThread("thread-1");
+    await conversations.ensureHistory(id);
+    transport.streamResult.resolve({ status: "completed", runId: "run-1" });
+    await conversations.retry(id, "answer", { fallbackScope: [{ id: "C", name: "C" }] });
+    expect(stream.mock.calls[0][0]).toMatchObject({
+      query: original.content, sourceIds: ["A"], attachmentIds: undefined, historyMessageId: undefined,
+    });
+    expect(transport.historyCursors).toEqual(paged ? [null, "older", "oldest"] : [null]);
+  });
+
+  it("restarts retry pagination when an unsaved turn pushes the linked question out of view", async () => {
+    const transport = new FakeTransport();
+    const original: Message = {
+      ...message("one", "question one"), role: "user", source_scope: [{ id: "A", name: "A" }],
+    };
+    const recent: MessagePage = {
+      items: [
+        original,
+        { ...message("two", "question two"), role: "user" },
+        { ...message("answer", "answer one"), reply_to_id: original.id },
+        ...messageRange(1, 37),
+      ],
+      has_more: true,
+      next_cursor: "before-one",
+    };
+    transport.historyPages.push(recent, recent);
+    const stream = vi.spyOn(transport, "stream")
+      .mockResolvedValueOnce({ status: "failed", runId: "rejected" })
+      .mockResolvedValueOnce({ status: "completed", runId: "retry" });
+    const conversations = runtime(transport, { maxMessagesPerSession: 41 });
+    const id = conversations.forThread("thread-1");
+    await conversations.ensureHistory(id);
+    await conversations.send(id, { query: "unsaved" });
+    const snapshot = conversations.getSessionSnapshot(id);
+    expect(snapshot.messages[0].id).toBe("two");
+    expect(snapshot.history).toMatchObject({ hasMore: false, nextCursor: null });
+    await conversations.retry(id, "answer", { fallbackScope: [{ id: "C", name: "C" }] });
+    expect(transport.historyCursors).toEqual([null, null]);
+    expect(stream.mock.calls[1][0]).toMatchObject({ query: original.content, sourceIds: ["A"] });
+  });
+
+  it("does not substitute an unrelated user when a linked question is missing", async () => {
+    const transport = new FakeTransport();
+    transport.historyPages.push(page([
+      { ...message("two", "question two"), role: "user" },
+      { ...message("answer", "answer one"), reply_to_id: "one" },
+    ]));
+    const conversations = runtime(transport);
+    const id = conversations.forThread("thread-1");
+    await conversations.ensureHistory(id);
+    await expect(conversations.retry(id, "answer")).rejects.toThrow();
+    expect(transport.streamCalls).toEqual([]);
+  });
+
+  it.each([
+    { label: "legacy", scope: null, expected: ["current"] },
+    { label: "default", scope: [], expected: undefined },
+    { label: "explicit", scope: [{ id: "saved", name: "Saved" }], expected: ["saved"] },
+  ])("retries an image question with its $label source scope", async ({ scope, expected }) => {
+    const transport = new FakeTransport();
+    const stream = vi.spyOn(transport, "stream");
+    transport.historyPages.push(page([
+      { ...message("one", ""), role: "user", source_scope: scope, attachments: [{ id: "image" }] },
+      { ...message("answer", "answer one"), reply_to_id: "one" },
+    ]));
+    const conversations = runtime(transport);
+    const id = conversations.forThread("thread-1");
+    await conversations.ensureHistory(id);
+    transport.streamResult.resolve({ status: "completed", runId: "run-1" });
+    await conversations.retry(id, "answer", { fallbackScope: [{ id: "current", name: "Current" }] });
+    expect(stream.mock.calls[0][0]).toMatchObject({
+      sourceIds: expected, historyMessageId: "one", attachmentIds: ["image"],
+    });
+  });
+
+  it("acknowledges a draft only once after acceptance, never on a rejected request", async () => {
+    const transport = new SequentialTransport();
+    const conversations = runtime(transport);
+    const id = conversations.forThread("thread-1");
+    const onAccepted = vi.fn();
+    const request = { query: "draft", attachmentIds: ["img"], onAccepted };
+    const rejected = transport.enqueueStream();
+    const first = conversations.send(id, request);
+    rejected.reject(new Error("422"));
+    await expect(first).rejects.toThrow("422");
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(conversations.getSessionSnapshot(id).messages.at(-1)?.persisted).toBe(false);
+    const accepted = transport.enqueueStream();
+    const second = conversations.send(id, request);
+    transport.emit(event("run.started", 1, { user_message_id: "saved" }));
+    expect(onAccepted).toHaveBeenCalledOnce();
+    accepted.resolve({ status: "completed", runId: "run-1" });
+    await second;
+    expect(onAccepted).toHaveBeenCalledOnce();
+  });
+
+  it.each(["ok", "failed", "cancelled"] as const)("deletes only a persisted %s answer and keeps it if deletion fails", async (status) => {
+    const transport = new FakeTransport();
+    const items = [
+      { ...message("question", "question"), role: "user" as const },
+      { ...message("answer", ""), status, reply_to_id: "question" },
+      message("sibling", "other answer"),
+    ];
+    transport.historyPages.push(page(items));
+    const conversations = runtime(transport);
+    const id = conversations.forThread("thread-1");
+    await conversations.ensureHistory(id);
+    const snapshot = () => conversations.getSessionSnapshot(id).messages;
+    expect(snapshot()[1].persisted).toBe(true);
+    if (status !== "ok") expect(snapshot()[1].errorMessage).toBeTruthy();
+    vi.spyOn(transport, "deleteMessage").mockRejectedValueOnce(new Error("503"));
+    await expect(conversations.deleteMessage(id, "answer")).rejects.toThrow("503");
+    expect(snapshot().map((row) => row.id)).toEqual(["question", "answer", "sibling"]);
+    await conversations.deleteMessage(id, "answer");
+    expect(snapshot().map((row) => row.id)).toEqual(["question", "sibling"]);
+    expect(transport.deleteCalls).toEqual(["answer"]);
+  });
+
+  it("keeps incomplete output visibly failed through the live terminal event and history refresh", async () => {
+    const transport = new FakeTransport();
+    const conversations = runtime(transport);
+    const id = conversations.forThread("thread-1");
+    const error = { code: "incomplete_response", message: "Answer incomplete" };
+    const sending = conversations.send(id, { query: "test" });
+    transport.emit(event("run.started", 1, { user_message_id: "one" }));
+    transport.emit(event("run.failed", 2, { partial_output: "Part", error, message_id: "answer" }));
+    expect(conversations.getSessionSnapshot(id).messages.at(-1)?.content).toBe("Part");
+    transport.historyPages.push(page([
+      { ...message("one", "test"), role: "user" },
+      { ...message("answer", "Part"), reply_to_id: "one", status: "failed", error },
+    ]));
+    transport.streamResult.resolve({ status: "failed", error, runId: "run-1", messageId: "answer" });
+    await sending;
+    expect(conversations.getSessionSnapshot(id).messages.at(-1)).toMatchObject({
+      content: "Part", delivery: "failed", errorMessage: error.message, persisted: true,
+    });
+  });
+
   it("snapshots selected sources before streaming and accepts authoritative server names", async () => {
     const transport = new FakeTransport();
     const conversations = runtime(transport);

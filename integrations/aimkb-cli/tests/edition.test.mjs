@@ -17,6 +17,8 @@ const hit = {
     { side: "exit", material: "M2", thickness_mm: "1.6" }],
   total_mm: "3.4", page: 1, row_no: 4, raw: "trial text", bbox: null,
 };
+const { outside_range, layers, total_mm, row_no, raw, bbox, ...file } = hit;
+const documentHit = { ...file, rows: [{ outside_range, layers, total_mm, row_no, raw, bbox }] };
 
 async function fixture(t, mode = "local") {
   const dir = await mkdtemp(join(tmpdir(), "aimkb-editions-"));
@@ -52,9 +54,15 @@ async function fixture(t, mode = "local") {
       },
     };
     if (method === "POST" && path === (mode === "local" ? api : client + "/api") + search) {
+      if (state.status === 409) return { status: 409, body: {
+        error: { code: state.problemCode, message: "private-message" },
+      } };
       return { status: state.status, body: {
         indexed_documents: 1, incomplete_documents: 0, issues: [], document_count: 1, row_count: 1,
-        hits: [hit], next_offset: null,
+        group_by: body.group_by ?? "document", result_count: 1, next_offset: null,
+        hits: [body.group_by === "row" ? hit : body.group_by === "total_mm"
+          ? { ...file, outside_range, row_no, raw, bbox, value: total_mm, document_count: 1, row_count: 1 }
+          : documentHit],
       } };
     }
     return { status: 404 };
@@ -156,19 +164,58 @@ test("PCD keeps explicit scope, exact numbers and ordered thicknesses, with no f
   await json(["auth", "login", "--name", "Alice"]);
   const query = ["pcd", "search", "PCD-X-07", "--device", "007", "--layer-count", "2",
     "--entry", "M1", "--entry-mm", "1.80", "--exit", "M2", "--exit-mm", "1.6"];
+  await json(["pcd", "search", hit.code, "--identifier", hit.code], "INVALID_ARGUMENT");
+  assert.deepEqual(requests, []);
+  for (const [number, flag] of [[hit.code, "--identifier"], ["R-020-L01", "--device"], ["CPS2003", "--ref"]]) {
+    const result = await run("--json", "pcd", "search", "--source", "test_a", number);
+    const { error } = JSON.parse(result.stdout);
+    assert.equal(error.code, "INVALID_ARGUMENT");
+    assert.ok(error.message.includes(flag));
+    assert.match(error.message, /--source-id/u);
+    assert.deepEqual(requests, []);
+  }
+  const multi = await run("--json", "pcd", "search", "--source", "test_a", "test_b");
+  assert.equal(JSON.parse(multi.stdout).ok, true);
+  assert.match(multi.stderr, /--source.*--identifier.*--device.*--ref/u);
+  assert.deepEqual(requests.at(-1).body, { source_ids: ["test_a", "test_b"] });
+  const ids = ["test_a", hit.code, "R-020-L01", "CPS2003"];
+  await json(["pcd", "search", ...ids.flatMap(id => ["--source-id", id])]);
+  assert.deepEqual(requests.at(-1).body, { source_ids: ids });
+  await json(["pcd", "search", "--source", "test_a", "--device", "R-020-L01", "--ref", "CPS2003"]);
+  assert.deepEqual(requests.at(-1).body, { source_ids: ["test_a"], device: "R-020-L01", ref: "CPS2003" });
+  for (const option of ["--", "--identifier"]) {
+    await json(["pcd", "search", "--source", "test_a", "test_b", option, hit.code]);
+    assert.deepEqual(requests.at(-1).body, { source_ids: ["test_a", "test_b"], identifier: hit.code });
+  }
   for (const flag of [["--source", ""], ["--source", "test_a", " "], ["--page-size", "101"]]) {
     await json([...query, ...flag], "INVALID_ARGUMENT");
     assert.deepEqual(requests, []);
   }
-  assert.deepEqual((await json([...query, "--source", "test_a"])).hits, [hit]);
+  assert.deepEqual((await json([...query, "--source", "test_a"])).hits, [documentHit]);
   assert.deepEqual(requests.at(-1), { method: "POST", path: api + search, body: {
     source_ids: ["test_a"], identifier: hit.code, device: "007", layer_count: 2,
     entry: "M1", entry_mm: "1.80", exit: "M2", exit_mm: "1.6",
   } });
-  assert.match((await run(...query)).stdout, /PCD-X-07.*row 4.*simulated[\s\S]*M1 1.8 mm → M2 1.6 mm/u);
+  assert.doesNotMatch((await run(...query)).stdout, /M1 1.8 mm/u);
+  assert.match((await run(...query, "--group-by", "row")).stdout, /PCD-X-07.*row 4.*simulated[\s\S]*M1 1.8 mm → M2 1.6 mm/u);
+  assert.match((await run(...query, "--group-by", "total_mm")).stdout, /3.4 mm.*PCD-X-07.*row 4/u);
   const record = JSON.parse((await run("--output", "ndjson", ...query)).stdout);
   assert.deepEqual([record.operation, record.event, record.data.row_count], ["pcd", "completed", 1]);
   await json([...query, "--source", "other"], "INVALID_RESPONSE");
+  state.status = 409;
+  for (const [code, guidance] of [
+    ["pcd_index_review_required", /rebuild/iu], ["pcd_publication_changed", /rerun/iu], [undefined, /conflict/iu],
+  ]) {
+    state.problemCode = code;
+    requests.length = 0;
+    const result = await run("--json", ...query);
+    assert.equal(result.code, 31);
+    const { error } = JSON.parse(result.stdout);
+    assert.deepEqual([error.code, error.status, error.problemCode], ["DOCUMENT_NOT_READY", 409, code]);
+    assert.match(error.message, guidance);
+    assert.doesNotMatch(result.stdout, /private-message/u);
+    assert.equal(requests.filter(r => r.path === api + search).length, 1);
+  }
   state.status = 401;
   await json(query, "AUTH_REQUIRED");
   assert.deepEqual(requests.filter(r => r.method === "POST").map(r => r.path), [api + search]);

@@ -7,6 +7,7 @@ import pytest
 from aimlab.sag.config import EmbeddingConfig
 
 from sag_api.core.chatbot_config import Environment
+from sag_api.core.errors import ConfigurationError
 from sag_api.sag.adapters import build_adapters
 
 VL_PATH = "/services/embeddings/multimodal-embedding/multimodal-embedding"
@@ -171,11 +172,24 @@ async def test_keyless_query_batches_keep_authorization_absent(isolate, embeddin
     )
     try:
         async with isolate.scope(query=True):
-            vectors = await adapter.batch_generate([str(index) for index in range(21)])
+            vectors = await adapter.batch_generate(texts=[str(index) for index in range(21)])
         assert vectors == [[float(index), 0.0, 1.0] for index in range(21)]
         assert [len(batch) for _, _, batch in requests] == [20, 1]
         assert all("authorization" not in request.headers for request, _, _ in requests)
         assert clients and all(client.is_closed for client in clients)
+    finally:
+        await adapter.close()
+
+
+@pytest.mark.parametrize("vector", [[0, 0, 0], [1, 2]])
+async def test_query_batches_refuse_unusable_vectors(isolate, embedding_http, vector):
+    _, _, options = embedding_http
+    options["response"] = httpx.Response(200, json={"data": [{"index": 0, "embedding": vector}]})
+    adapter = create_adapter(isolate, "example", "https://query.invalid/v1", query=True, keyless=True)
+    try:
+        async with isolate.scope(query=True):
+            with pytest.raises(ConfigurationError, match="malformed vectors"):
+                await adapter.batch_generate(["example"])
     finally:
         await adapter.close()
 

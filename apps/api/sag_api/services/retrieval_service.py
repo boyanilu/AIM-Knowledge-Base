@@ -16,6 +16,9 @@ from sag_api.core.config import settings
 from sag_api.core.logging import get_logger
 from sag_api.enums import normalize_search_strategy
 from sag_api.sag import RetrievedSection, SearchOutcome
+from sag_api.sag.dto import table_location
+from sag_api.sag.search_reader import merge_llm_selections, minimum_similarity
+from sag_api.services.answer_images import valid_citation_numbers
 from sag_api.services.query_analysis import (
     QueryAnalysis,
     analyze_query,
@@ -61,6 +64,21 @@ class PublicationSnapshot:
         keys = {(section.source_config_id, section.source_id) for section in sections}
         expected = frozenset(row for row in self.revisions if (row[2], row[1]) in keys)
         return expected if {(r[2], r[1]) for r in expected} == keys else None
+
+    async def evidence_filenames(self, sections: list[RetrievedSection]) -> dict[tuple[str, str], str]:
+        """Resolve names only for the exact publications behind the returned evidence."""
+        from sag_api.core.db import SessionLocal
+        from sag_api.db.models import Document
+
+        expected = self._evidence_revisions(sections)
+        if not expected:
+            return {}
+        statement = _publication_query(revisions=True, include_hidden=True).add_columns(Document.filename).where(
+            Document.id.in_([row[3] for row in expected]), Document.has_publication,
+        )
+        async with SessionLocal() as session:
+            rows = await session.execute(statement)
+            return {(row[2], row[1]): row.filename for row in rows if tuple(row[:-1]) in expected}
 
     async def lock_evidence(
         self, session: AsyncSession, sections: list[RetrievedSection], *, include_hidden: bool,
@@ -108,6 +126,15 @@ class PublicationSnapshot:
     def remains_current(self, current: PublicationSnapshot) -> bool:
         """A fixed set of inputs survives additions, including during a long summary."""
         return self.unchanged_inputs(current) == self.inputs
+
+    def text_evidence_current(
+        self, current: PublicationSnapshot, sections: list[RetrievedSection],
+        event_inputs: set[tuple[str | None, str | None]],
+    ) -> bool:
+        """When scope changed, require a known, unchanged owner for every returned text hit."""
+        inputs = event_inputs.union((section.source_config_id, section.source_id) for section in sections)
+        unchanged = self.unchanged_inputs(current)
+        return bool(inputs) and all(config and pub and pub in unchanged.get(config, ()) for config, pub in inputs)
 
     def unchanged_inputs(self, current: PublicationSnapshot) -> DocumentSourceScope:
         """A change to one publication must not discard independent hits from another."""
@@ -215,6 +242,10 @@ async def get_published_chunk(engine_manager, source: SearchSource, chunk_id: st
         source_ids=input_ids,
     )
     current = await publication_snapshot([source], include_hidden=include_hidden)
+    if publication_id := getattr(chunk, "publication_id", None):
+        visible = published.unchanged_inputs(current).get(source.sag_source_config_id, ())
+        return chunk if publication_id in visible else None
+    # Older readers may not tell us which publication owned this chunk.
     return chunk if published.remains_current(current) else None
 
 
@@ -226,7 +257,9 @@ _BOILERPLATE = (
     "点击加载更多",
     "免责声明",
 )
-_CITATION_RE = re.compile(r"\[(\d+)]")
+_EXCERPT_NUMBER = re.compile(
+    r"[+-]?\d+(?:\.\d+)*(?:[eE][+-]?\d+)?(?:\s?(?:[a-zA-Zµμ°%‰℃Ω²³/]+|毫米|厘米|千米|千克|公斤|毫升))?"
+)
 
 
 def _section_key(section: RetrievedSection) -> tuple[str, str]:
@@ -304,39 +337,43 @@ def rerank_sections(
     lexical = lexical or []
     lexical_keys = {_section_key(section) for section in lexical}
     exact_keys = lexical_keys if exact_lexical_keys is None else lexical_keys.intersection(exact_lexical_keys)
-    merged: dict[tuple[str, str], tuple[RetrievedSection, int]] = {}
+    merged: dict[tuple[str, str], tuple[RetrievedSection, int, float]] = {}
     for index, section in enumerate([*semantic, *lexical]):
         key = _section_key(section)
         if not key[1]:
             continue
         previous = merged.get(key)
         if previous is None:
-            merged[key] = (section, index)
+            merged[key] = (section, index, section.relevance_score)
             continue
-        previous_section, previous_index = previous
+        previous_section, previous_index, previous_score = previous
         chosen = section if len(section.content.strip()) > len(previous_section.content.strip()) else previous_section
-        merged[key] = (
-            chosen.model_copy(update={"score": max(float(previous_section.score), float(section.score))}),
-            min(previous_index, index),
-        )
+        # A longer lexical snippet can replace the text. Keep the model's
+        # selection and coordinates only for the same published chunk.
+        other = previous_section if chosen is section else section
+        if chosen.source_id and chosen.source_id == other.source_id:
+            if other.llm_selected:
+                chosen = chosen.model_copy(update={"metadata": {**chosen.metadata, **other.metadata}})
+            elif location := table_location(other.metadata):
+                chosen = chosen.model_copy(update={"metadata": {**location, **chosen.metadata}})
+        merged[key] = (chosen, previous_index, max(previous_score, section.relevance_score))
 
     candidates = list(merged.items())
     if not candidates:
         return RerankResult([], 0, 0, 0, len(lexical))
 
-    raw_scores = [max(0.0, float(item[1][0].score or 0.0)) for item in candidates]
-    top_raw = max(raw_scores, default=0.0)
-    semantic_floor = max(0.35, top_raw * 0.68)
+    top_raw = max(score for _, _, score in merged.values())
+    semantic_floor = minimum_similarity(top_raw)
     denominator = max(1, len(candidates) - 1)
     lexical_scores = {
-        key: _lexical_relevance(query, section, analysis=effective) for key, (section, _index) in candidates
+        key: _lexical_relevance(query, section, analysis=effective) for key, (section, _, _) in candidates
     }
     has_lexical_signal = any(key in lexical_keys or score >= 0.2 for key, score in lexical_scores.items())
     has_strong_lexical_signal = any(score >= 0.35 for score in lexical_scores.values())
     ranked: list[tuple[float, float, int, RetrievedSection]] = []
 
-    for position, (key, (section, original_index)) in enumerate(candidates):
-        raw = max(0.0, min(1.0, float(section.score or 0.0)))
+    for position, (key, (section, original_index, similarity)) in enumerate(candidates):
+        raw = max(0.0, min(1.0, similarity))
         lexical_score = lexical_scores[key]
         exact = key in exact_keys
         lexical_match = key in lexical_keys
@@ -358,10 +395,17 @@ def rerank_sections(
             continue
         ranked.append((combined, raw, original_index, section))
 
-    ranked.sort(key=lambda item: (-item[0], -item[1], item[2], _section_key(item[3])))
+    if any(section.llm_selected for _, _, _, section in ranked):
+        # The relevance gate above has already removed unqualified selections.
+        ordered = merge_llm_selections(
+            [(score, section) for score, _, _, section in ranked], limit=max(1, limit), floor=0.0,
+        )
+    else:
+        ranked.sort(key=lambda item: (-item[0], -item[1], item[2], _section_key(item[3])))
+        ordered = [(score, section) for score, _, _, section in ranked[: max(1, limit)]]
     selected = [
         section.model_copy(update={"score": round(score, 6), "rank": index})
-        for index, (score, _raw, _original, section) in enumerate(ranked[: max(1, limit)])
+        for index, (score, section) in enumerate(ordered)
     ]
     return RerankResult(
         sections=selected,
@@ -414,6 +458,7 @@ async def _lexical_sections(
                 rank=index,
                 source_id=row.get("source_id"),
                 source_config_id=source.sag_source_config_id,
+                metadata=table_location(row.get("metadata")),
             )
             for index, row in enumerate(rows)
         ]
@@ -444,11 +489,13 @@ async def retrieve_relevant_sections(
         # The profile owns recall and final scoring. Adding application lexical
         # hits afterwards would mix unscored evidence into the ranked list.
         requested_limit = max(1, min(int(top_k or configuration.search_top_k), 50))
+        # The engine truncates before we can check publication visibility.
+        candidate_limit = min(requested_limit + 1, 50)
         published = await published_document_inputs(sources)
         visible_sources = [source for source in sources if published.get(source.sag_source_config_id)]
         options: dict[str, Any] = {
             "strategy": mode,
-            "top_k": requested_limit,
+            "top_k": candidate_limit,
             "source_ids_by_config": published,
         }
         if include_ranked_candidates:
@@ -466,12 +513,12 @@ async def retrieve_relevant_sections(
             **outcome.stats,
             "requested_strategy": requested_strategy,
             "requested_top_k": requested_limit,
-            "candidate_top_k": requested_limit,
+            "candidate_top_k": candidate_limit,
             "candidates": len(outcome.sections),
             "relevant": len(visible_sections),
             "filtered_irrelevant": 0,
             "lexical_candidates": 0,
-            "has_more": len(visible_sections) > requested_limit,
+            "has_more": requested_limit < 50 and len(visible_sections) > requested_limit,
             "publication_filtered": len(outcome.sections) - len(visible_sections),
             "latency_engine_ms": round((time.perf_counter() - engine_start) * 1000, 2),
             "latency_rerank_ms": 0.0,
@@ -569,37 +616,58 @@ async def recall_event_scores(
     search = getattr(engine_manager, "search_event_scores", None)
     if not callable(search):
         return {}
-    published = await published_document_inputs(list(sources_by_config.values()))
-    sources_by_config = {scid: source for scid, source in sources_by_config.items() if published.get(scid)}
+    published = await publication_snapshot(list(sources_by_config.values()))
+    sources_by_config = {scid: source for scid, source in sources_by_config.items() if published.inputs.get(scid)}
     if not sources_by_config:
         return {}
-    try:
-        result = await search(query, sources_by_config, limit=limit, source_ids_by_config=published)
-    except asyncio.CancelledError:
-        raise
-    except Exception as error:  # noqa: BLE001
-        log.warning("事项向量召回失败，继续使用原文块结果：%s", error)
-        return {}
-    if not isinstance(result, dict):
-        return {}
-    current = await published_document_inputs(list(sources_by_config.values()))
-    if any(current.get(scid) != published.get(scid) for scid in sources_by_config):
-        return {}
 
-    scores: EventScoreMap = {}
-    for raw_key, raw_score in result.items():
-        if not isinstance(raw_key, tuple) or len(raw_key) != 2:
-            continue
-        source_config_id = str(raw_key[0] or "").strip()
-        event_id = str(raw_key[1] or "").strip()
-        if not source_config_id or not event_id:
-            continue
+    async def recall(inputs: DocumentSourceScope) -> EventScoreMap:
+        selected = {scid: sources_by_config[scid] for scid in inputs}
         try:
-            score = float(raw_score)
-        except (TypeError, ValueError):
-            continue
-        scores[(source_config_id, event_id)] = max(0.0, min(1.0, score))
-    return scores
+            result = await search(query, selected, limit=limit, source_ids_by_config=inputs)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            log.warning("事项向量召回失败，继续使用原文块结果：%s", error)
+            return {}
+        scores: EventScoreMap = {}
+        if not isinstance(result, dict):
+            return scores
+        for raw_key, raw_score in result.items():
+            if not isinstance(raw_key, tuple) or len(raw_key) != 2:
+                continue
+            source_config_id = str(raw_key[0] or "").strip()
+            event_id = str(raw_key[1] or "").strip()
+            if source_config_id not in selected or not event_id:
+                continue
+            try:
+                score = float(raw_score)
+            except (TypeError, ValueError):
+                continue
+            scores[(source_config_id, event_id)] = max(0.0, min(1.0, score))
+        return scores
+
+    inputs = {scid: published.inputs[scid] for scid in sources_by_config}
+    scores = await recall(inputs)
+    if not scores:
+        return {}
+    sources = list(sources_by_config.values())
+    unchanged = published.unchanged_inputs(await publication_snapshot(sources))
+    # Event keys lack a publication ID. Retry only affected partitions, once,
+    # restricted to their surviving original inputs. Additions need no retry.
+    changed = {scid for scid, _ in scores if inputs[scid] != unchanged[scid]}
+    retry = {scid: unchanged[scid] for scid in changed if unchanged[scid]}
+    if retry:
+        refreshed = await recall(retry)
+        inputs.update(retry)
+        unchanged = published.unchanged_inputs(await publication_snapshot(sources))
+    else:
+        refreshed = {}
+    return {
+        key: refreshed[key] if key[0] in changed else score
+        for key, score in scores.items()
+        if inputs[key[0]] == unchanged[key[0]] and (key[0] not in changed or key in refreshed)
+    }
 
 
 def _best_excerpt(
@@ -616,13 +684,22 @@ def _best_excerpt(
     content = re.sub(r"\s+", " ", section.content).strip()
     if not content:
         return section.heading.strip()
-    sentences = [part.strip() for part in re.split(r"(?<=[。！？.!?])", content) if part.strip()]
+    sentences = [part.strip() for part in re.split(r"(?<=[。！？!?])|(?<=\.)(?!\d)", content) if part.strip()]
     terms = [normalize_lexical_text(term) for term in effective.scoring_terms]
     best = max(
         sentences or [content],
         key=lambda sentence: sum(term in normalize_lexical_text(sentence) for term in terms),
     )
-    return best[:limit] + ("…" if len(best) > limit else "")
+    if len(best) <= limit:
+        return best
+    for number in _EXCERPT_NUMBER.finditer(best):
+        if number.start() >= limit:
+            break
+        if limit < number.end():
+            # Finish short measurements, but never copy an unbounded token.
+            limit = number.end() if number.end() <= limit + 32 else number.start()
+            break
+    return best[:limit].rstrip() + ("…" if len(best) > limit else "")
 
 
 def fallback_search_answer(query: str, sections: list[RetrievedSection]) -> str:
@@ -643,7 +720,7 @@ def _validated_answer(answer: str, section_count: int) -> str | None:
     text = answer.strip()
     if not text:
         return None
-    references = [int(value) for value in _CITATION_RE.findall(text)]
+    references = valid_citation_numbers(text)
     if not references or any(value < 1 or value > section_count for value in references):
         return None
     return text

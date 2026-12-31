@@ -33,7 +33,7 @@ describe('package manifest', () => {
     expect(manifest.files).toContain('runtime')
     expect(manifest.files).toContain('README.md')
     expect(manifest.files).toContain('README.zh.md')
-    expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('~4.2.0')
+    expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('~4.2.0 || ~4.3.0')
     for (const service of [
       'tools', 'subprocess', 'attachment', 'credentials', 'credentials-local',
       'settings', 'home-paths', 'atomic-write', 'app-boot',
@@ -55,7 +55,7 @@ describe('package manifest', () => {
 
   it('admits later DSH prereleases, patches and minors without crossing a major version', async () => {
     const manifest = JSON.parse(await readText('../package.json')) as PackageManifest
-    for (const host of [getDshRuntimeVersion(), '0.3.0-rc.1', '0.3.0-rc.3', '0.3.0', '0.3.1', '0.4.0-rc.1', '0.4.0']) {
+    for (const host of [getDshRuntimeVersion(), '0.3.0-rc.1', '0.3.0-rc.5', '0.3.0', '0.3.1', '0.4.0-rc.1', '0.4.0-rc.2', '0.4.0']) {
       expect(evaluatePluginCompatibility(manifest, {}, host), host).toBeUndefined()
     }
     for (const host of ['0.3.0-alpha.1', '1.0.0-rc.1', '1.0.0']) {

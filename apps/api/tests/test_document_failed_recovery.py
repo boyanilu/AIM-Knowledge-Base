@@ -9,7 +9,7 @@ from sqlalchemy import delete, select
 
 from sag_api.core.config import settings
 from sag_api.core.db import SessionLocal, init_db
-from sag_api.core.errors import ConflictError, DocumentRestartRequiredError, UpstreamError
+from sag_api.core.errors import ConflictError, DocumentRestartRequiredError, UpstreamError, ValidationError
 from sag_api.db.models import Document, Job, Source
 from sag_api.enums import DocumentStatus, JobStatus, JobType
 from sag_api.services.document_service import delete_document, reprocess_document, resume_document
@@ -237,7 +237,8 @@ async def test_retryable_engine_operation_preserves_saved_request_and_checkpoint
 
 
 @pytest.mark.asyncio
-async def test_delete_during_failed_recovery_cannot_revive_the_document(failed_document):
+@pytest.mark.parametrize("retryable", [True, False])
+async def test_delete_during_failed_recovery_cannot_revive_the_document(failed_document, retryable):
     source_id, document_id, job_id, _raw = failed_document
     queue = RecordingQueue()
 
@@ -248,6 +249,9 @@ async def test_delete_during_failed_recovery_cannot_revive_the_document(failed_d
             return controller_processing_identity(path)
 
     async with SessionLocal() as session:
+        job = await session.get(Job, job_id)
+        job.payload = {**job.payload, "failure_retryable": retryable}
+        await session.commit()
         with pytest.raises(ConflictError):
             await reprocess_document(
                 session, await session.get(Source, source_id), document_id,
@@ -255,7 +259,8 @@ async def test_delete_during_failed_recovery_cannot_revive_the_document(failed_d
             )
     async with SessionLocal() as session:
         assert (await session.get(Document, document_id)).status == DocumentStatus.DELETING
-        assert (await session.get(Job, job_id)).status != JobStatus.QUEUED
+        job = await session.get(Job, job_id)
+        assert job.status != JobStatus.QUEUED and "restart_confirmation" not in job.payload
         assert queue.ids == []
 
 
@@ -304,6 +309,42 @@ async def test_changed_failed_input_requires_confirmation_without_discarding_par
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["invalid_markdown", "missing"])
+async def test_unreadable_restart_input_preserves_failure(failed_document, document_engine_manager, problem):
+    source_id, document_id, job_id, raw = failed_document
+    queue = RecordingQueue()
+    if problem == "invalid_markdown":
+        raw.write_bytes(b"\xff\xfeA")
+    else:
+        raw.unlink()
+    async with SessionLocal() as session:
+        job = await session.get(Job, job_id)
+        document = await session.get(Document, document_id)
+        original = {**job.payload, "failure_retryable": False}
+        job.payload = original
+        job.error = document.error = "原文件解析失败"
+        await session.commit()
+        finished_at = job.finished_at
+        with pytest.raises((ValidationError, DocumentRestartRequiredError)) as error:
+            await reprocess_document(
+                session, await session.get(Source, source_id), document_id,
+                job_queue=queue, engine_manager=document_engine_manager,
+            )
+        if problem == "invalid_markdown":
+            assert isinstance(error.value, ValidationError) and "Markdown 编码识别失败" in error.value.message
+        else:
+            assert isinstance(error.value, DocumentRestartRequiredError)
+            assert error.value.reason == "resume_input_unavailable" and not error.value.confirmation_token
+    async with SessionLocal() as session:
+        job = await session.get(Job, job_id)
+        document = await session.get(Document, document_id)
+        assert document.status == DocumentStatus.FAILED and job.status == JobStatus.FAILED
+        assert job.error == document.error == "原文件解析失败"
+        assert job.finished_at == finished_at and job.payload == original
+        assert not queue.ids
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("policy", ["permanent", "unknown"])
 async def test_unrecoverable_or_unknown_failure_never_silently_restarts(failed_document, policy):
     source_id, document_id, job_id, _raw = failed_document
@@ -326,6 +367,7 @@ async def test_unrecoverable_or_unknown_failure_never_silently_restarts(failed_d
         job = await session.get(Job, job_id)
         document = await session.get(Document, document_id)
         assert job.status == JobStatus.PAUSED and document.status == DocumentStatus.PAUSED
+        assert job.payload["restart_confirmation"]["token"] == error.value.confirmation_token
         assert document.control_revision == 1
         assert job.payload["document_parser"]["task_id"] == "existing-parser-task"
         assert queue.ids == []
@@ -437,8 +479,6 @@ async def test_terminal_worker_failure_persists_manual_recovery_policy(failed_do
 
 @pytest.mark.asyncio
 async def test_invalid_recovery_configuration_is_a_domain_error(document_engine_manager, tmp_path):
-    from sag_api.core.errors import ValidationError
-
     source_config_id = uuid4().hex
     await document_engine_manager.provision(source_config_id)
     document_engine_manager._settings.llm_base_url = ""

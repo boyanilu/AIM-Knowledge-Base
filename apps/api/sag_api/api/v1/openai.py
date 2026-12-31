@@ -26,10 +26,12 @@ from sag_api.core.deps import (
     get_llm,
     get_tool_registry,
 )
-from sag_api.core.errors import ConfigurationError, UpstreamError, ValidationError
+from sag_api.core.errors import ApiError, ConfigurationError, UpstreamError, ValidationError
+from sag_api.db.base import new_id
 from sag_api.db.models import User
 from sag_api.generation import LLMClient
 from sag_api.sag import EngineManager
+from sag_api.schemas.agent import WebSearchOptions
 from sag_api.services import agent_domain as svc
 from sag_api.services import agent_service
 from sag_api.tools import ToolRegistry
@@ -42,13 +44,28 @@ class ChatMessage(BaseModel):
     content: str
 
 
-class ChatCompletionRequest(BaseModel):
+class ChatCompletionRequest(WebSearchOptions):
     messages: list[ChatMessage] = Field(min_length=1)
     model: str | None = None
     stream: bool = False
     # 兼容字段，接收但不强制透传（检索参数以助手人格为准）
     temperature: float | None = None
     max_tokens: int | None = None
+
+
+class _CompletionError(UpstreamError):
+    """Keep interrupted text separate from the error and from a successful answer."""
+
+    def __init__(self, error: dict, partial: str):
+        super().__init__(error.get("message") or "生成失败", retryable=bool(error.get("retryable")))
+        self.partial = partial
+        self.reason = (error.get("details") or {}).get("finish_reason")
+        self.run_error = error.get("code") or "run_failed"
+
+    def to_envelope(self, *, request_id: str | None = None) -> dict:
+        envelope = super().to_envelope(request_id=request_id)
+        envelope["error"].update(type=self.run_error, finish_reason=self.reason, partial_output=self.partial)
+        return envelope
 
 
 def _split_query(messages: list[ChatMessage]) -> tuple[str, list[dict[str, str]]]:
@@ -85,11 +102,13 @@ async def chat_completions(
 
     created = int(time.time())
     model = body.model or f"sag:{agent.name}"
-    cid = f"chatcmpl-{agent_id[:12]}-{created}"
+    cid = f"chatcmpl-{new_id()}"
 
-    def _events():
-        # 无状态：thread_id=None → 不落库；复用同一 Agent 循环
-        return agent_service.generate_stream(
+    async def completion() -> tuple[str, str, dict]:
+        # A provider may emit a preamble before deciding to call a tool. Only
+        # the terminal payload identifies the final, citation-checked answer.
+        terminal = None
+        async for event in agent_service.generate_stream(
             SessionLocal,
             plan=plan,
             agent=agent,
@@ -98,13 +117,25 @@ async def chat_completions(
             llm=llm,
             tool_registry=tool_registry,
             runtime=agent_runtime,
-        )
+            knowledge_only=not body.effective_web_enabled,
+        ):
+            if event.type in (EventType.RUN_COMPLETED.value, EventType.RUN_FAILED.value, EventType.RUN_CANCELLED.value):
+                terminal = event
+        if terminal is None:
+            raise UpstreamError("模型响应缺少结束事件，请重试。", retryable=True)
+        payload = terminal.data["payload"]
+        if terminal.type == EventType.RUN_COMPLETED.value:
+            return str(payload.get("output") or ""), "stop", payload
+        error = payload.get("error") or {}
+        partial = str(payload.get("partial_output") or "")
+        reason = (error.get("details") or {}).get("finish_reason")
+        if error.get("code") == "incomplete_response" and reason in ("length", "content_filter"):
+            return partial, reason, payload
+        raise _CompletionError(error, partial)
 
     if body.stream:
 
         async def gen():
-            streamed_parts: list[str] = []
-
             def chunk(delta: dict, finish: str | None = None) -> str:
                 payload = {
                     "id": cid,
@@ -116,49 +147,26 @@ async def chat_completions(
                 return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
             yield chunk({"role": "assistant"})
-            async for event in _events():
-                payload = event.data["payload"]
-                if event.type == EventType.MESSAGE_DELTA.value:
-                    delta = str(payload["delta"])
-                    streamed_parts.append(delta)
-                    yield chunk({"content": delta})
-                elif event.type == EventType.RUN_COMPLETED.value:
-                    canonical = str(payload.get("output") or "")
-                    streamed = "".join(streamed_parts)
-                    # Canonicalization can append traceable-source fallbacks.
-                    # Stream the suffix when it preserves the content already
-                    # delivered; destructive rewrites remain a non-stream-only
-                    # guarantee because SSE cannot retract prior chunks.
-                    if canonical.startswith(streamed):
-                        suffix = canonical[len(streamed) :]
-                        if suffix:
-                            yield chunk({"content": suffix})
-                elif event.type in (EventType.RUN_FAILED.value, EventType.RUN_CANCELLED.value):
-                    error = payload.get("error") or {}
-                    yield chunk({"content": f"\n[错误] {error.get('message', '生成失败')}"})
-            yield chunk({}, finish="stop")
+            try:
+                output, finish, _ = await completion()
+            except ApiError as exc:
+                if isinstance(exc, _CompletionError) and exc.partial:
+                    yield chunk({"content": exc.partial})
+                failure = {"id": cid, **exc.to_envelope()}
+                yield f"data: {json.dumps(failure, ensure_ascii=False)}\n\n"
+            else:
+                if output:
+                    yield chunk({"content": output})
+                yield chunk({}, finish=finish)
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(
             gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
         )
 
-    # 非流式：消费同一事件流，聚合为最终答案
-    parts: list[str] = []
-    final_output = ""
-    citations = plan.citations
-    usage: dict = {}
-    async for event in _events():
-        payload = event.data["payload"]
-        if event.type == EventType.MESSAGE_DELTA.value:
-            parts.append(payload["delta"])
-        elif event.type == EventType.RUN_COMPLETED.value:
-            final_output = str(payload.get("output") or "")
-            citations = payload.get("citations") or citations
-            usage = payload.get("usage") or {}
-        elif event.type in (EventType.RUN_FAILED.value, EventType.RUN_CANCELLED.value):
-            error = payload.get("error") or {}
-            raise UpstreamError(error.get("message", "生成失败"))
+    output, finish, payload = await completion()
+    citations = payload.get("citations", plan.citations)
+    usage = payload.get("usage") or {}
     return {
         "id": cid,
         "object": "chat.completion",
@@ -167,8 +175,8 @@ async def chat_completions(
         "choices": [
             {
                 "index": 0,
-                "message": {"role": "assistant", "content": final_output or "".join(parts)},
-                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": output},
+                "finish_reason": finish,
             }
         ],
         "usage": {

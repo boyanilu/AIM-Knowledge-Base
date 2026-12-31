@@ -300,8 +300,9 @@ describe('local KG tools', () => {
   it('keeps ordered exact filters, pagination and source scope in a separate read-only tool', async () => {
     const api = gateway()
     const tool = createPcdTool(managerWith(api), config)
-    const args = { source_ids: ['production'], device: '005', entry: 'M1', entry_mm: '1.20', exit: 'M2', exit_mm: '2.10', offset: 2 }
+    const args = { source_ids: ['production'], device: '005', entry: 'M1', entry_mm: '1.20', exit: 'M2', exit_mm: '2.10', offset: 2, group_by: 'row' as const }
     api.searchPcd.mockResolvedValue({
+      group_by: 'row', result_count: 4,
       indexed_documents: 3, incomplete_documents: 1, issues: [], document_count: 2, row_count: 4,
       hits: [{ code: 'C1', row_no: 3, simulated: true }], next_offset: 3,
     })

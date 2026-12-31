@@ -52,6 +52,7 @@ import {
 } from "@/components/features/search/search-panel-sections";
 import { SearchStrategyControl } from "@/components/features/search-strategy-control";
 import { EmptyState } from "@/components/features/empty-state";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -138,11 +139,12 @@ export function SearchPanel({
   const searchStrategies = useTranslations("SearchStrategies");
   const search = useSearchWorkspace();
   const { capabilities } = useApp();
-  const ensureSources = search.ensureSources;
+  const { ensureSources, ensureActivity, setScope, setQuery, sources, consumeRecoveredDraft } = search;
   const { open } = useDetailPanel();
   const [mentionOpen, setMentionOpen] = React.useState(false);
   const [mentionIndex, setMentionIndex] = React.useState(0);
   const [uploadingImage, setUploadingImage] = React.useState(false);
+  const imageUploadRef = React.useRef<symbol | null>(null);
   const [draggingImage, setDraggingImage] = React.useState(false);
   const dragDepthRef = React.useRef(0);
   const [view, setView] = React.useState<"list" | "graph">("graph");
@@ -151,10 +153,18 @@ export function SearchPanel({
   const rootRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const imageInputRef = React.useRef<HTMLInputElement>(null);
-  const hydrationKeyRef = React.useRef("");
+  const hydrationKeyRef = React.useRef<string | null>(null);
+  const pendingSeed = React.useRef<{ query: string; sourceId: string | null } | null>(null);
+  const missingSource = search.scoped.find((scope) => !search.sources.some((source) => source.id === scope.id));
   const imageSearchEnabled = Boolean(capabilities?.image_embedding_enabled);
   const contentView = search.contentView;
   const changeContentView = search.setContentView;
+
+  const invalidateImageUpload = React.useCallback(() => {
+    if (!imageUploadRef.current) return;
+    imageUploadRef.current = null;
+    setUploadingImage(false);
+  }, []);
 
   const executeSearch = React.useCallback(
     async (options: {
@@ -166,6 +176,8 @@ export function SearchPanel({
       saveExploration?: boolean;
       intent?: SearchRunIntent;
     } = {}) => {
+      if (missingSource) return null;
+      invalidateImageUpload();
       const query = (options.query ?? search.query).trim();
       const imageAttachmentId = options.imageAttachmentId !== undefined
         ? options.imageAttachmentId
@@ -188,40 +200,48 @@ export function SearchPanel({
         return null;
       }
     },
-    [changeContentView, onSearchComplete, onSearchError, onSearchStart, search, t],
+    [changeContentView, invalidateImageUpload, missingSource, onSearchComplete, onSearchError, onSearchStart, search, t],
   );
 
   const handleImageFile = React.useCallback(
     async (file: File) => {
-      if (!imageSearchEnabled || uploadingImage) return;
+      if (!active || !imageSearchEnabled || imageUploadRef.current) return;
+      const upload = Symbol();
+      imageUploadRef.current = upload;
       setUploadingImage(true);
-      const previewUrl = URL.createObjectURL(file);
       try {
         const uploaded = await api.uploadAttachment(file);
+        if (imageUploadRef.current !== upload) return;
         search.setImageAttachment({
           id: uploaded.id,
           name: uploaded.name || file.name,
-          previewUrl,
+          previewUrl: URL.createObjectURL(file),
         });
         void executeSearch({
           imageAttachmentId: uploaded.id,
           saveExploration: false,
         });
       } catch (error) {
-        URL.revokeObjectURL(previewUrl);
-        toast.error(error instanceof Error ? error.message : t("imageUploadFailed"));
+        if (imageUploadRef.current === upload) {
+          toast.error(error instanceof Error ? error.message : t("imageUploadFailed"));
+        }
       } finally {
-        setUploadingImage(false);
+        if (imageUploadRef.current === upload) invalidateImageUpload();
       }
     },
-    [executeSearch, imageSearchEnabled, search, t, uploadingImage],
+    [active, executeSearch, imageSearchEnabled, invalidateImageUpload, search, t],
   );
 
   const activitySourceIds = React.useMemo(
     () => search.scoped.map((source) => source.id).sort(),
     [search.scoped],
   );
-  const activityScopeKey = activitySourceIds.join("\u0000");
+  const activityScopeKey = JSON.stringify(activitySourceIds);
+  // An upload starts before search.run owns a request. Revoke its right to
+  // start a search when this surface or its source selection goes away.
+  React.useLayoutEffect(() => invalidateImageUpload, [
+    active, activityScopeKey, imageSearchEnabled, invalidateImageUpload, showPcd,
+  ]);
   const scopedActivity = React.useMemo(() => {
     if (!search.activity || activitySourceIds.length === 0) return search.activity;
     const allowed = new Set(activitySourceIds);
@@ -230,53 +250,40 @@ export function SearchPanel({
     ));
   }, [activitySourceIds, search.activity]);
 
-  React.useEffect(() => {
-    if (showRecentActivity) void search.ensureActivity(activitySourceIds);
-    const seedQuery = initialQuery.trim();
-    const hydrationKey = `${seedQuery}\u0000${initialSourceId ?? ""}`;
-    if (hydrationKeyRef.current === hydrationKey) {
-      if (active) inputRef.current?.focus();
-      return;
-    }
-    let cancelled = false;
-    void ensureSources().then((sources) => {
-      if (cancelled) return;
-      if (hydrationKeyRef.current === hydrationKey) return;
-      hydrationKeyRef.current = hydrationKey;
-      const source = initialSourceId
-        ? sources.find((item) => item.id === initialSourceId)
-        : undefined;
-      const sourceIds = source ? [source.id] : undefined;
-      search.setScope(source ? [{ id: source.id, name: source.name }] : []);
-      if (!seedQuery) {
-        if (active) inputRef.current?.focus();
-        return;
-      }
-      search.setQuery(seedQuery);
-      void executeSearch({
-        query: seedQuery,
-        sourceIds,
-        saveExploration: saveInitialExploration,
-      });
-    });
-    return () => {
-      cancelled = true;
-    };
-    // The URL seed is consumed once; live search state is owned by SearchProvider.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    active,
-    activityScopeKey,
-    initialQuery,
-    initialSourceId,
-    saveInitialExploration,
-    showRecentActivity,
-  ]);
+  React.useLayoutEffect(() => {
+    if (!active) return;
+    const query = initialQuery.trim();
+    const sourceId = initialSourceId?.trim() ?? null;
+    const key = JSON.stringify([query, sourceId]);
+    const previous = hydrationKeyRef.current;
+    if (previous === key) return;
+    inputRef.current?.focus();
+    hydrationKeyRef.current = key;
+    const source = sources.find((entry) => entry.id === sourceId);
+    void ensureSources(sourceId !== null && !source);
+    // Reconnecting the same workspace must not resubmit a URL query over an edited draft.
+    if (previous === null && consumeRecoveredDraft()) return;
+    // A second search surface without URL parameters shares the active draft.
+    if (!query && sourceId === null && previous === null) return;
+    setScope(sourceId !== null ? [{ id: sourceId, name: source?.name ?? (sourceId || "?") }] : []);
+    pendingSeed.current = query ? { query, sourceId } : null;
+    if (query) setQuery(query);
+  }, [active, consumeRecoveredDraft, ensureSources, initialQuery, initialSourceId, setScope, setQuery, sources]);
 
   React.useEffect(() => {
-    void ensureSources();
-    if (active) inputRef.current?.focus();
-  }, [active, ensureSources]);
+    if (!active || missingSource) return;
+    const seed = pendingSeed.current;
+    if (seed && search.query === seed.query && (seed.sourceId === null
+      ? activitySourceIds.length === 0
+      : activitySourceIds.length === 1 && activitySourceIds[0] === seed.sourceId)) {
+      pendingSeed.current = null;
+      void executeSearch({ query: seed.query, saveExploration: saveInitialExploration });
+    }
+  }, [active, activitySourceIds, executeSearch, missingSource, saveInitialExploration, search.query]);
+
+  React.useEffect(() => {
+    if (active && showRecentActivity && !missingSource) void ensureActivity(activitySourceIds);
+  }, [active, activitySourceIds, ensureActivity, missingSource, showRecentActivity]);
 
   React.useLayoutEffect(() => {
     const root = rootRef.current;
@@ -312,6 +319,7 @@ export function SearchPanel({
 
   const chooseSource = React.useCallback((source: Source | undefined) => {
     if (!source) return;
+    pendingSeed.current = null;
     search.toggleSource(source);
     search.setQuery(removeMentionTerm(search.query));
     setMentionOpen(false);
@@ -459,7 +467,7 @@ export function SearchPanel({
               <button
                 type="submit"
                 aria-label={t("search")}
-                disabled={(!search.query.trim() && !search.imageAttachment) || search.busy || uploadingImage}
+                disabled={Boolean(missingSource) || (!search.query.trim() && !search.imageAttachment) || search.busy || uploadingImage}
                 className="absolute left-2 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none"
               >
                 <SearchIcon className="size-4" />
@@ -478,6 +486,7 @@ export function SearchPanel({
                       type="button"
                       aria-label={t("removeImage")}
                       onClick={() => {
+                        invalidateImageUpload();
                         search.setImageAttachment(null);
                         if (!search.query.trim()) {
                           search.clear();
@@ -499,7 +508,10 @@ export function SearchPanel({
                     <button
                       type="button"
                       aria-label={t("removeSource", { name: sc.name })}
-                      onClick={() => search.removeSource(sc.id)}
+                      onClick={() => {
+                        pendingSeed.current = null;
+                        search.removeSource(sc.id);
+                      }}
                       className="rounded-sm text-primary/70 hover:bg-primary/15 hover:text-primary"
                     >
                       <X className="size-2.5" />
@@ -515,6 +527,7 @@ export function SearchPanel({
                     const v = e.target.value;
                     const nextMentionOpen = mentionTerm(v) !== null;
                     const cancelledSearch = search.busy && !v.trim();
+                    pendingSeed.current = null;
                     search.setQuery(v);
                     if (cancelledSearch) onSearchCancel?.();
                     setMentionOpen(nextMentionOpen);
@@ -606,6 +619,7 @@ export function SearchPanel({
                   type="button"
                   onClick={() => {
                     const cancelledSearch = search.busy;
+                    invalidateImageUpload();
                     search.clear();
                     if (cancelledSearch) onSearchCancel?.();
                     setMentionOpen(false);
@@ -678,6 +692,14 @@ export function SearchPanel({
             </button>
           )}
         </div>
+        {missingSource && search.sourceStatus !== "loading" && (
+          <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
+            {t("sourceUnavailable", { name: missingSource.name })}
+            <Button type="button" size="sm" variant="outline" onClick={() => void ensureSources(true)}>
+              {t("retry")}
+            </Button>
+          </div>
+        )}
       </form>
 
       {showRecentActivity && showContentSwitcher && (

@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import editionProfile from "../../../scripts/edition-profile.cjs";
 
 const root = process.argv[2] ?? dirname(dirname(fileURLToPath(import.meta.url)));
 const failures = [];
@@ -20,7 +21,8 @@ function size(path) {
 }
 
 const manifest = JSON.parse(read("package.json"));
-check(manifest.name === "@aimlab/dsh-brand", "package name must be @aimlab/dsh-brand");
+const row = process.argv[3] ? "dsh-brand-" + editionProfile.readEditionProfile(process.argv[3]).id : "dsh-brand";
+check(manifest.name === "@aimlab/" + row, "package name must match the selected brand");
 check(/^\d+\.\d+\.\d+$/.test(manifest.version), "version must be semver");
 check(manifest.type === "module", "package must be an ES module");
 check(Boolean(manifest.dsh?.bundle?.patch), "dsh.bundle.patch is required");
@@ -37,6 +39,8 @@ check(
 );
 
 const patch = read("cordis.patch.yml");
+check(patch.split(/\r?\n/).some(line => line.trim() === "- id: " + row),
+  "cordis.patch.yml must use the selected brand's row ID");
 check(
   patch.includes(`name: '${manifest.name}'`),
   "cordis.patch.yml row name must equal the package name",

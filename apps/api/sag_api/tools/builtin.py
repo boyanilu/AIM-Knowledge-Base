@@ -109,6 +109,7 @@ def _format_sections(
     events: list | None = None,
     *,
     source_refs: dict[str, dict[str, str]],
+    filenames: dict[tuple[str, str], str] | None = None,
 ) -> str:
     if not sections:
         return "（无相关资料）"
@@ -123,9 +124,12 @@ def _format_sections(
             str(getattr(s, "chunk_id", "") or "").strip(),
         )
         source_id = source_refs.get(source_config_id, {}).get("id", "")
+        filename = (filenames or {}).get((source_config_id, s.source_id or ""))
         content = rewrite_api_image_links(s.content, source_id, s.source_id)
         related_events = event_refs.get(key, [])
-        if related_events:
+        # A generated event title cannot establish a standard's clause number.
+        # For a named standard keep the original heading and the text together.
+        if related_events and not filename:
             event = related_events[0]
             title = " ".join(str(getattr(event, "title", "") or "").split())
             summary = " ".join(str(getattr(event, "summary", "") or "").split())
@@ -137,6 +141,8 @@ def _format_sections(
             blocks.append("\n".join(lines))
             continue
         heading = getattr(s, "heading", None) or "片段"
+        if filename:
+            heading = f"所属文件《{' '.join(filename.split())}》 · {heading}"
         blocks.append(f"[{i}] {heading}\n{content}")
     return "\n\n".join(blocks)
 
@@ -347,7 +353,9 @@ class SearchContextTool(Tool):
         source_refs = {s.sag_source_config_id: {"id": s.id, "name": s.name} for s in ctx.sources}
         sources_by_config = {source.sag_source_config_id: source for source in ctx.sources}
         chat_images = bool(inputs) and ctx.original_query is not None
-        scope = await publication_snapshot(ctx.sources) if chat_images or ctx.resolve_visible_sources else None
+        track_events = callable(getattr(ctx.engine_manager, "search_event_scores", None))
+        track_publications = chat_images or ctx.resolve_visible_sources or track_events
+        scope = await publication_snapshot(ctx.sources) if track_publications else None
         published = scope.inputs if scope else await published_document_inputs(ctx.sources)
         image_publications = {s.id: published.get(s.sag_source_config_id, ()) for s in ctx.sources}
         generation = getattr(runtime_settings, "active_vector_generation", None)
@@ -469,13 +477,24 @@ class SearchContextTool(Tool):
             except Exception:  # noqa: BLE001 - 旁路图片召回失败不阻断文本检索
                 log.warning("Agent 旁路图片检索失败，已忽略", exc_info=True)
 
+        filenames = None
+        if scope and ctx.original_query and settings.has_feature("pcd"):
+            from sag_api.tools.pcd import is_cps_lookup
+
+            if is_cps_lookup(ctx.original_query):
+                filenames = await scope.evidence_filenames(sections)
         # The sidecar can finish well after text retrieval. Check both before numbering any evidence.
         changed = not await _sources_current(ctx, ctx.sources)
-        if not changed:
-            changed = (
-                scope != await publication_snapshot(ctx.sources) if scope
-                else published != await published_document_inputs(ctx.sources)
-            )
+        if not changed and scope:
+            current = await publication_snapshot(ctx.sources)
+            changed = scope != current
+            if changed and not (inputs or image_hits or outcome.stats.get("ranked_candidates")):
+                changed = not scope.text_evidence_current(
+                    current, sections,
+                    {(event.source_config_id, event.source_id) for event in graph.events} if graph else set(),
+                )
+        elif not changed:
+            changed = published != await published_document_inputs(ctx.sources)
         if changed:
             if images:
                 return _image_notice(images, error="publication_changed")
@@ -497,6 +516,7 @@ class SearchContextTool(Tool):
             offset,
             list(graph.events) if graph is not None else None,
             source_refs=source_refs,
+            filenames=filenames,
         )
         image_details = {}
         stats = outcome.stats
@@ -528,6 +548,14 @@ class SearchContextTool(Tool):
             content = f"{content}\n\n" + "\n".join(image_lines)
         if strategy == "multi_jev" and outcome.stats.get("fallback_used"):
             content = "（JEV 精排未完成，本次返回粗排结果）\n" + content
+        if filenames:
+            content += (
+                "\n\n【标准核对】只摘取所问控制项，给出适用条件、条款和引用。"
+                "需要计算尺寸范围时，分别列出公称值加下偏差、加上偏差两条算式，由小到大报告结果。"
+                "若仅有转引，说明本文件未给出该数值及转引去向即可。"
+                "同条中英文数值不一致且无裁决依据时，首句标明冲突，分别列值并止于待核实。"
+                "不要将其中一个数值单列为验收上限，也不要补充原因推测或无关工序。"
+            )
         return ToolResult(
             content=content,
             citations=citations,
@@ -575,21 +603,22 @@ class ReadFormulaImageTool(Tool):
         from sag_api.services.citation_preview import read_formula_image
 
         n, index = args.get("citation"), args.get("formula_index")
-        if type(n) is not int or type(index) is not int or index < 1 or n not in ctx.formula_sources:
+        if type(n) is not int or type(index) is not int or (n, index) not in ctx.formula_sources:
             return ToolResult("请先用 search_context 找到含独立公式的原文，再指定本轮引用和公式序号。")
-        source_id, config, publication, chunk_id = ctx.formula_sources[n]
+        target = ctx.formula_sources[n, index]
+        source_id, config, publication, chunk_id, original_index = target
         visible = await ctx.resolve_visible_sources() if ctx.resolve_visible_sources else ctx.sources
         source = next((s for s in visible if s.id == source_id and s.sag_source_config_id == config), None)
         if source is None:
             return ToolResult("该引用已不在当前范围内，请重新检索。")
         # Different searches can number the very same published chunk twice.
         for previous, ordinal in ctx.formula_images:
-            if ordinal == index and ctx.formula_sources[previous] == ctx.formula_sources[n]:
-                return ToolResult(f"请复用已读取的 [{previous}] 第 {index} 个公式原图，对应 [{n}] 的同一公式。")
+            if ctx.formula_sources[previous, ordinal] == target:
+                return ToolResult(f"请复用已读取的 [{previous}] 第 {ordinal} 个公式原图，对应 [{n}] 的同一公式。")
         try:
             async with SessionLocal() as session:
                 image = await read_formula_image(
-                    session, source, ctx.engine_manager, chunk_id, index, publication=publication,
+                    session, source, ctx.engine_manager, chunk_id, original_index, publication=publication,
                 )
         except (ConflictError, NotFoundError) as exc:
             return ToolResult(f"未读取原图：{exc.message}。请说明未能核验，勿猜测原图。")
@@ -618,17 +647,28 @@ class GetEntityTool(Tool):
         name = (args.get("name") or "").strip()
         if not name or not ctx.sources:
             return ToolResult(content="（未找到该实体）")
-        from sag_api.services.insight_service import find_entity_context
+        from sag_api.services.insight_service import entity_match_type, find_entity_context
 
+        fallback = None
         for source in ctx.sources:
             found = await find_entity_context(ctx.engine_manager, source, name)
-            if found is not None and await _sources_current(ctx, [source]):
-                match, snippets = found
-                body = "\n\n".join(snippets) if snippets else match.description or ""
-                return ToolResult(
-                    content=f"实体「{match.name}」（{match.type}）：\n{body}".strip(),
-                    data={"entity_id": match.id, "source_id": source.id},
-                )
+            if found is None:
+                continue
+            match, snippets = found
+            kind = entity_match_type(match, name)
+            body = "\n\n".join(snippets) if snippets else match.description or ""
+            label = "（部分名称匹配）" if kind == "substring" else ""
+            result = ToolResult(
+                content=f"实体「{match.name}」（{match.type}）{label}：\n{body}".strip(),
+                data={"entity_id": match.id, "source_id": source.id, "match_type": kind},
+            )
+            if kind == "exact":
+                if await _sources_current(ctx, [source]):
+                    return result
+            elif fallback is None:
+                fallback = source, result
+        if fallback is not None and await _sources_current(ctx, [fallback[0]]):
+            return fallback[1]
         return ToolResult(content="（未找到该实体）")
 
 

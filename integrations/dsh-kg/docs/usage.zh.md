@@ -8,7 +8,7 @@
 
 ## 兼容版本
 
-插件 **0.0.5** 已在 DeepSeek Harness **0.3.0-rc.4** 上验证。安装本版后，DSH 在 `>=0.3.0-rc.1 <1.0.0-0` 范围内升级（含预发布版）时，无需同步升级插件。
+插件 **0.0.6** 已在 DeepSeek Harness **0.4.0-rc.2** 上验证。安装本版后，DSH 在 `>=0.3.0-rc.1 <1.0.0-0` 范围内升级（含预发布版）时，无需同步升级插件。
 
 准备 Node.js 24.22.3 和 pnpm 11.7.0，确保 `dsh` 与 `pnpm` 在 PATH 中。KG 需要包含 **设置 → 集成 → Agent 插件** 和连接器 API。
 
@@ -17,20 +17,20 @@
 先启动 KG。如果尚未安装 dsh，执行以下命令。
 
 ```sh
-npm install --global @deepseek-ai/dsh@0.3.0-rc.4
+npm install --global @deepseek-ai/dsh@0.4.0-rc.2
 ```
 
 从 `@aim-lab/dsh-kg` 升级时，请先执行 `dsh plugin --profile web remove @aim-lab/dsh-kg`，再安装新包。保留原有 `DSH_HOME`，将 `cordis.patch.yml` 中显式指定的旧包名改为 `@aimlab/dsh-kg`。各个使用中的 profile 需分别操作。桌面版使用自带 CLI，将 `web` 换成 `desktop`。
 
 ```sh
-dsh plugin --profile web add ./aimlab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.6.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 `doctor` 显示 `KG 已连接` 后，即可在 dsh 对话中使用 KG。本机通常会自动连接，无需手工填写密钥。
 
-使用 DSH 桌面应用时，先打开一次应用以初始化配置，再从托盘完全退出。用桌面应用自带的 CLI 执行 `dsh plugin --profile desktop add ./aimlab-dsh-kg-0.0.5.tgz`，安装后重新打开应用。请保留安装包的存放位置。Web 和桌面应用各自管理插件列表。
+使用 DSH 桌面应用时，先打开一次应用以初始化配置，再从托盘完全退出。用桌面应用自带的 CLI 执行 `dsh plugin --profile desktop add ./aimlab-dsh-kg-0.0.6.tgz`，安装后重新打开应用。请保留安装包的存放位置。Web 和桌面应用各自管理插件列表。
 
 ## 保存连接
 
@@ -68,7 +68,7 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 
 ### Headless 的限制
 
-DSH `0.3.0-rc.3` 的默认 Headless 配置禁用了本地模式所需的 `credentials` 服务。此时即使 `doctor` 能连接 KG，会话也不会注册 KG 工具。若允许该配置使用 DSH 凭据服务，可在 `$DSH_HOME/profiles/headless/cordis.patch.yml` 中启用已有条目。插件不会自行更改此设置。
+DSH `0.4.0-rc.2` 的默认 Headless 配置禁用了本地模式所需的 `credentials` 服务。此时即使 `doctor` 能连接 KG，会话也不会注册 KG 工具。若允许该配置使用 DSH 凭据服务，可在 `$DSH_HOME/profiles/headless/cordis.patch.yml` 中启用已有条目。插件不会自行更改此设置。
 
 ```yaml
 - id: credentials
@@ -132,11 +132,11 @@ Headless 命令行只接收文本任务，也没有图形预览。以图检索�
 
 | `kg_search` 参数 | 选择依据 |
 | --- | --- |
-| `query` | 文字检索必填，不能全为空白。本地接口最多 4,000 字符。保留对象、适用条件、专有名词和编号。可用原文中的特有措辞改写查询。 |
+| `query` | 文字检索必填，不能全为空白。本地和嵌入模式均允许最多 4,000 个 Unicode 码点。保留对象、适用条件、专有名词和编号。可用原文中的特有措辞改写查询。 |
 | `image_index`（本地） | 当前用户消息中的图片序号，从 1 开始。传入后自动使用用户原文，忽略 `query`。改写的检索词可单独做文字检索。 |
 | `source_ids`（本地） | 传入非空的知识库 ID 数组。仅知道库名时先用 `kg_list_sources` 解析 ID。书名放进 `query`。省略时由服务端选择可见信源，仍受下方上限约束。 |
 | `strategy`（本地） | 日常语义检索优先 `vector`。需要词法实体匹配和多跳事项时可选 `multi_es_fast`，它跳过 LLM 精排。需要关系扩展和 LLM 精排时可选 `multi`。已配置 JEV 评分服务时可选 `multi_jev`。后端须支持词法检索才能用 `multi_es_fast` 或 `multi_jev`。 |
-| `namespaces`（嵌入） | 只传已配置的命名空间 ID 数组。省略时检索全部已配置空间。 |
+| `namespaces`（嵌入） | 只传已配置的命名空间 ID 数组，每次最多 100 个。省略时检索全部已配置空间。配置超过 100 个时需明确选择范围，分批查询。 |
 | `mode`（嵌入） | 省略时使用 `defaultMode`，默认 `fast` 做向量检索。LanceDB 等支持 BM25 的后端在 `precise` 模式下执行完整扩展。纯 pgvector 在两种模式下均执行向量检索。请沿用原库存储模式。`normal` 使用片段向量，`lite` 返回匹配事件关联的原文片段。 |
 | `limit` | 每次返回的证据条数上限。本地可传 1 至 50 的整数，省略时使用知识库的 `top_k`。嵌入模式使用正整数，省略或超过 `maxResults` 时取该上限，默认为 20。 |
 
@@ -191,6 +191,10 @@ Headless 命令行只接收文本任务，也没有图形预览。以图检索�
 
 ### 安装问答 skill
 
+使用[按甲方构建的品牌包](../../dsh-brand/README.md#按甲方加载问答技能)时，DSH 自动加载对应的 `kg-knowledge-qa`。A 版提供火箭结构设计问答，B 版提供钻铆工艺和标准检索。切换品牌后请新建会话，并另行确认知识库连接。项目中的同名技能优先级更高。
+
+以下手动安装步骤适用于单独使用通用技能的项目。
+
 dsh 会扫描 `<项目>/.dsh/skills`、`~/.dsh/skills`（`$DSH_HOME/skills`）和 `~/.agents/skills` 中的 `<name>/SKILL.md`。
 
 在仓库根目录安装到当前项目：
@@ -215,7 +219,7 @@ dsh 会使用已注册的工具执行这些任务。删除文档时会请求用�
 
 ## embedded 模式
 
-高级部署可以让 dsh 管理 Python 侧车，运行精确版本 `aimlab-sag==0.1.1`。该模式只为已配置的 namespace 注册 `kg_search` 和 `kg_read`。
+高级部署可以让 dsh 管理 Python 侧车，运行精确版本 `aimlab-sag==0.1.2`。该模式只为已配置的 namespace 注册 `kg_search` 和 `kg_read`。
 
 参阅 [embedded 指南](../packages/dsh-kg/docs/embedded.md)，准备 Python 3.11+、uv、引擎环境和 namespace 配置。已有侧车升级时，重新运行 `setup-runtime.mjs`，将 `pythonCommand` 指向输出的解释器，沿用原来的 `DATA_DIR`、向量模型和维度。
 
@@ -230,7 +234,7 @@ dsh 会使用已注册的工具执行这些任务。删除文档时会请求用�
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.6.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。

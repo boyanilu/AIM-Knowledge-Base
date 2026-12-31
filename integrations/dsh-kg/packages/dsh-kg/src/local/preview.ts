@@ -160,14 +160,18 @@ export async function materializePreview(
   connection: LocalConnection, target: CitationTarget, view: View, directory: string, signal: AbortSignal,
   images: Map<string, string>,
 ) {
-  const { sourceId, chunkId, documentId, revision, filename } = target
+  const { sourceId, chunkId, documentId, revision, filename, pcdRow } = target
   const { apiUrl, accessToken } = connection.descriptor
   const route = chunkId
     ? `chunks/${encodeURIComponent(chunkId)}/preview`
     : `documents/${encodeURIComponent(documentId)}/citation-preview`
-  const url = new URL(`${apiUrl}/sources/${encodeURIComponent(sourceId)}/${route}`)
-  url.searchParams.set('revision', revision)
-  url.searchParams.set('view', view === 'source' ? 'markdown' : view)
+  const url = pcdRow
+    ? new URL(`${apiUrl}/manufacturing/pcd/${encodeURIComponent(sourceId)}/${encodeURIComponent(revision)}/rows/${pcdRow}/preview`)
+    : new URL(`${apiUrl}/sources/${encodeURIComponent(sourceId)}/${route}`)
+  if (!pcdRow) {
+    url.searchParams.set('revision', revision)
+    url.searchParams.set('view', view === 'source' ? 'markdown' : view)
+  }
   // Even a warm preview must pass the current visibility and revision checks.
   const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` }, redirect: 'error', signal })
   if (!response.ok) {
@@ -181,6 +185,15 @@ export async function materializePreview(
     if (error instanceof KgApiError && error.status === 413) throw new PreviewFailure(413, '文件超过 32 MiB 预览上限。')
     throw error
   })
+  if (pcdRow) {
+    if (contentType !== 'image/png' || !bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
+      throw new PreviewFailure(415, '工况原页格式无效。')
+    }
+    const path = join(directory, `${safeName(filename)}-p1-row${pcdRow}.png`)
+    await cacheFile(path, bytes)
+    await utimes(directory, new Date(), new Date())
+    return { path, documentId, revision, filename }
+  }
   const suffix = { markdown: '.aim.md', source: '.md.txt', original: '.original.md.txt', pdf: '.pdf' }[view]
   const path = join(directory, safeName(filename) + suffix)
   const metadata = { path, documentId, revision, filename }

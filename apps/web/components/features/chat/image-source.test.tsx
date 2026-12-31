@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DetailPanelOutlet, DetailPanelProvider } from "@/components/features/detail-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
+import { notifyDocumentChanged } from "@/lib/document-events";
 import { isPublishedAssetUrl } from "@/lib/image-source";
 import type { ConversationMessage } from "@/lib/conversation-runtime";
 import messages from "@/messages/zh-CN.json";
@@ -43,8 +44,8 @@ const scroll = vi.fn();
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
-function render(answer = message, sessionId = "session") {
-  state.messages = [answer];
+function render(answer = message, sessionId = "session", additional: ConversationMessage[] = []) {
+  state.messages = [answer, ...additional];
   return React.act(async () => root.render(
     <NextIntlClientProvider locale="zh-CN" timeZone="UTC" messages={messages}>
       <TooltipProvider>
@@ -74,8 +75,96 @@ afterEach(async () => {
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   if (originalScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScroll);
   else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+});
+
+const pcdAnswer: ConversationMessage = {
+  ...message,
+  content: "| 工况 | 原页 |\n| --- | --- |\n| 4 | [9] |\n| 5 | [10] |",
+  citations: [4, 5].map((row) => ({
+    n: row + 5, source_id: "s", chunk_id: null, heading: `PCD-T1-FX5-B · 第 1 页 · 工况 ${row}`, score: 0,
+    snippet: `(${row}) FX5 3.4`,
+    pcd: { index_id: "sheet", code: "PCD-T1-FX5-B", filename: "sheet.pdf", page: 1, row_no: row },
+  })),
+};
+
+async function pcdTab(label: string) {
+  const tab = Array.from(container.querySelectorAll<HTMLButtonElement>("aside [role=tab]"))
+    .find((button) => button.textContent === label)!;
+  await React.act(async () => tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
+}
+
+it("opens a saved PCD link in the detail panel and reads the same row's PDF and Markdown", async () => {
+  vi.stubEnv("NEXT_PUBLIC_AIM_PCD", "1");
+  const preview = vi.spyOn(api, "pcdPage").mockResolvedValue(new Blob(["page"]));
+  const fetchFile = vi.fn().mockResolvedValueOnce(new Response("%PDF-", { headers: { "Content-Type": "application/pdf" } }))
+    .mockResolvedValueOnce(new Response("## 已发布的解析稿\n\n| 行 | 型号 | 实测值 |\n|---|---|---|\n| (4) | FX5 | 3.8 |\n| （4） | FX5 | 3.4 |"));
+  vi.stubGlobal("fetch", fetchFile);
+  await render(pcdAnswer);
+  expect(preview).not.toHaveBeenCalled();
+  const link = container.querySelector<HTMLButtonElement>("td button")!;
+  expect(link.textContent).toBe("原页 [9]");
+  await React.act(async () => link.click());
+  expect(preview).toHaveBeenCalledWith("s", "sheet", 4, expect.any(AbortSignal));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  const panel = container.querySelector("aside")!;
+  expect(panel.textContent).toContain("第 1 页 · 第 4 行");
+  expect(panel.querySelector("img")?.src).toBe("blob:image");
+  expect(fetchFile).not.toHaveBeenCalled();
+  await React.act(async () => Array.from(panel.querySelectorAll("button"))
+    .find((button) => button.textContent === messages.Pcd.fullPdf)!.click());
+  expect(fetchFile.mock.calls[0][0]).toMatch(/\/s\/sheet\/rows\/4\/document\/pdf$/);
+  expect(panel.querySelector("iframe")?.title).toBe("sheet.pdf");
+  await pcdTab("Markdown");
+  expect(fetchFile.mock.calls[1][0]).toMatch(/\/s\/sheet\/rows\/4\/document\/markdown$/);
+  expect(panel.querySelectorAll("tr[data-pcd-match]")).toHaveLength(1);
+  expect(panel.querySelector("tr[data-pcd-match] td:last-child")?.textContent).toBe("3.4");
+  await React.act(async () => link.click());
+  expect(container.querySelector("aside")).toBeNull();
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+});
+
+it("switches rows in place and never shows the old page for a stale PCD source-list link", async () => {
+  vi.stubEnv("NEXT_PUBLIC_AIM_PCD", "1");
+  const preview = vi.spyOn(api, "pcdPage")
+    .mockResolvedValueOnce(new Blob(["page"]))
+    .mockRejectedValueOnce(new Error("replaced index"));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("new publication", { status: 409 })));
+  await render(pcdAnswer);
+  await React.act(async () => container.querySelector<HTMLButtonElement>("td button")!.click());
+  await React.act(async () => container.querySelector<HTMLButtonElement>("button[aria-expanded=false]")!.click());
+  const links = container.querySelectorAll<HTMLButtonElement>("article button");
+  await React.act(async () => links[1].click());
+  expect(preview).toHaveBeenLastCalledWith("s", "sheet", 5, expect.any(AbortSignal));
+  const panel = container.querySelector("aside")!;
+  expect(panel.textContent).toContain("第 1 页 · 第 5 行");
+  expect(panel.querySelector("img")).toBeNull();
+  expect(panel.querySelector('[role="alert"]')?.textContent).toBe(messages.Pcd.unavailable);
+  await pcdTab("Markdown");
+  expect(panel.textContent).toContain(messages.Pcd.unavailable);
+  expect(panel.textContent).not.toContain("new publication");
+});
+
+it("does not mark ambiguous rows or substitute the saved excerpt for missing Markdown", async () => {
+  vi.stubEnv("NEXT_PUBLIC_AIM_PCD", "1");
+  vi.spyOn(api, "pcdPage").mockResolvedValue(new Blob(["page"]));
+  const table = "| 行 | 型号 | 实测值 |\n|---|---|---|\n| (4) | FX5 | 3.4 |";
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(new Response(table + "\n\n" + table))
+    .mockResolvedValueOnce(new Response("")));
+  await render(pcdAnswer);
+  const links = container.querySelectorAll<HTMLButtonElement>("td button");
+  await React.act(async () => links[0].click());
+  await pcdTab("Markdown");
+  expect(container.querySelectorAll("aside tbody tr")).toHaveLength(2);
+  expect(container.querySelector("aside [data-pcd-match]")).toBeNull();
+  await React.act(async () => links[1].click());
+  await pcdTab("Markdown");
+  const active = container.querySelector("aside [role=tabpanel][data-state=active]");
+  expect(active?.textContent).toContain(messages.DetailPanel.parsed.empty);
+  expect(active?.textContent).not.toContain("FX5");
 });
 
 describe("saved text citations", () => {
@@ -123,6 +212,70 @@ describe("saved text citations", () => {
     await React.act(async () => actions[1].click());
     expect(container.querySelector("aside blockquote")?.textContent).toBe("另一条摘录");
     expect(container.querySelector("aside h3")?.textContent).toBe("历史摘录 [10]");
+  });
+
+  it.each([
+    ["  **维护记录** ", "# 维护记录", "维护记录"],
+    ["  **维护记录** ", "第 2 节", "维护记录 · 第 2 节"],
+  ])("deduplicates cleaned excerpt labels for %s and %s", async (source_name, heading, expected) => {
+    vi.stubGlobal("fetch", async () => missing());
+    await render({ ...answer, citations: [{ ...citation, source_name, heading }] });
+    await click(".answer-prose button");
+    const panel = container.querySelector("aside")!;
+    expect(panel.querySelector("blockquote")?.previousElementSibling?.textContent).toBe(expected);
+    expect(panel.querySelector("blockquote")?.textContent).toBe(citation.snippet);
+  });
+
+  it("keeps the reader across answers and refreshes it when the document changes", async () => {
+    const other = {
+      ...answer, id: "other", content: "另见 [9]",
+      citations: [{ ...citation, heading: "旧标题", snippet: "另一条摘录", event_refs: [] }],
+    };
+    const original = (revision: string) => Response.json({
+      content: `**完整原文 ${revision}**`, heading: "当前标题", source_name: "文档",
+      formulas: { revision, labels: ["a", "b"] },
+    });
+    const read = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(original("v1"))
+      .mockResolvedValueOnce(original("v1"))
+      .mockResolvedValueOnce(original("v2"))
+      .mockResolvedValueOnce(missing());
+    vi.stubGlobal("fetch", read);
+    const crop = vi.spyOn(api, "getFormulaImage").mockImplementation(() => new Promise(() => {}));
+    await render(answer, "session", [other]);
+    const buttons = container.querySelectorAll<HTMLButtonElement>(".answer-prose button");
+    await React.act(async () => buttons[0].click());
+    await click(`aside button[aria-label="${messages.DetailPanel.renderMode.raw}"]`);
+    const reader = container.querySelector("aside pre")!;
+    const picker = container.querySelector<HTMLSelectElement>("aside select")!;
+    await React.act(async () => {
+      picker.value = "2";
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click("aside button[aria-expanded=false]");
+    expect(crop).toHaveBeenCalledWith("s", "b", 2, "v1", expect.any(AbortSignal));
+    await React.act(async () => buttons[1].click());
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("aside .skeleton")).toBeNull();
+    expect(container.querySelector("aside pre")).toBe(reader);
+    expect(container.querySelector("aside select")).toBe(picker);
+    expect(picker.value).toBe("2");
+    expect(container.querySelector("aside button[aria-expanded=true]")).not.toBeNull();
+    expect(container.querySelector("aside")?.textContent).not.toContain("事件摘要");
+    expect(crop.mock.calls[0][4].aborted).toBe(false);
+    await React.act(async () => notifyDocumentChanged("other", "d"));
+    expect(read).toHaveBeenCalledTimes(1);
+    await React.act(async () => notifyDocumentChanged("s", "unrelated"));
+    expect(container.querySelector("aside select")).toBe(picker);
+    expect(crop.mock.calls[0][4].aborted).toBe(false);
+    await React.act(async () => notifyDocumentChanged("s", "d"));
+    expect(container.querySelector("aside")?.textContent).toContain("完整原文 v2");
+    expect(container.querySelector<HTMLSelectElement>("aside select")?.value).toBe("1");
+    expect(crop.mock.calls[0][4].aborted).toBe(true);
+    await React.act(async () => notifyDocumentChanged("s", "d"));
+    expect(container.querySelector("aside blockquote")?.textContent).toBe("另一条摘录");
+    await React.act(async () => buttons[1].click());
+    expect(container.querySelector("aside")).toBeNull();
   });
 
   it.each([200, 404])("keeps the open %s result across a history reload without fetching again", async (status) => {
@@ -245,6 +398,24 @@ describe("published image citations in saved answers", () => {
     expect(container.querySelector("aside")?.textContent).toContain(messages.DetailPanel.chunk.imageExpired);
     expect(container.querySelector("aside blockquote")).toBeNull();
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("highlights only the image resolved by the server after a snapshot restore", async () => {
+    const resolved = first.replace("=p", "=restored");
+    vi.stubGlobal("fetch", async (path: string) => {
+      const url = new URL(path, "http://localhost");
+      if (!url.pathname.endsWith("/sources/s/chunks/b")) return new Response("image");
+      expect(url.searchParams.get("image_url")).toBe(first);
+      return Response.json({
+        content: `![旧](${first})\n\n![已恢复](${resolved})`, image_url: resolved,
+        heading: "原文", source_name: "文档",
+      });
+    });
+    await render({ ...message, content: `[查看图源](${first}#source)` });
+    await React.act(async () => container.querySelector<HTMLButtonElement>(".answer-prose button")!.click());
+    const targets = container.querySelectorAll("aside img[data-image-target]");
+    expect(targets).toHaveLength(1);
+    expect(targets[0].getAttribute("alt")).toBe("已恢复");
   });
 
   it("keeps a single source action per URL when explicit links and embeds are repeated", async () => {

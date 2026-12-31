@@ -50,8 +50,12 @@ jobs:
         working-directory: .
         run: node --test scripts/tests/edition.test.mjs
       - run: npm ci
-      - name: 安装桌面回归测试所需 Web 依赖
-        run: npm ci --prefix ../web
+      - name: 安装并检查桌面回归测试所需的 Web 依赖（npm 11）
+        working-directory: apps/web
+        run: |
+          npm --version | grep '^11\.'
+          npm ci
+          npm ls @swc/helpers --all
       - name: 验证 Windows Desktop 模式的模型设置和 MinerU 提示
         working-directory: apps/web
         env:
@@ -191,8 +195,11 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
-      - name: 安装依赖
-        run: npm ci
+      - name: 安装并检查 Web 依赖（npm 10）
+        run: |
+          npm --version | grep '^10\.'
+          npm ci
+          npm ls @swc/helpers --all
       - name: 类型检查
         run: npx tsc --noEmit
       - name: Lint（ESLint）

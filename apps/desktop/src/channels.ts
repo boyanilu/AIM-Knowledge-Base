@@ -8,6 +8,10 @@ export const DESKTOP_CHANNELS = {
   diagnosticsInfo: "desktop:diagnostics-info",
 } as const;
 
+export type InstallResult =
+  | { started: true }
+  | { started: false; reason: "cancelled" | "unavailable" | "failed" };
+
 export type UpdateState =
   | { status: "idle" }
   | { status: "checking" }

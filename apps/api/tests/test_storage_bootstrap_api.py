@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import zipfile
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -15,6 +17,8 @@ from sag_api.core.config import Settings
 from sag_api.db.base import Base
 from sag_api.db.models import User
 from sag_api.main import create_app
+from sag_api.sag.adapters import initialize_workspace
+from sag_api.sag.config_builder import build_engine_config
 from sag_api.upgrades.contracts import StorageBootstrapPhase, StorageChoice
 from sag_api.upgrades.coordinator import StorageBootstrapCoordinator
 from sag_api.upgrades.state import BootstrapState, BootstrapStateStore
@@ -104,6 +108,48 @@ async def test_malformed_bootstrap_journal_keeps_liveness_and_is_preserved(
             assert journal.read_text(encoding="utf-8") == payload
     finally:
         await db_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_readiness_checks_the_engine_contract_without_repairing_the_database(tmp_path: Path) -> None:
+    settings = Settings(data_dir=str(tmp_path / "engine"), embedding_dimensions=12, _env_file=None)
+    config = build_engine_config(settings)
+    await initialize_workspace(config)
+    coordinator = StorageBootstrapCoordinator(settings, None)
+    assert (await coordinator.inspect()).runtime_ready
+    path = Path(settings.data_dir) / "sag.db"
+
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("UPDATE sag_schema_meta SET schema_version=schema_version-1 WHERE id=1")
+        db.commit()
+        # Active WAL readers can update the transient shared-memory read marks.
+        durable = [path, *path.parent.glob("sag.db-wal")]
+        before = [item.read_bytes() for item in durable]
+        failed = await coordinator.inspect()
+        assert not failed.runtime_ready and "schema_version" in failed.error
+        assert [item.read_bytes() for item in durable] == before
+    closed = _fingerprint(path.parent)
+    assert not (await coordinator.inspect()).runtime_ready
+    assert _fingerprint(path.parent) == closed
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("UPDATE sag_schema_meta SET schema_version=schema_version+1 WHERE id=1")
+        db.execute("ALTER TABLE article RENAME COLUMN title TO old_title")
+        db.commit()
+        assert not (await coordinator.inspect()).runtime_ready
+        db.execute("ALTER TABLE article RENAME COLUMN old_title TO title")
+        db.commit()
+
+    wrong_width = settings.model_copy(update={"embedding_dimensions": 6})
+    repair = StorageBootstrapCoordinator(wrong_width, None)
+    assert (await repair.inspect()).runtime_ready and not repair.vector_indexes_ready
+    wrong_width.embedding_dimensions = 12
+    assert repair.vector_indexes_ready
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("DROP TABLE sag_search_session")
+    (path.parent / "lancedb").rename(path.parent / "old-vectors")
+    assert (await coordinator.inspect()).runtime_ready
+    await initialize_workspace(config)
+    assert (await coordinator.inspect()).runtime_ready and coordinator.vector_indexes_ready
 
 
 @pytest.mark.asyncio

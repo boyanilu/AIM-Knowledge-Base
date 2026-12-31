@@ -3,6 +3,9 @@ name: dsh-kg CI
 on:
   pull_request:
     paths:
+      - editions/**
+      - skills/kg-knowledge-qa/**
+      - scripts/edition-profile.cjs
       - integrations/dsh-brand/**
       - integrations/dsh-kg/**
       - integrations/dsh-no-web-search-preset/**
@@ -12,6 +15,9 @@ on:
   push:
     branches: [main, dev]
     paths:
+      - editions/**
+      - skills/kg-knowledge-qa/**
+      - scripts/edition-profile.cjs
       - integrations/dsh-brand/**
       - integrations/dsh-kg/**
       - integrations/dsh-no-web-search-preset/**
@@ -30,7 +36,7 @@ concurrency:
 
 jobs:
   verify:
-    name: DSH integrations and aimlab-sag 0.1.1
+    name: DSH integrations and aimlab-sag 0.1.2
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:

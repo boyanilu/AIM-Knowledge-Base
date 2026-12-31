@@ -1,6 +1,7 @@
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import { SessionLogOffset, type UserMessage } from '@deepseek-ai/dsh-session'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { MAX_QUERY_CHARS } from '../runtime/protocol.js'
 import { localInputError } from './local.js'
 
 export type SearchImageStore = Pick<AttachmentStore, 'imageLimits' | 'readImage'>
@@ -39,7 +40,7 @@ export async function currentImageQuery(index: number, exec: ToolRunContext, sto
   const image = message.content.filter(block => block.type === 'image')[index - 1]
   if (!image) localInputError('kg_search image_index does not identify an image in the current user message')
   const query = message.content.filter(block => block.type === 'text').map(block => block.text).join('').trim()
-  if ([...query].length > 4000) localInputError('kg_search requires a user question of at most 4,000 characters')
+  if ([...query].length > MAX_QUERY_CHARS) localInputError('kg_search requires a user question of at most 4,000 characters')
   const ref = image.attachment
   if (!store.imageLimits.mediaTypes.includes(ref.mediaType)) localInputError('kg_search requires a supported image format')
   if (ref.width * ref.height > Math.min(8 * 1024 * 1024, store.imageLimits.maxImagePixels)) {

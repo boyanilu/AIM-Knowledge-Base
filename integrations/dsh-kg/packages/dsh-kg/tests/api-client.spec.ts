@@ -85,6 +85,28 @@ describe('KgApiClient', () => {
     })
   })
 
+  it.each(['', '/team', '/sources/team'])('keeps the configured proxy prefix "%s" from search through image download', async prefix => {
+    const apiUrl = `https://kb.example${prefix}/api/v1`
+    const route = '/sources/A/assets/p.assets/images/a.png?publication=P'
+    const fetch = vi.fn<typeof globalThis.fetch>(async input => {
+      if (String(input).endsWith('/search')) return json({
+        query: 'q', summary: '', stats: {}, sections: [],
+        images: [{ id: 'img-1', source_id: 'A', source_name: 'Notes', document_id: 'doc-1',
+          image_url: '/api/v1' + route, caption: 'Sample', heading: 'Image', score: 1 }],
+      })
+      return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { 'Content-Type': 'image/png' } })
+    })
+    const client = new KgApiClient({ ...descriptor, apiUrl }, fetch)
+    const signal = new AbortController().signal
+    const result = await client.search({ query: 'q' }, signal)
+    expect(result.images[0]!.imageUrl).toBe(apiUrl + route)
+    for (const path of [result.images[0]!.imageUrl, '/api/v1' + route, route.slice(1)]) {
+      const image = await client.downloadImage(path, signal, 1024)
+      expect(image.imageUrl).toBe(apiUrl + route)
+      expect(fetch.mock.calls.at(-1)![0]).toBe(apiUrl + route)
+    }
+  })
+
   it('downloads a bounded KG image with the connector credential', async () => {
     const bytes = new Uint8Array([137, 80, 78, 71])
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(bytes, {

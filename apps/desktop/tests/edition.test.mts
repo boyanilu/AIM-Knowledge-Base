@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 import { createEditionDirectory, desktopEdition, developmentRoot, runtimeEnvironment, verifyEdition } from "../src/edition.ts";
 import { editionProfileEnvironment, editionStorage } from "../src/runtime-policy.ts";
@@ -21,11 +22,51 @@ function fixture(t: TestContext) {
   return dir;
 }
 
-function builder(id: string, more = {}) {
+function builder(id?: string, more = {}) {
+  const selection = id ? env(id) : {};
   return spawnSync(process.execPath, ["-e", "console.log(JSON.stringify(require('./electron-builder.config.cjs')))"], {
-    cwd: desktop, encoding: "utf8", env: { ...runtimeEnvironment(desktopEdition(false, "", undefined, env(id))), ...env(id), ...more },
+    cwd: desktop, encoding: "utf8", env: { ...runtimeEnvironment(desktopEdition(false, "", undefined, selection)), ...selection, ...more },
   });
 }
+
+test("local pages use drive and UNC icons, with the packaged default when absent", () => {
+  const script = readFileSync(path.join(desktop, "assets", "brand.js"), "utf8");
+  const source = (image: string, localOnly = true) => {
+    const icon = { src: "" };
+    runInNewContext(script, {
+      URL, URLSearchParams, location: { search: new URLSearchParams({ icon: image, localOnly: localOnly ? "1" : "0" }).toString() },
+      document: { body: { classList: { toggle() {} } }, getElementById: () => icon },
+    });
+    return icon.src;
+  };
+  for (const image of ["file:///C:/AIM%20app/icon.png", "file://server/share/AIM%20app/icon.png"]) {
+    assert.equal(source(image), image);
+  }
+  assert.equal(source(""), "./wordmark.png");
+  assert.equal(source("https://example.invalid/icon.png"), "./wordmark.png");
+  assert.equal(source("", false), "./aim.png");
+});
+
+test("the public desktop uses the default brand without changing the original installation", () => {
+  const result = builder(undefined, { SAG_UPDATE_GITHUB_REPOSITORY: "boyanilu/AIM-Knowledge-Base" });
+  assert.equal(result.status, 0, result.stderr);
+  const config = JSON.parse(result.stdout);
+  const { web } = JSON.parse(readFileSync(profile("default"), "utf8"));
+  assert.equal(config.extraMetadata.description, web);
+  assert.equal(config.nsis.shortcutName, web);
+  assert.equal(config.win.icon, "assets/aim.png");
+  assert.equal(config.extraMetadata.aimEdition, undefined);
+  assert.ok(!config.files.some((file: string) => /wordmark|shanghuo|beihang/i.test(file)));
+  assert.ok(!config.extraResources.some((item: { to: string }) => item.to.startsWith("editions/")));
+  assert.equal(config.publish.url, "https://github.com/boyanilu/AIM-Knowledge-Base/releases/download/desktop-manual-updates");
+  if (process.platform === "win32") {
+    assert.equal(config.productName, web);
+    assert.equal(config.appId, "io.github.boyanilu.aimkb");
+    assert.equal(config.win.executableName, "AIM Knowledge Base");
+    assert.equal(config.extraMetadata.productName, "AIM Knowledge Base");
+    assert.equal(config.extraMetadata.name, "aim-knowledge-base-desktop");
+  }
+});
 
 test("customer builds have different installer identities and contain only their own selected profile", () => {
   const a = JSON.parse(builder("a").stdout);
@@ -40,7 +81,8 @@ test("customer builds have different installer identities and contain only their
     assert.equal(config.mac.icon, config.win.icon);
     assert.ok(config.files.includes(config.win.icon));
     const hasBrand = existsSync(path.join(path.dirname(profile(id)), "icon.png"));
-    assert.equal(config.files.includes("assets/shanghuo.png"), !hasBrand);
+    assert.equal(config.files.includes("assets/wordmark.png"), !hasBrand);
+    assert.equal(config.files.includes("assets/wordmark-background.svg"), !hasBrand);
   }
   assert.notEqual(a.win.artifactName, b.win.artifactName);
   assert.notEqual(a.directories.output, b.directories.output);
@@ -126,6 +168,51 @@ test("development requires the matching owner, loopback API and Web, and a local
   assert.throws(() => local.activate(remote.id));
   assert.throws(() => local.save({ name: "Remote", webUrl: "https://other.invalid", deployment: "standard" }));
   assert.equal(saved.read().activeId, remote.id);
+});
+
+test("a file occupying the edition directory or an ancestor is identified and preserved", t => {
+  const occupied = path.join(fixture(t), "data");
+  writeFileSync(occupied, "preserve");
+  for (const target of [occupied, path.join(occupied, "b", "engine")]) {
+    assert.throws(() => createEditionDirectory(target), (error: Error) =>
+      error.message.includes("被文件占用") && error.message.includes(occupied));
+  }
+  assert.equal(readFileSync(occupied, "utf8"), "preserve");
+});
+
+test("edition probes retry a dropped connection, but not a bad response or a cancellation", async t => {
+  const edition = desktopEdition(false, "", undefined, env("b"))!;
+  const file = path.join(fixture(t), "connection.json");
+  const url = "http://127.0.0.1:8000";
+  writeFileSync(file, JSON.stringify({ apiUrl: url + "/api/v1", instanceId: "selected" }));
+  const abort = new AbortController();
+  const check = () => verifyEdition(url, edition, file, abort.signal);
+  const unavailable = new Response("unavailable", { status: 503 });
+  const health = { status: "ok", edition: "b", features: ["pcd"], instanceId: "selected" };
+  const replies = [Response.json(health), unavailable, new Response("<html>"), Response.json({ ...health, edition: "a" })];
+  let attempts = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (++attempts === 1) throw new TypeError("connection reset");
+    if (replies.length) return replies.shift()!;
+    abort.abort(new Error("cancelled"));
+    throw abort.signal.reason;
+  });
+  await check();
+  assert.equal(attempts, 2);
+  await assert.rejects(check(), /HTTP 503/);
+  assert.equal(unavailable.bodyUsed, true);
+  await assert.rejects(check(), /响应格式异常/);
+  await assert.rejects(check(), /版本或功能.*不匹配/);
+  await assert.rejects(check(), /cancelled/);
+  assert.equal(attempts, 6);
+});
+
+test("a persistently unreachable edition fails with a bounded, localized diagnostic", async t => {
+  const edition = desktopEdition(false, "", undefined, env("b"))!;
+  const probe = t.mock.method(globalThis, "fetch", async () => { throw new TypeError("fetch failed"); });
+  await assert.rejects(verifyEdition("http://127.0.0.1:8000", edition, undefined, new AbortController().signal),
+    /无法连接本机服务核验版本/);
+  assert.equal(probe.mock.callCount(), 3);
 });
 
 test("desktop verifies edition and features before opening a local session", async t => {

@@ -224,6 +224,41 @@ async def test_missing_vectors_require_rebuild_and_incomplete_graph_is_rejected(
     await verify_partition(manager, source, target, {mapping["new"]: (1, 2), mapping["legacy"]: (1, 0)})
 
 
+async def test_legacy_snapshot_regenerates_invalid_vectors_without_touching_valid_peers(
+    tmp_path, manager, monkeypatch,
+):
+    import sqlite3
+    from contextlib import closing
+
+    source, docs, sessions, vector = await _graph(manager)
+    original = source.sag_source_config_id
+    await rebuild_vectors(
+        original, {}, session_factory=sessions, vector_store=vector, embedding_client=_OfflineEmbedding(),
+    )
+    assert await capture(manager, source, docs, tmp_path, include_vectors=True)
+    # Old archives could store zero, non-finite and truncated vectors.
+    with closing(sqlite3.connect(tmp_path / "graph.sqlite3")) as connection, connection:
+        connection.executemany(
+            "UPDATE vectors SET data=? WHERE role=? AND id=?",
+            [
+                (bytes(4 * len(_VECTOR)), "chunk.content", "c-current"),
+                (b"\xff" * (4 * len(_VECTOR)), "chunk.heading", "c-legacy"),
+                (b"short", "entity.name", "entity"),
+            ],
+        )
+    regenerated = []
+
+    async def generate(texts):
+        regenerated.extend(texts)
+        return [_VECTOR for _ in texts]
+
+    monkeypatch.setattr(await manager.get_sag_embedding(original, source), "batch_generate", generate)
+    target = uuid4().hex
+    mapping = await materialize(manager, source, tmp_path, target, reuse_vectors=True)
+    assert sorted(regenerated) == ["Name", "content-current", "legacy"]
+    await verify_partition(manager, source, target, {mapping["new"]: (1, 2), mapping["legacy"]: (1, 0)})
+
+
 async def test_managed_version_delete_needs_no_second_sweep(manager, monkeypatch):
     from unittest.mock import AsyncMock
 

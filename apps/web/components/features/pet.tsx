@@ -200,6 +200,7 @@ interface PetRoamPath {
 export function PetWithPreference(props: Omit<PetProps, "visible">) {
   const { appMode } = useApp();
   const [presence, setPresence] = usePetPresence();
+  if (presence === "hidden") return null;
   const visible = shouldShowPet(appMode, presence);
   return <Pet {...props} visible={visible} onHide={() => setPresence("hidden")} />;
 }
@@ -375,10 +376,9 @@ export function Pet({
 
   React.useEffect(() => {
     if (appMode === "explore") {
-      // Exploration owns the canvas. Keep the mini workspace out of the way
-      // until the user explicitly opens it or asks to inspect a node.
+      // A toolbar action can open a specific panel in the same render as
+      // entering exploration. Normal entry already starts with it closed.
       exploreSourceRef.current = null;
-      setOpen(false);
       setTransientDetailPreview(false);
       setPetOverlay("none");
       return;
@@ -867,14 +867,27 @@ export function Pet({
     window.localStorage.setItem("sag:pet-pos", JSON.stringify(next));
   }
 
-  function openMiniWorkspace(section: WorkspaceSection) {
+  const openMiniWorkspace = React.useCallback((section: WorkspaceSection) => {
     setCurious(false);
     setPetOverlay("none");
     setMiniView("workspace");
     setTransientDetailPreview(false);
     setOpen(true);
     enterExploreMode(section);
-  }
+  }, [enterExploreMode]);
+
+  React.useEffect(() => {
+    if (ambient) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !(event.metaKey || event.ctrlKey)) return;
+      const key = event.key.toLowerCase();
+      if (key !== "k" && key !== "j") return;
+      event.preventDefault();
+      openMiniWorkspace(key === "k" ? "search" : "answer");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [ambient, openMiniWorkspace]);
 
   function openAssistantSettings() {
     setCurious(false);
@@ -1351,7 +1364,7 @@ export function Pet({
           <div
             className="sag-pet__actions sag-pet__actions--commands sag-pet__actions--collapsed"
             data-align={alignRight ? "right" : "left"}
-            data-visible={appMode === "normal" ? "false" : curious ? "true" : "false"}
+            data-visible={curious}
             data-pet-toolbar="true"
             data-visibility-policy={appMode === "normal" ? "hover-focus" : "contextual"}
             role="toolbar"
@@ -1415,7 +1428,7 @@ export function Pet({
               !ambient && "sag-pet__actions--commands",
             )}
             data-align={alignRight ? "right" : "left"}
-            data-visible={appMode === "normal" ? "false" : curious ? "true" : "false"}
+            data-visible={curious}
             data-pet-toolbar="true"
             data-visibility-policy={appMode === "normal" ? "hover-focus" : "contextual"}
             role="toolbar"

@@ -19,6 +19,7 @@ from .protocol import (
     SearchRequest,
     ShutdownRequest,
     error_response,
+    search_limits,
     success_response,
 )
 
@@ -106,6 +107,7 @@ class RuntimeServer:
                 "health": str(health_state),
                 "evidenceRead": True,
                 "namespaces": list(self._namespaces),
+                "searchLimits": search_limits(),
             }
         if isinstance(request, SearchRequest):
             return await self._search.search(request.params)

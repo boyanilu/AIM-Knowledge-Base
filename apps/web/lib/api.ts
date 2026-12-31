@@ -771,6 +771,7 @@ async function decideKnowledgeBundleImport(
       body: JSON.stringify({
         action: body.action === "create_new" ? "new" : "update",
         decision_token: current.decision_token,
+        ...(body.action === "overwrite" && body.target_source_ids ? { target_source_ids: body.target_source_ids } : {}),
         ...(body.reset_vectors ? { reset_vectors: true } : {}),
         ...(body.resume === false ? { resume: false } : {}),
       }),
@@ -1038,7 +1039,12 @@ export const api = {
         );
       };
       const fd = new FormData();
-      fd.append("file", file);
+      // Directory selections can otherwise put webkitRelativePath in the multipart filename.
+      if (file.webkitRelativePath) {
+        fd.append("file", file.slice(0, file.size, file.type), file.name);
+      } else {
+        fd.append("file", file);
+      }
       xhr.send(fd);
     }),
 
@@ -1188,17 +1194,21 @@ export const api = {
     request(`/api/v1/agents/${id}/threads/${tid}`, { method: "DELETE" }),
 
   // 搜索
-  indexPcd: (sourceId: string, afterId: string | null, signal?: AbortSignal) =>
+  indexPcd: (sourceId: string, afterId: string | null, signal?: AbortSignal, buildId?: string) =>
     pcdRequest<PcdIndexResponse>("index", {
-      method: "POST", body: JSON.stringify({ source_id: sourceId, after_id: afterId }), signal,
+      method: "POST", body: JSON.stringify({ source_id: sourceId, after_id: afterId, build_id: buildId }), signal,
     }),
   searchPcd: (body: PcdSearchRequest, signal?: AbortSignal) =>
     pcdRequest<PcdSearchResponse>("search", {
       method: "POST", body: JSON.stringify(body), signal,
     }),
-  pcdPage: (sourceId: string, indexId: string, signal?: AbortSignal) =>
+  pcdDocumentUrl: (sourceId: string, indexId: string, rowNo: number, view: "pdf" | "markdown") => {
+    if (process.env.NEXT_PUBLIC_AIM_PCD !== "1") throw new Error("Search feature unavailable in this edition");
+    return `${API_BASE}/api/v1/manufacturing/pcd/${encodeURIComponent(sourceId)}/${encodeURIComponent(indexId)}/rows/${rowNo}/document/${view}`;
+  },
+  pcdPage: (sourceId: string, indexId: string, rowNo: number, signal?: AbortSignal) =>
     pcdRequest<Blob>(
-      `${encodeURIComponent(sourceId)}/${encodeURIComponent(indexId)}/page`,
+      `${encodeURIComponent(sourceId)}/${encodeURIComponent(indexId)}/rows/${rowNo}/preview`,
       { responseType: "blob", signal, cache: "no-store", redirect: "error" },
     ),
   globalSearch: (b: GlobalSearchBody, signal?: AbortSignal) =>
@@ -1290,6 +1300,8 @@ export const api = {
   getChunk: (sourceId: string, chunkId: string, imageUrl?: string) =>
     request<{
       chunk_id: string;
+      /** Verified target in the active publication after a snapshot restore. */
+      image_url?: string | null;
       formulas?: { labels: string[]; revision: string };
       heading: string;
       content: string;
@@ -1366,6 +1378,19 @@ export const api = {
     );
   },
   attachmentUrl: (id: string) => `${API_BASE}/api/v1/attachments/${id}`,
+  async attachmentExists(id: string): Promise<boolean> {
+    try {
+      await request<Blob>(`/api/v1/attachments/${id}`, {
+        headers: { Range: "bytes=0-0" },
+        cache: "no-store",
+        responseType: "blob",
+      });
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return false;
+      throw error;
+    }
+  },
 
   // 信源即 MCP：外部宿主（Claude Desktop / Cursor）挂载信息
   sourceMcp: (sourceId: string) =>

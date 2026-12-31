@@ -11,7 +11,8 @@ import {
 } from "lucide-react";
 
 import { api, API_BASE, ApiError } from "@/lib/api";
-import { matchesEdition } from "@/lib/api-base";
+import { checkEdition } from "@/lib/api-base";
+import { SearchDraftContext, type SearchDraft } from "./search/search-draft";
 import { getToken, setToken, clearToken } from "@/lib/auth";
 import { createStorageBootstrapPoller } from "@/lib/storage-bootstrap";
 import type {
@@ -309,6 +310,9 @@ export function StorageBootstrapGate({ children }: { children: React.ReactNode }
   const [loginLoading, setLoginLoading] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const mountedRef = React.useRef(false);
+  const loadId = React.useRef(0);
+  const [verifying, setVerifying] = React.useState(false);
+  const searchDraft = React.useRef<SearchDraft | null>(null);
   const submittingRef = React.useRef(false);
 
   const loadStatus = React.useCallback(
@@ -329,33 +333,41 @@ export function StorageBootstrapGate({ children }: { children: React.ReactNode }
   );
 
   const load = React.useCallback(async () => {
+    const id = ++loadId.current;
+    const current = () => mountedRef.current && id === loadId.current;
     setErrorMessage(null);
     try {
       const edition = process.env.NEXT_PUBLIC_AIM_EDITION;
-      if (edition && !(await matchesEdition(API_BASE, edition))) {
-        if (mountedRef.current) {
-          // A language refresh may revalidate an already mounted workspace.
+      if (edition) {
+        setVerifying(true);
+        const result = await checkEdition(API_BASE, edition);
+        if (!current()) return;
+        if (result !== "match") {
           setStatus(null);
           setAuthenticated(false);
-          setErrorMessage(t("editionMismatch", { edition }));
+          setErrorMessage(result === "mismatch" ? t("editionMismatch", { edition }) : t("loadFailed"));
+          return;
         }
-        return;
       }
-      if (!mountedRef.current) return;
+      if (!current()) return;
       const nextStatus = await loadStatus(loadInitialStatus);
-      if (!mountedRef.current) return;
+      if (!current()) return;
       if (nextStatus.phase === "ready") {
         setStatus(nextStatus);
         return;
       }
       const nextAuthStatus = await api.authStatus();
-      if (!mountedRef.current) return;
+      if (!current()) return;
+      searchDraft.current = null;
       setStatus(nextStatus);
       setAuthStatus(nextAuthStatus);
     } catch (error) {
-      if (mountedRef.current) {
+      if (current()) {
+        setStatus(null);
         setErrorMessage(errorText(error, t("loadFailed")));
       }
+    } finally {
+      if (current()) setVerifying(false);
     }
   }, [loadStatus, t]);
 
@@ -517,7 +529,11 @@ export function StorageBootstrapGate({ children }: { children: React.ReactNode }
       onLogin={(event) => void handleLogin(event)}
       onRetry={() => void handleRetry()}
     >
-      {children}
+      <SearchDraftContext.Provider value={process.env.NEXT_PUBLIC_AIM_EDITION ? searchDraft : null}>
+        {process.env.NEXT_PUBLIC_AIM_EDITION
+          ? <div className="contents" inert={verifying}>{children}</div>
+          : children}
+      </SearchDraftContext.Provider>
     </StorageBootstrapGateView>
   );
 }

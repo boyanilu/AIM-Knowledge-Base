@@ -5,7 +5,7 @@ import type { KgImageHit } from '../local/api-client.js'
 import type { CitationFields, LinkCitation } from '../local/citations.js'
 import { presentSearchCall } from '../presentation.js'
 import type { KgRuntimeClient } from '../runtime/client.js'
-import type { SearchResult } from '../runtime/protocol.js'
+import { DEFAULT_SEARCH_LIMITS, MAX_QUERY_CHARS, type SearchResult } from '../runtime/protocol.js'
 import { localInputError, localOperation, requireToolCapability } from './local.js'
 import { CITATION_PROPERTIES, SEARCH_OUTPUT_SCHEMA, renderCitation, renderSearch } from './output.js'
 import { currentImageQuery, type SearchImageStore } from './search-image.js'
@@ -91,14 +91,15 @@ function searchResult(value: unknown): SearchOutput {
 }
 
 function createEmbeddedSearchTool(client: KgRuntimeClient, config: ResolvedEmbeddedConfig) {
+  const limits = client.searchLimits ?? DEFAULT_SEARCH_LIMITS
   const allowed = new Set<string>(config.namespaces.map(namespace => namespace.id))
   const labels = new Map(config.namespaces.map(namespace => [namespace.id, namespace.label]))
   return defineTool({
     name: 'kg_search',
     description: 'Search configured embedded KG namespaces for citable excerpts and their opaque evidence_ref values.',
     parameters: {
-      query: { type: 'string', required: true, description: 'Nonblank question, terms or identifier.' },
-      namespaces: { type: 'array', items: { type: 'string' }, description: 'Configured namespace IDs. Omit for all configured namespaces.' },
+      query: { type: 'string', required: true, description: `Nonblank question, terms or identifier. Up to ${limits.queryChars} characters.` },
+      namespaces: { type: 'array', items: { type: 'string' }, description: `Configured namespace IDs. Omit for all. Select at most ${limits.namespaces} per search.` },
       mode: { type: 'string', enum: ['fast', 'precise'], description: `Fast vector search or precise expansion. Backends without BM25, including plain pgvector, use vector search for both modes. Defaults to ${config.defaultMode}.` },
       limit: { type: 'integer', description: `Positive result count. Defaults to ${config.maxResults} and is capped there.` },
     },
@@ -108,8 +109,10 @@ function createEmbeddedSearchTool(client: KgRuntimeClient, config: ResolvedEmbed
     async execute(args, exec) {
       const query = args.query.trim()
       if (!query) throw new Error('kg_search query must not be empty')
+      if (Array.from(query).length > limits.queryChars) throw new Error(`Shorten the kg_search query to at most ${limits.queryChars} characters`)
       const namespaces = args.namespaces ?? config.namespaces.map(namespace => namespace.id)
       if (namespaces.length === 0 || namespaces.some(namespace => !allowed.has(namespace))) throw new Error('kg_search namespaces must be configured')
+      if (namespaces.length > limits.namespaces) throw new Error(`Select at most ${limits.namespaces} namespaces per kg_search request. Split a larger selection across searches.`)
       const requestedLimit = args.limit ?? config.maxResults
       if (!Number.isInteger(requestedLimit) || requestedLimit < 1) throw new Error('kg_search limit must be positive')
       return searchResult(await client.request('search', {
@@ -141,6 +144,7 @@ function createLocalSearchTool(manager: Pick<KgConnectionManager, 'ensureConnect
         requireToolCapability(connection, 'kg_search')
         const query = args.query?.trim() ?? ''
         if (!query && args.image_index === undefined) localInputError('kg_search requires a nonblank query or image_index')
+        if (args.image_index === undefined && Array.from(query).length > MAX_QUERY_CHARS) localInputError(`Shorten the kg_search query to at most ${MAX_QUERY_CHARS} characters`)
         if (args.image_index !== undefined && !connection.capabilities.capabilities.includes('knowledge.search.image')) {
           localInputError('This KG server does not support knowledge.search.image. Text search remains available.')
         }

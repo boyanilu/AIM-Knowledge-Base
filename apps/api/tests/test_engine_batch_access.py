@@ -38,6 +38,38 @@ async def test_empty_or_missing_publication_scope_skips_all_vector_channels(mana
     assert not manager._slots
 
 
+async def test_text_and_multimodal_batch_keep_sheet_coordinates_through_reranking(manager):
+    from sag_api.schemas.search import SectionOut
+    from sag_api.services.retrieval_service import rerank_sections
+
+    location = {
+        "sheet_name": "cost", "table_index": 0, "record_group_id": "g",
+        "cell_range": {"row_start": 2, "row_end": 5, "column_start": 2, "column_end": 6},
+    }
+    common = {"source_id": "book", "data_source_id": "catalog", "content": "windproof-60"}
+    rows = [
+        SimpleNamespace(id="a", score=1.0, payload={**common, "extra_data": {**location, "display_rows": []}}),
+        SimpleNamespace(id="b", score=0.8, payload=common),
+    ]
+    slot = _warm(manager, "catalog")
+    slot.engine.recall_vectors = AsyncMock(return_value=SimpleNamespace(content=rows, embedding_ms=1, search_ms=2))
+    targets, publications = [("catalog", None)], {"catalog": ("book",)}
+    text = await manager.search_many(
+        targets, "windproof-60", strategy="vector", top_k=2, source_ids_by_config=publications,
+    )
+    image = await manager.search_chunk_vectors_by_vector(
+        targets, [1.0] * 16, top_k=2, requested_sources=1, source_ids_by_config=publications,
+    )
+    assert [out.stats["chunk_recall"] for out in (text, image)] == ["batch-vector", "multimodal-vector"]
+    for result in (text, image):
+        table, legacy = result.sections
+        assert SectionOut(**table.model_dump()).metadata == location
+        assert legacy.metadata == {}
+    longer = table.model_copy(update={"content": "windproof-60 costs", "metadata": {}})
+    [merged] = rerank_sections("windproof-60", [table], lexical=[longer], limit=1).sections
+    assert merged.metadata == location and merged.content == longer.content
+
+
 async def test_cold_batch_opens_one_engine_and_reuses_it_without_aliasing(manager):
     async with asyncio.timeout(60):
         async with manager._access.read_batch({"z": None, "a": None}) as first:

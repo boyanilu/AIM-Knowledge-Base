@@ -12,6 +12,7 @@ from aimlab.sag.exceptions import AIAuthError, AIInvalidRequestError, AITransien
 from sag_agent import ModelChunk, ToolCall
 from sag_api.core.db import SessionLocal
 from sag_api.db.models import Document
+from sag_api.parsing.formulas import display_formulas
 from sag_api.parsing.image_captions import FigureCaption, image_captions
 from sag_api.sag import RetrievedSection, SearchOutcome, image_vectors
 from sag_api.services import agent_service, chat_image_retrieval, image_evidence, image_identity
@@ -566,6 +567,43 @@ async def test_optional_channel_timeout_does_not_swallow_cancellation(monkeypatc
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+async def test_cached_figure_formula_ordinals_are_bound_to_the_displayed_excerpt(picture, monkeypatch):
+    from sag_api.services.citation_preview import FormulaImage
+
+    ctx, doc, hit = picture
+    ctx.original_query = "找图和原文"
+    monkeypatch.setattr(image_identity, "compare_image_pixels", AsyncMock(return_value=PixelMatches({hit})))
+    config = ctx.sources[0].sag_source_config_id
+    body = "$$x=1$$\n" + "正文" * 550 + f"\n{_IMAGE}\n图 1 分析\n$$y=2$$"
+    full = RetrievedSection(chunk_id="one", source_id=doc.sag_source_id, source_config_id=config, content=body)
+    lookup = _adapt_tool(builtin.SearchContextTool(), ctx, [])
+    builtin.retrieve_relevant_sections.return_value = SearchOutcome(query="完整", sections=[full])
+    first = await lookup.execute({"query": "完整"}, _RUNTIME)
+    assert display_formulas(first.content) == ["x=1", "y=2"]
+    builtin.retrieve_relevant_sections.return_value = SearchOutcome(query="补查", sections=[])
+    cached = await lookup.execute({"query": "补查"}, _RUNTIME)
+    assert cached.details["retrieval_stats"]["image_evidence_cache_hit"]
+    assert display_formulas(cached.content) == ["y=2"]
+
+    async def read(session, source, manager, chunk_id, index, *, publication):
+        assert publication == doc.sag_source_id and chunk_id == "one"
+        ocr = display_formulas(body)[index - 1]
+        return FormulaImage(ocr.encode(), "image/png", (source.id, publication, config, doc.id, None), ocr)
+
+    reader = AsyncMock(side_effect=read)
+    monkeypatch.setattr("sag_api.services.citation_preview.read_formula_image", reader)
+    tool = builtin.ReadFormulaImageTool()
+    cropped = await tool.invoke({"citation": 2, "formula_index": 1}, ctx)
+    assert cropped.data["formula_ocr"] == "y=2"
+    original = await tool.invoke({"citation": 1, "formula_index": 1}, ctx)
+    assert original.data["formula_ocr"] == "x=1"
+    again = await tool.invoke({"citation": 1, "formula_index": 2}, ctx)
+    assert "已读取的 [2] 第 1 个公式" in again.content
+    hidden = await tool.invoke({"citation": 2, "formula_index": 2}, ctx)
+    assert not hidden.data and reader.await_count == 2
+    assert set(ctx.formula_images) == {(2, 1), (1, 1)}
 
 
 async def test_figure_budget_preserves_order_duplicate_numbers_and_nearby_prose(picture):

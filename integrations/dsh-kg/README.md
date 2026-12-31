@@ -6,16 +6,16 @@ dsh-kg 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) �
 
 ## 安装和连接
 
-插件 `0.0.5` 已在 DeepSeek Harness `0.3.0-rc.4` 上验证。默认连接已运行的 KG，无需 Python。高级 embedded 模式使用 `aimlab-sag==0.1.1`。
+插件 `0.0.6` 已在 DeepSeek Harness `0.4.0-rc.2` 上验证。默认连接已运行的 KG，无需 Python。高级 embedded 模式使用 `aimlab-sag==0.1.2`。
 
-插件改名为 `@aimlab/dsh-kg`。已安装旧包的 Web 用户请先执行 `dsh plugin --profile web remove @aim-lab/dsh-kg`，再在原 profile 执行下方的 `add` 命令。保留原有 `DSH_HOME`，并同步更新自定义补丁中的包名。使用 embedded 模式时，请先[更新 Python 侧车](packages/dsh-kg/docs/embedded.md)，再重启 DSH。单独升级 DSH 宿主时，在 `>=0.3.0-rc.1 <1.0.0-0` 范围内（含预发布版）无需同步升级插件。
+已安装 `@aimlab/dsh-kg` 的用户可在原 profile 直接执行下方的 `add` 命令，保留原有 `DSH_HOME` 和已保存的连接。只有仍在使用旧包名 `@aim-lab/dsh-kg` 的 Web 用户需要先执行 `dsh plugin --profile web remove @aim-lab/dsh-kg`，并同步更新自定义补丁中的包名。使用 embedded 模式时，请先[更新 Python 侧车](packages/dsh-kg/docs/embedded.md)，再重启 DSH。插件支持 `>=0.3.0-rc.1 <1.0.0-0`（含预发布版）。
 
-先启动 KG，准备 Node.js 24.22.3 和 pnpm 11.7.0。如果尚未安装 dsh，可以运行 `npm install --global @deepseek-ai/dsh@0.3.0-rc.4`。
+先启动 KG，准备 Node.js 24.22.3 和 pnpm 11.7.0。如果尚未安装 dsh，可以运行 `npm install --global @deepseek-ai/dsh@0.4.0-rc.2`。
 
 从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `aimlab-dsh-kg-*.tgz`，在下载目录执行以下命令。请按实际文件名调整版本号。
 
 ```sh
-dsh plugin --profile web add ./aimlab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.6.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -45,15 +45,19 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 ```sh
 node scripts/edition.mjs dsh-kg b -- pcd --source-id SOURCE_ID --identifier PCD-T1-FX5-RI-07-001-B
 node scripts/edition.mjs dsh-kg b -- pcd --source-id SOURCE_ID --device R-020-L01 --layer-count 2 --entry-mm 1.8 --exit-mm 1.6
+node scripts/edition.mjs dsh-kg b -- pcd --source-id SOURCE_ID --device R-020-L01 --group-by row
+node scripts/edition.mjs dsh-kg b -- pcd --source-id SOURCE_ID --device R-020-L01 --group-by total_mm
 ```
 
-多次传入 `--source-id` 可限定多个信源。每次查询的全部条件须匹配同一工况行，默认每页 10 行。继续翻页时保留条件并使用结果的 `next_offset` 作为 `--offset`。请区分模拟资料、原件和待复核行，引用编号不能代替标准条款原文。常规问答仍使用 `kg_search`。
+多次传入 `--source-id` 可限定多个信源。全部条件须匹配同一工况行，默认每页 10 份文件，每份列出匹配的 `row_numbers`。明确查工况明细时用 `--group-by row`，查单项参数时按字段去重，例如 `--group-by total_mm`。翻页时保留条件和分组，使用 `next_offset` 作为 `--offset`。返回字段见 [PCD 精确检索](../../docs/pcd-search.md)。请区分模拟资料、原件和待复核行。查 CPS 条款时在指定标准信源中用 `kg_search` 和 `kg_read` 核对正文。
+
+在支持 PCD 工况预览的本地 AIM 中，DSH 对话里的 `kg_search_pcd` 为每项提供当前会话的 `citation_href`。文件链接指向首个匹配行，工况链接指向该行，参数链接指向一个实际出处。有坐标时会标出该行。若文档已重新发布或信源不可见，请重新查询。独立 CLI 输出保留文号、页码和行号，不生成会话链接。
 
 ## 安装问答 skill
 
-`skills/kg-knowledge-qa/` 是配套的问答 skill，约定检索范围、证据取舍、引用编号和图片处理方式，减少会话中的试探性检索。dsh 会扫描项目根目录的 `.dsh/skills/`、`~/.dsh/skills/`（或 `$DSH_HOME/skills/`）以及 `~/.agents/skills/`，每个 skill 使用 `<name>/SKILL.md` 形式。
+使用[按甲方构建的品牌包](../dsh-brand/README.md#按甲方加载问答技能)时，DSH 会自动注册该版本的 `kg-knowledge-qa`，无需手动复制。项目中的同名技能会优先加载。
 
-在仓库根目录安装到当前项目：
+单独使用知识库插件时，可在仓库根目录安装通用问答技能到当前项目，获得检索、引用和图片处理规则。
 
 ```sh
 mkdir -p .dsh/skills
@@ -81,7 +85,7 @@ cp -r skills/kg-knowledge-qa .dsh/skills/
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.5.tgz
+dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.6.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。
@@ -101,7 +105,7 @@ pnpm run check:pack
 
 `check:pack` 会自行构建、打包并在干净的 profile 中安装验证，日常验证无需另跑 `pack`。需要在 `artifacts/` 生成独立安装包或检查打包命令本身时，用 `pnpm run pack`。
 
-默认宿主是 PATH 中的 dsh，可用 `DSH_BIN` 指定。检查覆盖 CLI、Web 起停、错误配置拒绝和 Cordis 共享。Python 测试验证已安装的 0.1.1 引擎及 stdio 生命周期。
+默认宿主是 PATH 中的 dsh，可用 `DSH_BIN` 指定。检查覆盖 CLI、Web 起停、错误配置拒绝和 Cordis 共享。Python 测试验证已安装的 0.1.2 引擎及 stdio 生命周期。
 
 在完整仓库中，若要同时验证品牌插件和无联网搜索预设，先执行 `npm --prefix ../dsh-brand run pack`，再用 `pnpm run check:pack --with-web-integrations` 代替上面的单插件检查。详见[打包说明](docs/releasing.md#verify-and-pack)。
 

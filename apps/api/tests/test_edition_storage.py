@@ -125,10 +125,13 @@ async def _check_pcd(client, root: Path, source_id: str):
     async with engine.connect() as connection:
         tables = await connection.run_sync(lambda conn: inspect(conn).get_table_names())
     assert {t for t in tables if t.startswith("pcd_")} == (
-        {"pcd_indexes", "pcd_conditions", "pcd_references"} if enabled else set()
+        {"pcd_indexes", "pcd_conditions", "pcd_references", "pcd_index_progress"} if enabled else set()
     )
     paths = {p for p in app.openapi()["paths"] if p.startswith(f"/api/v1/{prefix}/")}
-    expected = {"index", "search", "{source_id}/{index_id}/page"} if enabled else set()
+    expected = {
+        "index", "search", "{source_id}/{index_id}/page", "{source_id}/{index_id}/rows/{row_no}/preview",
+        "{source_id}/{index_id}/rows/{row_no}/document/{view}",
+    } if enabled else set()
     assert paths == {f"/api/v1/{prefix}/{suffix}" for suffix in expected}
     connection = json.loads((root / "connection.json").read_text(encoding="utf-8"))
     headers = {"authorization": "Bearer " + connection["accessToken"]}
@@ -140,6 +143,14 @@ async def _check_pcd(client, root: Path, source_id: str):
     index = await client.post(f"{prefix}/index", json={"source_id": source_id}, headers=headers)
     page = await client.get(f"{prefix}/{source_id}/missing/page", headers=headers)
     assert index.status_code == page.status_code == (401 if enabled else 404)
+    row = f"{prefix}/{source_id}/missing/rows/1"
+    for view in ("pdf", "markdown"):
+        document = await client.get(f"{row}/document/{view}", headers=headers)
+        assert document.status_code == (401 if enabled else 404)
+    preview = f"{row}/preview"
+    assert (await client.get(preview, headers=headers)).status_code == 404
+    denied = await client.get(preview, headers={"authorization": "Bearer invalid"})
+    assert denied.status_code == (401 if enabled else 404)
     if enabled:
         assert (await client.post(f"{prefix}/search", headers=headers, json={})).status_code == 422
         assert (await client.post(f"{prefix}/search", json={})).status_code == 200
@@ -149,14 +160,14 @@ async def _check_pcd(client, root: Path, source_id: str):
         assert (await client.post(f"{prefix}/search", json=scope)).status_code == 200
         assert (await client.patch(f"sources/{source_id}", json={"hidden": False})).is_success
 
-    # A manufacturing number enables only local exact lookup on B. Neither edition
-    # should send that tool or its instructions on ordinary questions.
+    # A single keyword forces local exact lookup only on B, even without a code.
     app.state.llm = llm = ToolSchemaLLM()
     agent = (await client.get("agents/default")).json()
     assert agent["name"] == settings.edition.web
     for query, exact in (
-        ("根据知识库解释钻铆时如何避免 2024-T3 材料腐蚀", False),
-        ("查 PCD 设备 R-020-L01", enabled),
+        ("根据知识库解释如何避免 2024-T3 材料腐蚀", False),
+        ("查设备 R-020-L01", enabled),
+        ("有哪些工况？", enabled),
     ):
         base = f"agents/{agent['id']}/threads"
         thread = (await client.post(base, json={})).json()
@@ -191,7 +202,7 @@ async def _check_pcd(client, root: Path, source_id: str):
         app.state.llm = SpeculativeLLM()
         thread = (await client.post(base, json={})).json()
         route = f"{base}/{thread['id']}"
-        reply = await client.post(f"{route}/ask", json={"query": "查 PCD 设备 R-020-L01", "source_ids": [source_id]})
+        reply = await client.post(f"{route}/ask", json={"query": "查设备 R-020-L01", "source_ids": [source_id]})
         assert reply.status_code == 200 and "请尝试第零行" not in reply.text
         messages = (await client.get(f"{route}/messages")).json()["items"]
         saved = next(row["content"] for row in messages if row["role"] == "assistant")

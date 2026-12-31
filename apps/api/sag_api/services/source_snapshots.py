@@ -15,7 +15,7 @@ from sag_api.core.errors import ConflictError, IncompleteImageIndexError, NotFou
 from sag_api.db.base import new_id
 from sag_api.db.models import Document, Job, SnapshotResource, Source, SourceSnapshot
 from sag_api.enums import DocumentStatus, JobStatus, JobType
-from sag_api.sag.octx_vector_protocol import configured_embedding_identity, vector_identities_compatible
+from sag_api.sag.octx_vector_protocol import configured_embedding_identity, shared_vector_identity
 from sag_api.schemas.source_snapshot import (
     SnapshotCreate,
     SnapshotDetail,
@@ -39,7 +39,7 @@ BUSY = "信源正在处理文档或执行其他操作，请稍后重试"
 
 def same_vector_space(identity: dict | None, current: dict | None) -> bool:
     return bool(
-        vector_identities_compatible(identity, current)
+        shared_vector_identity([identity, current])
         and identity.get("model_fingerprint")
         and identity["model_fingerprint"] == current.get("model_fingerprint")
     )

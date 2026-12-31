@@ -60,8 +60,11 @@ def test_octx_trace_is_bounded_and_sanitized():
 
 @pytest.mark.asyncio
 async def test_octx_diagnostic_snapshot_correlates_job_and_environment(
-    diagnostic_sessions,
+    diagnostic_sessions, monkeypatch,
 ):
+    import importlib.metadata
+
+    import sag_api
     from sag_api.db.models import Job, OctxTransfer
     from sag_api.enums import (
         JobStatus,
@@ -98,6 +101,16 @@ async def test_octx_diagnostic_snapshot_correlates_job_and_environment(
 
         snapshot = await build_octx_diagnostic_snapshot(session, transfer.id)
 
+        def missing_version(name):
+            raise importlib.metadata.PackageNotFoundError(name)
+
+        with monkeypatch.context() as missing:
+            missing.setattr(importlib.metadata, "version", missing_version)
+            fallback = await build_octx_diagnostic_snapshot(session, transfer.id)
+        assert fallback["environment"]["sag_version"] == "unknown"
+        assert fallback["environment"]["engine_version"] == "unknown"
+        assert fallback["environment"]["app_version"] == sag_api.__version__
+
     serialized = json.dumps(snapshot)
     assert snapshot["transfer"]["id"] == transfer.id
     assert snapshot["transfer"]["direction"] == "export"
@@ -107,6 +120,9 @@ async def test_octx_diagnostic_snapshot_correlates_job_and_environment(
     assert snapshot["environment"]["python"]
     assert snapshot["environment"]["platform"]
     assert snapshot["environment"]["octx_version"]
+    assert snapshot["environment"]["app_version"] == sag_api.__version__
+    assert snapshot["environment"]["sag_version"] == importlib.metadata.version("sag-api")
+    assert snapshot["environment"]["engine_version"] == importlib.metadata.version("aimlab-sag")
     assert "database_backend" in snapshot["environment"]
     assert "storage" in snapshot["environment"]
     assert "must-not-leak" not in serialized

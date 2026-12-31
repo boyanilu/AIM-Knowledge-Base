@@ -6,7 +6,26 @@ import pytest
 
 from sag_api.parsing.mineru_artifacts import rewrite_api_image_links, rewrite_image_links
 from sag_api.sag.image_candidates import scan_document_images
-from tests.test_image_vectors import _make_png
+from sag_api.sag.image_vectors import image_fingerprints
+from tests.test_image_vectors import _FakeMultimodalAdapter, _make_png
+
+
+def test_fenced_examples_do_not_change_image_embedding_context(tmp_path):
+    images = tmp_path / "src" / "parsed.book.assets" / "images"
+    images.mkdir(parents=True)
+    (images / "fig.png").write_bytes(_make_png(200, 200))
+    image = "![图 1 载荷曲线](parsed.book.assets/images/fig.png)\n"
+    example = "~~~py\n# 清理缓存\n图 2 示例\n~~~\n"
+
+    def context(body, caption="图 1 载荷曲线"):
+        scan = scan_document_images("## 载荷试验\n" + body, upload_dir=str(tmp_path), source_id="src")
+        [item] = scan.candidates
+        assert (item.heading, item.caption) == ("载荷试验", caption)
+        return image_fingerprints(scan, _FakeMultimodalAdapter({}))
+
+    assert context(image) == context(example + image) == context(image + example)
+    context(image + example + "图 1 真实说明\n", "图 1 真实说明")
+    context(image + "![载荷 [kN]](https://example.org/other.png)")
 
 
 def test_markdown_and_html_share_cache_paths_context_and_deduplication(tmp_path):
