@@ -22,7 +22,9 @@ async def test_graph_entity_totals_follow_published_selection_across_budgets(doc
     partition = next(iter(manager._slots))
     factory = await manager.get_sag_session_factory(partition)
     source = Source(name="Graph counts", sag_source_config_id=partition)
-    async with SessionLocal.begin() as db, factory.begin() as graph:
+    # The graph reader opens its own engine session. Only that isolated store
+    # needs a commit. Keep the 102 documents local to the business session.
+    async with SessionLocal() as db, factory() as graph:
         db.add(source)
         await db.flush()
         graph.add(EntityType(id="type", type="person", name="Person"))
@@ -47,7 +49,8 @@ async def test_graph_entity_totals_follow_published_selection_across_budgets(doc
         graph.add_all([
             EventEntity(id=f"link{i}", event_id=f"event{i}", entity_id=f"person{i}") for i in range(102)
         ])
-    async with SessionLocal() as db:
+        await graph.commit()
+        await db.flush()
         for budget in (100, 300):
             result = await get_source_graph(
                 db, manager, source, document_limit=budget, event_limit=budget, entity_limit=budget,
