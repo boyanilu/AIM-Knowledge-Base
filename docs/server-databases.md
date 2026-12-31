@@ -72,10 +72,15 @@ SAG_SAG_OCEANBASE_VECTOR_INDEX_TYPE=exact
 
 - 小规格试用可选 `exact`，用原生向量列做精确余弦检索并跳过 HNSW 建索引。默认值 `hnsw` 用于资源足够的租户。带发布范围等过滤条件时仍使用精确计算。切换参数会保留已有索引。
 - 新建向量表会为事件、实体编号建立前缀索引，比较时检查完整编号。旧表的物理布局不变。要使用新布局，请在独立目标中重建向量。全量重建还需要创建和清理 `aim_vectors_*` 世代库的权限，并为新旧世代同时保留空间。
-- 跨多个信源检索时，`SAG_SEARCH_SOURCE_CONCURRENCY` 控制同时查询的信源数量，默认值为 4。经常同时检索 5 个信源时，可以对比 4 和 5，避免多等一轮。先核对连接池、租户负载和可用内存。在相同查询集上比较中位数、P95、超时和结果顺序，无需调低召回数量。
 - 首次创建表和索引可能需要数分钟。核对 `GET /api/v1/system/capabilities` 中的 `search_strategies` 和 `search_strategies_disabled`。JEV 还需要当前版本启用该功能并配置可用的精排服务。评测时核对实际执行的策略和回退状态。
 
 openGauss 和 OceanBase 的元数据库与引擎连接分别设置 TLS。按目标替换证书路径，并使用与证书匹配的主机名。可选配置示例为 `SAG_DATABASE_TLS={"mode":"verify-full","ca_file":"/etc/aim/meta-ca.pem"}`。引擎使用对应的 `SAG_SAG_OPENGAUSS_TLS` 或 `SAG_SAG_OCEANBASE_TLS`。独立部署 OceanBase 向量库时，另见[分离连接选项](engine-backends.md#settings)。
+
+## 多信源检索
+
+快速检索（`multi_es_fast`）在单次请求内复用同一适配器、模型连接和查询原文生成的有效向量。不同信源仍分别应用可见范围和检索条件。请求结束时清空本次复用的向量。
+
+跨多个信源检索时，`SAG_SEARCH_SOURCE_CONCURRENCY` 控制同时查询的信源数量，默认值为 4。经常同时检索 5 个信源时，可以对比 4 和 5，避免多等一轮。先核对连接池、租户负载和可用内存。在相同查询集上比较中位数、P95、超时和结果顺序，无需调低召回数量。
 
 ## 独立版本
 

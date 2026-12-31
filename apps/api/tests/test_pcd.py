@@ -382,6 +382,13 @@ async def test_documents_page_by_publication_and_only_include_matching_rows(publ
     hit = values.hits[0]
     assert (hit.value, hit.document_count, hit.row_count, hit.row_no) == ("R-020-L01", 2, 4, 1)
 
+    # Row 1 still matches in the second index. The first index must supply its own sample.
+    await session.execute(delete(PcdCondition).where(PcdCondition.index_id == hit.index_id, PcdCondition.row_no == 1))
+    await session.commit()
+    updated = await search_pcd(session, query.model_copy(update={"group_by": "device"}))
+    sample = updated.hits[0]
+    assert (sample.index_id, sample.row_no, sample.document_count, sample.row_count) == (hit.index_id, 6, 2, 3)
+
 
 @pytest.mark.parametrize(("group", "offset"), [("document", 0), ("row", 3), ("device", 0)])
 async def test_pcd_page_cannot_mix_counts_with_a_new_publication(published, monkeypatch, group, offset):
@@ -420,7 +427,8 @@ async def test_distinct_values_page_across_all_matches_with_exact_examples(publi
     result = await values("total_mm", page_size=2, offset=2)
     assert (result.result_count, result.row_count, result.next_offset) == (5, 6, 4)
     assert [(h.value, h.row_count, h.row_no) for h in result.hits] == [("3.4", 2, 1), ("3.8", 1, 2)]
-    assert (await values("total_mm", offset=5)).hits == []
+    past = await values("total_mm", offset=5)
+    assert (past.hits, past.result_count, past.next_offset) == ([], 5, None)
     assert [h.value for h in (await values("material", total_mm="3.4")).hits] == ["2060-T8E30", "2099-T83"]
     assert [h.value for h in (await values("thickness_mm", row_no=5)).hits] == ["1.27", "2"]
     assert [h.value for h in (await values("layer_count")).hits] == ["2", "3"]

@@ -455,37 +455,43 @@ async def _parameter_page(session: AsyncSession, match, query: PcdSearchRequest)
             return column.collate("C")
         return column
 
-    occurrences = _parameter_rows(match, query).cte("occurrences")
-    values = occurrences.c
-    total = await session.scalar(select(func.count(func.distinct(values.value))))
+    # Rank once per value to choose the row with the lowest (index_id, row_no).
+    # A correlated lookup can repeat the full occurrence scan per hit.
+    values = _parameter_rows(match, query).subquery().c
+    ranked = select(
+        values.value, values.index_id, values.row_no,
+        func.row_number().over(
+            partition_by=values.value, order_by=(values.index_id, values.row_no),
+        ).label("position_in_group"),
+    ).subquery().c
     page = (
         select(
-            values.value, func.count(func.distinct(values.index_id)).label("docs"), func.count().label("rows"),
-            func.min(values.index_id).label("sample_id"),
+            ranked.value, func.count(func.distinct(ranked.index_id)).label("docs"),
+            func.count().label("rows"), func.count().over().label("total"),
+            func.min(ranked.index_id).label("sample_id"),
+            func.min(case((ranked.position_in_group == 1, ranked.row_no))).label("sample_row"),
         )
-        .group_by(values.value).order_by(ordered(values.value)).offset(query.offset).limit(query.page_size)
-        .cte("value_page")
-    )
-    # The row number must come from the selected index and match the value.
-    sample_row = (
-        select(func.min(values.row_no))
-        .where(values.index_id == page.c.sample_id, values.value == page.c.value)
-        .correlate(page).scalar_subquery()
+        .group_by(ranked.value).order_by(ordered(ranked.value)).offset(query.offset).limit(query.page_size)
+        .subquery()
     )
     statement = (
         match.join(page, page.c.sample_id == PcdIndex.id)
-        .where(PcdCondition.row_no == sample_row)
-        .add_columns(page.c.value, page.c.docs, page.c.rows)
+        .where(PcdCondition.row_no == page.c.sample_row)
+        .add_columns(page.c.value, page.c.docs, page.c.rows, page.c.total)
         .order_by(ordered(page.c.value))
     )
     results = (await session.execute(statement)).all()
+    total = results[0][-1] if results else 0
+    if not results and query.offset:
+        # An offset past the end still needs the exact number of distinct values.
+        total = await session.scalar(select(func.count(func.distinct(values.value))))
     hits = [
         PcdValueHit(
             **_origin(index, filename, source), **_location(row),
             value=_mm(value) if query.group_by.endswith("_mm") else str(value),
             document_count=docs, row_count=rows,
         )
-        for index, row, filename, source, value, docs, rows in results
+        for index, row, filename, source, value, docs, rows, _ in results
     ]
     return total, hits
 
@@ -545,39 +551,48 @@ async def search_pcd(
         # Legacy sqlite3 does not BEGIN for SELECT. A savepoint pins one read
         # snapshot across counts and pages without committing the caller's work.
         async with session.begin_nested():
-            result = await _read_search(session, query, scope)
+            indexed, incomplete = (
+                await session.execute(
+                    _published(
+                        func.count(case((PcdIndex.method != "unreadable", 1))),
+                        func.count(case((PcdIndex.incomplete, 1))),
+                        scope=scope,
+                    )
+                )
+            ).one()
+            result = await _read_search(session, query, scope, indexed=indexed, incomplete=incomplete)
+
+        # Recheck the actual page after reading references and leaving the snapshot.
+        page_ids = {hit.index_id for hit in result.hits}
+        if not page_ids:
+            return result
+        valid = await session.scalars(
+            _published(PcdIndex.id, scope=scope).where(PcdIndex.id.in_(page_ids), PcdIndex.method != "unreadable")
+        )
+        changed = set(valid) != page_ids
     else:
         # Under READ COMMITTED even a savepoint can see a new publication.
         # Replacements get new IDs. A failed validation can hide one in place.
         # GROUP_CONCAT may truncate the inventory, hiding a concurrent change
-        # beyond the prefix. Compare only the two required fields, in order.
-        inventory = _published(PcdIndex.id, PcdIndex.method, scope=scope).order_by(PcdIndex.id)
-        before = (await session.execute(inventory)).all()
-        result = await _read_search(session, query, scope)
-        if (await session.execute(inventory)).all() != before:
-            raise ConflictError("PCD 已更新，请重新查询", code=ErrorCode.PCD_PUBLICATION_CHANGED, retryable=True)
-
-    # Recheck the actual page after reading references and leaving the snapshot.
-    page_ids = {hit.index_id for hit in result.hits}
-    if page_ids:
-        valid = await session.scalars(
-            _published(PcdIndex.id, scope=scope).where(PcdIndex.id.in_(page_ids), PcdIndex.method != "unreadable")
+        # beyond the prefix. Use the same inventory for counts and page validation.
+        inventory = _published(PcdIndex.id, PcdIndex.method, PcdIndex.incomplete, scope=scope)
+        before = set(await session.execute(inventory))
+        valid_ids = {row.id for row in before if row.method != "unreadable"}
+        result = await _read_search(
+            session, query, scope, indexed=len(valid_ids), incomplete=sum(bool(row.incomplete) for row in before),
         )
-        if set(valid) != page_ids:
-            raise ConflictError("PCD 已更新，请重新查询", code=ErrorCode.PCD_PUBLICATION_CHANGED, retryable=True)
+        changed = set(await session.execute(inventory)) != before or any(
+            hit.index_id not in valid_ids for hit in result.hits
+        )
+
+    if changed:
+        raise ConflictError("PCD 已更新，请重新查询", code=ErrorCode.PCD_PUBLICATION_CHANGED, retryable=True)
     return result
 
 
-async def _read_search(session: AsyncSession, query: PcdSearchRequest, scope) -> PcdSearchResponse:
-    indexed, incomplete = (
-        await session.execute(
-            _published(
-                func.count(case((PcdIndex.method != "unreadable", 1))),
-                func.count(case((PcdIndex.incomplete, 1))),
-                scope=scope,
-            )
-        )
-    ).one()
+async def _read_search(
+    session: AsyncSession, query: PcdSearchRequest, scope, *, indexed: int, incomplete: int
+) -> PcdSearchResponse:
     issues = []
     if incomplete:
         review = (

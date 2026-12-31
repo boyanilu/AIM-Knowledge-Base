@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+
 from aimlab.sag.core.adapters import AdapterRegistry, truncate_for_embedding
 from aimlab.sag.storage import valid_cosine_vector
 
@@ -13,6 +18,30 @@ from sag_api.sag.config_builder import build_llm_config
 
 # Keep the unwrapped built-ins separate from the query overrides.
 _original = AdapterRegistry()
+
+
+@dataclass
+class _SharedQuery:
+    text: str
+    snapshot: chatbot_runtime.Snapshot
+    pending: dict[tuple[ScopedAdapter, bool], asyncio.Future[tuple[float, ...] | None]] = field(default_factory=dict)
+
+
+_shared_query: ContextVar[_SharedQuery | None] = ContextVar("shared_query_embedding", default=None)
+
+
+@contextmanager
+def share_query_embedding(query: str, *, enabled: bool):
+    """Share a successful embedding only between sibling searches in this call."""
+    snapshot = _query_snapshot()
+    group = _SharedQuery(query, snapshot) if enabled and snapshot is not None else None
+    token = _shared_query.set(group)
+    try:
+        yield
+    finally:
+        _shared_query.reset(token)
+        if group is not None:
+            group.pending.clear()
 
 
 class KeylessEmbeddingAdapter:
@@ -107,9 +136,10 @@ def active_query_embedding_snapshot() -> chatbot_runtime.Snapshot | None:
 class ScopedAdapter:
     """Registry wrapper: durable calls delegate to the original, query calls to their snapshot."""
 
-    def __init__(self, original, kind, *, llm_config=None):
+    def __init__(self, original, kind, *, llm_config=None, dimensions=None):
         self.original, self.kind = original, kind
         self._llm_config = llm_config
+        self._dimensions = dimensions
 
     def __getattr__(self, name):
         return getattr(self.original, name)
@@ -154,7 +184,34 @@ class ScopedAdapter:
         return await self.invoke("chat_with_schema_once", *args, **kwargs)
 
     async def generate(self, *args, **kwargs):
-        return await self.invoke("generate", *args, **kwargs)
+        group = _shared_query.get()
+        if (
+            group is None or self.kind != "embedding" or kwargs
+            or args != (group.text,) or _query_snapshot() is not group.snapshot
+        ):
+            return await self.invoke("generate", *args, **kwargs)
+
+        # An index switch can invalidate a query override during a long operation.
+        # Never share across adapters, model snapshots, or the two routes.
+        key = (self, active_query_embedding_snapshot() is not None)
+        pending = group.pending
+        if key in pending:
+            vector = await asyncio.shield(pending[key])
+            if vector is not None:
+                return list(vector)
+            return await self.invoke("generate", *args, **kwargs)
+
+        ready = pending[key] = asyncio.get_running_loop().create_future()
+        try:
+            result = await self.invoke("generate", *args, **kwargs)
+            if valid_cosine_vector(result, self._dimensions):
+                ready.set_result(tuple(result))
+            return result
+        finally:
+            if not ready.done():
+                # Failed or cancelled producers leave siblings free to try independently.
+                pending.pop(key, None)
+                ready.set_result(None)
 
     async def batch_generate(self, texts):
         return await self.invoke("batch_generate", texts)
@@ -178,6 +235,8 @@ def install_query_adapters(registry: AdapterRegistry) -> None:
         "embedding",
         "openai",
         lambda **kwargs: ScopedAdapter(
-            apply_embedding_policy(_original.create_embedding("openai", **kwargs), kwargs.get("config")), "embedding"
+            apply_embedding_policy(_original.create_embedding("openai", **kwargs), kwargs.get("config")),
+            "embedding",
+            dimensions=getattr(kwargs.get("config"), "schema_dimensions", None),
         ),
     )
