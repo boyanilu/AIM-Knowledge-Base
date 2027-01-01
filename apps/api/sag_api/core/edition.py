@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from collections.abc import Iterable
 from contextlib import contextmanager
@@ -101,7 +102,10 @@ def _check_paths(settings: Settings, root: Path) -> None:
         valid_storage = (
             provider is not None
             and settings.sag_relational_provider == provider
-            and settings.sag_vector_provider == ("oceanbase" if provider == "oceanbase" else "lancedb")
+            and (
+                settings.sag_vector_provider == "lancedb"
+                or (provider == "oceanbase" and settings.sag_vector_provider == "oceanbase")
+            )
             and not any(root.glob("sag.db*"))
             and not any((root / "engine").glob("sag.db*"))
         )
@@ -181,14 +185,20 @@ def bind_edition(settings: Settings, profile: str | None) -> EditionProfile | No
         raise RuntimeError("知识库版本标识不匹配，已停止启动。")
     if settings.edition_server_storage:
         binding = root / ".server-storage"
+        # Only OceanBase editions have two vector layouts. Keep existing IDs
+        # readable and bind new LanceDB installations to their layout in both
+        # the directory and the two VARCHAR(32) ownership records.
+        local_vectors = settings.metadata_provider == "oceanbase" and settings.sag_vector_provider == "lancedb"
         if not binding.exists():
             if any(p.name not in {".edition", ".env"} for p in root.iterdir()):
                 raise RuntimeError("请为服务端数据库提供新的独立版本目录，不能接管旧目录。")
             with binding.open("x", encoding="ascii") as stream:
-                stream.write(secrets.token_hex(16) + "\n")
+                identity = f"ob-lance:{secrets.token_urlsafe(16)}" if local_vectors else secrets.token_hex(16)
+                stream.write(identity + "\n")
         identity = binding.read_text(encoding="ascii").strip()
-        if len(identity) != 32 or not all(c in "0123456789abcdef" for c in identity):
-            raise RuntimeError("服务端数据库的版本目录标记无效。")
+        pattern = r"ob-lance:[A-Za-z0-9_-]{22}" if local_vectors else r"[0-9a-f]{32}"
+        if not re.fullmatch(pattern, identity):
+            raise RuntimeError("服务端数据库的版本目录标记无效或与向量存储配置不匹配。请检查原配置。")
     return data
 
 

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.12-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.13-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -220,12 +220,12 @@ To connect directly to the backend, open **Settings → Integrations → Knowled
 
 ### Use KG in DeepSeek Harness
 
-Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aimlab/dsh-kg`. The plugin has its own version. Plugin **0.0.7** was tested with **DeepSeek Harness 0.4.0-rc.2**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
+Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aimlab/dsh-kg`. The plugin has its own version. Plugin **0.0.8** was tested with **DeepSeek Harness 0.4.0-rc.2**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
 
 Start KG. Download the matching archive from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it locally](integrations/dsh-kg/docs/releasing.md). If your Web profile contains `@aim-lab/dsh-kg`, run `dsh plugin --profile web remove @aim-lab/dsh-kg` first. Install the new archive in each [active profile](integrations/dsh-kg/docs/usage.md#install-and-start) and restart DSH. For older releases, use the filename in that release's notes.
 
 ```sh
-dsh plugin --profile web add ./aimlab-dsh-kg-0.0.7.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.8.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -283,7 +283,7 @@ Default persistence:
 
 Text and image vectors share the selected vector backend. Keep `sagdata` for originals and parsed files, plus `pgdata` for a PostgreSQL deployment. Preserve their container paths. On pgvector, startup [copies legacy LanceDB image vectors](docs/multimodal-qa.md#升级图片向量存储) without calling the model. Local installations keep the existing LanceDB image table. Use a [knowledge bundle](docs/multimodal-qa.md#用知识包迁移图片索引) when changing operating systems or upload directories.
 
-**Chinese search upgrade** · Back up the installation before upgrading. LanceDB replaces each old full-text index with an ICU index on first lexical use. The first query may take longer, and rankings may change. This step reuses the embeddings. Old Elasticsearch mappings without `cjk` and `standard` analysis require a [fresh trial deployment and reimport](docs/engine-backends.md#upgrades). ES and OceanBase do not import legacy local image vectors automatically.
+**Chinese search upgrade** · Back up the installation before upgrading. LanceDB replaces each old full-text index with an ICU index on first lexical use. The first query may take longer, and rankings may change. This step reuses the embeddings. Old Elasticsearch mappings without `cjk` and `standard` analysis require a [fresh trial deployment and reimport](docs/engine-backends.md#upgrades). ES and native OceanBase vector tables do not import legacy local image vectors automatically.
 
 `docker compose down` preserves data. **`docker compose down -v` permanently deletes the database, knowledge index, and uploaded files.**
 
@@ -487,7 +487,7 @@ Pipeline request and result types are available from `aimlab.sag.pipeline`: `Par
 | Precise | `multi` | Combines entity relationships with LLM reranking for more complete results |
 | JEV reranking | `multi_jev` | Scores recalled and graph-expanded evidence through an independent JEV service |
 
-The API maps `multi` to the engine's `full_expand` and `multi_es_fast` to `pruned_expand_rff`. Both need lexical search, including when entity extraction returns no matches. LanceDB and Elasticsearch support all four modes. OceanBase requires 4.3.5.1 or newer and verification of all seven NGRAM(2) full-text indexes. Until verification, on earlier releases and with pgvector, only `vector` is available. AIM falls back to `vector` for the two multi-channel modes and preserves the saved settings. An unavailable `multi_jev` request returns an error.
+The API maps `multi` to the engine's `full_expand` and `multi_es_fast` to `pruned_expand_rff`. Both need lexical search, including when entity extraction returns no matches. LanceDB and Elasticsearch support all four modes. The native OceanBase vector backend requires 4.3.5.1 or newer and verification of all seven NGRAM(2) full-text indexes. Until verification, on earlier releases and with pgvector, only `vector` is available. AIM falls back to `vector` for the two multi-channel modes and preserves the saved settings. An unavailable `multi_jev` request returns an error.
 
 Only the [default edition](docs/edition-implementation-plan.md) enables JEV reranking. Web deployments without an edition profile and the public desktop app retain this feature. Configure 302.AI, TypeSafe, or a custom JEV service in **Settings → Knowledge → Retrieval** (default model `jev-latest`, separate API key), then select **JEV reranking**. Saving the service alone does not enable it. The default deadline is 30 seconds. Failures return an error unless coarse fallback is enabled.
 
@@ -500,6 +500,7 @@ Check `search_strategies` and `search_strategies_disabled` in `GET /api/v1/syste
 | Local default | SQLite | LanceDB | none |
 | Server (trial) | DM8 | LanceDB | `aimlab-sag[dm]` |
 | Server (trial) | openGauss in PG mode | LanceDB | `aimlab-sag[opengauss]` |
+| Server (trial) | OceanBase CE in MySQL mode | LanceDB | `aimlab-sag[mysql]` |
 | Single database | PostgreSQL | pgvector | `aimlab-sag[postgres]` |
 | Split storage (trial) | PostgreSQL | Elasticsearch 8.x | `aimlab-sag[postgres,es]` |
 | Split storage (trial) | MySQL or OceanBase | Elasticsearch 8.x | `aimlab-sag[mysql,es]` |

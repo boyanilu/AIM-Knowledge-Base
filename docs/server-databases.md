@@ -6,7 +6,8 @@ AIM 默认使用 SQLite 和 LanceDB。下列组合支持把平台元数据与引
 | --- | --- | --- | --- | --- |
 | 达梦 | 独立元数据模式 | 独立引擎模式 | 本地 LanceDB | `dm` |
 | openGauss | 独立 PG 兼容库 | 另一 PG 兼容库 | 本地 LanceDB | `opengauss` |
-| OceanBase | MySQL 租户内的元数据库 | 同租户内的引擎库 | 引擎库的原生向量表 | `mysql` |
+| OceanBase CE | MySQL 租户内的元数据库 | 同租户内的引擎库 | 本地 LanceDB | `mysql` |
+| OceanBase CE | MySQL 租户内的元数据库 | 同租户内的引擎库 | 引擎库的原生向量表 | `mysql` |
 
 每套产品版本都需要自己的一对库。先使用空库和空目录试用。改配置不会迁移原有数据。保留原模型、兼容的输入版本以及索引维度，才能复用已有向量。
 
@@ -53,6 +54,25 @@ SAG_SAG_OPENGAUSS_PASSWORD=replace_me
 SAG_SAG_OPENGAUSS_DATABASE=aim_kb
 SAG_SAG_VECTOR_PROVIDER=lancedb
 ```
+
+### OceanBase CE 和 LanceDB
+
+使用 MySQL 模式租户，为元数据和引擎分别新建一个空库，字符集和排序规则为 `utf8mb4` 与 `utf8mb4_bin`。用与原生向量方案不同的库名和工作目录。
+
+```dotenv
+SAG_DATABASE_URL=oceanbase+aiomysql://aim%40tenant:replace_me@127.0.0.1:2881/aim_local_meta
+SAG_SAG_RELATIONAL_PROVIDER=oceanbase
+SAG_SAG_OCEANBASE_HOST=127.0.0.1
+SAG_SAG_OCEANBASE_PORT=2881
+SAG_SAG_OCEANBASE_USER=aim@tenant
+SAG_SAG_OCEANBASE_PASSWORD=replace_me
+SAG_SAG_OCEANBASE_DATABASE=aim_local_kb
+SAG_SAG_VECTOR_PROVIDER=lancedb
+```
+
+OceanBase 保存元数据和引擎关系表。LanceDB 在 API 的引擎目录内保存文本、图片向量和全文索引。请为 `lancedb` 和 `vector-generations` 目录预留持久存储，备份时保留完整引擎目录和对应数据库。此配置无需设置 OceanBase 原生向量参数，也不依赖下节的 NGRAM(2) 全文索引。JEV 仍需启用该功能并配置精排服务。
+
+若要从原生向量方案迁移，先在原实例导出知识包，再向新的独立实例导入并核对信源和检索结果。修改变量不会把向量转存到本地。两个方案都要保留自己的数据库、工作目录和版本标记。
 
 ### OceanBase CE 和原生向量
 
@@ -104,11 +124,11 @@ node scripts/edition.mjs dev b --server-storage --data-home D:/aim-trial/dm --ap
 
 可以附加 `--dsh` 或 `--desktop` 使用对应的开发客户端。通过启动器调用 `env`、`aimkb` 或 `dsh-kg` 时传入相同的版本、目录和端口。启动器清除继承的数据库设置，API 从本版 `.env` 读取凭据。开发启动器使用源码环境中的可选驱动。默认分发的桌面安装包仍使用本地配置。
 
-首次启动会在目录写入 `.server-storage`，并在两套空库中记录目录标识、版本和用途。独立版本拒绝接管已有业务表但缺少标记的数据库，也会拒绝跨版本、跨用途或混用本地库。OceanBase 的基础向量和引擎关系表须使用同一连接目标。后续启动保留目录标记，勿复制同一目录并同时运行多个写入实例。
+首次启动会在目录写入 `.server-storage`，并在两套空库中记录目录标识、版本和用途。独立版本拒绝接管已有业务表但缺少标记的数据库，也会拒绝跨版本、跨用途或混用本地库。使用 OceanBase 原生向量时，基础向量和引擎关系表须使用同一连接目标。使用 LanceDB 时，向量存储在本版引擎目录。独立版本会拒绝在同一目录中切换这两种配置。后续启动保留目录标记，勿复制同一目录并同时运行多个写入实例。
 
 ## 验证与切换
 
 1. 在隔离的新实例中创建信源，导入带中文、图片和引用的样本。检查任务完成状态、权限、向量维度、图谱、命中片段、原文定位、重启后读取和删除。对启用 PCD 的版本再验证精确条件、排序、分页和引用。
 2. 使用受支持的导出、导入流程复制信源。先看导入预检列出的可复用和需要重建的向量数。旧知识包即使模型名称和维度相同，也可能因为嵌入输入或格式版本不同而需要重建。保留所需的原件和图片，按预检结果准备服务容量。复用向量时也要保证嵌入服务可用，导入后会发起一次测试检索。对需要保留的用户、历史对话、任务和系统配置逐项核对。知识包只覆盖其声明的内容。存储切换不会自动复制这些平台记录。
 3. 切换前暂停写入，同步备份平台元数据、引擎关系表、向量和图片索引的全部世代、原件、工作目录、标记和私有配置。先在副本中演练恢复。回滚时停止新服务，恢复同一时间点的整套数据、配置、依赖和代码。
-4. 集成测试仅指向可丢弃的回环地址。平台测试读取 `SAG_E2E_METADATA_URL`。引擎测试读取 `SAG_E2E_ENGINE_BACKENDS`（单选 `dm`、`opengauss` 或 `oceanbase`）、`SAG_E2E_ENGINE_DATABASE`、`SAG_E2E_ENGINE_USER`、`SAG_E2E_ENGINE_PASSWORD` 和对应的 `SAG_E2E_DM_PORT`、`SAG_E2E_OPENGAUSS_PORT` 或 `SAG_E2E_OCEANBASE_PORT`。在 `apps/api` 运行 `uv run --no-sync python -m pytest -q tests/integration/test_metadata_backends.py tests/integration/test_engine_backends.py`。测试会创建对象并写入、删除测试记录。
+4. 集成测试仅指向可丢弃的回环地址。平台测试读取 `SAG_E2E_METADATA_URL`。引擎测试读取 `SAG_E2E_ENGINE_BACKENDS`（单选 `dm`、`opengauss` 或 `oceanbase`）、`SAG_E2E_ENGINE_DATABASE`、`SAG_E2E_ENGINE_USER`、`SAG_E2E_ENGINE_PASSWORD` 和对应的 `SAG_E2E_DM_PORT`、`SAG_E2E_OPENGAUSS_PORT` 或 `SAG_E2E_OCEANBASE_PORT`。OceanBase 默认测试原生向量。另选一个空的测试库并设 `SAG_E2E_OCEANBASE_VECTOR_PROVIDER=lancedb` 可测试本地索引。在 `apps/api` 运行 `uv run --no-sync python -m pytest -q tests/integration/test_metadata_backends.py tests/integration/test_engine_backends.py`。测试会创建对象并写入、删除测试记录。
