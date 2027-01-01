@@ -6,7 +6,7 @@ dsh-kg 让 DeepSeek Harness 使用 KG 个人知识库，包括检索、阅读、
 
 ## 兼容版本
 
-- 插件 `0.0.7` 已在 DeepSeek Harness `0.4.0-rc.2` 上验证。宿主版本范围为 `>=0.3.0-rc.1 <1.0.0-0`，包含预发布版。
+- 插件 `0.0.8` 已在 DeepSeek Harness `0.4.0-rc.2` 上验证。宿主版本范围为 `>=0.3.0-rc.1 <1.0.0-0`，包含预发布版。
 - 支持 Node.js `^24.22.3` 或 `>=26.13.1`。本次验证使用 Node.js 24.22.3 和 pnpm 11.7.0。请确保 `dsh` 和 `pnpm` 位于 PATH 中。
 - KG 需要支持「Agent 插件」设置和连接器 API。
 - embedded 模式使用 `aimlab-sag==0.1.3`，详见[高级配置](docs/embedded.md)。
@@ -20,7 +20,7 @@ dsh-kg 让 DeepSeek Harness 使用 KG 个人知识库，包括检索、阅读、
 如果当前 profile 已安装 `@aim-lab/dsh-kg`，请先执行 `dsh plugin --profile web remove @aim-lab/dsh-kg`，避免同时加载两个包。将 `cordis.patch.yml` 中显式指定的旧包名改为 `@aimlab/dsh-kg`，再在安装包所在目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add ./aimlab-dsh-kg-0.0.7.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.8.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -67,14 +67,14 @@ dsh plugin --profile web exec dsh-kg setup --url http://127.0.0.1:8000
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.7.tgz
+dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.8.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。
 
 ## 升级与恢复
 
-请将新的 `aimlab-dsh-kg-0.0.7.tgz` 保存在新目录。直接覆盖同名安装包可能导致 DSH 继续使用旧代码。在新目录中为各个使用中的 profile 重新运行 [`add` 命令](#安装本地包)，保留原来的 `DSH_HOME` 即可复用已保存的凭据。使用 embedded 模式时，请先[更新 Python 侧车](docs/embedded.md)，再重启 DSH。使用本机 KG 时，重启 DSH 后运行 `doctor` 检查连接。若连接失败，先确认 KG 已启动，再重新执行 `setup`。
+请将新的 `aimlab-dsh-kg-0.0.8.tgz` 保存在新目录。直接覆盖同名安装包可能导致 DSH 继续使用旧代码。在新目录中为各个使用中的 profile 重新运行 [`add` 命令](#安装本地包)，保留原来的 `DSH_HOME` 即可复用已保存的凭据。使用 embedded 模式时，请先[更新 Python 侧车](docs/embedded.md)，再重启 DSH。使用本机 KG 时，重启 DSH 后运行 `doctor` 检查连接。若连接失败，先确认 KG 已启动，再重新执行 `setup`。
 
 若插件阻止 Web 启动，可以先运行：
 

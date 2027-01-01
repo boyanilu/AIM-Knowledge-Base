@@ -81,9 +81,10 @@ PGVECTOR_DATABASE=your-engine-database
 | --- | --- | --- | --- |
 | `--dm` | `dm` | `lancedb` | `SAG_VECTOR_LANCEDB_PATH` |
 | `--opengauss` | `opengauss` | `lancedb` | `SAG_VECTOR_LANCEDB_PATH` |
+| `--oceanbase` | `oceanbase` | `lancedb` | `SAG_VECTOR_LANCEDB_PATH` |
 | `--oceanbase` | `oceanbase` | `oceanbase` | 单独设置 `SAG_VECTOR_OB_*` |
 
-侧车直接使用引擎配置。在之前的模型环境文件里填写 `SAG_RELATIONAL_HOST`、`SAG_RELATIONAL_PORT`、`SAG_RELATIONAL_USER`、`SAG_RELATIONAL_PASSWORD` 和 `SAG_RELATIONAL_DATABASE`。达梦填写模式名，openGauss 使用 PG 兼容模式。LanceDB 目录应指向同一引擎库的向量表。OceanBase 还需填写 `SAG_VECTOR_OB_HOST`、`SAG_VECTOR_OB_PORT`、`SAG_VECTOR_OB_USER`、`SAG_VECTOR_OB_PASSWORD` 和 `SAG_VECTOR_OB_DATABASE`。精确检索设置为 `SAG_VECTOR_OB_INDEX_TYPE=exact`。切勿把平台元数据库用作引擎库。为避免绕过平台的信源访问范围，访问 AIM 托管的知识库请使用本地模式。
+侧车直接使用引擎配置。在之前的模型环境文件里填写 `SAG_RELATIONAL_HOST`、`SAG_RELATIONAL_PORT`、`SAG_RELATIONAL_USER`、`SAG_RELATIONAL_PASSWORD` 和 `SAG_RELATIONAL_DATABASE`。达梦填写模式名，openGauss 使用 PG 兼容模式。LanceDB 目录应指向同一引擎库的向量表。只有使用 OceanBase 原生向量时才需要填写 `SAG_VECTOR_OB_HOST`、`SAG_VECTOR_OB_PORT`、`SAG_VECTOR_OB_USER`、`SAG_VECTOR_OB_PASSWORD` 和 `SAG_VECTOR_OB_DATABASE`。精确检索设置为 `SAG_VECTOR_OB_INDEX_TYPE=exact`。切勿把平台元数据库用作引擎库。为避免绕过平台的信源访问范围，访问 AIM 托管的知识库请使用本地模式。
 
 ### 连接侧车
 

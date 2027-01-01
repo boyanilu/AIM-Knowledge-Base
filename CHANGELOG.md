@@ -8,6 +8,19 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+## [0.0.13] - 2027-01-01
+
+### Server storage
+
+- AIM editions can now use OceanBase CE for application metadata and engine relations with LanceDB for text, image and full-text indexes. The API and the embedded DSH runtime still use [aimlab-sag 0.1.3 from PyPI](https://pypi.org/project/aimlab-sag/0.1.3/). Existing SQLite, DM8, openGauss and native OceanBase configurations keep their storage layout.
+- The edition launcher checks the selected vector provider against the installation marker before opening a database. It accepts existing native OceanBase installations and rejects an in-place switch between the two vector stores.
+- The DSH KG 0.0.8 package documents both OceanBase options for embedded deployments. The personal CLI, DSH branding and no-web-search preset keep their existing versions.
+
+### Deployment
+
+- For a new OceanBase and LanceDB deployment, install the API `mysql` extra, use two empty databases and set `SAG_SAG_VECTOR_PROVIDER=lancedb` in a fresh instance directory. See the [server database guide](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.13/docs/server-databases.md).
+- Stop writers and back up the databases, indexes, files, configuration and directory markers together. To change vector providers, import into a separate installation. Verify search, images, citations and permissions there before switching traffic. To roll back, restore the matching software and backup.
+
 ## [0.0.12] - 2027-01-01
 
 ### Upgrade notes
