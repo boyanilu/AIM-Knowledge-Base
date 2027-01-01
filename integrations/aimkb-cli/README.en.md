@@ -2,10 +2,10 @@
 
 [简体中文](README.md) · [Personal queries and document operations in Chinese](docs/aimkb-personal-agent.zh-CN.md)
 
-Codex and Claude Code can run `aimkb` in a terminal and read its JSON output. With Node.js 24 and npm, download `aimlab-aimkb-cli-*.tgz` from a [GitHub Release](https://github.com/boyanilu/AIM-Knowledge-Base/releases) that includes it. If you installed `@aim-lab/aimkb-cli` globally, run `npm uninstall -g @aim-lab/aimkb-cli` first so the new package can install the same `aimkb` command. From the download directory, run the command in the release notes. For CLI 0.11.1 run
+Codex and Claude Code can run `aimkb` in a terminal and read its JSON output. With Node.js 24 and npm, download `aimlab-aimkb-cli-*.tgz` from a [GitHub Release](https://github.com/boyanilu/AIM-Knowledge-Base/releases) that includes it. If you installed `@aim-lab/aimkb-cli` globally, run `npm uninstall -g @aim-lab/aimkb-cli` first so the new package can install the same `aimkb` command. From the download directory, run the command in the release notes. For CLI 0.11.2 run
 
 ```sh
-npm install -g --ignore-scripts ./aimlab-aimkb-cli-0.11.1.tgz
+npm install -g --ignore-scripts ./aimlab-aimkb-cli-0.11.2.tgz
 aimkb --json version
 aimkb --json auth status
 ```

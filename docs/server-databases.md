@@ -14,7 +14,7 @@ AIM 默认使用 SQLite 和 LanceDB。下列组合支持把平台元数据与引
 
 在 `apps/api` 运行 `uv sync --frozen --python 3.12 --extra dm --extra opengauss --extra mysql` 可同时安装三套驱动。只安装一套时保留对应的 `--extra`。开发环境同时加 `--extra dev`。再次同步时带上仍要使用的全部依赖组。使用 API Dockerfile 构建时，构建参数 `SAG_API_EXTRAS` 接受以逗号分隔的组名。
 
-先按[开发环境说明](../CONTRIBUTING.md#environment)准备依赖。开发分支的 `uv.lock` 锁定引擎源码提交及其 SHA-256。安装时需能访问该源码归档和 Python 包源。达梦需要适用于当前系统和 Python 的原生驱动，安装第三方组件前按实际用途核对许可。
+先按[开发环境说明](../CONTRIBUTING.md#environment)准备依赖。API 和 DSH 内嵌运行时通过 `uv.lock` 锁定 [aimlab-sag 0.1.3](https://pypi.org/project/aimlab-sag/0.1.3/) 的版本和安装包校验值。达梦需要适用于当前系统和 Python 的原生驱动，安装第三方组件前按实际用途核对许可。
 
 在精简版 Linux 系统中，达梦驱动可能在导入成功后首次连接时报 `-70089`。请核对动态链接器能否找到 `libcrypto.so` 和 `libssl.so`。本项目的 Debian API 镜像在启用 `dm` 时会安装 `libssl-dev` 以提供这两个链接。单独运行 API 或 DSH 内嵌引擎时也需要满足这一条件。
 
@@ -82,6 +82,16 @@ openGauss 和 OceanBase 的元数据库与引擎连接分别设置 TLS。按目�
 
 跨多个信源检索时，`SAG_SEARCH_SOURCE_CONCURRENCY` 控制同时查询的信源数量，默认值为 4。经常同时检索 5 个信源时，可以对比 4 和 5，避免多等一轮。先核对连接池、租户负载和可用内存。在相同查询集上比较中位数、P95、超时和结果顺序，无需调低召回数量。
 
+使用 OceanBase 的 `multi_es_fast` 搜索多个信源时，同一请求内已进入检索的信源可以合并实体名称全文查询。各信源仍单独过滤、打分和截取结果。并发名额用满后立即发起查询，未满时最多等待 50 毫秒。单个信源、不同数据库连接或额外过滤条件沿用逐源查询。
+
+批量导入 OceanBase 时，请留意测试租户的写入限速和转储进度。如果出现 4012 超时，先核查 MemStore、磁盘余量和慢语句。请管理员确认写入压力缓解后再恢复导入。如果返回 4184，请核对数据盘用量和合并时的临时空间。[OceanBase 数据盘说明](https://www.oceanbase.com/en/knowledge-base/oceanbase-database-20000000059)介绍了容量设置和调整限制。建表中断后先比对表、列和索引，修复不完整的结构或恢复一致备份。引擎不会自动改写已有表的定义。可参考[引擎的检查步骤](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/v0.1.3/docs/oceanbase.md#bulk-imports-on-small-tenants)。
+
+首次检索还包含信源引擎的初始化。API 在后台按信源更新时间从近到远预热，默认 `SAG_ENGINE_WARMUP_COUNT=4`。启动后需要立即承接多个查询时，可以在预热完成后再放量。预热数量建议不超过缓存容量 `SAG_ENGINE_CACHE_SIZE`（默认 16）。`SAG_SEARCH_SOURCE_TIMEOUT` 默认 12 秒，按单信源计算，完整请求还要花时间组装图谱和引用。
+
+比较检索结果时固定信源范围、策略和 `top_k`。搜索页默认请求 12 条，首次加载更多时改为 24 条。快速检索会按请求数量调整候选范围并重新排序。有事件时默认展示图谱，切到列表后按相关性展示事件。对照时分别记录目标片段在原文列表中的名次、事件命中、图片结果和首屏耗时。检查 `stats.partial`、`stats.fallback_used` 和各信源状态，单独统计部分结果与回退。
+
+还可以使用[项目评估脚本](../apps/api/scripts/eval_retrieval.py)比较同一策略的原始召回和应用重排。先确认环境指向隔离副本，准备包含 `id`、`query` 和 `expected_chunk_ids` 的 YAML 列表，另存为 `queries.yaml`。导入后如果编号改变，按原件和片段内容重新对应。为避免在 `@10` 指标中只统计默认返回的 8 条，测前十时将 `SAG_SEARCH_TOP_K` 设为 `10`。在 `apps/api` 运行 `uv run --no-sync python scripts/eval_retrieval.py --fixture queries.yaml --strategies multi_es_fast --mode both --judge off --out results.json`。脚本的 `raw` 模式直接查询引擎，可能召回当前文档发布范围之外的片段。核对用户实际可见的结果时查看 `full` 模式。评估会使用配置的嵌入服务，报告含片段编号与运行信息，请按测试数据的权限保存。
+
 ## 独立版本
 
 在仓库根目录运行开发启动器，显式传入 `--server-storage`。每个后端使用不同的 `--data-home`，启动器会在其下追加版本 ID。省略该路径时服务端模式默认在 `.data/server-editions`，本地模式在 `.data/editions`。
@@ -99,6 +109,6 @@ node scripts/edition.mjs dev b --server-storage --data-home D:/aim-trial/dm --ap
 ## 验证与切换
 
 1. 在隔离的新实例中创建信源，导入带中文、图片和引用的样本。检查任务完成状态、权限、向量维度、图谱、命中片段、原文定位、重启后读取和删除。对启用 PCD 的版本再验证精确条件、排序、分页和引用。
-2. 使用受支持的导出、导入流程复制信源。复用向量时也要保证嵌入服务可用，导入后会发起一次测试检索。对需要保留的用户、历史对话、任务和系统配置逐项核对。知识包只覆盖其声明的内容。存储切换不会自动复制这些平台记录。
+2. 使用受支持的导出、导入流程复制信源。先看导入预检列出的可复用和需要重建的向量数。旧知识包即使模型名称和维度相同，也可能因为嵌入输入或格式版本不同而需要重建。保留所需的原件和图片，按预检结果准备服务容量。复用向量时也要保证嵌入服务可用，导入后会发起一次测试检索。对需要保留的用户、历史对话、任务和系统配置逐项核对。知识包只覆盖其声明的内容。存储切换不会自动复制这些平台记录。
 3. 切换前暂停写入，同步备份平台元数据、引擎关系表、向量和图片索引的全部世代、原件、工作目录、标记和私有配置。先在副本中演练恢复。回滚时停止新服务，恢复同一时间点的整套数据、配置、依赖和代码。
 4. 集成测试仅指向可丢弃的回环地址。平台测试读取 `SAG_E2E_METADATA_URL`。引擎测试读取 `SAG_E2E_ENGINE_BACKENDS`（单选 `dm`、`opengauss` 或 `oceanbase`）、`SAG_E2E_ENGINE_DATABASE`、`SAG_E2E_ENGINE_USER`、`SAG_E2E_ENGINE_PASSWORD` 和对应的 `SAG_E2E_DM_PORT`、`SAG_E2E_OPENGAUSS_PORT` 或 `SAG_E2E_OCEANBASE_PORT`。在 `apps/api` 运行 `uv run --no-sync python -m pytest -q tests/integration/test_metadata_backends.py tests/integration/test_engine_backends.py`。测试会创建对象并写入、删除测试记录。

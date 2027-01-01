@@ -75,7 +75,7 @@ PGVECTOR_DATABASE=your-engine-database
 
 ### DM8、openGauss 和 OceanBase
 
-在安装命令末尾选择一个开关。各驱动使用独立目录，使用命令实际输出的解释器路径。安装依赖需要访问锁定的引擎源码和 Python 包源。侧车读取已初始化的引擎数据。常规本地模式直接访问 AIM API，无需配置这些连接。
+在安装命令末尾选择一个开关。各驱动使用独立目录，使用命令实际输出的解释器路径。安装依赖时需能获取 [PyPI 上的 aimlab-sag 0.1.3](https://pypi.org/project/aimlab-sag/0.1.3/) 及锁文件指定的其他包。侧车读取已初始化的引擎数据。常规本地模式直接访问 AIM API，无需配置这些连接。
 
 | 安装开关 | `SAG_RELATIONAL_PROVIDER` | `SAG_VECTOR_PROVIDER` | 向量位置 |
 | --- | --- | --- | --- |

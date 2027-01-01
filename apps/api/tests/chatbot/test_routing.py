@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -199,6 +199,54 @@ async def test_bad_query_vectors_rejected(isolate, vector):
         snapshot.adapters["embedding"] = Adapter()
         with pytest.raises(ConfigurationError):
             await ScopedAdapter(Adapter(), "embedding").generate("q")
+
+
+@pytest.mark.parametrize(
+    ("provider", "strategy", "visible", "workers"),
+    [
+        ("oceanbase", "multi_es_fast", ("a", "b"), [2]),
+        ("oceanbase", "multi_es_fast", ("b",), []),
+        ("oceanbase", "multi", ("a", "b"), []),
+        ("lancedb", "multi_es_fast", ("a", "b"), []),
+    ],
+)
+async def test_only_fast_concurrent_oceanbase_readers_batch_after_filtering(
+    isolate, monkeypatch, provider, strategy, visible, workers,
+):
+    from aimlab.sag import storage
+
+    from sag_api.sag.dto import SearchOutcome
+
+    active = []
+    opened = []
+    seen = []
+
+    @contextmanager
+    def batch(*, concurrency):
+        active.append(concurrency)
+        opened.append(concurrency)
+        try:
+            yield
+        finally:
+            active.pop()
+
+    async def search(source_id, query, **kwargs):
+        seen.append((source_id, list(active)))
+        return SearchOutcome(query=query, sections=[])
+
+    monkeypatch.setattr(storage, "batch_oceanbase_entity_queries", batch)
+    access = SimpleNamespace(
+        settings=isolate.stock.model_copy(update={"sag_vector_provider": provider, "search_source_concurrency": 4}),
+        effective_search_strategy=AsyncMock(return_value=strategy),
+        search=search,
+    )
+    async with isolate.scope(query=True):
+        await SearchReader(access).search_many(
+            [(s, None) for s in ("a", "b", "hidden")], "same query", strategy=strategy,
+            source_ids_by_config={s: ("doc",) for s in visible},
+        )
+    assert sorted(seen) == [(s, workers) for s in visible]
+    assert opened == workers and not active
 
 
 async def test_fast_search_shares_one_vector_per_adapter_and_call(isolate):
