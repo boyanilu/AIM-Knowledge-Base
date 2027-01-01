@@ -107,6 +107,83 @@ def test_source_overrides_cannot_reopen_marked_storage(edition, tmp_path):
     assert shared.read_bytes() == b"foreign database"
 
 
+def test_server_edition_is_opt_in_and_cannot_adopt_local_files(edition):
+    settings, profile = edition
+    server = settings.model_copy(update={
+        "edition_server_storage": True,
+        "database_url": "dm+dmAsync://app@db/APP",
+        "sag_relational_provider": "dm",
+    })
+    with pytest.raises(RuntimeError, match="版本配置文件"):
+        bind_edition(server, None)
+    with pytest.raises(RuntimeError, match="配置不一致"):
+        bind_edition(server.model_copy(update={"sag_relational_provider": "opengauss"}), profile)
+    bind_edition(settings, profile)
+    local = Path("engine")
+    local.mkdir()
+    with pytest.raises(RuntimeError, match="旧目录"):
+        bind_edition(server, profile)
+    assert not Path(".server-storage").exists()
+    local.rmdir()
+    Path(".env").write_text("# private settings")
+    bind_edition(server, profile)
+    marker = Path(".server-storage")
+    identity = marker.read_text()
+    bind_edition(server, profile)
+    assert marker.read_text() == identity
+    with pytest.raises(RuntimeError, match="配置不一致"):
+        bind_edition(settings, profile)
+    marker.write_text("x")
+    with pytest.raises(RuntimeError, match="标记无效"):
+        bind_edition(server, profile)
+
+
+def test_server_ownership_is_checked_before_claim_and_on_each_reopen():
+    from sqlalchemy import create_engine, inspect
+
+    from sag_api.sag.edition_storage import _check_database
+
+    with create_engine("sqlite://").begin() as conn:
+        _check_database(conn, "first", "a", "metadata", False)
+        assert not inspect(conn).get_table_names()
+        _check_database(conn, "first", "a", "metadata", True)
+        _check_database(conn, "first", "a", "metadata", False)
+        for installation, name, purpose in (
+            ("second", "a", "metadata"), ("first", "b", "metadata"),
+            ("first", "a", "knowledge"), (None, None, "metadata"),
+        ):
+            with pytest.raises(RuntimeError):
+                _check_database(conn, installation, name, purpose, True)
+        _check_database(conn, "first", "a", "metadata", False)
+
+    with create_engine("sqlite://").begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE personal (id INTEGER)")
+        with pytest.raises(RuntimeError, match="不能自动接管"):
+            _check_database(conn, "first", "a", "metadata", True)
+        assert inspect(conn).get_table_names() == ["personal"]
+
+
+@pytest.mark.asyncio
+async def test_refused_server_claim_closes_the_pool_before_startup(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from sag_api import main
+    from sag_api.sag import edition_storage
+
+    dispose, migrate = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(main, "dispose_db", dispose)
+    monkeypatch.setattr(main, "init_db", migrate)
+    monkeypatch.setattr(main.settings, "sag_relational_provider", "dm")
+    monkeypatch.setattr(main, "require_storage_drivers", lambda *_: None)
+    monkeypatch.setattr(edition_storage, "check_server_storage", AsyncMock(side_effect=RuntimeError("ownership")))
+    app = main.create_app()
+    with pytest.raises(RuntimeError, match="ownership"):
+        async with app.router.lifespan_context(app):
+            pytest.fail("opened a foreign edition")
+    migrate.assert_not_awaited()
+    dispose.assert_awaited_once_with()
+
+
 async def _check_pcd(client, root: Path, source_id: str):
     """Check both the public surface and the physical tables of the running edition."""
     from sqlalchemy import inspect
@@ -209,6 +286,28 @@ async def _check_pcd(client, root: Path, source_id: str):
         assert "没有已建索引的 PCD 文件" in saved and saved in reply.text
 
 
+async def _check_common_retrieval(client):
+    """Customer builds do not advertise or accept scoring options, even as disabled choices."""
+    from sag_api.main import app
+
+    assert "jev" not in json.dumps(app.openapi()).lower()
+    for path in ("system/model-config", "system/capabilities"):
+        response = await client.get(path)
+        assert response.status_code == 200
+        assert "jev" not in response.text.lower()
+        assert response.json()["search_strategy"] == "multi_es_fast"
+    assert (await client.post("system/model-config/jev/test", json={})).status_code == 404
+    for patch in ({"jev_model": "sample"}, {"search_strategy": "multi_jev"}):
+        response = await client.put("system/model-config", json=patch)
+        assert response.status_code == 422 and "jev" not in response.text.lower()
+    for path, body in (("search", {"strategy": "multi_jev"}),
+                       ("search/eval-compare", {"strategies": ["vector", "multi_jev"]})):
+        assert (await client.post(path, json={"query": "test", **body})).status_code == 422
+    saved = await client.put("system/model-config", json={"search_top_k": 9})
+    assert saved.status_code == 200 and "jev" not in saved.text.lower()
+    assert saved.json()["config"]["search_top_k"] == 9
+
+
 async def _exercise_api():
     """Runs in an isolated interpreter so settings, engines and startup are real."""
     import httpx
@@ -232,6 +331,7 @@ async def _exercise_api():
         client.headers["X-AIM-Edition"] = root.name
         token = (await client.post("auth/login", json={"name": "Same user"})).json()["access_token"]
         client.headers["authorization"] = "Bearer " + token
+        await _check_common_retrieval(client)
         record = root / "source-id"
         if not record.exists():
             assert (await client.get("sources")).json() == []
@@ -268,6 +368,7 @@ def test_two_editions_survive_restart_in_separate_processes(tmp_path):
                 "SAG_DATABASE_URL": "sqlite+aiosqlite:///./sag.db", "SAG_DATA_DIR": str(root / "engine"),
                 "SAG_UPLOAD_DIR": str(root / "uploads"), "SAG_DSH_CONNECTION_FILE": str(root / "connection.json"),
                 "SAG_DEBUG": "false", "SAG_ENGINE_WARMUP_COUNT": "0", "PYTHON_DOTENV_DISABLED": "1",
+                "SAG_SEARCH_STRATEGY": "multi_jev", "SAG_JEV_ENDPOINT": "https://example.test/score",
                 "HF_HUB_OFFLINE": "1", "LITELLM_LOCAL_MODEL_COST_MAP": "True",
             },
         )

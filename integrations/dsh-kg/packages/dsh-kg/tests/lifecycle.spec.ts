@@ -19,7 +19,7 @@ import { toolHost } from './tool-host.ts'
 class FakeSubprocess extends SubprocessRuntime {
   spawned = 0
   terminated = 0
-  engineVersion = '0.1.2'
+  engineVersion = '0.1.3'
 
   async resolveExecutable(): Promise<string> {
     return '/fake/python'
@@ -145,11 +145,11 @@ function managerFor(gateway: KgGateway) {
 }
 
 describe('Cordis lifecycle', () => {
-  it.each([false, true])('registers the exact search tool and prompt only for an enabled edition (%s)', async enabled => {
+  it.each(['a', 'b', 'default'])('advertises only the selected edition’s search features (%s)', async id => {
     const ctx = await base()
     await ctx.plugin(MemorySettingsProvider)
-    const id = enabled ? 'b' : 'a'
-    const features = enabled ? ['pcd'] : []
+    const enabled = id === 'b'
+    const features = enabled ? ['pcd'] : id === 'default' ? ['jev'] : []
     const file = resolve(id, 'connection.json')
     const profile = resolve(id, 'profile.json')
     const origin = 'http://127.0.0.1:8000'
@@ -175,6 +175,9 @@ describe('Cordis lifecycle', () => {
       expect(initialTools).toContain('kg_search')
       expect(initialTools).not.toContain('kg_search_pcd')
       expect(ctx.tools.get('kg_search')).toBeDefined()
+      const parameters = JSON.stringify(ctx.tools.get('kg_search')?.parameters)
+      expect(parameters).toContain('multi_es_fast')
+      expect(/jev/i.test(parameters)).toBe(id === 'default')
       expect(check).toHaveBeenCalledExactlyOnceWith(origin + '/api/v1/system/health', { redirect: 'error', signal: expect.any(AbortSignal) })
       expect(!!ctx.tools.get('kg_search_pcd')).toBe(enabled)
       expect(JSON.stringify((await ctx.systemPrompt.assemble()).sections).includes('kg_search_pcd')).toBe(enabled)
@@ -279,7 +282,7 @@ describe('Cordis lifecycle', () => {
     ctx.subprocess.engineVersion = '0.0.2'
     const fork = ctx.plugin(DshKg, config)
 
-    await expect(fork).rejects.toThrow(/0\.1\.2 is required.*reported 0\.0\.2/)
+    await expect(fork).rejects.toThrow(/0\.1\.3 is required.*reported 0\.0\.2/)
     expect(ctx.tools.get('kg_search')).toBeUndefined()
     expect(ctx.subprocess.terminated).toBe(1)
   })

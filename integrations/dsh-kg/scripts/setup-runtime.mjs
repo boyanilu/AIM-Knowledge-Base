@@ -19,7 +19,15 @@ function run(command, commandArgs, options = {}) {
 
 const python = option('--python')
 const target = resolve(option('--target'))
-const postgres = args.includes('--postgres')
+const drivers = {
+  postgres: 'import asyncpg, psycopg2',
+  dm: 'import dmPython, dmAsync, dmSQLAlchemy.dmasync',
+  opengauss: 'import async_gaussdb',
+  oceanbase: 'import aiomysql, pymysql',
+}
+const selected = Object.keys(drivers).filter(name => args.includes('--' + name))
+if (selected.length > 1) throw new Error('Select only one database driver for each runtime')
+const [driver] = selected
 const version = run(python, ['-c', 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")'])
 const [major, minor] = version.split('.').map(Number)
 if (major < 3 || (major === 3 && minor < 11)) throw new Error(`Python 3.11+ is required; got ${version}`)
@@ -38,10 +46,10 @@ for (const candidate of candidates) {
 }
 if (!project) throw new Error('bundled dsh-kg runtime project is missing')
 
-// Syncing a local profile must not remove the drivers used by a PostgreSQL profile.
-const environment = join(target, `dsh-kg-runtime-aimlab-0.1.2${postgres ? '-postgres' : ''}`)
+// Each backend gets a separate environment so syncing one profile preserves the others.
+const environment = join(target, `dsh-kg-runtime-aimlab-0.1.3${driver ? '-' + driver : ''}`)
 await mkdir(target, { recursive: true })
-const extras = postgres ? ['--extra', 'postgres'] : []
+const extras = driver ? ['--extra', driver] : []
 run('uv', ['sync', '--python', python, '--frozen', '--no-dev', '--no-editable', '--project', project, ...extras], {
   env: { ...process.env, UV_PROJECT_ENVIRONMENT: environment, PATH: `${process.env.PATH ?? ''}${delimiter}${dirname(python)}` },
 })
@@ -50,7 +58,7 @@ run(executable, ['-I', '-c', [
   'import importlib.metadata',
   'import aimlab.sag, dsh_kg_runtime.__main__',
   'from dashscope import AsyncClient',
-  "assert importlib.metadata.version('aimlab-sag') == aimlab.sag.__version__ == '0.1.2'",
+  "assert importlib.metadata.version('aimlab-sag') == aimlab.sag.__version__ == '0.1.3'",
 ].join('\n')])
-if (postgres) run(executable, ['-I', '-c', 'import asyncpg, psycopg2'])
+if (driver) run(executable, ['-I', '-c', drivers[driver]])
 process.stdout.write(`${executable}\n`)

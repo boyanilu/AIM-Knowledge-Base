@@ -6,9 +6,9 @@
 
 | 版本配置 | Web 和桌面 | DSH 智能体 | 可选功能 |
 | --- | --- | --- | --- |
-| [a](../editions/a/profile.json) | 火箭结构设计知识库 | 火箭设计智能体 | 公共功能 |
+| [a](../editions/a/profile.json) | 火箭结构设计知识库 | 火箭结构设计智能体 | 公共功能 |
 | [b](../editions/b/profile.json) | 飞机制造工艺知识库 | 钻铆工艺智能体 | 公共功能及 [PCD](pcd-search.md) |
-| [default](../editions/default/profile.json) | AIM 知识库 | AIDesigner | 公共功能 |
+| [default](../editions/default/profile.json) | AIM 知识库 | AIDesigner | 公共功能及 JEV 精排 |
 
 `profile.json` 的 `web` 决定网页、桌面和内置问答的默认名称，`agent` 仅用作 DSH 的智能体名称。升级时会识别仍在使用旧名的内置助手，只更新完全未自定义的默认项，保留用户修改的名称、头像和提示。
 
@@ -24,11 +24,12 @@ GitHub 发布的 [Windows 桌面版](../apps/desktop/README.md#github-发布流�
 
 ## 从配置到运行进程
 
-- [启动器](../scripts/edition.mjs)读取一份公开配置，校验 ID、名称和功能。新增甲方时，复制 `editions/default` 为新目录，例如 `editions/site-3`。把 `profile.json` 的 `id` 改成目录名，填写产品名、智能体名和欢迎语，替换同目录下的 `icon.png`。保留空的 `features` 即可只用公共功能。运行 `node scripts/edition.mjs dev site-3` 会创建独立空库。新增功能名时应同步 Python 和 Node 的允许值，并测试其在各端关闭时的行为。
+- [启动器](../scripts/edition.mjs)读取一份公开配置，校验 ID、名称和功能。新增甲方时，复制 `editions/default` 为新目录，例如 `editions/site-3`。把 `profile.json` 的 `id` 改成目录名，填写产品名、智能体名和欢迎语，替换同目录下的 `icon.png`。将 `features` 改为 `[]` 即可只用公共功能。运行 `node scripts/edition.mjs dev site-3` 会创建独立空库。新增功能名时应同步 Python 和 Node 的允许值，并测试其在各端关闭时的行为。
 - API 在初始化数据库前绑定版本。每个目录有归属标记、进程锁和独立签名密钥。未知版本、配置不一致、混用目录或共享重要文件时停止启动。信源不能指向另一版的引擎。活动引擎、快照、备份和索引代次均随本版管理。
 - Web 在构建时读取选定的名称、图标和功能。启动时用匿名健康检查核对 API，登录后使用独立凭据。桌面开发模式复用这一组 Web 和 API；安装版固化产品身份与配置，独立保存数据，不跟随通用版更新源。
 - DSH、个人 CLI 和 Web 分别验证所连接的实例。DSH 连接令牌和个人 CLI 的登录独立管理。公开健康信息仅用于发现和核对版本，业务权限继续由后端认证及信源范围控制。
 - PCD 由后端配置决定是否注册路由、建表、加入文档发布任务和智能体工具。B 的精确查询使用结构化索引，普通搜索继续走原流程。插件和设备授权只能查询明确选择的可见信源。
+- `jev` 控制精排设置、策略选项、连接测试和工具说明。只有 `default` 声明该功能。关闭时 API 忽略旧库保存的精排服务和策略，保留原始配置，普通检索和问答沿用各自的默认方式。未指定版本的 Web 和公共桌面版保留原有精排能力。
 
 本机默认绑定回环地址。数据隔离适用于同机的独立应用进程和正确配置的存储目录。任何拥有这台机器文件读写权限的人仍能阅读相应文件。交付给独立组织时可分开部署，使用各自的操作系统账户和访问权限。
 

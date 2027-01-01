@@ -6,7 +6,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
-from sqlalchemy import func, select, true, update
+from sqlalchemy import JSON, case, func, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import undefer
 
@@ -91,19 +91,32 @@ def operation_out(job: Job) -> SnapshotOperation:
     )
 
 
-def _counts(source_id: str):
-    ready = func.count().filter(Document.status == DocumentStatus.READY, Document.has_publication)
-    busy = func.count().filter(Document.status.not_in((*EXCLUDED, DocumentStatus.READY)))
-    pending_images = func.aggregate_strings(Document.filename, "、").filter(Document.has_incomplete_image_index)
+def _counts(session: AsyncSession, source_id: str):
+    # CASE also works on servers which do not implement aggregate FILTER.
+    ready = func.count(case(((Document.status == DocumentStatus.READY) & Document.has_publication, 1)))
+    busy = func.count(case((Document.status.not_in((*EXCLUDED, DocumentStatus.READY)), 1)))
+    pending_name = case((Document.has_incomplete_image_index, Document.filename))
+    # OceanBase truncates GROUP_CONCAT at 1024 bytes by default. Keep the
+    # inventory in this same read without changing connection-wide settings.
+    if session.get_bind().dialect.name == "mysql":
+        pending_images = func.json_arrayagg(pending_name, type_=JSON)
+    else:
+        pending_images = func.aggregate_strings(pending_name, "、")
     return select(ready.label("ready"), busy.label("busy"), func.count().label("total"), pending_images).where(
         Document.source_id == source_id, Document.is_active.is_(True),
     )
 
 
+def _pending_names(value: str | list[str | None] | None) -> str | None:
+    if isinstance(value, list):
+        return "、".join(name for name in value if name is not None) or None
+    return value
+
+
 async def list_snapshots(session: AsyncSession, source_id: str) -> SnapshotList:
     # Use one statement even on SQLite without BEGIN for SELECT. A poll must never
     # pair the new task receipt with a previous revision or document inventory.
-    counts = _counts(source_id).subquery()
+    counts = _counts(session, source_id).subquery()
     rows = (await session.execute(
         select(Source.snapshot_revision, Source.active_snapshot_id, Job, SourceSnapshot, counts)
         .select_from(Source).join(counts, true())
@@ -121,7 +134,7 @@ async def list_snapshots(session: AsyncSession, source_id: str) -> SnapshotList:
         source_id=source_id, revision=revision,
         active_snapshot_id=active_id, operation=operation_out(job) if job else None,
         ready_count=ready, excluded_count=total - ready - busy, busy_count=busy, snapshots=snapshots,
-        incomplete_image_documents=pending_images,
+        incomplete_image_documents=_pending_names(pending_images),
         total_bytes=sum(item.size_bytes for item in snapshots),
     )
 
@@ -214,9 +227,9 @@ async def queue_snapshot(
         source = await _editable(session, source_id)
         if source.snapshot_revision != body.expected_revision:
             raise ConflictError(CHANGED)
-        ready, busy, _, pending_images = (await session.execute(_counts(source_id))).one()
-        if isinstance(body, SnapshotCreate) and pending_images is not None:
-            raise IncompleteImageIndexError(pending_images)
+        ready, busy, _, pending_images = (await session.execute(_counts(session, source_id))).one()
+        if isinstance(body, SnapshotCreate) and (names := _pending_names(pending_images)) is not None:
+            raise IncompleteImageIndexError(names)
         if busy or await embedding_reset_pending(session):
             raise ConflictError(BUSY)
         now = datetime.now(UTC)

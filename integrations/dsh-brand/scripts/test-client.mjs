@@ -7,7 +7,7 @@ import editionProfile from "../../../scripts/edition-profile.cjs";
 
 const root = process.argv[2] ?? dirname(import.meta.dirname);
 const expected = process.argv[3] ? editionProfile.readEditionProfile(process.argv[3]) : {
-  agent: "火箭总体结构辅助设计智能体",
+  agent: "火箭结构设计智能体",
   slogan: "开始本次结构设计任务",
 };
 
@@ -43,8 +43,10 @@ const image = registrations.get("sidebar.brand.mark").component({ size: 24 });
 assert.match(image.props.src, /^data:image\/png;base64,/);
 assert.deepEqual(Buffer.from(image.props.src.split(",")[1], "base64"), readFileSync(join(root, "icon.png")));
 assert.equal(image.props.width, 24);
-assert.equal(image.props.alt, expected.id ? expected.agent + "标识" : "结构设计助手标识");
-assert.equal(registrations.get("sidebar.brand.name").component().children[0], expected.agent);
+assert.equal(image.props.alt, expected.agent + "标识");
+const brandName = registrations.get("sidebar.brand.name").component();
+assert.equal(brandName.children[0], expected.agent);
+assert.equal(brandName.props.style.fontSize, "16px");
 assert.equal(registrations.get("conversation.hero.brand.mark").component(), null);
 const headline = registrations.get("conversation.hero.headline");
 assert.ok(headline.definition.id);

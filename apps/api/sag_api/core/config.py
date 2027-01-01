@@ -96,7 +96,10 @@ class Settings(BaseSettings):
         return self._edition.id if self._edition else None
 
     def has_feature(self, feature: str) -> bool:
-        return self._edition is not None and feature in self._edition.features
+        # Unbound Web and public Desktop installations retain their original retrieval modes.
+        if self._edition is None:
+            return feature == "jev"
+        return feature in self._edition.features
 
     model_config = SettingsConfigDict(
         env_prefix="SAG_",
@@ -135,7 +138,18 @@ class Settings(BaseSettings):
     dify_search_strategy: SearchStrategy = "vector"
 
     # ── sag 元数据库 ───────────────────────────────────────────────────
-    database_url: str = "sqlite+aiosqlite:///./.data/sag.db"
+    database_url: str = Field(default="sqlite+aiosqlite:///./.data/sag.db", repr=False)
+    database_tls: dict[str, str] | None = Field(default=None, repr=False)
+    edition_server_storage: bool = False
+
+    @property
+    def metadata_provider(self) -> str | None:
+        """SQL URLs that use the engine's server-specific pool factory."""
+        return {
+            "dm+dmAsync": "dm",
+            "opengauss+async_gaussdb": "opengauss",
+            "oceanbase+aiomysql": "oceanbase",
+        }.get(self.database_url.partition(":")[0])
 
     # ── 存储 ────────────────────────────────────────────────────────────
     data_dir: str = "./.data/engine"  # aimlab-sag data_dir（LanceDB + SQLite）
@@ -194,7 +208,7 @@ class Settings(BaseSettings):
     # ── aimlab-sag 后端选择 ─────────────────────────────────────────────
     # None → 零基础设施（LanceDB + 内置 SQLite，落在 data_dir）
     sag_vector_provider: Literal["lancedb", "es", "pgvector", "oceanbase"] = "lancedb"
-    sag_relational_provider: Literal["sqlite", "postgres", "mysql", "oceanbase"] | None = None
+    sag_relational_provider: Literal["sqlite", "postgres", "mysql", "oceanbase", "dm", "opengauss"] | None = None
     sag_language: Literal["zh", "en"] = "zh"
     # 所有平台均须显式确认重建。保留 windows_fresh 旧配置值，仅选择原地保留
     # 引擎目录并备份业务数据库的策略，不表示自动重建或迁移。
@@ -215,12 +229,26 @@ class Settings(BaseSettings):
     sag_mysql_database: str = Field(default="sag", min_length=1)
     sag_mysql_tls: dict[str, str] | None = Field(default=None, repr=False)
 
+    # 平台元数据与引擎关系库分别配置，避免误用另一套数据库的账号或地址。
+    sag_dm_host: str = Field(default="localhost", min_length=1)
+    sag_dm_port: int = Field(default=5236, ge=1, le=65535)
+    sag_dm_user: str = Field(default="SAG", min_length=1)
+    sag_dm_password: str = Field(default="", repr=False)
+    sag_dm_database: str | None = Field(default=None, min_length=1)
+    sag_opengauss_host: str = Field(default="localhost", min_length=1)
+    sag_opengauss_port: int = Field(default=5432, ge=1, le=65535)
+    sag_opengauss_user: str = Field(default="sag", min_length=1)
+    sag_opengauss_password: str = Field(default="", repr=False)
+    sag_opengauss_database: str = Field(default="sag", min_length=1)
+    sag_opengauss_tls: dict[str, str] | None = Field(default=None, repr=False)
+
     # OceanBase 单库默认共用连接配置。向量存储可覆盖地址、凭据和数据库。
     sag_oceanbase_host: str = Field(default="localhost", min_length=1)
     sag_oceanbase_port: int = Field(default=2881, ge=1, le=65535)
     sag_oceanbase_user: str = Field(default="sag", min_length=1)
     sag_oceanbase_password: str = Field(default="", repr=False)
     sag_oceanbase_database: str = Field(default="sag", min_length=1)
+    sag_oceanbase_vector_index_type: Literal["hnsw", "exact"] = "hnsw"
     sag_oceanbase_vector_host: str | None = Field(default=None, min_length=1)
     sag_oceanbase_vector_port: int | None = Field(default=None, ge=1, le=65535)
     sag_oceanbase_vector_user: str | None = Field(default=None, min_length=1)
@@ -685,6 +713,12 @@ def get_settings() -> Settings:
         raise RuntimeError("已指定版本，但缺少版本配置文件。")
     settings = Settings()
     settings._edition = bind_edition(settings, profile)
+    if not settings.has_feature("jev"):
+        settings.jev_endpoint = settings.jev_api_key = None
+        if settings.search_strategy == "multi_jev":
+            settings.search_strategy = "multi_es_fast"
+        if settings.dify_search_strategy == "multi_jev":
+            settings.dify_search_strategy = "vector"
     return settings
 
 

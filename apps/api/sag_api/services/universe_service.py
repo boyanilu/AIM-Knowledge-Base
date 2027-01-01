@@ -553,13 +553,18 @@ async def save_exploration(
 async def list_explorations(
     session: AsyncSession, user_id: str, *, limit: int = 20
 ) -> list[tuple[ExplorationSession, int]]:
-    count = func.count(ExplorationStep.id)
+    # DM8 requires every non-aggregate column in GROUP BY, including the
+    # session's JSON. Count via the step index and keep the session query intact.
+    count = (
+        select(func.count())
+        .select_from(ExplorationStep)
+        .where(ExplorationStep.session_id == ExplorationSession.id)
+        .scalar_subquery()
+    )
     rows = (
         await session.execute(
             select(ExplorationSession, count.label("step_count"))
-            .outerjoin(ExplorationStep, ExplorationStep.session_id == ExplorationSession.id)
             .where(ExplorationSession.user_id == user_id)
-            .group_by(ExplorationSession.id)
             .order_by(ExplorationSession.updated_at.desc())
             .limit(max(1, min(limit, 100)))
         )

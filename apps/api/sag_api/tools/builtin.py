@@ -92,6 +92,8 @@ def knowledge_search_strategy(persona: dict[str, Any], configuration: Any = sett
     """Keep the legacy vector default unless the user explicitly enables JEV."""
     default = "multi_jev" if configuration.search_strategy == "multi_jev" else "vector"
     value = persona.get("search_strategy") or default
+    if value == "multi_jev" and not settings.has_feature("jev"):
+        return "vector"
     if default == "multi_jev" and (
         not isinstance(value, str) or normalize_search_strategy(value) not in SEARCH_STRATEGIES
     ):

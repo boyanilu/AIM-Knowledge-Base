@@ -1,5 +1,10 @@
 # Changelog
 
+## @aimlab/dsh-kg 0.0.7
+
+- Embedded mode uses `aimlab-sag==0.1.3`. [Set up the runtime](docs/embedded.md) with `--dm`, `--opengauss` or `--oceanbase` to install an optional driver. Each driver has its own environment. Keep the previous interpreter and storage together for rollback.
+- Limit retrieval options to the connected edition's features. Repair stray spaces in citation links returned by tools.
+
 ## @aimlab/dsh-kg 0.0.6
 
 - Embedded mode uses `aimlab-sag==0.1.2`. [Set up the new sidecar](docs/embedded.md) and point `pythonCommand` at its interpreter. Keep the existing data directory and embedding configuration.

@@ -19,14 +19,17 @@ export function RetrievalStatus({ stats, requestedStrategy }: {
 }) {
   const t = useTranslations("RetrievalStatus");
   const strategies = useTranslations("SearchStrategies");
-  const requested = isSearchStrategy(stats.requested_strategy) ? stats.requested_strategy : requestedStrategy;
-  const effective = typeof stats.effective_strategy === "string" ? stats.effective_strategy : requested;
+  const requested = isSearchStrategy(stats.requested_strategy) ? stats.requested_strategy
+    : isSearchStrategy(requestedStrategy) ? requestedStrategy : undefined;
+  const effective = isSearchStrategy(stats.effective_strategy) || stats.effective_strategy === "multimodal-vector"
+    ? stats.effective_strategy : requested;
   const sources = Object.values(record(stats.source_stats)).map(record);
   const fallback = usedFallback(stats) || sources.some(usedFallback);
   const modes = new Set(sources.filter(source => source.status !== "failed")
     .map(source => source.effective_strategy).filter(isSearchStrategy));
   const partialVector = modes.size > 1 && modes.has("vector");
-  const jevFallback = (requested === "multi_jev" || effective === "multi_jev") && fallback;
+  const jevFallback = process.env.NEXT_PUBLIC_AIM_JEV !== "0"
+    && (requested === "multi_jev" || effective === "multi_jev") && fallback;
   const llmFallback = (requested === "multi" || effective === "multi")
     && Boolean(record(stats.ranking).fallback_reason);
   const partial = stats.partial === true;

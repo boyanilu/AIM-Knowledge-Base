@@ -27,6 +27,9 @@ from aimlab.sag.config import (
     SQLTLSConfig,
 )
 from aimlab.sag.core.adapters import build_response_format
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from sag_api.core.config import Settings
 from sag_api.core.edition import check_engine_override
@@ -36,17 +39,54 @@ from sag_api.core.edition import check_engine_override
 _PLACEHOLDER = "not-configured"
 
 
+def build_metadata_config(settings: Settings) -> RelationalConfig:
+    """Parse the metadata URL without copying credentials into SAG or exception messages."""
+    provider = settings.metadata_provider
+    try:
+        url = make_url(settings.database_url)
+        port = url.port
+    except (ArgumentError, ValueError, TypeError):
+        raise ValueError("请检查 SAG_DATABASE_URL 的格式和端口") from None
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("SAG_DATABASE_URL 端口无效")
+    if not provider or not url.host or not url.username or not url.database or url.query:
+        raise ValueError("SAG_DATABASE_URL 需指定账号、主机和数据库或模式名，不能包含额外参数")
+    return RelationalConfig(
+        provider=provider,
+        host=url.host,
+        user=url.username,
+        password=url.password or "",
+        database=url.database,
+        port=port if port is not None else {"dm": 5236, "opengauss": 5432, "oceanbase": 2881}[provider],
+        tls=_sql_tls(settings.database_tls),
+    )
+
+
+def create_metadata_engine(settings: Settings) -> AsyncEngine:
+    """Give AIM its own pool without creating knowledge tables in the metadata schema."""
+    from aimlab.sag.storage import create_relational_engine
+
+    config = build_metadata_config(settings)
+    require_storage_drivers(settings)
+    return create_relational_engine(config)
+
+
 def require_storage_drivers(settings: Settings) -> None:
     """Check enabled backends at startup without importing optional drivers on offline paths."""
     relational, vector = settings.sag_relational_provider, settings.sag_vector_provider
     metadata_postgres = settings.database_url.startswith("postgresql+asyncpg:")
+    providers = {relational, settings.metadata_provider}
     drivers = {
         "es": ("elasticsearch", vector == "es"),
-        "mysql": ("aiomysql", relational in {"mysql", "oceanbase"} or vector == "oceanbase"),
+        "mysql": ("aiomysql", bool(providers & {"mysql", "oceanbase"}) or vector == "oceanbase"),
+        "dm": ("dmSQLAlchemy", "dm" in providers),
+        "opengauss": ("async_gaussdb", "opengauss" in providers),
         "postgres": ("asyncpg", metadata_postgres or relational == "postgres" or vector == "pgvector"),
     }
     extras = [extra for extra, (_, enabled) in drivers.items() if enabled]
     missing = [module for module, enabled in drivers.values() if enabled and find_spec(module) is None]
+    if "dm" in providers:
+        missing.extend(name for name in ("dmPython", "dmAsync", "async_timeout") if find_spec(name) is None)
     if missing:
         # uv sync removes previously installed extras unless they are requested again.
         flags = " ".join(f"--extra {extra}" for extra in extras)
@@ -106,6 +146,7 @@ def _build_vector(settings: Settings, data_dir: str) -> Any:
         elif settings.sag_oceanbase_tls is not None and tls is None:
             raise ValueError("分开部署 OceanBase 时，请单独设置 SAG_SAG_OCEANBASE_VECTOR_TLS")
         return OceanBaseVectorConfig(
+            index_type=settings.sag_oceanbase_vector_index_type,
             connection=OceanBaseConnectionConfig(
                 host=host,
                 port=port,
@@ -127,6 +168,25 @@ def _build_relational(settings: Settings, data_dir: str) -> RelationalConfig:
     if not provider or provider == "sqlite":
         return RelationalConfig(
             provider="sqlite", path=str(Path(data_dir) / "sag.db"), sqlite_busy_timeout_ms=30_000, sqlite_wal=True,
+        )
+    if provider == "dm":
+        return RelationalConfig(
+            provider=provider,
+            host=settings.sag_dm_host,
+            port=settings.sag_dm_port,
+            user=settings.sag_dm_user,
+            password=settings.sag_dm_password,
+            database=settings.sag_dm_database or settings.sag_dm_user,
+        )
+    if provider == "opengauss":
+        return RelationalConfig(
+            provider=provider,
+            host=settings.sag_opengauss_host,
+            port=settings.sag_opengauss_port,
+            user=settings.sag_opengauss_user,
+            password=settings.sag_opengauss_password,
+            database=settings.sag_opengauss_database,
+            tls=_sql_tls(settings.sag_opengauss_tls),
         )
     if provider == "oceanbase":
         return RelationalConfig(
@@ -208,7 +268,7 @@ def build_engine_config(settings: Settings, *, overrides: dict[str, Any] | None 
         embedding=embedding,
         jev=(
             JevConfig(endpoint=settings.jev_endpoint, model=settings.jev_model, api_key=settings.jev_api_key)
-            if settings.jev_endpoint
+            if settings.has_feature("jev") and settings.jev_endpoint
             else None
         ),
         relational=_build_relational(settings, data_dir),

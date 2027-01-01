@@ -35,10 +35,9 @@ export function stageBrand(dir, file, expectedId) {
     EMBLEM: "data:image/png;base64," + image.toString("base64"),
     AGENT: agent,
     SLOGAN: slogan,
-    MARK_LABEL: agent + "标识",
   };
   const source = readFileSync(join(root, "client.js"), "utf8").replace(manifest.name, name);
-  const client = source.replace(/^    const (EMBLEM|AGENT|SLOGAN|MARK_LABEL) = .*;$/gm,
+  const client = source.replace(/^    const (EMBLEM|AGENT|SLOGAN) = .*;$/gm,
     (_, key) => "    const " + key + " = " + JSON.stringify(values[key]) + ";");
 
   mkdirSync(join(dir, "locale"));
@@ -58,7 +57,7 @@ export function stageBrand(dir, file, expectedId) {
   for (const locale of ["zh", "en"]) {
     const path = join("locale", locale + ".json");
     const data = JSON.parse(readFileSync(join(root, path), "utf8"));
-    data.meta.title = agent + (locale === "zh" ? "界面" : " interface") + " · " + id;
+    data.meta.title = agent + (locale === "zh" ? "界面" : " interface");
     writeFileSync(join(dir, path), JSON.stringify(data, null, 2));
   }
   return id;

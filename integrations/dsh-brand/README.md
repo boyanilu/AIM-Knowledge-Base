@@ -1,6 +1,6 @@
 # aimlab DSH 品牌插件
 
-`@aimlab/dsh-brand` 为 DeepSeek Harness（DSH）提供侧边栏图标、智能体名称和首页标语。品牌插件 `0.1.4` 使用 DSH 0.4 的首页标题插槽。已在 `0.4.0-rc.2` Web 验证，支持范围见 [package.json](package.json)。
+`@aimlab/dsh-brand` 为 DeepSeek Harness（DSH）提供侧边栏图标、智能体名称和首页标语。品牌插件 `0.1.5` 使用 DSH 0.4 的首页标题插槽。已在 `0.4.0-rc.2` Web 验证，支持范围见 [package.json](package.json)。
 
 ## 同时安装多个甲方的界面
 
@@ -14,9 +14,9 @@ node scripts/edition.mjs build default --dsh
 
 | DSH 插件页名称 | 包名 | `integrations/dsh-brand/artifacts/` 下的文件 |
 | --- | --- | --- |
-| 火箭设计智能体界面 · a | `@aimlab/dsh-brand-a` | `a/aimlab-dsh-brand-a-0.1.4.tgz` |
-| 钻铆工艺智能体界面 · b | `@aimlab/dsh-brand-b` | `b/aimlab-dsh-brand-b-0.1.4.tgz` |
-| AIDesigner界面 · default | `@aimlab/dsh-brand-default` | `default/aimlab-dsh-brand-default-0.1.4.tgz` |
+| 火箭结构设计智能体界面 | `@aimlab/dsh-brand-a` | `a/aimlab-dsh-brand-a-0.1.5.tgz` |
+| 钻铆工艺智能体界面 | `@aimlab/dsh-brand-b` | `b/aimlab-dsh-brand-b-0.1.5.tgz` |
+| AIDesigner界面 | `@aimlab/dsh-brand-default` | `default/aimlab-dsh-brand-default-0.1.5.tgz` |
 
 1. 在 DSH 桌面端或 Web 的 **插件 → 添加插件** 中，逐个添加上述文件的绝对路径。将安装包留在稳定的位置。桌面端和 Web 分别管理自己的插件列表。
 2. 在 **插件 → 已安装** 中，打开当前品牌包，点击详情顶部的 **停用插件**。若已启用普通包 `@aimlab/dsh-brand`，也将它停用。然后打开目标品牌包，点击 **启用插件**。停用会保留安装包，之后可以再切回来。
@@ -25,7 +25,7 @@ node scripts/edition.mjs build default --dsh
 也可用命令行一次安装 A、B。命令行会默认启用新装的包，请在插件页停用多余的品牌包，仅保留需要的一个。
 
 ```sh
-dsh plugin --profile web add ./integrations/dsh-brand/artifacts/a/aimlab-dsh-brand-a-0.1.4.tgz ./integrations/dsh-brand/artifacts/b/aimlab-dsh-brand-b-0.1.4.tgz
+dsh plugin --profile web add ./integrations/dsh-brand/artifacts/a/aimlab-dsh-brand-a-0.1.5.tgz ./integrations/dsh-brand/artifacts/b/aimlab-dsh-brand-b-0.1.5.tgz
 ```
 
 **切换界面会保留当前知识库连接和会话。** 同一个 profile 只需一份 [AIM 知识库插件](../dsh-kg/README.md)和可选的[无联网搜索预设](../dsh-no-web-search-preset/README.md)。涉及不同甲方数据时，使用下方的独立启动方式，或分别配置各自的 `DSH_HOME` 和后端。请在提问前核对知识库连接。
@@ -65,15 +65,15 @@ node scripts/edition.mjs dev a --dsh
 
 ## 手动安装普通包
 
-普通包保留原来的品牌和包名。使用 DSH 0.3 的用户可继续使用品牌插件 `0.1.3`，升级 DSH 后再安装新版。
+普通包 `@aimlab/dsh-brand` 的侧边栏显示「火箭结构设计智能体」。使用 DSH 0.3 的用户可继续使用品牌插件 `0.1.3`，升级 DSH 后再安装新版。
 
-从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `aimlab-dsh-brand-*.tgz`，在下载目录执行 `dsh plugin --profile web add ./aimlab-dsh-brand-0.1.4.tgz`。请按实际文件名调整版本号。
+从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `aimlab-dsh-brand-*.tgz`，在下载目录执行 `dsh plugin --profile web add ./aimlab-dsh-brand-0.1.5.tgz`。请按实际文件名调整版本号。
 
 本插件没有外部依赖。也可以在插件目录中自行打包后安装。
 
 ```sh
 npm run pack
-dsh plugin --profile web add ./artifacts/aimlab-dsh-brand-0.1.4.tgz
+dsh plugin --profile web add ./artifacts/aimlab-dsh-brand-0.1.5.tgz
 ```
 
 也可以把压缩包路径换成插件目录的绝对路径。若已安装旧包，请先执行 `dsh plugin --profile web remove @aim-lab/dsh-brand`，再在原来的 Web profile 中执行上面的 `add` 命令。重启 DSH 后刷新页面，在侧边栏的「插件」页确认 `@aimlab/dsh-brand` 已启用。
@@ -84,7 +84,7 @@ dsh plugin --profile web add ./artifacts/aimlab-dsh-brand-0.1.4.tgz
 
 界面文本与图标随包提供。开发者调整普通包时可修改以下文件。
 
-- 在 `client.js` 中通过 `AGENT`、`MARK_LABEL` 和 `SLOGAN` 设置智能体名称、图标替代文本和首页标语。
+- 在 `client.js` 中通过 `AGENT` 和 `SLOGAN` 设置智能体名称和首页标语。图标替代文本跟随智能体名称。
 - 在 `client.js` 中通过 `EMBLEM` 内联 PNG 图像。`npm test` 会校验其内容与 `icon.png` 一致。
 - 在 `locale/zh.json` 和 `locale/en.json` 中设置「插件」页的标题和描述。
 

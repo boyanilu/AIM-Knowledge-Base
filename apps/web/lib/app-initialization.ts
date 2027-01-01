@@ -1,4 +1,5 @@
 import { editionStorageKey } from "./edition";
+import { pcdDemoPageFromPathname } from "./pcd-demo";
 import {
   isWorkspaceSection,
   type WorkspaceSection,
@@ -105,7 +106,7 @@ export function restoreThemeAfterExplore(
 }
 
 export function requiresNormalMode(pathname: string): boolean {
-  return pathname === "/settings" || pathname.startsWith("/settings/");
+  return pathname === "/settings" || pathname.startsWith("/settings/") || !!pcdDemoPageFromPathname(pathname);
 }
 
 export function readInitialAppState(

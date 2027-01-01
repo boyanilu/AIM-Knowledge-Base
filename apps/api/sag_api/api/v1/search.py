@@ -33,6 +33,7 @@ from sag_api.db.models import Source, User
 from sag_api.generation import LLMClient
 from sag_api.sag import EngineManager, RetrievedSection, SearchOutcome
 from sag_api.sag.image_vectors import is_image_embedding_enabled
+from sag_api.sag.query_adapters import share_query_embedding
 from sag_api.schemas.insight import EntityOut, GraphRelationOut
 from sag_api.schemas.search import (
     ConnectorImageSearchRequest,
@@ -319,15 +320,16 @@ async def _retrieve_search_evidence(
         event_scores = event_scores_from_evidence(outcome.sections)
         is_jev = True
     else:
-        outcome, event_scores = await asyncio.gather(
-            retrieval,
-            recall_event_scores(
-                engine_manager,
-                body.query,
-                {source.sag_source_config_id: source for source in sources},
-                limit=body.top_k,
-            ),
-        )
+        with share_query_embedding(body.query, enabled=strategy in {"vector", "multi_es_fast"}):
+            outcome, event_scores = await asyncio.gather(
+                retrieval,
+                recall_event_scores(
+                    engine_manager,
+                    body.query,
+                    {source.sag_source_config_id: source for source in sources},
+                    limit=body.top_k,
+                ),
+            )
         is_jev = False
 
     if multimodal_vector is not None and not outcome.sections:

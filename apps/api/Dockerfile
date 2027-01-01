@@ -27,9 +27,16 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_RETRIES=6 \
     PIP_TIMEOUT=60
 
-RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential curl \
- && rm -rf /var/lib/apt/lists/*
+# Linux 下的达梦 DPI 动态加载未带版本号的 libcrypto.so 和 libssl.so。
+ARG SAG_API_EXTRAS=""
+RUN set -ef; \
+    set -- build-essential curl; \
+    for extra in $(printf '%s' "$SAG_API_EXTRAS" | tr ',' ' '); do \
+        if [ "$extra" = dm ]; then set -- "$@" libssl-dev; fi; \
+    done; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends "$@"; \
+    rm -rf /var/lib/apt/lists/*
 
 COPY --from=dependencies /build/requirements.txt /tmp/requirements.txt
 RUN pip install --upgrade pip hatchling \

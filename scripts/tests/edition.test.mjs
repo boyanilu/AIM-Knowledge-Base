@@ -40,10 +40,28 @@ test("one profile selects each origin, storage directory and local client", () =
   assert.deepEqual(editionPlan("a"), plans[1]);
 });
 
+test("server storage gets an isolated root and private configuration only in the API", () => {
+  const local = editionPlan("b");
+  const server = editionPlan("b", { "server-storage": true });
+  assert.notEqual(server.root, local.root);
+  assert.equal(server.root, path.resolve(path.dirname(script), "../.data/server-editions/b"));
+  assert.equal(server.apiEnv.SAG_EDITION_SERVER_STORAGE, "true");
+  assert.equal(local.apiEnv.SAG_EDITION_SERVER_STORAGE, "false");
+  assert.equal(local.apiEnv.SAG_DATABASE_URL, "sqlite+aiosqlite:///./sag.db");
+  const inherited = { SAG_DATABASE_URL: "foreign", SAG_SAG_DM_PASSWORD: "secret" };
+  for (const values of [server.apiEnv, server.clientEnv, server.webEnv]) {
+    const env = childEnv(values, inherited);
+    assert.equal(env.SAG_DATABASE_URL, undefined);
+    assert.equal(env.SAG_SAG_DM_PASSWORD, undefined);
+  }
+  assert.equal(server.clientEnv.SAG_EDITION_SERVER_STORAGE, undefined);
+  assert.equal(server.webEnv.SAG_EDITION_SERVER_STORAGE, undefined);
+});
+
 test("desktop and plugins use the selected public configuration and the same edition root", async () => {
   const plans = ["default", "a", "b"].map(id => editionPlan(id, { desktop: true, dsh: true }));
   assert.deepEqual(plans.map(plan => plan.id), ["default", "a", "b"]);
-  assert.deepEqual(plans.map(plan => plan.profile.features), [[], [], ["pcd"]]);
+  assert.deepEqual(plans.map(plan => plan.profile.features), [["jev"], [], ["pcd"]]);
   assert.equal(new Set(plans.flatMap(p => [p.webPort, p.apiPort, p.dshPort])).size, 9);
   for (const plan of plans) {
     const ordinary = editionPlan(plan.id);
@@ -159,6 +177,8 @@ test("new profiles work without a branch, invalid profiles and ports fail before
   const client = JSON.parse(stdout);
   assert.equal(client.AIM_EDITION_ID, base.id);
   assert.equal(client.SAG_DSH_CONNECTION_FILE, path.join(repo, ".data/editions/site-3/connection.json"));
+  await writeFile(profile, JSON.stringify({ ...base, features: ["pcd", "jev"] }));
+  assert.deepEqual(readEditionProfile(profile).features, ["pcd", "jev"]);
   const lock = path.join(repo, "output", "editions", ".build.lock");
   await mkdir(path.dirname(lock), { recursive: true });
   await writeFile(lock, "12345");

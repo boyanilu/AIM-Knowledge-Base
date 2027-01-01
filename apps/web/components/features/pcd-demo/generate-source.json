@@ -1,0 +1,285 @@
+{
+  "form": {
+    "model": "C919",
+    "docNo": "PCD-C919-NAS1097KE5-RI-06-001-B",
+    "version": "B",
+    "date": "2026-01-08",
+    "part": "机身壁板",
+    "drawings": "5307C02400U20, 5310C03400G20, 5313C04400U22, 5316C05400U20, 5319C06400G20",
+    "fastener": "NAS1097KE5-5",
+    "theoryMin": "2.5",
+    "theoryMax": "3.9",
+    "couponEntry": "2.0",
+    "couponExit": "2.0",
+    "equipmentLocation": "模拟装配中心 01 号厂房",
+    "equipmentId": "DRHRS-9020-L01",
+    "tool": "D4.06*10/D10*100°*45*L90*SD10,AA",
+    "toolLife": "2200",
+    "gun": "KLM-AT2209",
+    "hammerDie": "RA-PAS-38110A-01-04-004",
+    "supportDie": "RA-PAS-38110A-02-02-011",
+    "spindle": "4800",
+    "feed": "200",
+    "countersinkSpeed": "1400",
+    "countersinkFeed": "165",
+    "pressureForce": "280",
+    "supportForce": "335",
+    "airPressure": "0.38",
+    "rivetForce": "300",
+    "pushPressure": "0.50",
+    "hammerTime": "0.5"
+  },
+  "entryMaterial": "2060-T8E30",
+  "exitMaterial": "2099-T83",
+  "thicknesses": [
+    [
+      1.8,
+      1.6
+    ],
+    [
+      2.2,
+      1.6
+    ],
+    [
+      1.8,
+      1.8
+    ],
+    [
+      1.8,
+      1.4
+    ],
+    [
+      2.2,
+      1.4
+    ],
+    [
+      1.6,
+      1.2
+    ],
+    [
+      1.6,
+      1.6
+    ]
+  ],
+  "coupon": {
+    "entryMaterial": "2060-T8E30",
+    "exitMaterial": "2060-T8E30",
+    "allowance": 1.6
+  },
+  "previous": {
+    "docNo": "PCD-C919-NAS1097KE5-RI-06-001-A",
+    "version": "A",
+    "date": "2025-01-11",
+    "firstRow": [
+      2.0,
+      1.4
+    ],
+    "spindle": "4600"
+  },
+  "quality": [
+    {
+      "label": "孔径",
+      "value": "4.04 mm ~ 4.11 mm\n(0.159 in ~ 0.162 in)",
+      "standard": "CPS2003",
+      "note": "",
+      "evidence": "hole"
+    },
+    {
+      "label": "窝径",
+      "value": "5.74 mm ~ 5.99 mm\n(0.226 in ~ 0.236 in)",
+      "standard": "CPS2003",
+      "note": "以钉头齐平度为准",
+      "evidence": "hole"
+    },
+    {
+      "label": "锪窝角度",
+      "value": "100±0.5°",
+      "standard": "CPS2003",
+      "note": "",
+      "evidence": "hole"
+    },
+    {
+      "label": "同轴度",
+      "value": "≤0.02 mm",
+      "standard": "CPS2010",
+      "note": "",
+      "evidence": "geometry"
+    },
+    {
+      "label": "轴线夹角",
+      "value": "<1°",
+      "standard": "CPS0310",
+      "note": "",
+      "evidence": "surface"
+    },
+    {
+      "label": "垂直度",
+      "value": "90±0.5°",
+      "standard": "CPS2010",
+      "note": "",
+      "evidence": "geometry"
+    },
+    {
+      "label": "毛刺高度",
+      "value": "≤0.13 mm",
+      "standard": "CPS2010",
+      "note": "",
+      "evidence": "geometry"
+    },
+    {
+      "label": "粗糙度",
+      "value": "≤Ra3.2 μm",
+      "standard": "CPS3001",
+      "note": "",
+      "evidence": "surface"
+    },
+    {
+      "label": "钉头下间隙",
+      "value": "无",
+      "standard": "CPS2101",
+      "note": "",
+      "evidence": "riveting"
+    },
+    {
+      "label": "钉头齐平度",
+      "value": "0 ~ +0.08 mm",
+      "standard": "E-C112JY004",
+      "note": "极限偏差另见对应图样",
+      "evidence": "riveting"
+    },
+    {
+      "label": "镦头直径",
+      "value": "≥5.56 mm",
+      "standard": "CPS2101",
+      "note": "",
+      "evidence": "riveting"
+    },
+    {
+      "label": "镦头高度",
+      "value": "≥1.45 mm",
+      "standard": "CPS2101",
+      "note": "",
+      "evidence": "riveting"
+    },
+    {
+      "label": "铆接后干涉量",
+      "value": "≥0.06 mm",
+      "standard": "CPS2160",
+      "note": "",
+      "evidence": "riveting"
+    }
+  ],
+  "notes": [
+    "机身壁板自动钻铆采用双层叠层，工况按入刀侧至出刀侧的顺序记录。",
+    "各层的厚度范围仅用于汇总。核对组合时，按工况表中的同一行逐层比对。",
+    "标准试件单列，代表厚度范围与产品工况分开管理。",
+    "窝径为参考尺寸，以钉头齐平度为准。极限偏差见图样 E-C112JY004。",
+    "所列设备、参数和标准引用仅供检索演示，未经工艺评定，禁止用于生产。"
+  ],
+  "toolFeatures": [
+    [
+      "制孔方式",
+      "自动制孔",
+      "叠层形式",
+      "铝合金叠层"
+    ],
+    [
+      "刃径规格",
+      "4.06 mm（名义）",
+      "圆角/倒角要求",
+      "无圆角"
+    ],
+    [
+      "刀具材质",
+      "硬质合金",
+      "涂层信息",
+      "无涂层"
+    ],
+    [
+      "刀具形式",
+      "钻锪一体刀",
+      "锪窝角度",
+      "100°"
+    ],
+    [
+      "是否内冷",
+      "无内冷",
+      "刀具品牌",
+      "未指定"
+    ]
+  ],
+  "evidence": [
+    {
+      "id": "input",
+      "number": "01",
+      "title": "本次编制输入",
+      "kind": "参数来源",
+      "location": "第 1 页 · 产品与设备",
+      "quote": "内置参数来自 C919 机身壁板自动钻铆模拟件，紧固件 NAS1097KE5-5，设备 DRHRS-9020-L01。",
+      "scope": "表格采用本次输入。编辑后请重新编制。"
+    },
+    {
+      "id": "calculation",
+      "number": "02",
+      "title": "成组工况厚度计算",
+      "kind": "原表核对",
+      "location": "第 1 页 · 适用工况（1）至（7）",
+      "quote": "每行按入刀、出刀顺序相加。第 1 行为 2060-T8E30（1.8 mm）与 2099-T83（1.6 mm），合计 3.4 mm。",
+      "scope": "内置的 7 组工况与同编号原件逐行一致。图号和档案状态以各自文件为准。"
+    },
+    {
+      "id": "hole",
+      "number": "03",
+      "title": "孔径、窝径与锪窝角度",
+      "kind": "CPS2003 · 引用待核验",
+      "location": "第 1 页 · 制孔要求",
+      "quote": "模拟件同时记录公制和英制尺寸。窝径为参考尺寸，以钉头齐平度为准。",
+      "scope": "校核时需另查适用的 CPS2003 原文。此处仅展示 PCD 中的记录值。"
+    },
+    {
+      "id": "geometry",
+      "number": "04",
+      "title": "同轴度、垂直度与毛刺高度",
+      "kind": "CPS2010 · 文件引用",
+      "location": "第 1 页 · 质量要求",
+      "quote": "同一文件中的三个控制项均引用 CPS2010，按各自的原表记录读取。",
+      "scope": "引用编号用于定位关联文件，工程判定需核对标准版本及条款。"
+    },
+    {
+      "id": "surface",
+      "number": "05",
+      "title": "轴线夹角与粗糙度",
+      "kind": "CPS0310 / CPS3001 · 文件引用",
+      "location": "第 1 页 · 质量要求",
+      "quote": "轴线夹角对应 CPS0310，粗糙度对应 CPS3001。",
+      "scope": "同一文件内的不同控制项分别匹配引用编号。"
+    },
+    {
+      "id": "riveting",
+      "number": "06",
+      "title": "钉头、镦头与干涉量",
+      "kind": "CPS2101 / CPS2160 · 铆接要求",
+      "location": "第 1 页 · 铆接要求",
+      "quote": "钉头下间隙、镦头直径和镦头高度引用 CPS2101。铆接后干涉量引用 CPS2160。",
+      "scope": "钉头齐平度另见图样 E-C112JY004。"
+    },
+    {
+      "id": "tool",
+      "number": "07",
+      "title": "钻锪一体刀",
+      "kind": "刀具附件",
+      "location": "第 1、3 页 · 刀具与适用工况",
+      "quote": "刀具用于铝合金叠层。各层厚度范围单独列出，具体组合以第 1 页的有序工况为准。",
+      "scope": "附件图仅供模拟识别。变更刀具后需重新核验特征与寿命。"
+    },
+    {
+      "id": "process",
+      "number": "08",
+      "title": "过程参数与版次",
+      "kind": "模拟档案记录",
+      "location": "第 1、2 页 · 过程参数与升版说明",
+      "quote": "B 版替代 A 版，主轴转速由 4600 r/min 更新为 4800 r/min。紧固件和设备编号保持不变。",
+      "scope": "版次和升版说明仅用于演示，不代表原件的档案或批准状态。"
+    }
+  ]
+}

@@ -36,7 +36,7 @@ concurrency:
 
 jobs:
   verify:
-    name: DSH integrations and aimlab-sag 0.1.2
+    name: DSH integrations and aimlab-sag 0.1.3
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -82,7 +82,7 @@ jobs:
           npm --prefix ../dsh-brand run pack
           pnpm run check:pack --with-web-integrations --pack-destination "$RUNNER_TEMP/dsh-packages"
           node ../../scripts/dsh-release-assets.mjs "$RUNNER_TEMP/dsh-packages"
-      - name: Install the default and PostgreSQL runtimes from the verified plugin archive
+      - name: Install the local and server runtimes from the verified plugin archive
         run: |
           mkdir "$RUNNER_TEMP/dsh-embedded"
           tar -xzf "$RUNNER_TEMP"/dsh-packages/aimlab-dsh-kg-*.tgz -C "$RUNNER_TEMP/dsh-embedded"
@@ -91,7 +91,12 @@ jobs:
           local_python=$(node "$setup" --python "$(command -v python)" --target "$RUNNER_TEMP/dsh-embedded")
           test "$local_python" != "$pg_python"
           "$pg_python" -I -c 'import asyncpg, psycopg2'
-          "$local_python" -I -c 'from importlib.util import find_spec; assert not any(map(find_spec, ["asyncpg", "psycopg2"]))'
+          for driver in dm opengauss oceanbase; do
+            server_python=$(node "$setup" --python "$(command -v python)" --target "$RUNNER_TEMP/dsh-embedded" "--$driver")
+            test "$server_python" != "$local_python"
+            test "$server_python" != "$pg_python"
+          done
+          "$local_python" -I -c 'from importlib.util import find_spec; assert not any(map(find_spec, ["asyncpg", "psycopg2", "dmPython", "async_gaussdb", "aiomysql"]))'
       - name: Verify real KG upload, processing, retrieval and restart
         run: |
           uv sync --project ../../apps/api --frozen --extra dev

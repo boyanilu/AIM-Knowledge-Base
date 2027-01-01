@@ -18,8 +18,8 @@ window.__ModuleLoader__.load({
 
     /** 首页标语。 */
     const SLOGAN = '开始本次结构设计任务';
-    const AGENT = '火箭总体结构辅助设计智能体';
-    const MARK_LABEL = '结构设计助手标识';
+    const AGENT = '火箭结构设计智能体';
+    const MARK_LABEL = AGENT + '标识';
 
     function Emblem({ size = 24 }) {
       return h('img', {
@@ -46,7 +46,7 @@ window.__ModuleLoader__.load({
         {
           style: {
             fontWeight: 600,
-            fontSize: '12.5px',
+            fontSize: '16px',
             letterSpacing: '0.02em',
             whiteSpace: 'nowrap',
           },

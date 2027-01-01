@@ -25,7 +25,7 @@ import {
   MAX_SEARCH_TOP_K,
   parseSearchTopK,
   searchKnowledge,
-  searchStrategies,
+  editionSearchStrategies,
   type SearchStrategy,
 } from "../knowledge/search.js";
 import { getSource, listSources, sourceStatus } from "../knowledge/source.js";
@@ -437,6 +437,7 @@ function separateImageUrl(root: Command, child: Command): void {
 function addKnowledgeCommands(
   program: Command,
   runtime: PersonalSagRuntime,
+  edition: ReturnType<typeof selectedEdition>,
 ): void {
   program.command("doctor").action(async () => {
     const context = await personalContext(program, runtime, "doctor");
@@ -546,7 +547,7 @@ function addKnowledgeCommands(
     .argument("<query>")
     .option("--source <source-id...>")
     .option("--top-k <number>", `Maximum result count (1-${MAX_SEARCH_TOP_K})`, parseSearchTopK)
-    .addOption(new Option("--strategy <strategy>").choices([...searchStrategies]))
+    .addOption(new Option("--strategy <strategy>").choices(editionSearchStrategies(edition)))
     .action(
       async (
         query: string,
@@ -678,7 +679,7 @@ export function registerPersonalSagCommands(
     for (const flag of program.options) if (["--profile", "--url"].includes(flag.long ?? "")) flag.hideHelp();
   } else addProfileCommands(program, runtime);
   addAuthCommands(program, runtime);
-  addKnowledgeCommands(program, runtime);
+  addKnowledgeCommands(program, runtime, edition);
   if (edition?.features.includes("pcd")) {
     program.command("pcd").description("Production control documents")
       .command("search [identifier]").description("Match complete identifiers and ordered layers on the same row")

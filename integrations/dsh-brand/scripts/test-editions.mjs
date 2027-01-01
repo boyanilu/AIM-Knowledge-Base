@@ -26,7 +26,8 @@ test("the bundle renders only its selected copy and icon, including literal JS r
   assert.deepEqual(readFileSync(join(stage, "icon.png")), icon);
   assert.doesNotMatch(readFileSync(join(stage, "client.js"), "utf8"), /火箭|结构设计/);
   assert.equal(JSON.parse(readFileSync(join(stage, "package.json"), "utf8")).name, "@aimlab/dsh-brand-sample");
-  assert.equal(JSON.parse(readFileSync(join(stage, "locale", "zh.json"), "utf8")).meta.title, agent + "界面 · sample");
+  assert.equal(JSON.parse(readFileSync(join(stage, "locale", "zh.json"), "utf8")).meta.title, agent + "界面");
+  assert.equal(JSON.parse(readFileSync(join(stage, "locale", "en.json"), "utf8")).meta.title, agent + " interface");
   assert.deepEqual(readSkill(join(stage, skillPath)), readSkill(join(import.meta.dirname, "../../..", skillPath)));
 });
 
@@ -44,6 +45,7 @@ test("each brand includes only its own instructions and skips a different pinned
       const skill = readSkill(join(stage, skillPath));
       assert.equal(skill.description, custom.description);
       assert.equal(skill.content, custom.content + "\n\n" + shared.content);
+      assert.doesNotMatch(skill.description + skill.content, /jev|typesafe/i);
       assert.doesNotMatch(skill.description + skill.content, id === "a" ? /kg_search_pcd|\bCPS\b|钻铆/ : /火箭|rocket/i);
       const brand = await import(pathToFileURL(join(stage, "index.js")));
       process.env.AIM_EDITION_ID = other;

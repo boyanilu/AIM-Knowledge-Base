@@ -178,7 +178,7 @@ const SEARCH_STREAM_IDLE_TIMEOUT_MS = 45_000;
 
 function usesServerSearchDeadline(strategy?: SearchStrategy): boolean {
   // An omitted strategy may inherit JEV from the global configuration.
-  return strategy === undefined || strategy === "multi_jev";
+  return process.env.NEXT_PUBLIC_AIM_JEV !== "0" && (strategy === undefined || strategy === "multi_jev");
 }
 
 function isSearchResponse(value: unknown): value is SearchResponse {
@@ -791,6 +791,17 @@ async function authenticate(action: "login" | "register", body: object) {
   return request<TokenResponse>(`/api/v1/auth/${action}`, { method: "POST", body: JSON.stringify(body) });
 }
 
+export function testJevModelConfig(b: ModelConfigPatch, signal?: AbortSignal) {
+  if (process.env.NEXT_PUBLIC_AIM_JEV === "0") return Promise.reject(new Error("Feature unavailable"));
+  return request<{ ok: boolean; message: string }>("/api/v1/system/model-config/jev/test", {
+    method: "POST", body: JSON.stringify(b), signal,
+    // Leave transport time around an explicit draft limit. Omitted values
+    // inherit server settings, so their deadline must be resolved there too.
+    timeoutMs: b.jev_ranking_timeout_seconds === undefined
+      ? null : b.jev_ranking_timeout_seconds * 1000 + 5_000,
+  });
+}
+
 export const api = {
   // auth / system
   authStatus: () => request<AuthStatus>("/api/v1/auth/status"),
@@ -916,17 +927,6 @@ export const api = {
     }),
   getEmbeddingReset: (signal?: AbortSignal) =>
     request<EmbeddingResetJob | null>("/api/v1/system/model-config/embedding/reset", { signal }),
-  testJevModelConfig: (b: ModelConfigPatch, signal?: AbortSignal) =>
-    request<{ ok: boolean; message: string }>(
-      "/api/v1/system/model-config/jev/test",
-      {
-        method: "POST", body: JSON.stringify(b), signal,
-        // Leave transport time around an explicit draft limit. Omitted values
-        // inherit server settings, so their deadline must be resolved there too.
-        timeoutMs: b.jev_ranking_timeout_seconds === undefined
-          ? null : b.jev_ranking_timeout_seconds * 1000 + 5_000,
-      },
-    ),
 
   // 信源
   listSources: () => request<Source[]>("/api/v1/sources"),
@@ -1224,7 +1224,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(b),
       signal,
-      timeoutMs: b.strategies.includes("multi_jev") ? null : undefined,
+      timeoutMs: process.env.NEXT_PUBLIC_AIM_JEV !== "0" && b.strategies.includes("multi_jev") ? null : undefined,
     }),
 
   // 知识宇宙：统计轮廓 + 原子时间线与显式探索

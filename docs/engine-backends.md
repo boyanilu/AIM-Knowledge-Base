@@ -2,6 +2,8 @@
 
 [中文](#中文) · [Compose commands / Compose 命令](#compose) · [API settings / API 配置](#settings) · [TLS](#tls) · [Upgrades / 升级](#upgrades)
 
+For a separate server database for AIM metadata with DM8, openGauss or OceanBase, see [server database configuration](server-databases.md).
+
 Use a new Compose project and disposable inputs. These backends are **experimental**. An index or storage layout change can require a clean rebuild. Changing providers does not migrate an existing library. The overlays are local examples with password sign-in. Only Web and API bind to the host, on loopback by default.
 
 | Example | AIM metadata | Engine relations | Engine vectors | API extras |
@@ -19,6 +21,8 @@ On OceanBase CE 4.3.3.1 and 4.3.4.1 the engine uses exact cosine distance when i
 The first source in an empty OceanBase database can take several minutes to create while the engine builds tables and indexes. Web and DSH local mode allow five minutes for this request by default. An explicit DSH `requestTimeoutMs` overrides this limit. Allow enough time at any reverse proxy, too. If the request times out, refresh the source list before retrying. Web checks available search modes again after the first successful write in the same session. A saved strategy or an explicit choice of vector search is preserved.
 
 ## 中文
+
+需要将平台元数据也放到服务端时，见[达梦、openGauss 和 OceanBase 配置](server-databases.md)。
 
 请另建 Compose 项目，使用可重新导入的测试资料。Elasticsearch 和 OceanBase 仍在**试用**，索引或存储位置改变后可能需要从空库重建。切换后端不会迁移已有知识库。示例使用密码登录，仅 Web 和 API 映射宿主机端口，默认只监听本机。
 

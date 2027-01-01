@@ -1,18 +1,25 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import BaseModel, Field, Json, model_validator
 
-from sag_api.enums import SearchStrategy
+from sag_api.core.config import settings
+from sag_api.enums import CommonSearchStrategy, SearchStrategy
 from sag_api.schemas.chunk import CitationDocument
 from sag_api.schemas.insight import EntityOut, GraphRelationOut
+
+# The process binds its edition before FastAPI builds request validators and OpenAPI.
+if TYPE_CHECKING or settings.has_feature("jev"):
+    PublicSearchStrategy = SearchStrategy
+else:
+    PublicSearchStrategy = CommonSearchStrategy
 
 
 class _SearchOptions(BaseModel):
     query: str = Field(default="", max_length=4000)
-    strategy: SearchStrategy | None = None
+    strategy: PublicSearchStrategy | None = None
     top_k: int | None = Field(default=None, ge=1, le=50)
     image_top_k: int = Field(default=3, ge=0, le=10)
 
@@ -111,7 +118,7 @@ class EvalCompareRequest(BaseModel):
     """/search/eval-compare 请求体:同一 query,多策略并排跑。"""
 
     query: str = Field(min_length=1, max_length=4000)
-    strategies: list[SearchStrategy] = Field(min_length=2, max_length=4)
+    strategies: list[PublicSearchStrategy] = Field(min_length=2, max_length=4)
     source_ids: list[str] | None = Field(default=None, max_length=256)
     top_k: int | None = Field(default=None, ge=1, le=50)
     judge: bool = True  # 前端可临时关掉;是否真的调 LLM 还看后台 settings 开关
@@ -119,15 +126,15 @@ class EvalCompareRequest(BaseModel):
 
 
 class EvalStrategyResultOut(BaseModel):
-    strategy: SearchStrategy
+    strategy: PublicSearchStrategy
     sections: list[SectionOut]
     stats: dict[str, Any]
     error: str | None = None
 
 
 class EvalJudgeOut(BaseModel):
-    a_strategy: SearchStrategy
-    b_strategy: SearchStrategy
+    a_strategy: PublicSearchStrategy
+    b_strategy: PublicSearchStrategy
     winner: str  # "A" | "B" | "tie"
     reason: str
 

@@ -4,11 +4,11 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
-from sqlalchemy import JSON, BigInteger, Boolean, Float, ForeignKey, String, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, String, UniqueConstraint
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sag_api.db.base import Base, IDMixin, TimestampMixin, UTCDateTime
+from sag_api.db.base import Base, Float64, IDMixin, TimestampMixin, UTCDateTime
 from sag_api.enums import (
     OctxAssetOwnership,
     OctxImportAction,
@@ -138,7 +138,7 @@ class OctxTransfer(IDMixin, TimestampMixin, Base):
         index=True,
     )
     revision: Mapped[int] = mapped_column(BigInteger, default=0)
-    progress: Mapped[float] = mapped_column(Float, default=0.0)
+    progress: Mapped[float] = mapped_column(Float64, default=0.0)
     upload_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     input_signature: Mapped[dict | None] = mapped_column("input_signature_json", JSON, nullable=True)
     staging_key: Mapped[str | None] = mapped_column(String(1024), nullable=True)

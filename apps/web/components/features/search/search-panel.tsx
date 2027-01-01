@@ -636,7 +636,7 @@ export function SearchPanel({
                 value={search.strategy}
                 defaultValue={search.defaultStrategy}
                 onValueChange={changeStrategy}
-                disabledMap={getSearchStrategiesDisabled(capabilities, searchStrategies("unsupportedBackend"))}
+                disabledMap={getSearchStrategiesDisabled(capabilities, searchStrategies)}
               />
             </div>
             {mentionOpen && (

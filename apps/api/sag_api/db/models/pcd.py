@@ -1,9 +1,9 @@
 """Derived PCD data, scoped to one published input and replaced atomically."""
 
-from sqlalchemy import JSON, ForeignKey, Index, String, Text
+from sqlalchemy import JSON, ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sag_api.db.base import Base, IDMixin
+from sag_api.db.base import Base, CoordinateJSON, IDMixin, LongText
 
 
 class PcdIndex(IDMixin, Base):
@@ -50,8 +50,8 @@ class PcdCondition(Base):
 
     index_id: Mapped[str] = mapped_column(ForeignKey("pcd_indexes.id", ondelete="CASCADE"), primary_key=True)
     row_no: Mapped[int] = mapped_column(primary_key=True)
-    raw: Mapped[str] = mapped_column(Text)
-    bbox: Mapped[list | None] = mapped_column(JSON)
+    raw: Mapped[str] = mapped_column(LongText)
+    bbox: Mapped[list | None] = mapped_column(CoordinateJSON)
     entry: Mapped[str] = mapped_column(String(128))
     entry_um: Mapped[int]
     middle: Mapped[str | None] = mapped_column(String(128))

@@ -7,7 +7,7 @@ import type {} from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
 import { Config, resolveConfig, type Config as PluginConfig, type ResolvedEmbeddedConfig, type ResolvedLocalConfig } from './config.js'
-import { discoverConnection, editionDiscovery, platformConnectionPaths } from './connection/discovery.js'
+import { discoverConnection, editionDiscovery, editionFeatures, platformConnectionPaths } from './connection/discovery.js'
 import { connectionEditor } from './connection/editor.js'
 import { KgConnectionManager } from './connection/manager.js'
 import type { KgLocalSettings } from './connection/types.js'
@@ -87,10 +87,13 @@ async function applyLocal(ctx: Context, config: ResolvedLocalConfig, connection:
       }))
     })
     const cite = registerCitations(ctx, manager)
+    const features = edition
+      ? await editionFeatures(process.env, ctx.fs, AbortSignal.timeout(config.requestTimeoutMs)).catch(() => [])
+      : undefined
     const tools = [
       createStatusTool(manager, config),
       ...createSourceTools(manager, config),
-      createSearchTool(manager, config, cite, ctx.attachments),
+      createSearchTool(manager, config, cite, ctx.attachments, features),
       createReadTool(manager, config, cite),
       createImageTool(manager, config, ctx.attachments),
       ...createDocumentTools(manager, config),

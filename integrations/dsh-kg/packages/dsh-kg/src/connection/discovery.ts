@@ -213,6 +213,17 @@ async function readEditionJson(fs: DiscoverConnectionOptions['fs'], path: string
   return data as Record<string, unknown>
 }
 
+/** Tool descriptions are visible before the first anonymous health check. */
+export async function editionFeatures(env: NodeJS.ProcessEnv, fs: DiscoverConnectionOptions['fs'], signal: AbortSignal): Promise<string[]> {
+  const { AIM_EDITION_ID: id, SAG_EDITION_FILE: profile } = env
+  if (!profile) return []
+  const selected = await readEditionJson(fs, profile, signal)
+  if (selected.id !== id || !Array.isArray(selected.features) || !selected.features.every(feature => typeof feature === 'string')) {
+    throw new Error(`dsh-kg: invalid edition ${id} profile`)
+  }
+  return selected.features
+}
+
 /** An edition is pinned to one local export. Check the API before using its token. */
 export function editionDiscovery(env: NodeJS.ProcessEnv, fs: DiscoverConnectionOptions['fs']) {
   const { AIM_EDITION_ID: id, SAG_EDITION_FILE: profile, SAG_DSH_CONNECTION_FILE: file, SAG_DSH_PUBLIC_URL: origin } = env
@@ -254,15 +265,14 @@ export function editionDiscovery(env: NodeJS.ProcessEnv, fs: DiscoverConnectionO
     }
     const result = { source: 'file', descriptor, diagnostics: [] } as const
     if (!profile) return { ...result, editionFeatures: [] }
-    let selected: Record<string, unknown>
+    let features: string[]
     try {
-      selected = await readEditionJson(fs, profile, signal)
+      features = await editionFeatures({ AIM_EDITION_ID: id, SAG_EDITION_FILE: profile }, fs, signal)
     } catch {
       abortIfNeeded(signal)
       throw new Error(`dsh-kg: cannot read edition ${id} profile`)
     }
-    const features = selected.features
-    if (selected.id !== id || !Array.isArray(features) || !('features' in health)
+    if (!('features' in health)
       || !Array.isArray(health.features) || health.features.length !== features.length
       || new Set(health.features).size !== features.length
       || !health.features.every(feature => typeof feature === 'string' && features.includes(feature))) {

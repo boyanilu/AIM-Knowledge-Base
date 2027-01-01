@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, ForeignKey, Index, String, Text, UniqueConstraint, func
+from sqlalchemy import JSON, ForeignKey, Index, String, UniqueConstraint
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sag_api.db.base import Base, IDMixin, TimestampMixin, UTCDateTime
+from sag_api.db.base import Base, CurrentTimestamp, IDMixin, LongText, TimestampMixin, UTCDateTime
 from sag_api.enums import BindingTargetType, MessageRole, MessageStatus
 
 
@@ -40,7 +40,7 @@ class Thread(IDMixin, TimestampMixin, Base):
     __tablename__ = "threads"
 
     # Conversation activity is advanced by messages, never by title/archive edits.
-    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=CurrentTimestamp(), nullable=False)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(300), default="新会话")
     archived: Mapped[bool] = mapped_column(default=False, index=True)
@@ -68,12 +68,12 @@ class Message(IDMixin, TimestampMixin, Base):
     # Agentic 执行轨迹：[{kind:thinking|tool, step, name?, args?, ms, count?}]（助手消息）
     steps: Mapped[list] = mapped_column("steps_json", JSON, default=list)
     role: Mapped[MessageRole] = mapped_column(SAEnum(MessageRole, native_enum=False, length=16))
-    content: Mapped[str] = mapped_column(Text, default="")
+    content: Mapped[str] = mapped_column(LongText, default="")
     citations: Mapped[list] = mapped_column("citations_json", JSON, default=list)
     # Frozen initial model input for this assistant turn. It deliberately
     # excludes tool results and the generated answer so historical playback
     # can audit the same role-separated input that was shown live.
-    prompt_preview: Mapped[str] = mapped_column(Text, default="")
+    prompt_preview: Mapped[str] = mapped_column(LongText, default="")
     # 助手回复的终态；对话历史需要保留失败/取消气泡才能与实时会话一致。
     # values_callable 强制以枚举 value（小写 ok/failed/cancelled）而不是 name（大写）存储，
     # 与 server_default 保持一致，避免 SAEnum 在读回时按名字查表报 LookupError。

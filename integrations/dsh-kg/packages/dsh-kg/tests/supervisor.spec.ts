@@ -15,7 +15,7 @@ function fakeRuntime(options: { health?: string; engineVersion?: string; legacy?
       if (request.method === 'initialize') {
         stdout.write(`${JSON.stringify({
           jsonrpc: '2.0', id: request.id, result: {
-            protocolVersion: '1.0', engineVersion: options.engineVersion ?? '0.1.2',
+            protocolVersion: '1.0', engineVersion: options.engineVersion ?? '0.1.3',
             engineDistribution: options.legacy ? undefined : 'aimlab-sag',
             health: options.health ?? 'available', evidenceRead: true, namespaces: ['product-docs'],
           },
@@ -67,9 +67,9 @@ describe('KgRuntimeSupervisor', () => {
     expect(fixture.terminateCalls).toBe(0)
   })
 
-  it.each(['0.0.2', '0.1.0', '0.9.0'])('terminates a sidecar reporting unsupported engine version %s', async engineVersion => {
+  it.each(['0.0.2', '0.1.2', '0.9.0'])('terminates a sidecar reporting unsupported engine version %s', async engineVersion => {
     const fixture = fakeRuntime({ engineVersion })
-    await expect(KgRuntimeSupervisor.start(fixture.runtime, config)).rejects.toThrow(/0\.1\.2 is required/)
+    await expect(KgRuntimeSupervisor.start(fixture.runtime, config)).rejects.toThrow(/0\.1\.3 is required/)
     expect(fixture.terminateCalls).toBe(1)
   })
 

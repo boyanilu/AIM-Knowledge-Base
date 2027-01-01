@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.11-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.12-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="许可" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -220,12 +220,12 @@ Agent 会在本轮知识范围内检索、流式生成回答，并附上可点�
 
 ### 在 DeepSeek Harness 中使用 KG
 
-通过 `@aimlab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.6** 已在 **DeepSeek Harness 0.4.0-rc.2** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
+通过 `@aimlab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.7** 已在 **DeepSeek Harness 0.4.0-rc.2** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
 
 启动知识库，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载对应安装包，或按[打包说明](integrations/dsh-kg/docs/releasing.md)自行构建。若 Web 已安装 `@aim-lab/dsh-kg`，请先执行 `dsh plugin --profile web remove @aim-lab/dsh-kg`。在[使用中的各个 profile](integrations/dsh-kg/docs/usage.zh.md#安装并启动) 安装新包，然后重启 DSH。安装历史版本时请使用对应发行说明中的文件名。
 
 ```sh
-dsh plugin --profile web add ./aimlab-dsh-kg-0.0.6.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.7.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -383,7 +383,7 @@ cd apps/web && npm run build
 
 ### 直接使用 AIM Knowledge Engine
 
-[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) 沿用 SAG 算法，发行名为 `aimlab-sag`，Python 导入路径为 `aimlab.sag`。引擎从 `0.0.1` 开始独立编号，使用 MIT 许可，支持 Python 3.11 及以上版本。API、Windows 桌面后端和 DSH 内嵌运行时统一使用 [PyPI 上的 aimlab-sag 0.1.2](https://pypi.org/project/aimlab-sag/0.1.2/)。锁文件记录了 wheel 和源码包的 SHA-256 校验值。
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) 沿用 SAG 算法，发行名为 `aimlab-sag`，Python 导入路径为 `aimlab.sag`。引擎从 `0.0.1` 开始独立编号，使用 MIT 许可，支持 Python 3.11 及以上版本。API、Windows 桌面后端和 DSH 内嵌运行时统一使用 [PyPI 上的 aimlab-sag 0.1.3](https://pypi.org/project/aimlab-sag/0.1.3/)。锁文件记录了 wheel 和源码包的 SHA-256 校验值。
 
 在平台根目录使用以下命令安装锁定版本。切换现有环境时保留原有的 `--extra` 选项，例如 PostgreSQL 部署使用 `--extra postgres`。包名变更保留 `SAG_` 配置和存储格式，沿用相同模型和向量维度时无需重建索引。
 
@@ -491,7 +491,7 @@ config = EngineConfig.from_env()
 
 应用将 `multi` 映射到引擎的 `full_expand`，将 `multi_es_fast` 映射到 `pruned_expand_rff`。两者都依赖词法检索，包括实体抽取结果为空时的召回。LanceDB 和 Elasticsearch 支持四种模式。OceanBase 需要 4.3.5.1 及以上版本，且全部 7 个 NGRAM(2) 全文索引须通过校验。低版本、尚未确认索引可用的 OceanBase 及 pgvector 仅提供 `vector`。这时前两种请求会回退到 `vector`，保留已保存的配置，显式选择 `multi_jev` 则会报错。
 
-在“设置 → 知识库 → 检索”配置 302.AI、TypeSafe 官方或自定义 JEV 服务（默认 `jev-latest`，独立 API Key），再选择 **JEV 精排**。仅保存服务不会启用；默认限时 30 秒、失败报错，可选择粗排降级。
+JEV 精排仅在[通用版](docs/edition-implementation-plan.md)开放。未指定版本的 Web 和公共桌面版也保留此功能。在“设置 → 知识库 → 检索”配置 302.AI、TypeSafe 官方或自定义 JEV 服务（默认 `jev-latest`，独立 API Key），再选择 **JEV 精排**。仅保存服务不会启用。默认限时 30 秒，失败时报错，也可选择返回粗排结果。
 
 通过 `GET /api/v1/system/capabilities` 的 `search_strategies` 和 `search_strategies_disabled` 查看可用模式与禁用原因。PostgreSQL 作为关系库时可搭配支持 JEV 的向量后端。单独启用 JEV 无需重新入库。效果与成本可参考 [SAG 历史评测](https://github.com/boyanilu/AIM-Knowledge-Base/blob/cc784f54203b6b2e169cf4c3100a4f158712a888/CHANGELOG.md#jev-reranking)。
 
@@ -500,10 +500,14 @@ config = EngineConfig.from_env()
 | 部署方式 | 关系型存储 | 向量存储 | 安装 extra |
 | --- | --- | --- | --- |
 | 本地默认 | SQLite | LanceDB | 无 |
+| 服务端（试用） | 达梦 DM8 | LanceDB | `aimlab-sag[dm]` |
+| 服务端（试用） | openGauss（PG 兼容模式） | LanceDB | `aimlab-sag[opengauss]` |
 | 单数据库 | PostgreSQL | pgvector | `aimlab-sag[postgres]` |
 | 分离部署（试用） | PostgreSQL | Elasticsearch 8.x | `aimlab-sag[postgres,es]` |
 | 分离部署（试用） | MySQL 或 OceanBase | Elasticsearch 8.x | `aimlab-sag[mysql,es]` |
 | 引擎单库（试用） | OceanBase | OceanBase vector | `aimlab-sag[mysql]` |
+
+平台元数据和知识数据都需要放在服务端时，见[达梦、openGauss 和 OceanBase 配置](docs/server-databases.md)。独立版本启动时加 `--server-storage`，为每个实例另设工作目录、元数据库和引擎库。
 
 Compose 示例、API 依赖、MySQL 与 OceanBase 的 TLS 参数、检索限制和备份方法见 [Elasticsearch 与 OceanBase 试用部署](docs/engine-backends.md#中文)。备份时需同时保存平台元数据、上传文件和所有向量世代。
 

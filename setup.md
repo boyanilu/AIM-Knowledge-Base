@@ -47,6 +47,8 @@ npm --prefix apps/web ci
 
 只有 `b` 启用 [PCD 精确检索](docs/pcd-search.md)。在完整搜索页选择 **PCD 精确检索**，输入完整编号，点击结果行号核对原页。普通搜索仍可检索文档正文。
 
+在 `b` 的侧栏选择 **PCD 编制** 或 **PCD 校核**，可用[内置 PCD 示例](docs/pcd-demo-pages.md)编制 B 版草稿，对照 A、B 两版的工况和参数。演示无需配置模型，不写入知识库。
+
 ## 方式二 旧版前后端分开启动
 
 两个终端都从仓库根目录执行。只调试其中一端时，可以单独运行对应命令。需要在网页中登录和检索时，请保持后端运行。
@@ -146,7 +148,7 @@ pnpm --dir integrations/dsh-kg run pack
 1. 在知识库 Web 完成本版首次登录。`b` 的默认地址是 [localhost:4007](http://localhost:4007)。
 2. 手动打开终端打印的 **DSH 本机登录链接**。只输入 DSH 端口地址可能返回 `401`。完整链接包含临时凭据，请勿转发。
 
-`a`、`b` 和 `default` 的智能体分别为火箭设计智能体、钻铆工艺智能体和 AIDesigner。
+`a`、`b` 和 `default` 的智能体分别为火箭结构设计智能体、钻铆工艺智能体和 AIDesigner。
 
 各版 DSH 的配置、聊天和插件保存在该版数据目录下的 `dsh/`。启动器会清除从终端继承的常见模型凭据，可在该版 DSH 中单独设置。若只需[在同一个 DSH 中切换界面](integrations/dsh-brand/README.md#同时安装多个甲方的界面)，分别运行 `node scripts/edition.mjs build a --dsh` 和 `node scripts/edition.mjs build b --dsh`。两个品牌包可以同时安装。切换品牌不会改变知识库连接。
 

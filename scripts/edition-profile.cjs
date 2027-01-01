@@ -21,8 +21,8 @@ function readEditionProfile(file, expectedId) {
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(id) || (expectedId !== undefined && expectedId !== id) ||
       profile?.id !== id || Object.keys(profile).length !== 5 ||
       ![web, agent, slogan].every(s => s && [...s].length <= 100) ||
-      !Array.isArray(profile.features) || profile.features.length > 1 ||
-      profile.features.some(feature => feature !== "pcd")) {
+      !Array.isArray(profile.features) || new Set(profile.features).size !== profile.features.length ||
+      profile.features.some(feature => !["pcd", "jev"].includes(feature))) {
     throw new Error("Invalid profile or unsupported features: " + id);
   }
   return { id, web, agent, slogan, features: profile.features };

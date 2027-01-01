@@ -381,8 +381,19 @@ async def _process_document_unlocked(
                 )
                 if condition is not None:
                     statement = statement.where(condition)
-                changed = await progress_session.execute(statement.values(**values).returning(Document.progress))
-                percent = changed.scalar_one_or_none()
+                statement = statement.values(**values)
+                if progress_session.get_bind().dialect.update_returning:
+                    changed = await progress_session.execute(statement.returning(Document.progress))
+                    percent = changed.scalar_one_or_none()
+                else:
+                    # Keep the claim in the UPDATE. Its row lock protects this
+                    # read until both display values have been committed.
+                    changed = await progress_session.execute(statement)
+                    if changed.rowcount != 1:
+                        return False
+                    percent = await progress_session.scalar(
+                        select(Document.progress).where(Document.id == document_id)
+                    )
                 if percent is None:
                     return False
                 if "progress" in values:

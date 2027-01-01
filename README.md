@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.11-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.12-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -220,12 +220,12 @@ To connect directly to the backend, open **Settings → Integrations → Knowled
 
 ### Use KG in DeepSeek Harness
 
-Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aimlab/dsh-kg`. The plugin has its own version. Plugin **0.0.6** was tested with **DeepSeek Harness 0.4.0-rc.2**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
+Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aimlab/dsh-kg`. The plugin has its own version. Plugin **0.0.7** was tested with **DeepSeek Harness 0.4.0-rc.2**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
 
 Start KG. Download the matching archive from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it locally](integrations/dsh-kg/docs/releasing.md). If your Web profile contains `@aim-lab/dsh-kg`, run `dsh plugin --profile web remove @aim-lab/dsh-kg` first. Install the new archive in each [active profile](integrations/dsh-kg/docs/usage.md#install-and-start) and restart DSH. For older releases, use the filename in that release's notes.
 
 ```sh
-dsh plugin --profile web add ./aimlab-dsh-kg-0.0.6.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.7.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -381,7 +381,7 @@ For Windows x64, open the [latest release](https://github.com/boyanilu/AIM-Knowl
 
 ### Use AIM Knowledge Engine directly
 
-[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API, Windows desktop backend and embedded DSH runtime use [aimlab-sag 0.1.2 from PyPI](https://pypi.org/project/aimlab-sag/0.1.2/). Their lock files record the SHA-256 hashes of the wheel and source distribution.
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API, Windows desktop backend and embedded DSH runtime use the same [aimlab-sag 0.1.3 release on PyPI](https://pypi.org/project/aimlab-sag/0.1.3/). The lock files pin the SHA-256 hashes of the wheel and source distribution.
 
 From the platform root, install the locked version as shown below. Keep any extras your installation uses, including `--extra postgres` for PostgreSQL. The package rename preserves `SAG_` settings and storage formats. Existing indexes remain usable with the same model and vector dimensions.
 
@@ -489,7 +489,7 @@ Pipeline request and result types are available from `aimlab.sag.pipeline`: `Par
 
 The API maps `multi` to the engine's `full_expand` and `multi_es_fast` to `pruned_expand_rff`. Both need lexical search, including when entity extraction returns no matches. LanceDB and Elasticsearch support all four modes. OceanBase requires 4.3.5.1 or newer and verification of all seven NGRAM(2) full-text indexes. Until verification, on earlier releases and with pgvector, only `vector` is available. AIM falls back to `vector` for the two multi-channel modes and preserves the saved settings. An unavailable `multi_jev` request returns an error.
 
-Configure 302.AI, TypeSafe, or a custom JEV service in **Settings → Knowledge → Retrieval** (default model: `jev-latest`, separate API key), then select **JEV reranking**. Saving the service alone does not enable it. The default deadline is 30 seconds; failures return an error unless coarse fallback is enabled.
+Only the [default edition](docs/edition-implementation-plan.md) enables JEV reranking. Web deployments without an edition profile and the public desktop app retain this feature. Configure 302.AI, TypeSafe, or a custom JEV service in **Settings → Knowledge → Retrieval** (default model `jev-latest`, separate API key), then select **JEV reranking**. Saving the service alone does not enable it. The default deadline is 30 seconds. Failures return an error unless coarse fallback is enabled.
 
 Check `search_strategies` and `search_strategies_disabled` in `GET /api/v1/system/capabilities`. PostgreSQL relational storage can use JEV with a supported vector backend. Enabling JEV alone requires no reindexing. See the [historical SAG benchmark results and cost estimates](https://github.com/boyanilu/AIM-Knowledge-Base/blob/cc784f54203b6b2e169cf4c3100a4f158712a888/CHANGELOG.md#jev-reranking).
 
@@ -498,10 +498,14 @@ Check `search_strategies` and `search_strategies_disabled` in `GET /api/v1/syste
 | Deployment | Relational storage | Vector storage | Package extra |
 | --- | --- | --- | --- |
 | Local default | SQLite | LanceDB | none |
+| Server (trial) | DM8 | LanceDB | `aimlab-sag[dm]` |
+| Server (trial) | openGauss in PG mode | LanceDB | `aimlab-sag[opengauss]` |
 | Single database | PostgreSQL | pgvector | `aimlab-sag[postgres]` |
 | Split storage (trial) | PostgreSQL | Elasticsearch 8.x | `aimlab-sag[postgres,es]` |
 | Split storage (trial) | MySQL or OceanBase | Elasticsearch 8.x | `aimlab-sag[mysql,es]` |
 | Single engine database (trial) | OceanBase | OceanBase vector | `aimlab-sag[mysql]` |
+
+For server-hosted AIM metadata and knowledge data, see [DM8, openGauss and OceanBase configuration](docs/server-databases.md). Install the corresponding API extra. Use a dedicated metadata database or schema and a separate one for the engine. Each running instance selects one backend pair. The edition launcher opts in with `--server-storage` and reads its private configuration from the edition directory.
 
 See [Elasticsearch and OceanBase trials](docs/engine-backends.md) for Compose examples, API drivers, MySQL and OceanBase TLS options, search limits and backups. Back up the API metadata, uploads and all vector generations together.
 

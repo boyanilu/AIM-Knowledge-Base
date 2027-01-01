@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal
 
 from aimlab.sag.pipeline import (
@@ -28,6 +29,7 @@ from sag_api.core.logging import get_logger
 from sag_api.enums import normalize_search_strategy
 from sag_api.sag.dto import RetrievedSection, SearchOutcome, table_location
 from sag_api.sag.errors import map_sag_errors
+from sag_api.sag.query_adapters import share_query_embedding
 
 if TYPE_CHECKING:
     from sag_api.core.config import Settings
@@ -358,15 +360,24 @@ class SearchReader:
                     log.warning("fan-out 检索失败 %s：%s", scid, getattr(e, "message", None) or e)
                     return e
 
-        tasks = [asyncio.create_task(_one(scid, src)) for scid, src in targets]
-        try:
-            results = await asyncio.gather(*tasks)
-        except BaseException:
-            # An all-or-error JEV request must not leave sibling scorers running.
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
+        fast = strategy == "multi_es_fast"
+        concurrency = min(len(targets), self._access.settings.search_source_concurrency)
+        if fast and concurrency > 1 and self._access.settings.sag_vector_provider == "oceanbase":
+            from aimlab.sag.storage import batch_oceanbase_entity_queries
+
+            entity_queries = batch_oceanbase_entity_queries(concurrency=concurrency)
+        else:
+            entity_queries = nullcontext()
+        with entity_queries, share_query_embedding(query, enabled=fast):
+            tasks = [asyncio.create_task(_one(scid, src)) for scid, src in targets]
+            try:
+                results = await asyncio.gather(*tasks)
+            except BaseException:
+                # An all-or-error JEV request must not leave sibling scorers running.
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
 
         failures: dict[str, Exception] = {}
         outcomes: dict[str, SearchOutcome] = {}

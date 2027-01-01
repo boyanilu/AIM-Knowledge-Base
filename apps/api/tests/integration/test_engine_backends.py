@@ -22,7 +22,7 @@ pytestmark = pytest.mark.skipif(_BACKENDS == [""], reason="requires dedicated en
 
 
 def _settings(backend, models, tmp_path):
-    prefix = {"postgres": "pg", "mysql": "mysql", "oceanbase": "oceanbase"}[backend]
+    prefix = "pg" if backend == "postgres" else backend
     database = os.environ["SAG_E2E_ENGINE_DATABASE"]
     port = int(os.environ[f"SAG_E2E_{backend.upper()}_PORT"])
     sql = {
@@ -32,7 +32,8 @@ def _settings(backend, models, tmp_path):
         "password": os.environ["SAG_E2E_ENGINE_PASSWORD"],
         "database": database,
     }
-    es = backend != "oceanbase"
+    es = backend in {"mysql", "postgres"}
+    lance = backend in {"dm", "opengauss"}
     options = {f"sag_{prefix}_{name}": value for name, value in sql.items()}
     if es:
         options["sag_es_hosts"] = [f"http://127.0.0.1:{int(os.environ['SAG_E2E_ES_PORT'])}"]
@@ -50,7 +51,7 @@ def _settings(backend, models, tmp_path):
         sag_language="en",
         search_fallback_vector=False,
         sag_relational_provider=backend,
-        sag_vector_provider="es" if es else "oceanbase",
+        sag_vector_provider="es" if es else "lancedb" if lance else "oceanbase",
         active_vector_generation=uuid4().hex if es else None,
         **options,
     )
@@ -63,6 +64,8 @@ def _settings(backend, models, tmp_path):
         assert config.vector.provider == "elasticsearch"
         assert config.vector.hosts == options["sag_es_hosts"]
         assert config.vector.namespace == f"aim_vectors_{settings.active_vector_generation}"
+    elif lance:
+        assert config.vector.provider == "lancedb"
     else:
         assert config.vector.provider == "oceanbase"
         assert config.vector.connection.host == "127.0.0.1" and config.vector.connection.port == port
@@ -80,6 +83,15 @@ def _stored_images(settings, source):
         with Elasticsearch(settings.sag_es_hosts) as client:
             hits = client.search(index=name, source=["source_id", "id"], size=2)["hits"]["hits"]
         return [(hit["_source"]["source_id"], hit["_source"]["id"]) for hit in hits]
+
+    if settings.sag_vector_provider == "lancedb":
+        import lancedb
+
+        directory = Path(build_engine_config(settings).vector.path)
+        if not (directory / "document_images.lance").exists():
+            return []
+        table = lancedb.connect(directory).open_table("document_images")
+        return [(row["source_id"], row["id"]) for row in table.to_arrow().to_pylist() if row["source_id"] == source]
 
     import pymysql
 
@@ -119,7 +131,8 @@ def _check_image_publication(settings, source):
     scope = ImageScope(publication=publication)
     found = reopened.search(vector, scope=scope)
     assert found and found[0]["id"] == row["id"] and found[0]["score"] == pytest.approx(1.0)
-    assert not list(Path(settings.effective_data_dir).rglob("document_images.lance"))
+    if settings.sag_vector_provider != "lancedb":
+        assert not list(Path(settings.effective_data_dir).rglob("document_images.lance"))
     reopened.delete_source(source)
     assert not list(reopened.rows(scope))
     assert not _stored_images(settings, source)
