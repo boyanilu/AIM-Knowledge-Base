@@ -47,7 +47,7 @@ for (const candidate of candidates) {
 if (!project) throw new Error('bundled dsh-kg runtime project is missing')
 
 // Each backend gets a separate environment so syncing one profile preserves the others.
-const environment = join(target, `dsh-kg-runtime-aimlab-0.1.4${driver ? '-' + driver : ''}`)
+const environment = join(target, `dsh-kg-runtime-aimlab-0.1.5${driver ? '-' + driver : ''}`)
 await mkdir(target, { recursive: true })
 const extras = driver ? ['--extra', driver] : []
 run('uv', ['sync', '--python', python, '--frozen', '--no-dev', '--no-editable', '--project', project, ...extras], {
@@ -58,7 +58,7 @@ run(executable, ['-I', '-c', [
   'import importlib.metadata',
   'import aimlab.sag, dsh_kg_runtime.__main__',
   'from dashscope import AsyncClient',
-  "assert importlib.metadata.version('aimlab-sag') == aimlab.sag.__version__ == '0.1.4'",
+  "assert importlib.metadata.version('aimlab-sag') == aimlab.sag.__version__ == '0.1.5'",
 ].join('\n')])
 if (driver) run(executable, ['-I', '-c', drivers[driver]])
 process.stdout.write(`${executable}\n`)

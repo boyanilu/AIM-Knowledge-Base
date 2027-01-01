@@ -15,7 +15,7 @@ AIM 默认使用 SQLite 和 LanceDB。下列组合支持把平台元数据与引
 
 在 `apps/api` 运行 `uv sync --frozen --python 3.12 --extra dm --extra opengauss --extra mysql` 可同时安装三套驱动。只安装一套时保留对应的 `--extra`。开发环境同时加 `--extra dev`。再次同步时带上仍要使用的全部依赖组。使用 API Dockerfile 构建时，构建参数 `SAG_API_EXTRAS` 接受以逗号分隔的组名。
 
-先按[开发环境说明](../CONTRIBUTING.md#environment)准备依赖。API 和 DSH 内嵌运行时通过 `uv.lock` 锁定 [aimlab-sag 0.1.4](https://pypi.org/project/aimlab-sag/0.1.4/) 的版本和安装包校验值。达梦需要适用于当前系统和 Python 的原生驱动，安装第三方组件前按实际用途核对许可。
+先按[开发环境说明](../CONTRIBUTING.md#environment)准备依赖。API 和 DSH 内嵌运行时通过 `uv.lock` 锁定 [aimlab-sag 0.1.5](https://pypi.org/project/aimlab-sag/0.1.5/) 的版本和安装包校验值。达梦需要适用于当前系统和 Python 的原生驱动，安装第三方组件前按实际用途核对许可。
 
 在精简版 Linux 系统中，达梦驱动可能在导入成功后首次连接时报 `-70089`。请核对动态链接器能否找到 `libcrypto.so` 和 `libssl.so`。本项目的 Debian API 镜像在启用 `dm` 时会安装 `libssl-dev` 以提供这两个链接。单独运行 API 或 DSH 内嵌引擎时也需要满足这一条件。
 
@@ -110,7 +110,9 @@ openGauss 和 OceanBase 的元数据库与引擎连接分别设置 TLS。按目�
 
 批量导入后，两个 OceanBase 方案的图谱查询都可能受关系表的存储状态影响。比较性能前先确认导入已结束，记录租户的[合并与转储](https://www.oceanbase.com/docs/common-oceanbase-database-cn-1000000002017010)状态，在相同负载下复测。存储合并由数据库管理员按维护计划安排，应用不会自动触发。
 
-批量导入 OceanBase 时，请留意测试租户的写入限速和转储进度。如果出现 4012 超时，先核查 MemStore、磁盘余量和慢语句。请管理员确认写入压力缓解后再恢复导入。如果返回 4184，请核对数据盘用量和合并时的临时空间。[OceanBase 数据盘说明](https://www.oceanbase.com/en/knowledge-base/oceanbase-database-20000000059)介绍了容量设置和调整限制。建表中断后先比对表、列和索引，修复不完整的结构或恢复一致备份。引擎不会自动改写已有表的定义。可参考[引擎的检查步骤](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/v0.1.4/docs/oceanbase.md#bulk-imports-on-small-tenants)。
+批量导入 OceanBase 时，请留意测试租户的写入限速和转储进度。如果出现 4012 超时，先核查 MemStore、磁盘余量和慢语句。请管理员确认写入压力缓解后再恢复导入。如果返回 4184，请核对数据盘用量和合并时的临时空间。[OceanBase 数据盘说明](https://www.oceanbase.com/en/knowledge-base/oceanbase-database-20000000059)介绍了容量设置和调整限制。建表中断后先比对表、列和索引，修复不完整的结构或恢复一致备份。引擎不会自动改写已有表的定义。可参考[引擎的检查步骤](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/v0.1.5/docs/oceanbase.md#bulk-imports-on-small-tenants)。
+
+引擎 0.1.5 导出知识包时，先找出当前文档已发布事件关联的实体编号，再按编号去重并读取实体。多个事件引用同一实体时，实体只导出一次，所有可见关联仍分别保留。此改动不需要重建向量索引。批量导入后若在导出阶段遇到 4012，请先核对引擎版本、查询耗时、表统计信息和主机负载。恢复任务后，重新校验知识包内的文档、实体、关联和原件。
 
 首次检索还包含信源引擎的初始化。API 在后台按信源更新时间从近到远预热，默认 `SAG_ENGINE_WARMUP_COUNT=4`。启动后需要立即承接多个查询时，可以在预热完成后再放量。预热数量建议不超过缓存容量 `SAG_ENGINE_CACHE_SIZE`（默认 16）。`SAG_SEARCH_SOURCE_TIMEOUT` 默认 12 秒，按单信源计算，完整请求还要花时间组装图谱和引用。
 

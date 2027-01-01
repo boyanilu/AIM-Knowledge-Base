@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.14-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.15-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -220,12 +220,12 @@ To connect directly to the backend, open **Settings → Integrations → Knowled
 
 ### Use KG in DeepSeek Harness
 
-Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aimlab/dsh-kg`. The plugin has its own version. Plugin **0.0.9** was tested with **DeepSeek Harness 0.4.0-rc.2**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
+Connect your knowledge base to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with `@aimlab/dsh-kg`. The plugin has its own version. Plugin **0.0.10** was tested with **DeepSeek Harness 0.4.0-rc.2**. It accepts DSH 0.x releases from `0.3.0-rc.1` onward, including prereleases.
 
 Start KG. Download the matching archive from [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) or [build it locally](integrations/dsh-kg/docs/releasing.md). If your Web profile contains `@aim-lab/dsh-kg`, run `dsh plugin --profile web remove @aim-lab/dsh-kg` first. Install the new archive in each [active profile](integrations/dsh-kg/docs/usage.md#install-and-start) and restart DSH. For older releases, use the filename in that release's notes.
 
 ```sh
-dsh plugin --profile web add ./aimlab-dsh-kg-0.0.9.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.10.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -381,7 +381,7 @@ For Windows x64, open the [latest release](https://github.com/boyanilu/AIM-Knowl
 
 ### Use AIM Knowledge Engine directly
 
-[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API, Windows desktop backend and embedded DSH runtime use the same [aimlab-sag 0.1.4 release on PyPI](https://pypi.org/project/aimlab-sag/0.1.4/). The lock files pin the SHA-256 hashes of the wheel and source distribution.
+[AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) implements the SAG algorithm. Its Python distribution is `aimlab-sag` and its import path is `aimlab.sag`. Engine versions start at `0.0.1`. The engine supports Python 3.11+ under the MIT license. The API, Windows desktop backend and embedded DSH runtime use the same [aimlab-sag 0.1.5 release on PyPI](https://pypi.org/project/aimlab-sag/0.1.5/). The lock files pin the SHA-256 hashes of the wheel and source distribution.
 
 From the platform root, install the locked version as shown below. Keep any extras your installation uses, including `--extra postgres` for PostgreSQL. The package rename preserves `SAG_` settings and storage formats. Existing indexes remain usable with the same model and vector dimensions.
 

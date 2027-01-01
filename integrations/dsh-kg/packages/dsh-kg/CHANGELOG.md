@@ -1,5 +1,10 @@
 # Changelog
 
+## @aimlab/dsh-kg 0.0.10
+
+- Pin the embedded runtime to `aimlab-sag==0.1.5`. This engine patch improves entity and link queries during knowledge package exports. The KG tools, search ranking and data format stay the same.
+- [Run setup again](docs/embedded.md) with your database driver and point the plugin at the new interpreter. Keep the previous runtime for rollback. Local mode continues to use the running AIM API.
+
 ## @aimlab/dsh-kg 0.0.9
 
 - Pin the embedded runtime to `aimlab-sag==0.1.4` for the DM8 login timeout fix. Run [the setup script](docs/embedded.md) with the driver you use and point the plugin to the new interpreter. Keep the previous runtime for rollback. Local mode still connects to the running AIM API.
