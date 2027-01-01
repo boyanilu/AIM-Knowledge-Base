@@ -36,5 +36,10 @@ packages = ["src/dsh_kg_runtime"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 
+[[tool.uv.index]]
+name = "engine-pypi"
+url = "https://pypi.org/simple"
+explicit = true
+
 [tool.uv.sources]
-aimlab-sag = { url = "https://github.com/boyanilu/AIM-Knowledge-Engine/archive/e852159eb40c0e230da46912ec361a230983fb1e.tar.gz" }
+aimlab-sag = { index = "engine-pypi" }

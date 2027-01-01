@@ -14,12 +14,12 @@ Keep the same `DSH_HOME` and update any explicit package names in profile patche
 
 ## Compatibility
 
-`@aimlab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.6` uses [DSH 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2) for development and CI. Embedded mode uses [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) (`aimlab-sag==0.1.3`). The application and plugins have independent versions.
+`@aimlab/dsh-kg` is a private local build derived from AIM Knowledge Base. Plugin `0.0.7` uses [DSH 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2) for development and CI. Embedded mode uses [AIM Knowledge Engine](https://github.com/boyanilu/AIM-Knowledge-Engine) (`aimlab-sag==0.1.3`). The application and plugins have independent versions.
 
 | Package | `engines.dsh` | Host requirements |
 | --- | --- | --- |
-| Knowledge base `0.0.6` | `>=0.3.0-rc.1 <1.0.0-0` | Shares Cordis 4.2 or 4.3 with the host. |
-| Branding `0.1.4` | `>=0.4.0-rc.1 <1.0.0-0` | Uses the standalone `conversation.hero.headline` slot. |
+| Knowledge base `0.0.7` | `>=0.3.0-rc.1 <1.0.0-0` | Shares Cordis 4.2 or 4.3 with the host. |
+| Branding `0.1.5` | `>=0.4.0-rc.1 <1.0.0-0` | Uses the standalone `conversation.hero.headline` slot. |
 | No-web-search preset `1.0.3` | `>=0.4.0-rc.1 <1.0.0-0` | Follows the 0.4 standard preset, including progress updates and the new subagent layout. |
 
 [DSH includes prereleases in range checks](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.2/packages/boot/app-boot/src/plugin-compatibility.ts#L51-L61), so the upper bound also excludes 1.0 prereleases. KG mirrors its range in its DSH peers. The exact development dependencies in the [manifest](../packages/dsh-kg/package.json) and lockfile keep builds reproducible. CI takes its test host version from `@deepseek-ai/dsh-app-boot` in `devDependencies`.

@@ -1,7 +1,7 @@
 {
   "name": "sag-desktop",
   "productName": "SAG",
-  "version": "0.0.11",
+  "version": "0.0.12",
   "private": true,
   "description": "SAG desktop client for macOS and Windows",
   "author": "aimlab",

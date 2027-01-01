@@ -8,6 +8,33 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+## [0.0.12] - 2027-01-01
+
+### Upgrade notes
+
+- Stop writers and back up the database, vectors, files and configuration together. Update the API and Web app together. For source installs, run `uv sync --frozen` with your usual extras in `apps/api` and `npm ci` in `apps/web` before rebuilding. The API and embedded DSH runtime now pin [aimlab-sag 0.1.3 on PyPI](https://pypi.org/project/aimlab-sag/0.1.3/).
+- Existing SQLite and LanceDB installations keep their defaults. To try a [server database](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.12/docs/server-databases.md), install the matching driver and start with separate empty storage for each deployment. Changing the connection settings does not move existing data. Keep the previous software and matching backup for rollback.
+- Install the personal CLI 0.11.2 and [update the DSH packages you use](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.12/integrations/dsh-kg/docs/releasing.md). This release includes KG 0.0.7, brand 0.1.5 and no-web-search preset 1.0.3. For embedded mode, rerun [setup-runtime](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.12/integrations/dsh-kg/packages/dsh-kg/docs/embedded.md) with the required driver and select the printed interpreter.
+- This patch ships source, the CLI and the three DSH packages. The [Windows installer](https://github.com/boyanilu/AIM-Knowledge-Base/releases/tag/v0.0.8) and desktop update channel stay at 0.0.8.
+
+### Added
+
+- Platform metadata and engine tables can use DM8 or openGauss with LanceDB, or an OceanBase MySQL-mode tenant with native text and image vectors. The API, edition launcher and embedded DSH runtime support these configurations (#134).
+- The aircraft edition includes [PCD drafting and checking demos](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.12/docs/pcd-demo-pages.md). Both use built-in examples and leave your library unchanged (#130).
+
+### Changed
+
+- Fast hybrid search reuses one query vector across sources with matching embedding settings. Both fast modes can reuse it when retrieving events in the same global search (#135, #136, #138). OceanBase can share entity name scans within a request while keeping independent scores and limits per source. Each search keeps its own results and publication filters. Failed, cancelled and invalid embedding responses are excluded from reuse.
+- PCD parameter search computes grouped counts and example rows together. Server searches reuse the publication checks to reduce database round trips. Pagination still reports the total even beyond the last result.
+- All editions support fast and precise search. JEV reranking is available in the general edition. Settings, tools and the CLI follow the connected edition's capabilities (#133).
+- DSH uses shorter brand titles and larger sidebar names (#131).
+
+### Fixed
+
+- DM8 can list saved explorations and count the steps in each one (#137).
+- Recent activity and document lists use the same order as the document graph when import times match. Recent activity fetches only the fields it displays (#139).
+- DSH repairs stray spaces in citation links returned by tools so users can reopen the cited document (#132).
+
 ## [0.0.11] - 2026-12-31
 
 ### Upgrade notes
