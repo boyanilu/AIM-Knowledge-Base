@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.12-18181b" /></a>
+  <a href="https://github.com/boyanilu/AIM-Knowledge-Base/releases"><img alt="AIM Knowledge Base" src="https://img.shields.io/badge/AIM-v0.0.13-18181b" /></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab" />
   <img alt="Node" src="https://img.shields.io/badge/Node-20%2B-339933" />
   <a href="LICENSE"><img alt="许可" src="https://img.shields.io/badge/license-MIT-18181b" /></a>
@@ -220,12 +220,12 @@ Agent 会在本轮知识范围内检索、流式生成回答，并附上可点�
 
 ### 在 DeepSeek Harness 中使用 KG
 
-通过 `@aimlab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.7** 已在 **DeepSeek Harness 0.4.0-rc.2** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
+通过 `@aimlab/dsh-kg` 将知识库接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。插件独立编号，**0.0.8** 已在 **DeepSeek Harness 0.4.0-rc.2** 上验证。安装本版后，从 `0.3.0-rc.1` 升级到后续 0.x 版本（含预发布版）时，无需同步升级插件。
 
 启动知识库，从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载对应安装包，或按[打包说明](integrations/dsh-kg/docs/releasing.md)自行构建。若 Web 已安装 `@aim-lab/dsh-kg`，请先执行 `dsh plugin --profile web remove @aim-lab/dsh-kg`。在[使用中的各个 profile](integrations/dsh-kg/docs/usage.zh.md#安装并启动) 安装新包，然后重启 DSH。安装历史版本时请使用对应发行说明中的文件名。
 
 ```sh
-dsh plugin --profile web add ./aimlab-dsh-kg-0.0.7.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.8.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -285,7 +285,7 @@ curl -fsS http://localhost:8000/
 
 文本和图片向量使用同一向量后端。请保留存放原件和解析文件的 `sagdata`，使用 PostgreSQL 时还要保留 `pgdata`，并保持容器内的挂载路径不变。采用 pgvector 的部署会在启动时自动[复制原有 LanceDB 图片向量](docs/multimodal-qa.md#升级图片向量存储)，无需调用图片模型。本地模式继续使用原有 LanceDB 图片表。跨系统或更换上传目录时，请使用[知识包迁移](docs/multimodal-qa.md#用知识包迁移图片索引)。
 
-**中文分词升级** · 升级前先备份。LanceDB 在各列首次参与词法检索时自动换用 ICU 全文索引，首次查询可能较慢，排序可能改变，无需重新计算向量。旧 Elasticsearch 映射缺少 `cjk` 和 `standard` 分词字段时，需[在新的试用库中重新导入](docs/engine-backends.md#upgrades)。ES 和 OceanBase 不会自动迁移旧的本地图片向量。
+**中文分词升级** · 升级前先备份。LanceDB 在各列首次参与词法检索时自动换用 ICU 全文索引，首次查询可能较慢，排序可能改变，无需重新计算向量。旧 Elasticsearch 映射缺少 `cjk` 和 `standard` 分词字段时，需[在新的试用库中重新导入](docs/engine-backends.md#upgrades)。ES 和 OceanBase 原生向量后端不会自动迁移旧的本地图片向量。
 
 `docker compose down` 会保留数据。**`docker compose down -v` 会永久删除数据库、知识索引和已上传文件。**
 
@@ -489,7 +489,7 @@ config = EngineConfig.from_env()
 | 精确 | `multi` | 结合实体关系与 LLM 精排，结果更完整 |
 | JEV 精排 | `multi_jev` | 召回与图扩展后，通过独立 JEV 服务为候选证据评分 |
 
-应用将 `multi` 映射到引擎的 `full_expand`，将 `multi_es_fast` 映射到 `pruned_expand_rff`。两者都依赖词法检索，包括实体抽取结果为空时的召回。LanceDB 和 Elasticsearch 支持四种模式。OceanBase 需要 4.3.5.1 及以上版本，且全部 7 个 NGRAM(2) 全文索引须通过校验。低版本、尚未确认索引可用的 OceanBase 及 pgvector 仅提供 `vector`。这时前两种请求会回退到 `vector`，保留已保存的配置，显式选择 `multi_jev` 则会报错。
+应用将 `multi` 映射到引擎的 `full_expand`，将 `multi_es_fast` 映射到 `pruned_expand_rff`。两者都依赖词法检索，包括实体抽取结果为空时的召回。LanceDB 和 Elasticsearch 支持四种模式。OceanBase 原生向量后端需要 4.3.5.1 及以上版本，且全部 7 个 NGRAM(2) 全文索引须通过校验。低版本、尚未确认索引可用的 OceanBase 原生向量后端及 pgvector 仅提供 `vector`。这时前两种请求会回退到 `vector`，保留已保存的配置，显式选择 `multi_jev` 则会报错。
 
 JEV 精排仅在[通用版](docs/edition-implementation-plan.md)开放。未指定版本的 Web 和公共桌面版也保留此功能。在“设置 → 知识库 → 检索”配置 302.AI、TypeSafe 官方或自定义 JEV 服务（默认 `jev-latest`，独立 API Key），再选择 **JEV 精排**。仅保存服务不会启用。默认限时 30 秒，失败时报错，也可选择返回粗排结果。
 
@@ -502,6 +502,7 @@ JEV 精排仅在[通用版](docs/edition-implementation-plan.md)开放。未指�
 | 本地默认 | SQLite | LanceDB | 无 |
 | 服务端（试用） | 达梦 DM8 | LanceDB | `aimlab-sag[dm]` |
 | 服务端（试用） | openGauss（PG 兼容模式） | LanceDB | `aimlab-sag[opengauss]` |
+| 服务端（试用） | OceanBase CE（MySQL 模式） | LanceDB | `aimlab-sag[mysql]` |
 | 单数据库 | PostgreSQL | pgvector | `aimlab-sag[postgres]` |
 | 分离部署（试用） | PostgreSQL | Elasticsearch 8.x | `aimlab-sag[postgres,es]` |
 | 分离部署（试用） | MySQL 或 OceanBase | Elasticsearch 8.x | `aimlab-sag[mysql,es]` |

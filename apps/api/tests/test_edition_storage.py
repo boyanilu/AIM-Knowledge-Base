@@ -138,6 +138,56 @@ def test_server_edition_is_opt_in_and_cannot_adopt_local_files(edition):
         bind_edition(server, profile)
 
 
+@pytest.mark.parametrize(("provider", "other"), [("lancedb", "oceanbase"), ("oceanbase", "lancedb")])
+def test_oceanbase_edition_keeps_its_vector_store_on_restart(edition, provider, other):
+    from sag_api.sag.config_builder import build_engine_config
+
+    settings, profile = edition
+    server = settings.model_copy(update={
+        "edition_server_storage": True,
+        "database_url": "oceanbase+aiomysql://app@db/meta",
+        "sag_relational_provider": "oceanbase",
+        "sag_oceanbase_host": "db",
+        "sag_oceanbase_user": "app",
+        "sag_oceanbase_database": "knowledge",
+        "sag_vector_provider": provider,
+    })
+    marker = Path(".server-storage")
+    if provider == "oceanbase":
+        # Native-vector editions created by 0.0.12 have an unprefixed 32-digit ID.
+        Path(".edition").write_text("a\n")
+        marker.write_text("a" * 32 + "\n")
+    server._edition = bind_edition(server, profile)
+    original = marker.read_bytes()
+    assert len(original.strip()) <= 32
+    config = build_engine_config(server)
+    assert config.relational.provider == "oceanbase" and config.relational.database == "knowledge"
+    assert config.vector.provider == provider
+    if provider == "lancedb":
+        assert Path(config.vector.path) == Path.cwd() / "engine" / "lancedb"
+    else:
+        assert config.vector.connection.database == "knowledge"
+    with pytest.raises(RuntimeError, match="标记"):
+        bind_edition(server.model_copy(update={"sag_vector_provider": other}), profile)
+    bind_edition(server, profile)
+    assert marker.read_bytes() == original
+
+
+def test_server_edition_rejects_unsupported_vector_store_before_claim(edition):
+    settings, profile = edition
+    for url, provider, vector in (
+        ("oceanbase+aiomysql://app@db/meta", "oceanbase", "pgvector"),
+        ("opengauss+async_gaussdb://app@db/meta", "opengauss", "oceanbase"),
+    ):
+        candidate = settings.model_copy(update={
+            "edition_server_storage": True, "database_url": url,
+            "sag_relational_provider": provider, "sag_vector_provider": vector,
+        })
+        with pytest.raises(RuntimeError, match="配置不一致"):
+            bind_edition(candidate, profile)
+    assert not Path(".server-storage").exists()
+
+
 def test_server_ownership_is_checked_before_claim_and_on_each_reopen():
     from sqlalchemy import create_engine, inspect
 

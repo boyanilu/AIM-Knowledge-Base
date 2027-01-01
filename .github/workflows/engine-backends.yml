@@ -111,7 +111,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install uv==0.13.7
       - run: uv sync --frozen --python 3.12 --extra dev --extra mysql
-      - name: Ingest, reopen, search and delete using OceanBase SQL and vectors
+      - name: Exercise OceanBase SQL with native vectors and with LanceDB
         env:
           OB_CONTAINER: ${{ job.services.ob.id }}
           SAG_E2E_ENGINE_BACKENDS: oceanbase
@@ -119,5 +119,8 @@ jobs:
           SAG_E2E_OCEANBASE_PORT: ${{ job.services.ob.ports['2881'] }}
         run: |
           docker exec "$OB_CONTAINER" obclient -h127.0.0.1 -P2881 -u"$SAG_E2E_ENGINE_USER" \
-            -p"$SAG_E2E_ENGINE_PASSWORD" -e "CREATE DATABASE ci_engine CHARACTER SET utf8mb4"
+            -p"$SAG_E2E_ENGINE_PASSWORD" \
+            -e "CREATE DATABASE ci_engine CHARACTER SET utf8mb4; CREATE DATABASE ci_lance CHARACTER SET utf8mb4"
           uv run --no-sync python -m pytest -q tests/integration/test_engine_backends.py
+          SAG_E2E_ENGINE_DATABASE=ci_lance SAG_E2E_OCEANBASE_VECTOR_PROVIDER=lancedb \
+            uv run --no-sync python -m pytest -q tests/integration/test_engine_backends.py

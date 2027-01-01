@@ -33,7 +33,11 @@ def _settings(backend, models, tmp_path):
         "database": database,
     }
     es = backend in {"mysql", "postgres"}
-    lance = backend in {"dm", "opengauss"}
+    if backend == "oceanbase":
+        vector = os.getenv("SAG_E2E_OCEANBASE_VECTOR_PROVIDER", "oceanbase")
+        assert vector in {"oceanbase", "lancedb"}
+    else:
+        vector = "es" if es else "lancedb"
     options = {f"sag_{prefix}_{name}": value for name, value in sql.items()}
     if es:
         options["sag_es_hosts"] = [f"http://127.0.0.1:{int(os.environ['SAG_E2E_ES_PORT'])}"]
@@ -51,7 +55,7 @@ def _settings(backend, models, tmp_path):
         sag_language="en",
         search_fallback_vector=False,
         sag_relational_provider=backend,
-        sag_vector_provider="es" if es else "lancedb" if lance else "oceanbase",
+        sag_vector_provider=vector,
         active_vector_generation=uuid4().hex if es else None,
         **options,
     )
@@ -64,8 +68,9 @@ def _settings(backend, models, tmp_path):
         assert config.vector.provider == "elasticsearch"
         assert config.vector.hosts == options["sag_es_hosts"]
         assert config.vector.namespace == f"aim_vectors_{settings.active_vector_generation}"
-    elif lance:
+    elif vector == "lancedb":
         assert config.vector.provider == "lancedb"
+        assert Path(config.vector.path) == tmp_path / "lancedb"
     else:
         assert config.vector.provider == "oceanbase"
         assert config.vector.connection.host == "127.0.0.1" and config.vector.connection.port == port

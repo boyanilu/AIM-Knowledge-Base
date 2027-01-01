@@ -6,7 +6,7 @@ dsh-kg 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) �
 
 ## 安装和连接
 
-插件 `0.0.7` 已在 DeepSeek Harness `0.4.0-rc.2` 上验证。默认连接已运行的 KG，无需 Python。高级 embedded 模式使用 `aimlab-sag==0.1.3`。
+插件 `0.0.8` 已在 DeepSeek Harness `0.4.0-rc.2` 上验证。默认连接已运行的 KG，无需 Python。高级 embedded 模式使用 `aimlab-sag==0.1.3`。
 
 已安装 `@aimlab/dsh-kg` 的用户可在原 profile 直接执行下方的 `add` 命令，保留原有 `DSH_HOME` 和已保存的连接。只有仍在使用旧包名 `@aim-lab/dsh-kg` 的 Web 用户需要先执行 `dsh plugin --profile web remove @aim-lab/dsh-kg`，并同步更新自定义补丁中的包名。使用 embedded 模式时，请先[更新 Python 侧车](packages/dsh-kg/docs/embedded.md)，再重启 DSH。插件支持 `>=0.3.0-rc.1 <1.0.0-0`（含预发布版）。
 
@@ -15,7 +15,7 @@ dsh-kg 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) �
 从 [GitHub Releases](https://github.com/boyanilu/AIM-Knowledge-Base/releases) 下载 `aimlab-dsh-kg-*.tgz`，在下载目录执行以下命令。请按实际文件名调整版本号。
 
 ```sh
-dsh plugin --profile web add ./aimlab-dsh-kg-0.0.7.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.8.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
@@ -85,7 +85,7 @@ cp -r skills/kg-knowledge-qa .dsh/skills/
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.7.tgz
+dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.8.tgz
 ```
 
 随后运行 `dsh plugin --profile web exec dsh-kg doctor`，再启动或重启对应 profile。

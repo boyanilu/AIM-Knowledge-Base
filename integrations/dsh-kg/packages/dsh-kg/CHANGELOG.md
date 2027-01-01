@@ -1,5 +1,9 @@
 # Changelog
 
+## @aimlab/dsh-kg 0.0.8
+
+- Document the two OceanBase storage options in [the embedded setup guide](docs/embedded.md). Use the existing OceanBase driver with a local LanceDB directory or with native OceanBase vectors. The runtime and its dependencies are unchanged.
+
 ## @aimlab/dsh-kg 0.0.7
 
 - Embedded mode uses `aimlab-sag==0.1.3`. [Set up the runtime](docs/embedded.md) with `--dm`, `--opengauss` or `--oceanbase` to install an optional driver. Each driver has its own environment. Keep the previous interpreter and storage together for rollback.
