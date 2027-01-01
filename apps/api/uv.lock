@@ -14,7 +14,7 @@ resolution-markers = [
 
 [[package]]
 name = "aimlab-sag"
-version = "0.1.3"
+version = "0.1.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -35,9 +35,9 @@ dependencies = [
     { name = "tokenizers" },
     { name = "tzdata" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ab/55/2f5ac67a97020e18645b400a6486dcb2839c34fbe59ae8e9b402e420c649/aimlab_sag-0.1.3.tar.gz", hash = "sha256:fc29fab6918ff7a0cece13f12994c3c5f700b43acb7a873483d6581ced328d69", size = 4039786, upload-time = "2027-01-01T06:40:40.877Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4a/32/d696a1198043caff1e0cc45c5081bc8f9447eb8554a52232cf8d8dee038f/aimlab_sag-0.1.4.tar.gz", hash = "sha256:e0ad17533ef87a0acfbacba6c3aa451e98b977f1784fcf06505bd6572c4ad47f", size = 4040019, upload-time = "2027-01-01T11:08:19.752Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c0/6c/df284830fac1dd00b3fa653d7ab83a9e5790170a9bc2e6943cad2435a9f9/aimlab_sag-0.1.3-py3-none-any.whl", hash = "sha256:f3d24a18c5ec11f244292c1d84b4c6dac47ca9b48daac02f7e8ca7cb49700aaf", size = 3494854, upload-time = "2027-01-01T06:40:39.271Z" },
+    { url = "https://files.pythonhosted.org/packages/02/78/3821cdc7cef8fc3a7ee8b2658c2f13bb09bfcf361c8cdb6508af77d4895f/aimlab_sag-0.1.4-py3-none-any.whl", hash = "sha256:f425edea3876512ec25d4f69cfd9068df0727285f8996217f52957f0075b6205", size = 3494923, upload-time = "2027-01-01T11:08:18.295Z" },
 ]
 
 [package.optional-dependencies]
@@ -3762,12 +3762,12 @@ postgres = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aimlab-sag", specifier = "==0.1.3" },
-    { name = "aimlab-sag", extras = ["dm"], marker = "extra == 'dm'", specifier = "==0.1.3" },
-    { name = "aimlab-sag", extras = ["es"], marker = "extra == 'es'", specifier = "==0.1.3" },
-    { name = "aimlab-sag", extras = ["mysql"], marker = "extra == 'mysql'", specifier = "==0.1.3" },
-    { name = "aimlab-sag", extras = ["opengauss"], marker = "extra == 'opengauss'", specifier = "==0.1.3" },
-    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.1.3" },
+    { name = "aimlab-sag", specifier = "==0.1.4" },
+    { name = "aimlab-sag", extras = ["dm"], marker = "extra == 'dm'", specifier = "==0.1.4" },
+    { name = "aimlab-sag", extras = ["es"], marker = "extra == 'es'", specifier = "==0.1.4" },
+    { name = "aimlab-sag", extras = ["mysql"], marker = "extra == 'mysql'", specifier = "==0.1.4" },
+    { name = "aimlab-sag", extras = ["opengauss"], marker = "extra == 'opengauss'", specifier = "==0.1.4" },
+    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.1.4" },
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.13" },
     { name = "anyio", marker = "extra == 'dev'", specifier = ">=4.4" },

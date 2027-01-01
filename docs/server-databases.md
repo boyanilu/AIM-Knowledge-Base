@@ -15,7 +15,7 @@ AIM 默认使用 SQLite 和 LanceDB。下列组合支持把平台元数据与引
 
 在 `apps/api` 运行 `uv sync --frozen --python 3.12 --extra dm --extra opengauss --extra mysql` 可同时安装三套驱动。只安装一套时保留对应的 `--extra`。开发环境同时加 `--extra dev`。再次同步时带上仍要使用的全部依赖组。使用 API Dockerfile 构建时，构建参数 `SAG_API_EXTRAS` 接受以逗号分隔的组名。
 
-先按[开发环境说明](../CONTRIBUTING.md#environment)准备依赖。API 和 DSH 内嵌运行时通过 `uv.lock` 锁定 [aimlab-sag 0.1.3](https://pypi.org/project/aimlab-sag/0.1.3/) 的版本和安装包校验值。达梦需要适用于当前系统和 Python 的原生驱动，安装第三方组件前按实际用途核对许可。
+先按[开发环境说明](../CONTRIBUTING.md#environment)准备依赖。API 和 DSH 内嵌运行时通过 `uv.lock` 锁定 [aimlab-sag 0.1.4](https://pypi.org/project/aimlab-sag/0.1.4/) 的版本和安装包校验值。达梦需要适用于当前系统和 Python 的原生驱动，安装第三方组件前按实际用途核对许可。
 
 在精简版 Linux 系统中，达梦驱动可能在导入成功后首次连接时报 `-70089`。请核对动态链接器能否找到 `libcrypto.so` 和 `libssl.so`。本项目的 Debian API 镜像在启用 `dm` 时会安装 `libssl-dev` 以提供这两个链接。单独运行 API 或 DSH 内嵌引擎时也需要满足这一条件。
 
@@ -26,6 +26,10 @@ AIM 默认使用 SQLite 和 LanceDB。下列组合支持把平台元数据与引
 常规 API 还要指定独立的 `SAG_DATA_DIR`、`SAG_UPLOAD_DIR` 和 `SAG_SECRET_KEY`。面向多人使用时配置 `SAG_AUTH_MODE=password`。独立版本由启动器管理目录和实例密钥。容器内的 `127.0.0.1` 指向容器本身，连接同网络的数据库时改用其服务名。
 
 ### 达梦 DM8 和 LanceDB
+
+引擎 0.1.4 修正了达梦登录超时的单位。应用默认允许登录等待 10 秒，对应 [dmPython 的 `login_timeout`](https://eco.dameng.com/document/dm/zh-cn/pm/dmpython-interface) 取值 10000 毫秒。若仍遇到 `-70019`，请确认实际安装的引擎版本，结合连接日志检查网络和服务器负载。此参数只控制登录，不会重试业务 SQL。
+
+API 在达梦知识库连接池中按需建立并最多保留 10 个连接。此前最多保留 5 个，另外 5 个在高峰过后关闭。两种设置的峰值都为 10。同一 API 进程内，引擎运行配置匹配的信源共享连接池，元数据库使用独立连接池。为多个 API 进程或独立实例分配会话额度时，请分别计算各连接池的开销。
 
 使用区分大小写、UTF-8 的实例和两个独立普通用户。用户要能连接和管理自己模式内的表、索引、序列等对象。连接时会检查当前模式。未指定引擎模式时使用引擎用户名。通用 TLS 变量不适用于达梦，请使用达梦客户端的 SSL 配置。
 
@@ -104,7 +108,9 @@ openGauss 和 OceanBase 的元数据库与引擎连接分别设置 TLS。按目�
 
 使用 OceanBase 的 `multi_es_fast` 搜索多个信源时，同一请求内已进入检索的信源可以合并实体名称全文查询。各信源仍单独过滤、打分和截取结果。并发名额用满后立即发起查询，未满时最多等待 50 毫秒。单个信源、不同数据库连接或额外过滤条件沿用逐源查询。
 
-批量导入 OceanBase 时，请留意测试租户的写入限速和转储进度。如果出现 4012 超时，先核查 MemStore、磁盘余量和慢语句。请管理员确认写入压力缓解后再恢复导入。如果返回 4184，请核对数据盘用量和合并时的临时空间。[OceanBase 数据盘说明](https://www.oceanbase.com/en/knowledge-base/oceanbase-database-20000000059)介绍了容量设置和调整限制。建表中断后先比对表、列和索引，修复不完整的结构或恢复一致备份。引擎不会自动改写已有表的定义。可参考[引擎的检查步骤](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/v0.1.3/docs/oceanbase.md#bulk-imports-on-small-tenants)。
+批量导入后，两个 OceanBase 方案的图谱查询都可能受关系表的存储状态影响。比较性能前先确认导入已结束，记录租户的[合并与转储](https://www.oceanbase.com/docs/common-oceanbase-database-cn-1000000002017010)状态，在相同负载下复测。存储合并由数据库管理员按维护计划安排，应用不会自动触发。
+
+批量导入 OceanBase 时，请留意测试租户的写入限速和转储进度。如果出现 4012 超时，先核查 MemStore、磁盘余量和慢语句。请管理员确认写入压力缓解后再恢复导入。如果返回 4184，请核对数据盘用量和合并时的临时空间。[OceanBase 数据盘说明](https://www.oceanbase.com/en/knowledge-base/oceanbase-database-20000000059)介绍了容量设置和调整限制。建表中断后先比对表、列和索引，修复不完整的结构或恢复一致备份。引擎不会自动改写已有表的定义。可参考[引擎的检查步骤](https://github.com/boyanilu/AIM-Knowledge-Engine/blob/v0.1.4/docs/oceanbase.md#bulk-imports-on-small-tenants)。
 
 首次检索还包含信源引擎的初始化。API 在后台按信源更新时间从近到远预热，默认 `SAG_ENGINE_WARMUP_COUNT=4`。启动后需要立即承接多个查询时，可以在预热完成后再放量。预热数量建议不超过缓存容量 `SAG_ENGINE_CACHE_SIZE`（默认 16）。`SAG_SEARCH_SOURCE_TIMEOUT` 默认 12 秒，按单信源计算，完整请求还要花时间组装图谱和引用。
 

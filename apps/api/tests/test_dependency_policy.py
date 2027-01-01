@@ -25,7 +25,7 @@ def test_api_and_embedded_runtime_pin_the_same_pypi_engine_release():
         lock = tomllib.loads((directory / "uv.lock").read_text(encoding="utf-8"))
         assert all(pkg["name"] != "zleap-sag" for pkg in lock["package"])
         [engine] = [pkg for pkg in lock["package"] if pkg["name"] == "aimlab-sag"]
-        assert engine["version"] == installed.version == "0.1.3"
+        assert engine["version"] == installed.version == "0.1.4"
         assert f"aimlab-sag=={engine['version']}" in project["dependencies"]
         assert engine["source"] == {"registry": "https://pypi.org/simple"}
         [wheel] = engine["wheels"]
