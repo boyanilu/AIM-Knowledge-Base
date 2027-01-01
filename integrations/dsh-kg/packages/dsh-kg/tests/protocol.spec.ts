@@ -14,7 +14,7 @@ describe('runtime protocol', () => {
       result: {
         protocolVersion: '1.0',
         engineDistribution: 'aimlab-sag',
-        engineVersion: '0.1.3',
+        engineVersion: '0.1.4',
         health: 'available',
         evidenceRead: true,
         namespaces: ['product-docs'],
@@ -25,7 +25,7 @@ describe('runtime protocol', () => {
       result: {
         protocolVersion: '1.0',
         engineDistribution: 'aimlab-sag',
-        engineVersion: '0.1.3',
+        engineVersion: '0.1.4',
         health: 'available',
         evidenceRead: true,
         namespaces: ['product-docs'],

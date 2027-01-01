@@ -177,6 +177,9 @@ def _build_relational(settings: Settings, data_dir: str) -> RelationalConfig:
             user=settings.sag_dm_user,
             password=settings.sag_dm_password,
             database=settings.sag_dm_database or settings.sag_dm_user,
+            # Reuse the ten concurrent sessions across sources to avoid repeated DM8 logins.
+            pool_size=10,
+            max_overflow=0,
         )
     if provider == "opengauss":
         return RelationalConfig(

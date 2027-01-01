@@ -11,14 +11,14 @@ requires-python = ">=3.11"
 dependencies = [
   "pydantic>=2.5,<3",
   "dashscope==2.1.2",
-  "aimlab-sag==0.1.3",
+  "aimlab-sag==0.1.4",
 ]
 
 [project.optional-dependencies]
-postgres = ["aimlab-sag[postgres]==0.1.3"]
-dm = ["aimlab-sag[dm]==0.1.3"]
-opengauss = ["aimlab-sag[opengauss]==0.1.3"]
-oceanbase = ["aimlab-sag[mysql]==0.1.3"]
+postgres = ["aimlab-sag[postgres]==0.1.4"]
+dm = ["aimlab-sag[dm]==0.1.4"]
+opengauss = ["aimlab-sag[opengauss]==0.1.4"]
+oceanbase = ["aimlab-sag[mysql]==0.1.4"]
 
 [project.scripts]
 dsh-kg-runtime = "dsh_kg_runtime.__main__:main"
