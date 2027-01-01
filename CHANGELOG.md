@@ -8,6 +8,19 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+## [0.0.15] - 2027-01-01
+
+### Knowledge package exports on OceanBase
+
+- The API and embedded DSH runtime now use [aimlab-sag 0.1.5 from PyPI](https://pypi.org/project/aimlab-sag/0.1.5/). Counting entities during a knowledge package export could exceed the OceanBase query timeout immediately after a bulk import. The exporter now finds the distinct entities linked to visible events before reading their rows. It also avoids a redundant lookup when exporting the links.
+- Document selection, visibility, row order and the archive format are unchanged. Existing timeout settings, retrieval defaults and vector indexes stay in place. See the [server database guide](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.15/docs/server-databases.md) for setup and checks after a bulk import.
+
+### Deployment
+
+- Stop writers and back up databases, indexes, files and configuration together. Run `uv sync --frozen` with your usual extras in `apps/api`, rebuild the Web app and restart the API. For embedded DSH, install KG 0.0.10, rerun [setup-runtime](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.15/integrations/dsh-kg/packages/dsh-kg/docs/embedded.md) with the required driver and select the new interpreter.
+- No migration or reindexing is required. To roll back, restore 0.0.14 and its matching runtime. Exports on that version may encounter the original timeout.
+- This release ships source, CLI 0.11.2, DSH KG 0.0.10, brand 0.1.5 and no-web-search preset 1.0.3. The [Windows installer](https://github.com/boyanilu/AIM-Knowledge-Base/releases/tag/v0.0.8) and desktop update channel stay at 0.0.8.
+
 ## [0.0.14] - 2027-01-01
 
 ### DM8 reliability
