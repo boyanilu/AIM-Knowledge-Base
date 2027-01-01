@@ -8,7 +8,7 @@ The default `local` mode connects to a running KG application. It uses KG REST o
 
 ## Compatibility
 
-Plugin **0.0.8** was tested with DeepSeek Harness **0.4.0-rc.2**. The host range is `>=0.3.0-rc.1 <1.0.0-0`. Once you install this plugin, a later DSH 0.x release or prerelease alone does not require reinstallation.
+Plugin **0.0.9** was tested with DeepSeek Harness **0.4.0-rc.2**. The host range is `>=0.3.0-rc.1 <1.0.0-0`. Once you install this plugin, a later DSH 0.x release or prerelease alone does not require reinstallation.
 
 Prepare Node.js 24.22.3 and pnpm 11.7.0, with `dsh` and `pnpm` on PATH. KG must include **Settings → Integrations → Agent plugin** and the connector API.
 
@@ -23,14 +23,14 @@ npm install --global @deepseek-ai/dsh@0.4.0-rc.2
 When moving from `@aim-lab/dsh-kg`, run `dsh plugin --profile web remove @aim-lab/dsh-kg` before installing the new archive. Keep the same `DSH_HOME` and change any explicit package names in `cordis.patch.yml` to `@aimlab/dsh-kg`. Repeat for each active profile. For Desktop, use its bundled CLI and replace `web` with `desktop`.
 
 ```sh
-dsh plugin --profile web add ./aimlab-dsh-kg-0.0.8.tgz
+dsh plugin --profile web add ./aimlab-dsh-kg-0.0.9.tgz
 dsh plugin --profile web exec dsh-kg doctor
 dsh --profile web
 ```
 
 Once `doctor` reports `KG 已连接`, use KG in the dsh conversation. Local discovery usually connects automatically without manual credentials.
 
-For DSH Desktop, open the app once to initialize its profile, then quit it completely, including the tray process. Use the CLI bundled with the app to run `dsh plugin --profile desktop add ./aimlab-dsh-kg-0.0.8.tgz` and reopen the app. Keep the archive in a stable location. The Web and Desktop profiles have separate plugin lists.
+For DSH Desktop, open the app once to initialize its profile, then quit it completely, including the tray process. Use the CLI bundled with the app to run `dsh plugin --profile desktop add ./aimlab-dsh-kg-0.0.9.tgz` and reopen the app. Keep the archive in a stable location. The Web and Desktop profiles have separate plugin lists.
 
 ## Save a connection
 
@@ -223,7 +223,7 @@ dsh uses the registered tools to carry out these tasks. Document deletion prompt
 
 ## Embedded mode
 
-Advanced deployments can let dsh manage a Python sidecar running exactly `aimlab-sag==0.1.3`. This mode registers only `kg_search` and `kg_read` for the configured namespaces.
+Advanced deployments can let dsh manage a Python sidecar running exactly `aimlab-sag==0.1.4`. This mode registers only `kg_search` and `kg_read` for the configured namespaces.
 
 Prepare Python 3.11+, uv, the engine environment and namespace configuration using the [embedded guide](../packages/dsh-kg/docs/embedded.md). When upgrading an existing sidecar, rerun `setup-runtime.mjs` and use the returned interpreter for `pythonCommand`. Keep the same `DATA_DIR`, embedding model and dimensions.
 
@@ -238,7 +238,7 @@ To develop or debug plugin changes, build a local package from the plugin worksp
 ```sh
 pnpm install --frozen-lockfile
 pnpm run pack
-dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.8.tgz
+dsh plugin --profile web add ./artifacts/aimlab-dsh-kg-0.0.9.tgz
 ```
 
 Then run `dsh plugin --profile web exec dsh-kg doctor` and start or restart that profile.

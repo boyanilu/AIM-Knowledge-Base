@@ -8,6 +8,20 @@ AIM Knowledge Base follows Semantic Versioning independently of SAG. Each [relea
 
 ## [Unreleased]
 
+## [0.0.14] - 2027-01-01
+
+### DM8 reliability
+
+- The API and embedded DSH runtime now pin [aimlab-sag 0.1.4 from PyPI](https://pypi.org/project/aimlab-sag/0.1.4/). The DM8 driver receives its login timeout in milliseconds. The default 10 seconds previously reached the driver as 10 milliseconds and could cause a source to time out during concurrent searches. The fix applies to both metadata and engine databases.
+- The API can reuse up to ten DM8 engine connections after a burst. The previous pool kept five. Peak connections per pool stay at ten, and the metadata pool keeps its current limits. Account for the extra idle sessions when sizing multiple processes.
+- Existing database formats, vector indexes and retrieval settings are unchanged. The [server database guide](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.14/docs/server-databases.md) covers DM8 connection checks and OceanBase performance after a bulk import.
+
+### Deployment
+
+- Back up the databases, indexes, files and configuration together. Stop writers, run `uv sync --frozen` with your usual extras in `apps/api`, rebuild the Web app and restart the API. For embedded DSH, install KG 0.0.9 and rerun [setup-runtime](https://github.com/boyanilu/AIM-Knowledge-Base/blob/v0.0.14/integrations/dsh-kg/packages/dsh-kg/docs/embedded.md) with your database driver. Select the new interpreter.
+- No database migration or reindexing is required. To roll back, restore 0.0.13 and its matching runtime. The previous version retains the short DM8 timeout.
+- This release ships source, CLI 0.11.2, DSH KG 0.0.9, brand 0.1.5 and no-web-search preset 1.0.3. The [Windows installer](https://github.com/boyanilu/AIM-Knowledge-Base/releases/tag/v0.0.8) and desktop update channel stay at 0.0.8.
+
 ## [0.0.13] - 2027-01-01
 
 ### Server storage

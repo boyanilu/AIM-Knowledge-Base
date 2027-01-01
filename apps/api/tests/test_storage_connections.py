@@ -198,6 +198,9 @@ def test_separate_metadata_and_engine_databases(monkeypatch, provider, scheme, p
     assert (metadata.user, metadata.password) == ("api", "meta+secret@")
     assert (engine.relational.host, engine.relational.port, engine.relational.database) == ("knowledge", port, "KB")
     assert engine.relational.password == "engine-secret"
+    if provider == "dm":
+        assert (engine.relational.pool_size, engine.relational.max_overflow) == (10, 0)
+        assert (metadata.pool_size, metadata.max_overflow) == (5, 5)
     if provider == "oceanbase":
         assert engine.vector.connection.database == "KB"
         assert engine.vector.index_type == "hnsw"

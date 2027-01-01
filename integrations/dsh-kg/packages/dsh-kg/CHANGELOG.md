@@ -1,5 +1,9 @@
 # Changelog
 
+## @aimlab/dsh-kg 0.0.9
+
+- Pin the embedded runtime to `aimlab-sag==0.1.4` for the DM8 login timeout fix. Run [the setup script](docs/embedded.md) with the driver you use and point the plugin to the new interpreter. Keep the previous runtime for rollback. Local mode still connects to the running AIM API.
+
 ## @aimlab/dsh-kg 0.0.8
 
 - Document the two OceanBase storage options in [the embedded setup guide](docs/embedded.md). Use the existing OceanBase driver with a local LanceDB directory or with native OceanBase vectors. The runtime and its dependencies are unchanged.
