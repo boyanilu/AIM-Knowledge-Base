@@ -10,7 +10,7 @@ resolution-markers = [
 
 [[package]]
 name = "aimlab-sag"
-version = "0.1.4"
+version = "0.1.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -31,9 +31,9 @@ dependencies = [
     { name = "tokenizers" },
     { name = "tzdata" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4a/32/d696a1198043caff1e0cc45c5081bc8f9447eb8554a52232cf8d8dee038f/aimlab_sag-0.1.4.tar.gz", hash = "sha256:e0ad17533ef87a0acfbacba6c3aa451e98b977f1784fcf06505bd6572c4ad47f", size = 4040019, upload-time = "2027-01-01T11:08:19.752Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/41/58/30017eabe3dc3ed71beac699dc4dd8598da8fd9b3cecef755aab648ea347/aimlab_sag-0.1.5.tar.gz", hash = "sha256:ecd581e77755afdf45a4e9caea986b8a4a3ccaa152016924d24f69d1784835df", size = 4040504, upload-time = "2027-01-01T18:11:37.443Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/02/78/3821cdc7cef8fc3a7ee8b2658c2f13bb09bfcf361c8cdb6508af77d4895f/aimlab_sag-0.1.4-py3-none-any.whl", hash = "sha256:f425edea3876512ec25d4f69cfd9068df0727285f8996217f52957f0075b6205", size = 3494923, upload-time = "2027-01-01T11:08:18.295Z" },
+    { url = "https://files.pythonhosted.org/packages/0f/d0/2c9c68e7cf3fff7614759bce9ac579539867093e0c72608ca3e802036160/aimlab_sag-0.1.5-py3-none-any.whl", hash = "sha256:d4d3ee7437c985edb07100856b80bad7089bcbf45c36de774d8e554c47bf3d27", size = 3495195, upload-time = "2027-01-01T18:11:35.585Z" },
 ]
 
 [package.optional-dependencies]
@@ -917,11 +917,11 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aimlab-sag", specifier = "==0.1.4", index = "https://pypi.org/simple" },
-    { name = "aimlab-sag", extras = ["dm"], marker = "extra == 'dm'", specifier = "==0.1.4", index = "https://pypi.org/simple" },
-    { name = "aimlab-sag", extras = ["mysql"], marker = "extra == 'oceanbase'", specifier = "==0.1.4", index = "https://pypi.org/simple" },
-    { name = "aimlab-sag", extras = ["opengauss"], marker = "extra == 'opengauss'", specifier = "==0.1.4", index = "https://pypi.org/simple" },
-    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.1.4", index = "https://pypi.org/simple" },
+    { name = "aimlab-sag", specifier = "==0.1.5", index = "https://pypi.org/simple" },
+    { name = "aimlab-sag", extras = ["dm"], marker = "extra == 'dm'", specifier = "==0.1.5", index = "https://pypi.org/simple" },
+    { name = "aimlab-sag", extras = ["mysql"], marker = "extra == 'oceanbase'", specifier = "==0.1.5", index = "https://pypi.org/simple" },
+    { name = "aimlab-sag", extras = ["opengauss"], marker = "extra == 'opengauss'", specifier = "==0.1.5", index = "https://pypi.org/simple" },
+    { name = "aimlab-sag", extras = ["postgres"], marker = "extra == 'postgres'", specifier = "==0.1.5", index = "https://pypi.org/simple" },
     { name = "dashscope", specifier = "==2.1.2" },
     { name = "pydantic", specifier = ">=2.5,<3" },
 ]
